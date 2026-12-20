@@ -43,7 +43,10 @@ pub use actions::{Action, ActionIntent, ActionOutcome, ActionStart, ActionState}
 pub use activations::{Activation, ActivationReason, ActivationStatus};
 pub use admission::{Admission, ContractPin, GoalKind, Message, Submission, ToolPin};
 pub use attempts::{Attempt, Retry, RetryReceipt};
-pub use children::{ChildStatus, ParentLink, ADVISORY_CONTRACT, ADVISORY_KIND};
+pub use children::{
+    ChildStatus, ParentLink, ADVISORY_CONTRACT, ADVISORY_KIND, EXPLORER_CONTRACT, EXPLORER_KIND,
+    EXPLORER_TOOLS,
+};
 pub use context_search::{ContextMatch, ContextSearch, WebSearchHit};
 pub use goals::{PinnedTool, StoredGoal};
 pub use harness_core::{AttemptStatus, GoalStatus, Verdict};

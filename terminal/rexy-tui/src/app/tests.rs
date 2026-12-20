@@ -514,14 +514,14 @@ fn child_commands_target_the_current_session_and_selected_attempt() -> io::Resul
         )
     };
 
-    enter(&mut app, "/cancel-child 12 3")?;
+    enter(&mut app, "/cancel-sub-agent 12 3")?;
     assert_eq!(
         app.error.as_deref(),
-        Some("Use /cancel-child GOAL ATTEMPT CHILD.")
+        Some("Use /cancel-sub-agent GOAL ATTEMPT SUB_AGENT.")
     );
     assert!(calls.try_recv().is_err());
 
-    enter(&mut app, "/children")?;
+    enter(&mut app, "/sub-agents")?;
     assert!(matches!(
         calls.try_recv(),
         Ok(Call::Children {
@@ -530,13 +530,13 @@ fn child_commands_target_the_current_session_and_selected_attempt() -> io::Resul
             ..
         })
     ));
-    enter(&mut app, "/children 12 3")?;
+    enter(&mut app, "/sub-agents 12 3")?;
     let list = calls.try_recv().map_err(io::Error::other)?;
     assert!(
         matches!(&list, Call::Children { session, goal_id: Some(12), attempt: Some(3) } if session == "parent")
     );
 
-    enter(&mut app, "/cancel-child 12 3 19")?;
+    enter(&mut app, "/cancel-sub-agent 12 3 19")?;
     assert!(matches!(
         calls.try_recv().map_err(io::Error::other)?,
         Call::ChildCancel { session, goal_id: 12, attempt: 3, child_goal_id: 19 } if session == "parent"
@@ -553,8 +553,9 @@ fn child_commands_target_the_current_session_and_selected_attempt() -> io::Resul
     let result = app
         .result
         .as_ref()
-        .ok_or_else(|| io::Error::other("Missing child list"))?;
-    assert!(result.text.contains("/cancel-child 12 3 19"));
+        .ok_or_else(|| io::Error::other("Missing sub-agent list"))?;
+    assert!(result.text.contains("Sub-agent 19"));
+    assert!(result.text.contains("/cancel-sub-agent 12 3 19"));
     assert!(result.text.contains("Advice · Two entries"));
     Ok(())
 }

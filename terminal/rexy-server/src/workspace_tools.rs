@@ -13,6 +13,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod explorer;
+pub(crate) use explorer::{
+    register as register_explorer, scope_authorized as explorer_scope_authorized,
+    Profile as ExplorerProfile, Request as ExplorerRequest, Scope as ExplorerScope,
+    MAX_CONTEXT_BYTES as MAX_DELEGATION_CONTEXT_BYTES,
+};
+
 const VERSION: &str = "1";
 /// Serialized bytes of one result, well inside the gateway payload limit.
 const OUTPUT_BYTES: usize = 24 * 1024;
@@ -210,7 +217,15 @@ impl Kind {
         arguments: &Value,
         stop: &impl Fn() -> bool,
     ) -> Result<Value, &'static str> {
-        let result = match self.parse(arguments)? {
+        Self::perform_parsed(workspace, self.parse(arguments)?, stop)
+    }
+
+    fn perform_parsed(
+        workspace: &Workspace,
+        arguments: Arguments,
+        stop: &impl Fn() -> bool,
+    ) -> Result<Value, &'static str> {
+        let result = match arguments {
             Arguments::List { path, pattern } => match pattern {
                 Some(pattern) => workspace.list_matching(&path, &pattern, stop),
                 None => workspace.list(&path, stop),

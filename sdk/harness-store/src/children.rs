@@ -1,5 +1,6 @@
 use crate::{
     activations::queue_activation,
+    admission::{delegation_anchor, delegation_owner_source},
     goals::{read_goal, read_status, request_cancellation_in},
     history::save_payload,
     notifications::GoalOutcome,
@@ -16,6 +17,29 @@ pub const ADVISORY_CONTRACT: crate::ContractPin<'static> = crate::ContractPin {
     id: "harness.advisory",
     digest: "advisory-v1",
 };
+
+/// A delegated request for bounded, read-only workspace exploration.
+pub const EXPLORER_KIND: &str = "delegation.explore";
+/// Reserved contract for the isolated explorer gateway.
+pub const EXPLORER_CONTRACT: crate::ContractPin<'static> = crate::ContractPin {
+    id: "harness.explorer",
+    digest: "explorer-v1",
+};
+/// The fixed capability pins for the explorer contract, distinct from root tools.
+pub const EXPLORER_TOOLS: [crate::ToolPin<'static>; 3] = [
+    crate::ToolPin {
+        name: "subagent.read",
+        version: "1",
+    },
+    crate::ToolPin {
+        name: "subagent.list",
+        version: "1",
+    },
+    crate::ToolPin {
+        name: "subagent.search",
+        version: "1",
+    },
+];
 
 /// The parent goal and attempt associated with a child session at admission.
 #[derive(Debug, Eq, PartialEq, Serialize)]
@@ -46,6 +70,33 @@ pub struct ChildStatus {
 }
 
 impl Store {
+    /// Reads the immutable request of a first-attempt explorer session.
+    ///
+    /// An explorer gateway reads its scope here rather than from a tool call or
+    /// from the session's most recent message.
+    ///
+    /// # Errors
+    /// Returns an error if the database rejects the read.
+    pub fn explorer_request(&self, session: &str) -> Result<Option<Vec<u8>>, Error> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT p.bytes FROM child_sessions c JOIN goals g ON g.id = c.child_goal
+             JOIN requests r ON r.id = g.request_id AND r.session_id = c.session_id
+             JOIN payloads p ON p.digest = r.payload_digest
+             WHERE c.session_id = ?1 AND g.kind = ?2 AND g.contract_id = ?3
+               AND g.contract_digest = ?4 AND g.current_attempt = 1",
+                params![
+                    session,
+                    EXPLORER_KIND,
+                    EXPLORER_CONTRACT.id,
+                    EXPLORER_CONTRACT.digest
+                ],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// Reads the immutable parent link for a child goal.
     ///
     /// # Errors
@@ -92,7 +143,51 @@ impl Store {
     ) -> Result<bool, Error> {
         let transaction = self.write()?;
         require_parent_scope(&transaction, parent, actor)?;
-        if read_parent_link(&transaction, child_goal)?.as_ref() != Some(parent) {
+        let changed =
+            Self::cancel_linked_child_in(&transaction, parent, actor, child_goal, now_ms)?;
+        transaction.commit()?;
+        Ok(changed)
+    }
+
+    /// Requests cancellation only for a child linked to the saved owner turn's anchor.
+    ///
+    /// Returns false if the child is already cancelling or cancelled.
+    /// # Errors
+    /// Returns an error if the lease, saved turn, or child link is invalid, the child
+    /// ended without cancellation, or the database rejects the write.
+    pub fn cancel_turn_child(
+        &mut self,
+        lease: &Lease,
+        input_sequence: i64,
+        actor: &str,
+        child_goal: i64,
+        now_ms: i64,
+    ) -> Result<bool, Error> {
+        let transaction = self.write()?;
+        require_lease(&transaction, lease, now_ms)?;
+        let session = lease.session();
+        let source = delegation_owner_source(&transaction, session, input_sequence, actor)?;
+        let (goal_id, attempt) = delegation_anchor(&transaction, session, actor, source)?
+            .ok_or(Error::GoalUnavailable)?;
+        let parent = ParentLink {
+            session: session.to_owned(),
+            goal_id,
+            attempt,
+        };
+        let changed =
+            Self::cancel_linked_child_in(&transaction, &parent, actor, child_goal, now_ms)?;
+        transaction.commit()?;
+        Ok(changed)
+    }
+
+    fn cancel_linked_child_in(
+        transaction: &Transaction<'_>,
+        parent: &ParentLink,
+        actor: &str,
+        child_goal: i64,
+        now_ms: i64,
+    ) -> Result<bool, Error> {
+        if read_parent_link(transaction, child_goal)?.as_ref() != Some(parent) {
             return Err(Error::GoalUnavailable);
         }
         // An advisory result is already final for this worker, even though
@@ -100,18 +195,26 @@ impl Store {
         if transaction.query_row(
             "SELECT EXISTS (SELECT 1 FROM child_results cr JOIN goals g ON g.id = cr.child_goal
              WHERE cr.child_goal = ?1 AND cr.child_attempt = g.current_attempt
-             AND cr.status = 'needs_review' AND g.kind = ?2 AND g.contract_id = ?3 AND g.contract_digest = ?4)",
-            params![child_goal, ADVISORY_KIND, ADVISORY_CONTRACT.id, ADVISORY_CONTRACT.digest],
+             AND cr.status = 'needs_review'
+             AND ((g.kind, g.contract_id, g.contract_digest) = (?2, ?3, ?4)
+               OR (g.kind, g.contract_id, g.contract_digest) = (?5, ?6, ?7)))",
+            params![
+                child_goal,
+                ADVISORY_KIND,
+                ADVISORY_CONTRACT.id,
+                ADVISORY_CONTRACT.digest,
+                EXPLORER_KIND,
+                EXPLORER_CONTRACT.id,
+                EXPLORER_CONTRACT.digest,
+            ],
             |row| row.get::<_, bool>(0),
         )? {
             return Err(Error::GoalInactive);
         }
-        let changed = request_cancellation_in(&transaction, child_goal, actor, now_ms)?;
-        transaction.commit()?;
-        Ok(changed)
+        request_cancellation_in(transaction, child_goal, actor, now_ms)
     }
 
-    /// Delivers an advisory child reply for parent review. Only a verifier can complete a goal.
+    /// Delivers an advisory or explorer reply for parent review. Only a verifier can complete a goal.
     ///
     /// Returns false if there is no open child with a reply under this lease.
     ///
@@ -195,7 +298,8 @@ fn saved_child_reply(
              JOIN events e ON e.session_id = t.session_id AND e.sequence = t.output_sequence
              JOIN payloads p ON p.digest = e.payload_digest
              WHERE c.session_id = ?1 AND g.status IN ('queued', 'active')
-                 AND g.kind = ?2 AND g.contract_id = ?3 AND g.contract_digest = ?4
+                 AND ((g.kind, g.contract_id, g.contract_digest) = (?2, ?3, ?4)
+                    OR (g.kind, g.contract_id, g.contract_digest) = (?5, ?6, ?7))
                  AND g.current_attempt = 1
                  AND t.handled = 1 AND t.suppressed = 0 AND e.kind = 'model_output'
              ORDER BY t.input_sequence DESC LIMIT 1",
@@ -203,7 +307,10 @@ fn saved_child_reply(
                 session,
                 ADVISORY_KIND,
                 ADVISORY_CONTRACT.id,
-                ADVISORY_CONTRACT.digest
+                ADVISORY_CONTRACT.digest,
+                EXPLORER_KIND,
+                EXPLORER_CONTRACT.id,
+                EXPLORER_CONTRACT.digest,
             ],
             |row| Ok((row.get(0)?, row.get::<_, Option<String>>(1)?)),
         )

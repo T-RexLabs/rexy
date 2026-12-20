@@ -1033,8 +1033,10 @@ fn authorized_plugin_tools_and_skills_pass_through_the_gateway() -> Result<()> {
         "mcpServers": {"docs": {"type":"streamable-http","url":format!("http://127.0.0.1:{port}/mcp")}}
     }).to_string())?;
     let config = root.path().join("config.lua");
-    std::fs::write(&config,
-        "return { extensions = { plugins = {'reference'}, allow = { ['reference/docs'] = {'lookup','erase'} } } }")?;
+    std::fs::write(
+        &config,
+        "return { extensions = { plugins = {'reference'}, allow = { ['reference/docs'] = {'lookup','erase'} } } }",
+    )?;
     let worker =
         thread::spawn(move || serve_mcp_fixture(&listener).map_err(|error| error.to_string()));
     let mut server = Server::with_options(
@@ -1347,7 +1349,11 @@ fn serve_mcp_fixture(listener: &TcpListener) -> Result<()> {
         } else {
             ("application/json", body.to_string())
         };
-        write!(stream, "HTTP/1.1 200 OK\r\nMcp-Session-Id: fixture\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())?;
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nMcp-Session-Id: fixture\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )?;
     }
     Ok(())
 }
@@ -1635,6 +1641,72 @@ fn durable_child_work_requires_opt_in_after_restart() -> Result<()> {
 }
 
 #[test]
+fn sub_agent_worker_limit_allows_two_overlapping_runs() -> Result<()> {
+    use harness_store::{EventKind, GoalKind, Store, Submission, ADVISORY_CONTRACT, ADVISORY_KIND};
+
+    let root = tempfile::tempdir()?;
+    drop(Server::start(root.path(), 0)?);
+    let mut store = Store::open(offline_database(root.path())?)?;
+    let request = |session| Submission {
+        actor: "fixture",
+        session,
+        source: "fixture",
+        idempotency_key: session,
+        kind: GoalKind::new(ADVISORY_KIND),
+        contract: ADVISORY_CONTRACT,
+        payload: b"{}",
+    };
+    let parent = store.submit(&request("parent"), 1)?;
+    let sessions = ["agent-one", "agent-two", "agent-three"];
+    for session in sessions {
+        store.submit_child(parent.goal_id, &request(session), &[], 2)?;
+        store.activate(session, 2)?;
+    }
+
+    let _server = Server::with_options(
+        root.path(),
+        500,
+        &["--sub-agents", "--sub-agent-workers", "2"],
+    )?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut intervals = loop {
+        let mut intervals = Vec::new();
+        for session in sessions {
+            let runs = store.run_timings(session)?;
+            if let [run] = runs.as_slice() {
+                if let Some(ended) = run.ended_at_ms {
+                    assert!(!run.lease_expired);
+                    intervals.push((run.started_at_ms, ended));
+                }
+            }
+        }
+        if intervals.len() == sessions.len() {
+            break intervals;
+        }
+        assert!(Instant::now() < deadline, "sub-agent runs: {intervals:?}");
+        thread::sleep(Duration::from_millis(20));
+    };
+    intervals.sort_unstable();
+    let first_finish = intervals[0].1.min(intervals[1].1);
+    assert!(intervals[1].0 < first_finish, "{intervals:?}");
+    assert!(intervals[2].0 >= first_finish, "{intervals:?}");
+
+    loop {
+        let results = store
+            .events("parent", 0)?
+            .into_iter()
+            .filter(|event| event.kind == EventKind::ChildResult)
+            .count();
+        if results == sessions.len() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "delivered results: {results}");
+        thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+#[test]
 fn root_model_can_delegate_and_receive_advice() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut server = Server::with_options(root.path(), 150, &["--sub-agents"])?;
@@ -1647,11 +1719,11 @@ fn root_model_can_delegate_and_receive_advice() -> Result<()> {
     let (_, events) = server.until("parent", 0, |_, events| {
         messages(events)
             .iter()
-            .any(|text| text.starts_with("I received the child's advice:"))
+            .any(|text| text.starts_with("I received the sub-agent's findings:"))
     })?;
     let replies: Vec<_> = messages(&events)
         .into_iter()
-        .filter(|text| text.starts_with("I received the child's advice:"))
+        .filter(|text| text.starts_with("I received the sub-agent's findings:"))
         .collect();
     assert_eq!(replies.len(), 1);
     assert!(replies[0].contains("Scoped detail"));
@@ -1684,6 +1756,508 @@ fn root_model_can_delegate_and_receive_advice() -> Result<()> {
         "child did not start while the parent was active: {parent_runs:?}, {child_runs:?}"
     );
     Ok(())
+}
+
+#[test]
+fn root_model_can_delegate_a_scoped_read() -> Result<()> {
+    scoped_explorer_read(&["--sub-agents", "--explorer-scope", "scope"], 3)
+}
+
+#[test]
+fn explorer_profile_admits_only_the_selected_read_tool() -> Result<()> {
+    scoped_explorer_read(
+        &[
+            "--sub-agents",
+            "--explorer-scope",
+            "scope",
+            "--explorer-profile",
+            "review:22:read",
+        ],
+        1,
+    )
+}
+
+fn scoped_explorer_read(options: &[&str], expected_pins: usize) -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("project");
+    std::fs::create_dir_all(workspace.join("scope"))?;
+    std::fs::write(workspace.join("scope/report.txt"), "scoped finding")?;
+    std::fs::write(workspace.join("report.txt"), "outside finding")?;
+    let mut server = Server::with_options(root.path(), 0, options)?;
+    server.open("parent")?;
+    server.send(
+        "parent",
+        "explore",
+        r#":explore {"question":":read report.txt","context":"first line\nsecond line"}"#,
+    )?;
+    let store = harness_store::Store::open(offline_database(root.path())?)?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let results: Vec<_> = store
+            .events("parent", 0)?
+            .into_iter()
+            .filter(|event| event.kind == harness_store::EventKind::ChildResult)
+            .collect();
+        if let [result] = results.as_slice() {
+            let payload: serde_json::Value =
+                serde_json::from_slice(&store.event_payload("parent", result.sequence)?)?;
+            let reply = payload["reply"].as_str().ok_or("missing explorer reply")?;
+            assert!(reply.contains("scoped finding"), "{reply:?}");
+            assert!(!reply.contains("outside finding"));
+            let children = store.recent_children("parent", "rexy-user")?;
+            let [explorer] = children.as_slice() else {
+                return Err("expected one Explorer".into());
+            };
+            let pins = store.session_tools(&explorer.session)?;
+            assert_eq!(pins.len(), expected_pins);
+            assert!(pins.iter().any(|pin| pin.name == "subagent.read"));
+            break;
+        }
+        if Instant::now() >= deadline {
+            let children = store.recent_children("parent", "rexy-user")?;
+            for child in &children {
+                eprintln!("{child:?}");
+                for event in store.events(&child.session, 0)? {
+                    let payload = store.event_payload(&child.session, event.sequence)?;
+                    eprintln!("{:?}: {}", event.kind, String::from_utf8_lossy(&payload));
+                }
+            }
+            return Err("expected one durable explorer result".into());
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let (_, events) = server.until("parent", 0, |_, events| {
+        messages(events)
+            .iter()
+            .any(|text| text.starts_with("I received the sub-agent's findings:"))
+    })?;
+    let replies: Vec<_> = messages(&events)
+        .into_iter()
+        .filter(|text| text.starts_with("I received the sub-agent's findings:"))
+        .collect();
+    let [reply] = replies.as_slice() else {
+        return Err("expected one parent reply using the Explorer findings".into());
+    };
+    assert!(reply.contains("scoped finding"), "{reply:?}");
+    assert!(!reply.contains("outside finding"));
+    Ok(())
+}
+
+#[test]
+fn root_model_cannot_delegate_an_explorer_without_operator_scope() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut server = Server::with_options(root.path(), 0, &["--sub-agents"])?;
+    server.open("parent")?;
+    let command = r#":explore {"question":":read report.txt"}"#;
+    server.send("parent", "explore", command)?;
+    let (_, events) = server.until("parent", 0, |_, events| ended(events))?;
+    assert_eq!(
+        messages(&events),
+        [command, "Workspace tools are unavailable."]
+    );
+    Ok(())
+}
+
+#[test]
+fn restarted_explorer_resumes_under_the_same_scope_and_model() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (store, _) = prepare_explorer_restart(root.path(), "Offline", None)?;
+    let _server =
+        Server::with_options(root.path(), 0, &["--sub-agents", "--explorer-scope", "old"])?;
+    let result = wait_for_explorer_result(&store)?;
+    assert_eq!(result["status"], "needs_review");
+    assert!(!store.worker_pause_requested("explorer")?);
+    Ok(())
+}
+
+#[test]
+fn restarted_explorer_can_be_cancelled_under_a_different_scope() -> Result<()> {
+    cancel_restarted_explorer(
+        &["--sub-agents", "--explorer-scope", "new"],
+        true,
+        false,
+        "Offline",
+        None,
+    )
+}
+
+#[test]
+fn restarted_explorer_can_be_cancelled_with_sub_agents_disabled() -> Result<()> {
+    cancel_restarted_explorer(&[], false, false, "Offline", None)
+}
+
+#[test]
+fn restarted_explorer_can_be_cancelled_without_operator_scope() -> Result<()> {
+    cancel_restarted_explorer(&["--sub-agents"], false, false, "Offline", None)
+}
+
+#[test]
+fn restarted_explorer_can_be_cancelled_after_same_path_replacement() -> Result<()> {
+    cancel_restarted_explorer(
+        &["--sub-agents", "--explorer-scope", "old"],
+        true,
+        true,
+        "Offline",
+        None,
+    )
+}
+
+#[test]
+fn restarted_explorer_can_be_cancelled_under_a_different_model() -> Result<()> {
+    cancel_restarted_explorer(
+        &["--sub-agents", "--explorer-scope", "old"],
+        true,
+        false,
+        "Previous model",
+        None,
+    )
+}
+
+#[test]
+fn restarted_explorer_can_be_cancelled_with_an_expired_server_generation() -> Result<()> {
+    cancel_restarted_explorer(
+        &["--sub-agents", "--explorer-scope", "old"],
+        true,
+        false,
+        "Offline",
+        Some([1; 16]),
+    )
+}
+
+#[test]
+fn restarted_explorer_resumes_under_an_identical_profile() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (store, _) = prepare_profile_restart(root.path())?;
+    let _server = Server::with_options(
+        root.path(),
+        0,
+        &[
+            "--sub-agents",
+            "--explorer-scope",
+            "old",
+            "--explorer-profile",
+            "review:32:read",
+        ],
+    )?;
+    assert_eq!(wait_for_explorer_result(&store)?["status"], "needs_review");
+    assert!(!store.worker_pause_requested("explorer")?);
+    Ok(())
+}
+
+#[test]
+fn restarted_explorer_is_held_under_a_changed_profile() -> Result<()> {
+    cancel_profile_restart(&[
+        "--sub-agents",
+        "--explorer-scope",
+        "old",
+        "--explorer-profile",
+        "review:32:list",
+    ])
+}
+
+#[test]
+fn restarted_explorer_is_held_when_its_profile_is_removed() -> Result<()> {
+    cancel_profile_restart(&["--sub-agents", "--explorer-scope", "old"])
+}
+
+fn cancel_profile_restart(options: &[&str]) -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (store, goal) = prepare_profile_restart(root.path())?;
+    let mut server = Server::with_options(root.path(), 0, options)?;
+    assert_cancelled_explorer(&mut server, &store, goal, true)
+}
+
+fn prepare_profile_restart(root: &Path) -> Result<(harness_store::Store, i64)> {
+    let profile = json!({"name": "review", "context_bytes": 32, "tools": ["read"]});
+    seed_explorer_restart(
+        root,
+        "Offline",
+        None,
+        profile,
+        &harness_store::EXPLORER_TOOLS[..1],
+        false,
+    )
+}
+
+fn seed_deferred_explorer(
+    store: &mut harness_store::Store,
+    payload: &[u8],
+    tools: &[harness_store::ToolPin<'_>],
+    cancel_on_resume: bool,
+) -> Result<i64> {
+    use harness_runtime::model::{Content, Response, Usage};
+    use harness_store::{ClaimScope, GoalKind, Message, RunOutcome, Submission};
+    use harness_store::{EXPLORER_CONTRACT, EXPLORER_KIND};
+
+    store.open_session("parent", "rexy-user")?;
+    store.enqueue_owned(
+        &Message {
+            session: "parent",
+            actor: "rexy-user",
+            id: "first",
+            payload: b"Explore the old directory",
+        },
+        1,
+    )?;
+    store.activate("parent", 1)?;
+    let parent = store
+        .claim_next_in(ClaimScope::Root, 1, 100)?
+        .ok_or("missing parent lease")?;
+    store.import_inbox(&parent, 2)?;
+    let (source, _) = store
+        .latest_user_message("parent")?
+        .ok_or("missing brief")?;
+    let turn = store.begin_model_turn_for_owner_source(&parent, source, Some(source), b"{}", 3)?;
+    let explorer_goal = store.submit_turn_explorer_with_tools(
+        &parent,
+        turn,
+        &Submission {
+            actor: "rexy-user",
+            session: "explorer",
+            source: "subagent.explore",
+            idempotency_key: "explore-once",
+            kind: GoalKind::new(EXPLORER_KIND),
+            contract: EXPLORER_CONTRACT,
+            payload,
+        },
+        tools,
+        4,
+    )?;
+    let response = Response::new(
+        "parent-delegation",
+        "offline",
+        Content::Reply {
+            text: "Exploration delegated.".into(),
+        },
+        Usage::default(),
+    );
+    store.record_model_response(&parent, turn, &serde_json::to_vec(&response)?, false, 4)?;
+    store.finish_model_turn(&parent, turn, false, 4)?;
+    if cancel_on_resume {
+        save_parent_cancellation(store, &parent, source, explorer_goal.goal_id)?;
+    } else {
+        store.finish_run(&parent, RunOutcome::Succeeded, 4)?;
+    }
+    let explorer = store
+        .claim_next_in(ClaimScope::Explorer, 5, 100)?
+        .ok_or("missing explorer lease")?;
+    store.import_inbox(&explorer, 6)?;
+    store.defer_worker(&explorer, "fixture_restart", 7)?;
+    Ok(explorer_goal.goal_id)
+}
+
+fn prepare_explorer_restart(
+    root: &Path,
+    model: &str,
+    generation: Option<[u8; 16]>,
+) -> Result<(harness_store::Store, i64)> {
+    seed_explorer_restart(
+        root,
+        model,
+        generation,
+        Value::Null,
+        &harness_store::EXPLORER_TOOLS,
+        false,
+    )
+}
+
+fn seed_explorer_restart(
+    root: &Path,
+    model: &str,
+    generation: Option<[u8; 16]>,
+    profile: Value,
+    tools: &[harness_store::ToolPin<'_>],
+    cancel_on_resume: bool,
+) -> Result<(harness_store::Store, i64)> {
+    use cap_fs_ext::MetadataExt;
+    use harness_store::Store;
+
+    drop(Server::start(root, 0)?);
+    let scope = root.join("project/old");
+    std::fs::create_dir_all(&scope)?;
+    std::fs::create_dir_all(root.join("project/new"))?;
+    let directory = cap_std::fs::Dir::open_ambient_dir(&scope, cap_std::ambient_authority())?;
+    let metadata = directory.dir_metadata()?;
+    let created = metadata.created()?.into_std();
+    let identity = format!("{}:{}:{created:?}", metadata.dev(), metadata.ino());
+    let mut payload = json!({
+        "question": "Summarize",
+        "context": "old scoped context",
+        "scope": "old",
+        "directory_identity": identity,
+        "selection": {"provider": "offline", "model": model},
+        "generation": generation,
+    });
+    if !profile.is_null() {
+        payload["profile"] = profile;
+    }
+    let mut store = Store::open(offline_database(root)?)?;
+    let explorer_goal_id = seed_deferred_explorer(
+        &mut store,
+        &serde_json::to_vec(&payload)?,
+        tools,
+        cancel_on_resume,
+    )?;
+    Ok((store, explorer_goal_id))
+}
+
+fn cancel_restarted_explorer(
+    options: &[&str],
+    held: bool,
+    replace_scope: bool,
+    model: &str,
+    generation: Option<[u8; 16]>,
+) -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (store, explorer_goal_id) = prepare_explorer_restart(root.path(), model, generation)?;
+    if replace_scope {
+        let scope = root.path().join("project/old");
+        std::fs::rename(&scope, root.path().join("project/moved"))?;
+        std::fs::create_dir(&scope)?;
+    }
+
+    let mut server = Server::with_options(root.path(), 0, options)?;
+    assert_cancelled_explorer(&mut server, &store, explorer_goal_id, held)
+}
+
+fn assert_cancelled_explorer(
+    server: &mut Server,
+    store: &harness_store::Store,
+    explorer_goal_id: i64,
+    held: bool,
+) -> Result<()> {
+    use harness_store::EventKind;
+
+    if held {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !store.worker_pause_requested("explorer")? {
+            assert!(Instant::now() < deadline, "explorer was not held");
+            thread::sleep(Duration::from_millis(20));
+        }
+    } else {
+        assert_eq!(store.run_timings("explorer")?.len(), 1);
+    }
+    let link = store
+        .child_parent(explorer_goal_id)?
+        .ok_or("missing explorer link")?;
+    let cancel = Call::ChildCancel {
+        session: link.session,
+        goal_id: link.goal_id,
+        attempt: link.attempt,
+        child_goal_id: explorer_goal_id,
+    };
+    assert_eq!(server.call(&cancel)?["accepted"], true);
+    assert_eq!(wait_for_explorer_result(store)?["status"], "cancelled");
+    assert_eq!(server.call(&cancel)?["accepted"], false);
+    assert!(
+        !store
+            .events("explorer", 0)?
+            .iter()
+            .any(|event| event.kind == EventKind::ModelInput),
+        "a held explorer built a model request"
+    );
+    Ok(())
+}
+
+#[test]
+fn saved_parent_model_action_can_cancel_a_deferred_explorer() -> Result<()> {
+    use harness_store::EventKind;
+
+    let root = tempfile::tempdir()?;
+    let (store, goal_id) = seed_explorer_restart(
+        root.path(),
+        "Offline",
+        None,
+        Value::Null,
+        &harness_store::EXPLORER_TOOLS,
+        true,
+    )?;
+    let _server = Server::with_options(root.path(), 0, &["--sub-agents"])?;
+
+    let result = wait_for_explorer_result(&store)?;
+    assert_eq!(result["child_goal"], goal_id);
+    assert_eq!(result["status"], "cancelled");
+    assert!(result.get("reply").is_none());
+    assert!(!store
+        .events("explorer", 0)?
+        .iter()
+        .any(|event| event.kind == EventKind::ModelInput));
+    Ok(())
+}
+
+fn save_parent_cancellation(
+    store: &mut harness_store::Store,
+    lease: &harness_store::Lease,
+    source: i64,
+    goal_id: i64,
+) -> Result<()> {
+    use harness_runtime::model::{
+        Content, Request, Response, Selection, TurnProposal, TurnToolDefinition, Usage, SCHEMA,
+    };
+    let name = "subagent.cancel";
+    let request = Request {
+        schema: SCHEMA,
+        session: "parent".into(),
+        selection: Selection::new("offline", "Offline"),
+        messages: Vec::new(),
+        tools: Vec::new(),
+        turn_tools: vec![TurnToolDefinition {
+            name: name.into(),
+            version: "1".into(),
+            description: "Cancel pending sub-agent work".into(),
+            arguments: json!({}),
+            deferred: false,
+            program_deferred: false,
+        }],
+        memory: Vec::new(),
+        max_output_tokens: 256,
+        response_cache: None,
+    };
+    let input = store.begin_model_turn_for_owner_source(
+        lease,
+        source,
+        Some(source),
+        &serde_json::to_vec(&request)?,
+        5,
+    )?;
+    let response = Response::new(
+        "parent-cancellation",
+        "offline",
+        Content::TurnTools {
+            calls: vec![TurnProposal {
+                name: name.into(),
+                arguments: json!({"sub_agent_goal_id": goal_id}),
+            }],
+        },
+        Usage::default(),
+    );
+    store.record_model_response(lease, input, &serde_json::to_vec(&response)?, false, 6)?;
+    store.defer_worker(lease, "fixture_restart", 7)?;
+    Ok(())
+}
+
+fn wait_for_explorer_result(store: &harness_store::Store) -> Result<Value> {
+    use harness_store::EventKind;
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let events = store.events("parent", 0)?;
+        let results: Vec<_> = events
+            .iter()
+            .filter(|event| event.kind == EventKind::ChildResult)
+            .collect();
+        if let [result] = results.as_slice() {
+            return Ok(serde_json::from_slice(
+                &store.event_payload("parent", result.sequence)?,
+            )?);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "expected one explorer result; found {}",
+            results.len()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]
@@ -2082,7 +2656,10 @@ mod native_commands {
     fn preflight_asks_in_the_guest_and_rechecks_the_snapshot() -> Result<()> {
         let root = tempfile::tempdir()?;
         let config = root.path().join("permissions.lua");
-        std::fs::write(&config, "return { permissions = { commands = { ask = { 'printf *' }, deny = { 'touch *' } } } }")?;
+        std::fs::write(
+            &config,
+            "return { permissions = { commands = { ask = { 'printf *' }, deny = { 'touch *' } } } }",
+        )?;
         let mut server = Server::with_options(
             root.path(),
             0,

@@ -208,15 +208,15 @@ pub(crate) const BUILTINS: &[Builtin] = &[
     },
     Builtin {
         action: Action::Children,
-        name: "children",
-        description: "List recent children and advice",
+        name: "sub-agents",
+        description: "List recent sub-agents and advice",
         arguments: None,
     },
     Builtin {
         action: Action::CancelChild,
-        name: "cancel-child",
-        description: "Cancel a delegated child",
-        arguments: Some("GOAL ATTEMPT CHILD"),
+        name: "cancel-sub-agent",
+        description: "Cancel a sub-agent",
+        arguments: Some("GOAL ATTEMPT SUB_AGENT"),
     },
     Builtin {
         action: Action::OpenFinding,
@@ -413,6 +413,11 @@ pub(crate) const BUILTINS: &[Builtin] = &[
 ];
 
 pub(crate) fn find(name: &str) -> Option<&'static Builtin> {
+    let name = match name {
+        "children" => "sub-agents",
+        "cancel-child" => "cancel-sub-agent",
+        name => name,
+    };
     BUILTINS.iter().find(|command| command.name == name)
 }
 
@@ -449,8 +454,8 @@ impl From<&Builtin> for Entry {
             Action::RevertEdit => ("Reverse applied edit", "Review", None),
             Action::History => ("Find in conversation", "Session", Some("Ctrl+F")),
             Action::WorkspaceHistory => ("Search workspace history", "Workspace", None),
-            Action::Children => ("List delegated children", "Session", None),
-            Action::CancelChild => ("Cancel a delegated child", "Session", None),
+            Action::Children => ("List sub-agents", "Session", None),
+            Action::CancelChild => ("Cancel a sub-agent", "Session", None),
             Action::OpenFinding => ("Open history result", "Workspace", None),
             Action::SendFinding => ("Send finding to this session", "Workspace", None),
             Action::Context => ("Inspect model context", "Session", None),
@@ -683,6 +688,17 @@ impl Builtin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn historical_delegation_aliases_resolve_to_sub_agent_commands() {
+        for (alias, canonical) in [
+            ("children", "sub-agents"),
+            ("cancel-child", "cancel-sub-agent"),
+        ] {
+            assert_eq!(find(alias).map(|command| command.name), Some(canonical));
+            assert!(!BUILTINS.iter().any(|command| command.name == alias));
+        }
+    }
 
     #[test]
     fn palette_finds_actions_by_intent() {

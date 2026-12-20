@@ -120,11 +120,56 @@ impl TurnContext<'_> {
         request: &harness_store::Submission<'_>,
         now_ms: i64,
     ) -> Result<harness_store::Admission, harness_store::Error> {
-        if self.source != InvocationSource::Model || request.actor != self.actor {
+        let lease = self.delegation_lease(request.actor)?;
+        store.submit_turn_child(lease, self.input_sequence, request, now_ms)
+    }
+
+    /// Admits a scoped explorer for this top-level model action's saved turn.
+    ///
+    /// # Errors
+    /// Returns an error if this is not a live top-level model action or admission fails.
+    pub fn submit_explorer(
+        &self,
+        store: &mut Store,
+        request: &harness_store::Submission<'_>,
+        now_ms: i64,
+    ) -> Result<harness_store::Admission, harness_store::Error> {
+        let lease = self.delegation_lease(request.actor)?;
+        store.submit_turn_explorer(lease, self.input_sequence, request, now_ms)
+    }
+
+    /// Admits a scoped Explorer with the exact operator-approved tool subset.
+    /// # Errors
+    /// Returns an error if this is not a live top-level model action or admission fails.
+    pub fn submit_explorer_with_tools(
+        &self,
+        store: &mut Store,
+        request: &harness_store::Submission<'_>,
+        tools: &[harness_store::ToolPin<'_>],
+        now_ms: i64,
+    ) -> Result<harness_store::Admission, harness_store::Error> {
+        let lease = self.delegation_lease(request.actor)?;
+        store.submit_turn_explorer_with_tools(lease, self.input_sequence, request, tools, now_ms)
+    }
+
+    /// Requests cancellation on behalf of this top-level model action's saved turn.
+    /// # Errors
+    /// Returns an error if the action, saved turn, or delegated goal is unavailable.
+    pub fn cancel_child(
+        &self,
+        store: &mut Store,
+        child_goal: i64,
+        now_ms: i64,
+    ) -> Result<bool, harness_store::Error> {
+        let lease = self.delegation_lease(self.actor)?;
+        store.cancel_turn_child(lease, self.input_sequence, self.actor, child_goal, now_ms)
+    }
+
+    fn delegation_lease(&self, actor: &str) -> Result<&Lease, harness_store::Error> {
+        if self.source != InvocationSource::Model || actor != self.actor {
             return Err(harness_store::Error::GoalUnavailable);
         }
-        let lease = self.lease.ok_or(harness_store::Error::GoalUnavailable)?;
-        store.submit_turn_child(lease, self.input_sequence, request, now_ms)
+        self.lease.ok_or(harness_store::Error::GoalUnavailable)
     }
 
     /// Returns whether the session owner requested a pause, or the pause state is unavailable.

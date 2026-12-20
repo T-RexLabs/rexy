@@ -44,6 +44,7 @@ const MAX_LINE_BYTES: usize = 320;
 pub(crate) struct Workspace {
     root: Dir,
     path: std::path::PathBuf,
+    scoped: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -220,6 +221,7 @@ impl Workspace {
             Self {
                 root: directory,
                 path: path.into(),
+                scoped: false,
             },
             (metadata.dev(), metadata.ino()),
         ))
@@ -227,6 +229,12 @@ impl Workspace {
 
     pub(crate) fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub(crate) fn directory_identity(&self) -> io::Result<String> {
+        let metadata = self.root.dir_metadata()?;
+        let created = metadata.created()?.into_std();
+        Ok(format!("{}:{}:{created:?}", metadata.dev(), metadata.ino()))
     }
 
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
@@ -240,6 +248,18 @@ impl Workspace {
         Ok(Self {
             root,
             path: path.into(),
+            scoped: false,
+        })
+    }
+
+    pub(crate) fn scoped_to(&self, path: &str, stop: &impl Fn() -> bool) -> Result<Self, Error> {
+        if !valid_path(path) {
+            return Err(Error::InvalidPath);
+        }
+        Ok(Self {
+            root: self.directory(path, stop)?,
+            path: self.path.join(path),
+            scoped: true,
         })
     }
 
@@ -441,7 +461,8 @@ impl Workspace {
         };
         match self.directory(path, stop) {
             Ok(directory) => {
-                let ignored = (!options.include_ignored)
+                // A scoped read must not ask Git to discover a repository above its directory.
+                let ignored = (!self.scoped && !options.include_ignored)
                     .then(|| crate::workspace_git::ignored_untracked_paths(self.path(), stop))
                     .flatten();
                 let skipped =

@@ -41,6 +41,7 @@ impl Workspace {
         Ok(Self {
             root,
             path: path.into(),
+            scoped: false,
         })
     }
 
@@ -48,6 +49,7 @@ impl Workspace {
         Ok(Self {
             root: self.directory(path, &|| false)?,
             path: self.path.join(path),
+            scoped: self.scoped,
         })
     }
 

@@ -138,6 +138,9 @@ pub enum Error {
     /// The selected provider cannot be opened by the host.
     #[error("selected model provider unavailable")]
     ProviderUnavailable,
+    /// The host does not currently authorize model execution for the saved session.
+    #[error("saved session is not authorized by the current model execution policy")]
+    SessionPolicyUnavailable,
     /// A configured semantic route cannot be resolved.
     #[error("automatic model routing unavailable")]
     RoutingUnavailable,
@@ -855,6 +858,11 @@ impl Worker {
                 store.hold_worker(&lease, &Suspension::new(reason), clock())?;
                 return Ok(Outcome::Suspended(reason));
             }
+            Err(Error::SessionPolicyUnavailable) => {
+                let reason = "session_policy_unavailable";
+                store.hold_worker(&lease, &Suspension::new(reason), clock())?;
+                return Ok(Outcome::Suspended(reason));
+            }
             Err(error) => {
                 store.suspend_worker(&lease, "provider_unavailable", clock())?;
                 return Err(error);
@@ -899,6 +907,27 @@ impl Worker {
         };
         run.advance()
     }
+}
+
+/// Settles one queued explorer cancellation without loading a provider or tool adapter.
+/// A paused explorer remains paused; this activation is only for cancellation and audit.
+/// # Errors
+/// Returns an error if the claim, recovery, or audit write fails.
+pub fn settle_explorer_cancellation(
+    store: &mut Store,
+    clock: &dyn Fn() -> i64,
+) -> Result<Outcome, Error> {
+    let Some(lease) = store.claim_explorer_cancellation(clock(), 5_000)? else {
+        return Ok(Outcome::Idle);
+    };
+
+    let mut gateway = Gateway::new();
+    gateway.recover_turn_tools(store, &lease, clock, clock())?;
+    store.import_inbox(&lease, clock())?;
+    // With no adapters, interrupted goal actions are recorded as unknown, not replayed.
+    gateway.recover_before(store, &lease, clock, None)?;
+    store.finish_run(&lease, RunOutcome::Cancelled, clock())?;
+    Ok(Outcome::Finished)
 }
 
 /// A provider selected by the host before projection and context budgeting.
@@ -1192,10 +1221,12 @@ impl Run<'_, '_> {
             self.store
                 .finish_cancellations(&self.lease, (self.clock)())?;
             self.store.import_inbox(&self.lease, (self.clock)())?;
-            // An advisory session owns exactly one child request. Import it
+            // These isolated sessions own exactly one child request. Import it
             // for the audit trail, but never start a cancelled model call.
-            if self.claim_scope == harness_store::ClaimScope::Advisory
-                && self.store.runnable_goals(self.lease.session())?.is_empty()
+            if matches!(
+                self.claim_scope,
+                harness_store::ClaimScope::Advisory | harness_store::ClaimScope::Explorer
+            ) && self.store.runnable_goals(self.lease.session())?.is_empty()
             {
                 return self.end_activation();
             }

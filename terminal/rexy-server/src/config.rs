@@ -45,9 +45,21 @@ pub(crate) struct Args {
     /// Delay the offline provider for boundary checks.
     #[arg(long, requires = "offline", hide = true)]
     offline_delay_ms: Option<u64>,
-    /// Enable the experimental isolated worker for delegated child sessions.
+    /// Enable experimental sub-agents.
     #[arg(long)]
     sub_agents: bool,
+    /// Maximum number of sub-agents that can run concurrently (default: 1).
+    #[arg(long, requires = "sub_agents", value_parser = clap::value_parser!(u8).range(1..=16))]
+    sub_agent_workers: Option<u8>,
+    /// Allow read-only sub-agents in this one workspace-relative directory.
+    #[arg(long, requires = "sub_agents")]
+    explorer_scope: Option<String>,
+    /// Use this model for Explorers on the configured connection.
+    #[arg(long, requires = "explorer_scope", conflicts_with = "offline")]
+    explorer_model: Option<String>,
+    /// Restrict Explorer context and tools (`NAME:CONTEXT_BYTES:TOOLS`).
+    #[arg(long, requires = "explorer_scope", value_parser = crate::workspace_tools::ExplorerProfile::parse)]
+    explorer_profile: Option<crate::workspace_tools::ExplorerProfile>,
     /// Shorten the offline run budget for crash recovery checks.
     #[arg(long, requires = "offline", hide = true)]
     offline_run_budget_ms: Option<u32>,
@@ -102,7 +114,9 @@ pub(crate) struct Config {
     /// Operator hooks that can refuse tool calls.
     pub(crate) hooks: crate::policy::Hooks,
     pub(crate) provider: Box<dyn Provider + Send>,
-    pub(crate) child_provider: Option<Box<dyn Provider + Send>>,
+    pub(crate) sub_agent_providers: Vec<SubAgentProviders>,
+    pub(crate) explorer_scope: Option<String>,
+    pub(crate) explorer_profile: Option<crate::workspace_tools::ExplorerProfile>,
     pub(crate) model_profile: Option<ModelProfile>,
     pub(crate) triage: Option<Classifier>,
     pub(crate) memory_path: PathBuf,
@@ -137,7 +151,15 @@ impl Args {
             .map_err(|error| Issue::repair(error.as_ref()).into())
     }
 
-    pub(crate) fn resolve(self) -> Result<Config, super::Failure> {
+    fn sub_agent_worker_count(&self) -> u8 {
+        if self.sub_agents {
+            self.sub_agent_workers.unwrap_or(1)
+        } else {
+            0
+        }
+    }
+
+    pub(crate) fn resolve(mut self) -> Result<Config, super::Failure> {
         let workspace = workspace_directory(&self.workspace)?;
         let mut settings = self.settings(&workspace)?;
         let config_sources = settings.config_sources(self.offline, self.model.is_some());
@@ -152,7 +174,7 @@ impl Args {
         let worker = settings.worker();
         let commands = settings.commands()?;
         let hooks = settings.hooks();
-        let state_dir = self.state_dir.map_or_else(default_state_dir, Ok)?;
+        let state_dir = self.state_dir.take().map_or_else(default_state_dir, Ok)?;
         create_state_dir(&state_dir)?;
         let (provider, triage, model_profile): (Box<dyn Provider + Send>, _, _) = if self.offline {
             (
@@ -171,7 +193,7 @@ impl Args {
                 .triage()
                 .map_err(|error| Issue::repair(error.as_ref()))?;
             let profile = settings
-                .model_profile(self.model)
+                .model_profile(self.model.take())
                 .map_err(|error| Issue::provider(error.as_ref(), can_configure))?
                 .with_catalog_directory(state_dir.join("model-catalog-v1"));
             let provider = profile
@@ -179,11 +201,7 @@ impl Args {
                 .map_err(|error| Issue::provider(error.as_ref(), can_configure))?;
             (provider, triage, Some(profile))
         };
-        let child_provider = connect_child_provider(
-            self.sub_agents,
-            model_profile.as_ref(),
-            self.offline_delay_ms,
-        )?;
+        let sub_agent_providers = self.connect_sub_agents(model_profile.as_ref())?;
         let account = model_profile
             .as_ref()
             .and_then(ModelProfile::chatgpt_account);
@@ -224,7 +242,9 @@ impl Args {
             commands,
             hooks,
             provider,
-            child_provider,
+            sub_agent_providers,
+            explorer_scope: self.explorer_scope,
+            explorer_profile: self.explorer_profile,
             model_profile,
             triage,
             memory_path,
@@ -239,24 +259,67 @@ impl Args {
             supervision: self.supervision,
         })
     }
+
+    fn connect_sub_agents(
+        &self,
+        profile: Option<&ModelProfile>,
+    ) -> Result<Vec<SubAgentProviders>, super::Failure> {
+        let explorer_profile = profile.filter(|_| self.explorer_scope.is_some());
+        let connect_explorer = explorer_profile
+            .map(|profile| profile.explorer_connector(self.explorer_model.as_deref()))
+            .transpose()
+            .map_err(|error| Issue::provider(error.as_ref(), false))?;
+        let explorer_generation = explorer_profile
+            .filter(|profile| profile.chatgpt_account().is_none())
+            .map(|_| explorer_generation())
+            .transpose()?;
+        let delay = Duration::from_millis(self.offline_delay_ms.unwrap_or_default());
+        (0..self.sub_agent_worker_count())
+            .map(|_| {
+                let advisory = connect_advisory_provider(profile, delay)?;
+                let explorer = match &connect_explorer {
+                    Some(connect) => {
+                        Some(connect().map_err(|error| Issue::provider(error.as_ref(), false))?)
+                    }
+                    None if self.explorer_scope.is_some() => {
+                        Some(Box::new(Offline(delay)) as Box<dyn Provider + Send>)
+                    }
+                    None => None,
+                };
+                Ok(SubAgentProviders {
+                    advisory,
+                    explorer,
+                    explorer_generation,
+                })
+            })
+            .collect()
+    }
 }
 
-fn connect_child_provider(
-    enabled: bool,
+pub(crate) struct SubAgentProviders {
+    pub(crate) advisory: Box<dyn Provider + Send>,
+    pub(crate) explorer: Option<Box<dyn Provider + Send>>,
+    pub(crate) explorer_generation: Option<[u8; 16]>,
+}
+
+fn explorer_generation() -> io::Result<[u8; 16]> {
+    // API key sources do not attest tenant continuity across server starts.
+    let mut generation = [0; 16];
+    getrandom::fill(&mut generation)
+        .map_err(|_| io::Error::other("explorer generation unavailable"))?;
+    Ok(generation)
+}
+
+fn connect_advisory_provider(
     profile: Option<&ModelProfile>,
-    offline_delay_ms: Option<u64>,
-) -> Result<Option<Box<dyn Provider + Send>>, super::Failure> {
-    if !enabled {
-        return Ok(None);
-    }
+    delay: Duration,
+) -> Result<Box<dyn Provider + Send>, super::Failure> {
     if let Some(profile) = profile {
-        let provider = profile
+        return profile
             .connect_advisory()
-            .map_err(|error| Issue::provider(error.as_ref(), false))?;
-        return Ok(Some(provider));
+            .map_err(|error| Issue::provider(error.as_ref(), false).into());
     }
-    let delay = Duration::from_millis(offline_delay_ms.unwrap_or_default());
-    Ok(Some(Box::new(Offline(delay))))
+    Ok(Box::new(Offline(delay)))
 }
 
 fn model_label(provider: &dyn Provider, account: Option<&str>) -> String {
@@ -401,9 +464,10 @@ fn offline_content(request: &model::Request, message: &model::Message) -> model:
     use serde_json::json;
 
     let text = message.text.trim();
-    let proposal = if let Some(arguments) = text.strip_prefix(":delegate ") {
-        return offline_delegation(request, message, arguments);
-    } else if let Some(replace) = text.strip_prefix(":replace ") {
+    if let Some(content) = offline_sub_agent_content(request, message, text) {
+        return content;
+    }
+    let proposal = if let Some(replace) = text.strip_prefix(":replace ") {
         let Ok(mut arguments) = serde_json::from_str::<serde_json::Value>(replace) else {
             return model::Content::Reply {
                 text: "Use :replace followed by a JSON object with path, revision, expected_text and replacement.".into(),
@@ -498,6 +562,33 @@ fn offline_content(request: &model::Request, message: &model::Message) -> model:
     offline_dispatch(request, message, proposal)
 }
 
+fn offline_sub_agent_content(
+    request: &model::Request,
+    message: &model::Message,
+    text: &str,
+) -> Option<model::Content> {
+    let read = harness_store::EXPLORER_TOOLS[0].name;
+    if request.turn_tools.iter().any(|tool| tool.name == read) {
+        if let Ok(brief) =
+            serde_json::from_str::<crate::workspace_tools::ExplorerRequest<String>>(text)
+        {
+            if let Some(path) = brief.question.strip_prefix(":read ") {
+                let arguments = serde_json::json!({"path": path});
+                return Some(offline_dispatch(request, message, (read, arguments)));
+            }
+        }
+    }
+    for (prefix, tool) in [
+        (":delegate ", super::delegation::PIN.name),
+        (":explore ", super::delegation::EXPLORE.name),
+    ] {
+        if let Some(arguments) = text.strip_prefix(prefix) {
+            return Some(offline_delegation(request, message, arguments, tool));
+        }
+    }
+    None
+}
+
 /// A reviewed command's completion belongs to the original command result.
 /// Use its event as a new boundary so the offline provider reads fresh state.
 fn offline_command_completion<'a>(
@@ -551,6 +642,7 @@ fn offline_delegation(
     request: &model::Request,
     message: &model::Message,
     arguments: &str,
+    tool: &str,
 ) -> model::Content {
     let receipt = request.messages.iter().find_map(|entry| {
         if entry.sequence <= message.sequence || entry.kind != "tool_result" {
@@ -569,8 +661,8 @@ fn offline_delegation(
                 return None;
             }
             Some(payload["reply"].as_str().map_or_else(
-                || format!("Child finished with status {}.", payload["status"]),
-                |reply| format!("I received the child's advice: {reply}"),
+                || format!("Sub-agent finished with status {}.", payload["status"]),
+                |reply| format!("I received the sub-agent's findings: {reply}"),
             ))
         });
         if let Some(text) = child_reply {
@@ -579,11 +671,10 @@ fn offline_delegation(
     }
     let Ok(arguments) = serde_json::from_str(arguments) else {
         return model::Content::Reply {
-            text: "Use :delegate followed by an object with a question and optional context."
-                .into(),
+            text: "Supply an object with a question and optional context.".into(),
         };
     };
-    offline_dispatch(request, message, (super::delegation::PIN.name, arguments))
+    offline_dispatch(request, message, (tool, arguments))
 }
 
 fn offline_dispatch(

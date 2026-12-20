@@ -765,13 +765,23 @@ Press Ctrl+Q to close the client. The server continues to process admitted messa
 
 ## Experimental sub-agents
 
-Delegation is off by default. Run `rexy --standalone --sub-agents` for a private server, or add `--sub-agents` to the server command above and attach the client. The child uses the server’s startup connection and model. Check that destination before you enable delegation. Child requests consume model quota.
+Delegation is off by default. Run `rexy --standalone --sub-agents` for a private server, or add `--sub-agents` to the server command above and attach the client. Sub-agents use the server’s startup connection and model. Check that destination before you enable delegation. Sub-agent requests consume model quota.
 
-Ask Rexy to delegate a specific question with the excerpt needed to answer it. The parent supplies the question and context. Keep secrets out of both. The child has no tools or access to the parent transcript, workspace, or memory. It cannot edit files or delegate further.
+Ask Rexy to delegate a specific question. The parent supplies the question and context, not its transcript or memory. Keep secrets out of both. Advisory sub-agents have no tools.
 
-One child can run alongside the parent. Each parent attempt can have up to four open children, including advice pending review. Use `/children` to see recent children, their status, and returned advice. Use `/children GOAL ATTEMPT` to filter the list. To cancel pending work, use the `/cancel-child GOAL ATTEMPT CHILD` command shown for that child. A request already sent to the provider may still consume quota.
+To allow explorer sub-agents, add `--explorer-scope DIRECTORY` alongside `--sub-agents`. Explorers can read, list, and search inside that one workspace-relative directory. Paths are relative to the assigned directory, and searches do not apply Git ignore rules. Choose a directory whose contents may be sent to the configured model. Explorer scope is unavailable with tool-call hooks configured. Neither role can edit files or delegate further.
 
-The parent receives each result through its saved inbox. Advice has status `needs_review` and cannot verify a goal. To resume pending work after a restart, start the server with `--sub-agents` again.
+Add `--explorer-model MODEL` to select a different model for Explorers on the configured provider connection. Only the operator can set this flag, and it requires `--explorer-scope`. The override uses the selected model's default reasoning effort and does not change the conversation or advisory model. It is not available in offline mode.
+
+Add `--explorer-profile review:2048:read,search` to give the server's Explorer a named policy with a 2,048-byte explicit context limit and only the read and search tools. This flag requires `--explorer-scope`. The operator can configure one profile per server. Choose any subset of `read`, `list`, and `search`, or use `none` for no tools. The context limit can be 0–16,384 UTF-8 bytes and applies only to the `context` field, not the question or tool output. It is not a secret filter. A saved Explorer requires the same profile name, limit, and tool set to resume; adding or removing a profile also prevents it from resuming.
+
+By default, one sub-agent can run alongside the parent. Add `--sub-agent-workers N` with `--sub-agents` to run up to `N` sub-agents concurrently across the server (1–16). Each parent attempt can have up to four open sub-agents, including advice pending review. Use `/sub-agents` to see recent sub-agents, their status, and returned advice. Use `/sub-agents GOAL ATTEMPT` to filter the list. To cancel pending work, use the `/cancel-sub-agent GOAL ATTEMPT SUB_AGENT` command shown for that sub-agent. A request already sent to the provider may still consume quota.
+
+The parent model can also request cancellation of sub-agents it delegated for the current user message. The request returns without waiting for the worker to stop and does not replace a completed result. To cancel work from an earlier message, use the operator command.
+
+The parent receives each result through its saved inbox. Findings have status `needs_review` and cannot verify a goal. To resume eligible work after a restart, start the server with `--sub-agents` again. Explorers also require the same scope, directory, and model selection. Replacing the directory at the same path does not preserve the assignment. The explorer scope requires a filesystem that reports directory creation times. With no scope, explorers stay queued.
+
+Explorers running on API-key connections do not resume after a server restart: the same key source does not prove that the key still belongs to the same account. If an explorer is held because its policy changed or its saved request predates the required checks, cancel it and delegate again. You can cancel a queued or held explorer even when sub-agents are disabled. Settling that cancellation does not call the model.
 
 ## Workspace tools
 
