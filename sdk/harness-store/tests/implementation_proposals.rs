@@ -88,6 +88,43 @@ fn implementation_requires_attributed_admission_and_exact_pins() -> TestResult {
 }
 
 #[test]
+fn implementation_assignment_requires_the_live_child_lease() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let mut store = Store::open(directory.path().join("history.sqlite3"))?;
+    let (parent, input) = owner_turn(&mut store)?;
+    let request = request();
+    let child = store
+        .submit_turn_implementation(&parent, input, &request, 4)?
+        .goal_id;
+    assert_eq!(store.implementation_assignment(&parent, 5)?, None);
+
+    let worker = store
+        .claim_next_in(ClaimScope::Implementation, 5, 10)?
+        .ok_or("missing implementation lease")?;
+    assert_eq!(
+        store.implementation_assignment(&worker, 6)?,
+        Some((child, request.payload.to_vec()))
+    );
+    assert!(matches!(
+        store.implementation_assignment(&worker, 15),
+        Err(Error::StaleLease)
+    ));
+
+    store.reconcile(15)?;
+    let successor = store
+        .claim_next_in(ClaimScope::Implementation, 15, 100)?
+        .ok_or("missing successor lease")?;
+    assert_eq!(
+        store.implementation_assignment(&successor, 16)?,
+        Some((child, request.payload.to_vec()))
+    );
+    let scope = store.child_parent(child)?.ok_or("missing parent link")?;
+    assert!(store.cancel_child(&scope, "owner", child, 17)?);
+    assert_eq!(store.implementation_assignment(&successor, 18)?, None);
+    Ok(())
+}
+
+#[test]
 fn settled_proposal_is_durable_and_only_visible_to_exact_parent() -> TestResult {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("history.sqlite3");
@@ -139,6 +176,51 @@ fn settled_proposal_is_durable_and_only_visible_to_exact_parent() -> TestResult 
         store.implementation_proposal(&stale, "owner", child, 1)?,
         None
     );
+    Ok(())
+}
+
+#[test]
+fn implementation_reply_must_include_late_steering_in_its_saved_input() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("history.sqlite3");
+    let mut store = Store::open(&path)?;
+    let (parent, input) = owner_turn(&mut store)?;
+    let child = store
+        .submit_turn_implementation(&parent, input, &request(), 4)?
+        .goal_id;
+    let scope = store.child_parent(child)?.ok_or("missing parent")?;
+    let worker = store
+        .claim_next_in(ClaimScope::Implementation, 5, 100)?
+        .ok_or("missing lease")?;
+    save_reply(&mut store, &worker)?;
+    let instruction = "Keep café output unchanged";
+    let mut operator = Store::open(&path)?;
+    assert!(operator.steer_turn_child(&parent, input, "owner", child, instruction, 10)?);
+
+    assert!(!store.complete_implementation_reply(&worker, child, PLAN, 11)?);
+    assert_eq!(store.import_inbox(&worker, 12)?, 1);
+    let (source, _) = store
+        .latest_user_message("implementation")?
+        .ok_or("missing steering message")?;
+    let reply = br#"{"content":{"finish":"reply","text":"Patch ready"}}"#;
+    let omitted = store.begin_model_turn(&worker, source, br#"{"messages":[]}"#, 13)?;
+    store.record_model_response(&worker, omitted, reply, false, 14)?;
+    store.finish_model_turn(&worker, omitted, false, 15)?;
+    assert!(!store.complete_implementation_reply(&worker, child, PLAN, 16)?);
+    assert!(operator
+        .implementation_proposal(&scope, "owner", child, 1)?
+        .is_none());
+
+    let projected = serde_json::to_vec(&serde_json::json!({"messages": [{
+        "sequence": source,
+        "kind": "message",
+        "text": instruction,
+        "truncated": false,
+    }]}))?;
+    let input = store.begin_model_turn(&worker, source, &projected, 17)?;
+    store.record_model_response(&worker, input, reply, false, 18)?;
+    store.finish_model_turn(&worker, input, false, 19)?;
+    assert!(store.complete_implementation_reply(&worker, child, PLAN, 20)?);
     Ok(())
 }
 

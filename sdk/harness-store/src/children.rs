@@ -225,6 +225,39 @@ impl Store {
             .optional()?)
     }
 
+    /// Resolves an active implementation assignment from the worker's lease.
+    /// Returns the goal ID and immutable request, not any authority to publish changes.
+    /// # Errors
+    /// Returns an error if the lease is not live or the database read fails.
+    pub fn implementation_assignment(
+        &self,
+        lease: &Lease,
+        now_ms: i64,
+    ) -> Result<Option<(i64, Vec<u8>)>, Error> {
+        let snapshot = self.connection.unchecked_transaction()?;
+        require_lease(&snapshot, lease, now_ms)?;
+        Ok(snapshot
+            .query_row(
+                "SELECT g.id, p.bytes FROM child_sessions c
+                 JOIN goals g ON g.id = c.child_goal
+                 JOIN goals parent ON parent.id = c.parent_goal
+                 JOIN requests r ON r.id = g.request_id AND r.session_id = c.session_id
+                 JOIN payloads p ON p.digest = r.payload_digest
+                 WHERE c.session_id = ?1 AND g.kind = ?2 AND g.contract_id = ?3
+                   AND g.contract_digest = ?4 AND g.current_attempt = 1
+                   AND g.status IN ('queued', 'active')
+                   AND parent.current_attempt = c.parent_attempt",
+                params![
+                    lease.session(),
+                    IMPLEMENTATION_KIND,
+                    IMPLEMENTATION_CONTRACT.id,
+                    IMPLEMENTATION_CONTRACT.digest,
+                ],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
     /// Reads the immutable parent link for a child goal.
     ///
     /// # Errors
@@ -720,8 +753,8 @@ fn steering_target(
             "SELECT c.session_id, g.status FROM child_sessions c JOIN goals g ON g.id = c.child_goal
              WHERE c.child_goal = ?1 AND c.parent_goal = ?2 AND c.parent_attempt = ?3
                AND g.current_attempt = 1
-               AND ((g.kind, g.contract_id, g.contract_digest) = (?4, ?5, ?6)
-                 OR (g.kind, g.contract_id, g.contract_digest) = (?7, ?8, ?9))",
+               AND (g.kind, g.contract_id, g.contract_digest) IN
+                   ((?4, ?5, ?6), (?7, ?8, ?9), (?10, ?11, ?12))",
             params![
                 child_goal,
                 parent_goal,
@@ -732,6 +765,9 @@ fn steering_target(
                 EXPLORER_KIND,
                 EXPLORER_CONTRACT.id,
                 EXPLORER_CONTRACT.digest,
+                IMPLEMENTATION_KIND,
+                IMPLEMENTATION_CONTRACT.id,
+                IMPLEMENTATION_CONTRACT.digest,
             ],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
