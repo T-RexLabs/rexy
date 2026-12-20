@@ -430,6 +430,28 @@ pub enum Call {
         /// User's follow-up.
         text: String,
     },
+    /// List recent delegated children or filter by a parent attempt.
+    #[serde(rename = "session.children")]
+    Children {
+        /// Owned parent session.
+        session: String,
+        /// Parent goal ID. Omit both filters to inspect recent children.
+        goal_id: Option<i64>,
+        /// Parent attempt shown to the operator.
+        attempt: Option<i64>,
+    },
+    /// Request cancellation of a delegated child.
+    #[serde(rename = "session.child_cancel")]
+    ChildCancel {
+        /// Owned parent session.
+        session: String,
+        /// Parent goal ID.
+        goal_id: i64,
+        /// Parent attempt shown to the operator.
+        attempt: i64,
+        /// Child goal ID selected for cancellation.
+        child_goal_id: i64,
+    },
     /// List prompts that the worker has not imported.
     #[serde(rename = "session.queue")]
     SessionQueue {

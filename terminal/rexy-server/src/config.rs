@@ -14,6 +14,7 @@ use std::{env, fs, io, path::PathBuf, sync::Arc, time::Duration};
 
 #[derive(Parser)]
 #[command(about = "Serve a local Rexy workspace over standard input and output")]
+#[allow(clippy::struct_excessive_bools)] // Independent command-line switches, not runtime states.
 pub(crate) struct Args {
     #[command(subcommand)]
     pub(crate) account: Option<Command>,
@@ -44,6 +45,9 @@ pub(crate) struct Args {
     /// Delay the offline provider for boundary checks.
     #[arg(long, requires = "offline", hide = true)]
     offline_delay_ms: Option<u64>,
+    /// Enable the experimental isolated worker for delegated child sessions.
+    #[arg(long)]
+    sub_agents: bool,
     /// Shorten the offline run budget for crash recovery checks.
     #[arg(long, requires = "offline", hide = true)]
     offline_run_budget_ms: Option<u32>,
@@ -98,6 +102,7 @@ pub(crate) struct Config {
     /// Operator hooks that can refuse tool calls.
     pub(crate) hooks: crate::policy::Hooks,
     pub(crate) provider: Box<dyn Provider + Send>,
+    pub(crate) child_provider: Option<Box<dyn Provider + Send>>,
     pub(crate) model_profile: Option<ModelProfile>,
     pub(crate) triage: Option<Classifier>,
     pub(crate) memory_path: PathBuf,
@@ -174,6 +179,11 @@ impl Args {
                 .map_err(|error| Issue::provider(error.as_ref(), can_configure))?;
             (provider, triage, Some(profile))
         };
+        let child_provider = connect_child_provider(
+            self.sub_agents,
+            model_profile.as_ref(),
+            self.offline_delay_ms,
+        )?;
         let account = model_profile
             .as_ref()
             .and_then(ModelProfile::chatgpt_account);
@@ -214,6 +224,7 @@ impl Args {
             commands,
             hooks,
             provider,
+            child_provider,
             model_profile,
             triage,
             memory_path,
@@ -228,6 +239,24 @@ impl Args {
             supervision: self.supervision,
         })
     }
+}
+
+fn connect_child_provider(
+    enabled: bool,
+    profile: Option<&ModelProfile>,
+    offline_delay_ms: Option<u64>,
+) -> Result<Option<Box<dyn Provider + Send>>, super::Failure> {
+    if !enabled {
+        return Ok(None);
+    }
+    if let Some(profile) = profile {
+        let provider = profile
+            .connect_advisory()
+            .map_err(|error| Issue::provider(error.as_ref(), false))?;
+        return Ok(Some(provider));
+    }
+    let delay = Duration::from_millis(offline_delay_ms.unwrap_or_default());
+    Ok(Some(Box::new(Offline(delay))))
 }
 
 fn model_label(provider: &dyn Provider, account: Option<&str>) -> String {
@@ -321,7 +350,7 @@ impl Offline {
             .messages
             .iter()
             .rev()
-            .find(|message| message.kind == "message")
+            .find(|message| matches!(message.kind.as_str(), "message" | "request"))
         else {
             return Err(model::Error::new("offline_message_missing"));
         };
@@ -372,7 +401,9 @@ fn offline_content(request: &model::Request, message: &model::Message) -> model:
     use serde_json::json;
 
     let text = message.text.trim();
-    let proposal = if let Some(replace) = text.strip_prefix(":replace ") {
+    let proposal = if let Some(arguments) = text.strip_prefix(":delegate ") {
+        return offline_delegation(request, message, arguments);
+    } else if let Some(replace) = text.strip_prefix(":replace ") {
         let Ok(mut arguments) = serde_json::from_str::<serde_json::Value>(replace) else {
             return model::Content::Reply {
                 text: "Use :replace followed by a JSON object with path, revision, expected_text and replacement.".into(),
@@ -514,6 +545,45 @@ fn earlier_command_result(
         }
         value["approval_required"] == true && value["command_id"].as_i64() == Some(id)
     })
+}
+
+fn offline_delegation(
+    request: &model::Request,
+    message: &model::Message,
+    arguments: &str,
+) -> model::Content {
+    let receipt = request.messages.iter().find_map(|entry| {
+        if entry.sequence <= message.sequence || entry.kind != "tool_result" {
+            return None;
+        }
+        let payload: serde_json::Value = serde_json::from_str(&entry.text).ok()?;
+        payload["child_goal_id"].as_i64()
+    });
+    if let Some(child_goal) = receipt {
+        let child_reply = request.messages.iter().find_map(|entry| {
+            if entry.sequence <= message.sequence || entry.kind != "child_result" {
+                return None;
+            }
+            let payload: serde_json::Value = serde_json::from_str(&entry.text).ok()?;
+            if payload["child_goal"].as_i64() != Some(child_goal) {
+                return None;
+            }
+            Some(payload["reply"].as_str().map_or_else(
+                || format!("Child finished with status {}.", payload["status"]),
+                |reply| format!("I received the child's advice: {reply}"),
+            ))
+        });
+        if let Some(text) = child_reply {
+            return model::Content::Reply { text };
+        }
+    }
+    let Ok(arguments) = serde_json::from_str(arguments) else {
+        return model::Content::Reply {
+            text: "Use :delegate followed by an object with a question and optional context."
+                .into(),
+        };
+    };
+    offline_dispatch(request, message, (super::delegation::PIN.name, arguments))
 }
 
 fn offline_dispatch(

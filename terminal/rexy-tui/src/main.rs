@@ -99,6 +99,9 @@ struct Args {
     /// Run a private server for this terminal instead of the shared one.
     #[arg(long, conflicts_with = "attach")]
     standalone: bool,
+    /// Allow a separate tool-free advisory worker for this private server.
+    #[arg(long, requires = "standalone")]
+    sub_agents: bool,
     #[arg(long, requires = "offline", hide = true)]
     offline_delay_ms: Option<u64>,
 }
@@ -292,6 +295,9 @@ impl Args {
         let server = self.server_path()?;
         let mut command = Command::new(server);
         command.arg("--workspace").arg(workspace);
+        if self.sub_agents {
+            command.arg("--sub-agents");
+        }
         if !self.offline {
             command.env("REXY_EMBEDDED_SETUP", "1");
         }

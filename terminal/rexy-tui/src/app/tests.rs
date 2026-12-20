@@ -501,6 +501,65 @@ fn verify_task_asks_the_server_to_verify_this_session_only_when_told() -> io::Re
 }
 
 #[test]
+fn child_commands_target_the_current_session_and_selected_attempt() -> io::Result<()> {
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.session = Some("parent".into());
+    let enter = |app: &mut App, text: &str| {
+        app.composer = Composer::at_end(text.into());
+        app.input(
+            Input::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            &connection,
+        )
+    };
+
+    enter(&mut app, "/cancel-child 12 3")?;
+    assert_eq!(
+        app.error.as_deref(),
+        Some("Use /cancel-child GOAL ATTEMPT CHILD.")
+    );
+    assert!(calls.try_recv().is_err());
+
+    enter(&mut app, "/children")?;
+    assert!(matches!(
+        calls.try_recv(),
+        Ok(Call::Children {
+            goal_id: None,
+            attempt: None,
+            ..
+        })
+    ));
+    enter(&mut app, "/children 12 3")?;
+    let list = calls.try_recv().map_err(io::Error::other)?;
+    assert!(
+        matches!(&list, Call::Children { session, goal_id: Some(12), attempt: Some(3) } if session == "parent")
+    );
+
+    enter(&mut app, "/cancel-child 12 3 19")?;
+    assert!(matches!(
+        calls.try_recv().map_err(io::Error::other)?,
+        Call::ChildCancel { session, goal_id: 12, attempt: 3, child_goal_id: 19 } if session == "parent"
+    ));
+    assert!(calls.try_recv().is_err());
+
+    app.delegation_reply(
+        &list,
+        serde_json::json!([
+            {"parent_goal": 12, "parent_attempt": 3, "goal_id": 19, "status": "queued"},
+            {"parent_goal": 12, "parent_attempt": 3, "goal_id": 18, "status": "needs_review", "reply": "Two entries"}
+        ]),
+    )?;
+    let result = app
+        .result
+        .as_ref()
+        .ok_or_else(|| io::Error::other("Missing child list"))?;
+    assert!(result.text.contains("/cancel-child 12 3 19"));
+    assert!(result.text.contains("Advice · Two entries"));
+    Ok(())
+}
+
+#[test]
 fn knowledge_init_is_discoverable_and_sends_only_a_local_rpc() -> io::Result<()> {
     let (connection, calls) = Connection::test_requests();
     let mut app = App::new(None, Ui::default());

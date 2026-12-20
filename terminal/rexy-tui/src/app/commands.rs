@@ -428,6 +428,9 @@ impl App {
             Action::WorkspaceHistory | Action::OpenFinding | Action::SendFinding => {
                 return self.workspace_history_call(command.action, arguments, connection);
             }
+            Action::Children | Action::CancelChild => {
+                return self.delegation_command(command.action, arguments, connection);
+            }
             Action::Queue => self.show_queue(connection)?,
             Action::Steer | Action::QueueNext => {
                 return self.send_action(

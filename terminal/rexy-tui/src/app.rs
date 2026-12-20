@@ -284,6 +284,7 @@ impl Phase {
 mod activity;
 mod commands;
 mod compose;
+mod delegation;
 mod events;
 mod history;
 mod input;

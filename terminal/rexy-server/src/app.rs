@@ -8,7 +8,9 @@ use crate::{
     workspace::Workspace,
 };
 use harness_runtime::model;
-use harness_store::{ActionState, Error, EventKind, MemoryScope, MemoryStore, Message, Store};
+use harness_store::{
+    ActionState, Error, EventKind, MemoryScope, MemoryStore, Message, ParentLink, Store,
+};
 use rexy_protocol::{
     read_frame, write_frame, Call, ContextRecord, ContextReport, Event, EventItem, EventPage,
     Generation, ImprovementCall, Notification, QueueChange, QueuedPrompt, RemoteError, Reply,
@@ -300,6 +302,7 @@ impl Server {
             | Call::HistoryRead { .. }
             | Call::HistorySend { .. }) => self.history_call(call),
             Call::List => self.list(),
+            call @ (Call::Children { .. } | Call::ChildCancel { .. }) => self.child_call(call),
             Call::SessionCatalog => self.session_catalog(),
             Call::SessionTag {
                 session,
@@ -736,7 +739,10 @@ impl Server {
         encode(
             self.store
                 .owned_sessions(ACTOR)
-                .map_err(|error| store_error(&error))?,
+                .map_err(|error| store_error(&error))?
+                .into_iter()
+                .filter(|id| require_id(id).is_ok())
+                .collect::<Vec<_>>(),
         )
     }
 
@@ -751,6 +757,7 @@ impl Server {
             .map_err(|error| store_error(&error))?;
         let catalog = sessions
             .into_iter()
+            .filter(|session| require_id(&session.id).is_ok())
             .map(|session| {
                 let fallback_title = self.fallback_title(&session.id, session.title.as_deref())?;
                 Ok(SessionSummary {
@@ -1803,6 +1810,54 @@ impl Server {
             );
         }
         Ok(events)
+    }
+
+    fn child_call(&mut self, call: Call) -> Result<Value, RemoteError> {
+        match call {
+            Call::Children {
+                session,
+                goal_id,
+                attempt,
+            } => {
+                self.require_owner(&session)?;
+                let mut children = match (goal_id, attempt) {
+                    (None, None) => self.store.recent_children(&session, ACTOR),
+                    (Some(goal_id), Some(attempt)) => self.store.children_for_parent(
+                        &ParentLink {
+                            session,
+                            goal_id,
+                            attempt,
+                        },
+                        ACTOR,
+                    ),
+                    _ => return Err(rpc_error(-32602, "Specify both goal and attempt")),
+                }
+                .map_err(|error| store_error(&error))?;
+                for child in &mut children {
+                    child.reply = child.reply.as_deref().map(preview_text);
+                }
+                encode(children)
+            }
+            Call::ChildCancel {
+                session,
+                goal_id,
+                attempt,
+                child_goal_id,
+            } => {
+                self.require_owner(&session)?;
+                let parent = ParentLink {
+                    session,
+                    goal_id,
+                    attempt,
+                };
+                let accepted = self
+                    .store
+                    .cancel_child(&parent, ACTOR, child_goal_id, super::now_ms())
+                    .map_err(|error| store_error(&error))?;
+                Ok(json!({ "accepted": accepted }))
+            }
+            _ => unreachable!("only child calls are routed here"),
+        }
     }
 
     fn history_call(&mut self, call: Call) -> Result<Value, RemoteError> {
