@@ -179,6 +179,18 @@ impl Store {
         read_parent_link(&self.connection, goal_id)
     }
 
+    /// Checks whether a session is reserved for delegated execution, even after settlement.
+    ///
+    /// # Errors
+    /// Returns an error if the database cannot read the relationship.
+    pub fn is_delegated_session(&self, session: &str) -> Result<bool, Error> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM child_sessions WHERE session_id = ?1)",
+            [session],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Lists children admitted by the owning session's current parent attempt.
     ///
     /// # Errors

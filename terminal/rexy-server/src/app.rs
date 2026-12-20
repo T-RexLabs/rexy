@@ -599,7 +599,7 @@ impl Server {
         snapshot: &str,
         decision: rexy_protocol::CommandDecision,
     ) -> Result<Value, RemoteError> {
-        self.require_owner(session)?;
+        self.require_review_session(session)?;
         if matches!(
             decision,
             rexy_protocol::CommandDecision::Approve
@@ -680,7 +680,7 @@ impl Server {
                 id,
                 request,
             } => {
-                self.require_owner(&session)?;
+                self.require_review_session(&session)?;
                 if !crate::mode::writable(&self.store, &session) {
                     return Err(rpc_error(
                         -32006,
@@ -716,7 +716,7 @@ impl Server {
                 digest,
                 approve,
             } => {
-                self.require_owner(&session)?;
+                self.require_review_session(&session)?;
                 if approve && !crate::mode::writable(&self.store, &session) {
                     return Err(rpc_error(-32006, "Switch to Work mode to apply an edit."));
                 }
@@ -1431,6 +1431,21 @@ impl Server {
         } else {
             Err(rpc_error(-32002, "Session is unavailable"))
         }
+    }
+
+    fn require_review_session(&self, session: &str) -> Result<(), RemoteError> {
+        self.require_owner(session)?;
+        if self
+            .store
+            .is_delegated_session(session)
+            .map_err(|error| store_error(&error))?
+        {
+            return Err(rpc_error(
+                -32002,
+                "Session is unavailable for review decisions",
+            ));
+        }
+        Ok(())
     }
 
     fn send(

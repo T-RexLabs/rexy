@@ -2303,6 +2303,44 @@ fn sub_agent_thread_requires_the_exact_owned_parent_attempt() -> Result<()> {
 }
 
 #[test]
+fn legacy_review_mutations_require_a_non_delegated_session() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (_store, _) = prepare_explorer_restart(root.path(), "Offline", None)?;
+    let mut server = Server::start(root.path(), 0)?;
+
+    for (session, expected_edit, expected_command) in
+        [("explorer", -32002, -32002), ("parent", -32005, -32004)]
+    {
+        let binding = "0".repeat(64);
+        let calls = [
+            (
+                Call::EditDecide {
+                    session: session.into(),
+                    id: 1,
+                    digest: binding.clone(),
+                    approve: false,
+                },
+                expected_edit,
+            ),
+            (
+                Call::CommandDecide {
+                    session: session.into(),
+                    id: 1,
+                    snapshot: binding,
+                    decision: rexy_protocol::CommandDecision::Reject,
+                },
+                expected_command,
+            ),
+        ];
+        for (call, expected) in calls {
+            let reply = server.reply(&call)?;
+            assert!(matches!(reply, ReplyBody::Failure { error } if error.code == expected));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn restarted_explorer_projects_ordered_steering_before_publishing() -> Result<()> {
     use harness_runtime::model::Request;
     use harness_store::{EventKind, Store};
