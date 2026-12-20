@@ -209,6 +209,23 @@ impl Store {
     /// # Errors
     /// Returns an error if the database rejects the read.
     pub fn explorer_request(&self, session: &str) -> Result<Option<Vec<u8>>, Error> {
+        self.delegated_request(session, EXPLORER_KIND, EXPLORER_CONTRACT)
+    }
+
+    /// Reads the first-attempt implementation request for model policy selection.
+    /// Tool dispatch and settlement still require the exact worker lease.
+    /// # Errors
+    /// Returns an error if the database rejects the read.
+    pub fn implementation_request(&self, session: &str) -> Result<Option<Vec<u8>>, Error> {
+        self.delegated_request(session, IMPLEMENTATION_KIND, IMPLEMENTATION_CONTRACT)
+    }
+
+    fn delegated_request(
+        &self,
+        session: &str,
+        kind: &str,
+        contract: crate::ContractPin<'_>,
+    ) -> Result<Option<Vec<u8>>, Error> {
         Ok(self
             .connection
             .query_row(
@@ -217,12 +234,7 @@ impl Store {
              JOIN payloads p ON p.digest = r.payload_digest
              WHERE c.session_id = ?1 AND g.kind = ?2 AND g.contract_id = ?3
                AND g.contract_digest = ?4 AND g.current_attempt = 1",
-                params![
-                    session,
-                    EXPLORER_KIND,
-                    EXPLORER_CONTRACT.id,
-                    EXPLORER_CONTRACT.digest
-                ],
+                params![session, kind, contract.id, contract.digest],
                 |row| row.get(0),
             )
             .optional()?)
@@ -239,6 +251,13 @@ impl Store {
     ) -> Result<Option<(i64, Vec<u8>)>, Error> {
         let snapshot = self.connection.unchecked_transaction()?;
         require_lease(&snapshot, lease, now_ms)?;
+        Self::read_implementation_assignment(&snapshot, lease.session())
+    }
+
+    fn read_implementation_assignment(
+        snapshot: &Connection,
+        session: &str,
+    ) -> Result<Option<(i64, Vec<u8>)>, Error> {
         Ok(snapshot
             .query_row(
                 "SELECT g.id, p.bytes FROM child_sessions c
@@ -251,12 +270,49 @@ impl Store {
                    AND g.status IN ('queued', 'active')
                    AND parent.current_attempt = c.parent_attempt",
                 params![
-                    lease.session(),
+                    session,
                     IMPLEMENTATION_KIND,
                     IMPLEMENTATION_CONTRACT.id,
                     IMPLEMENTATION_CONTRACT.digest,
                 ],
                 |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// Loads the last successful private patch from this exact implementation assignment.
+    ///
+    /// # Errors
+    /// Returns an error if the assignment or its recorded action history is unavailable.
+    pub fn implementation_patch(
+        &self,
+        lease: &Lease,
+        now_ms: i64,
+    ) -> Result<Option<Vec<u8>>, Error> {
+        let snapshot = self.connection.unchecked_transaction()?;
+        require_lease(&snapshot, lease, now_ms)?;
+        let (goal, _) = Self::read_implementation_assignment(&snapshot, lease.session())?
+            .ok_or(Error::GoalUnavailable)?;
+        // A successor can use a completed patch, but cannot turn an interrupted
+        // dispatch into a new successful patch during reconciliation.
+        Ok(snapshot
+            .query_row(
+                "SELECT p.bytes FROM child_sessions c
+             JOIN sessions s ON s.id = c.session_id
+             JOIN actions a ON a.session_id = s.id AND a.actor = s.owner
+             JOIN events i ON i.session_id = s.id AND i.action_id = a.id
+                 AND i.kind = 'tool_intent' AND i.payload_digest = a.input_digest
+                 AND i.run_id = a.dispatched_run_id AND i.actor = a.actor
+             JOIN events e ON e.session_id = s.id AND e.action_id = a.id
+                 AND e.kind = 'tool_result' AND e.payload_digest = a.result_digest
+                 AND e.run_id = i.run_id AND e.actor = a.actor AND e.sequence > i.sequence
+             JOIN payloads p ON p.digest = a.result_digest
+             WHERE c.child_goal = ?1 AND a.tool = 'subagent.patch' AND a.tool_version = '1'
+                 AND a.turn_input_sequence IS NOT NULL AND a.operator_command IS NULL
+                 AND a.program_parent IS NULL AND a.state = 'succeeded'
+             ORDER BY e.sequence DESC LIMIT 1",
+                [goal],
+                |row| row.get(0),
             )
             .optional()?)
     }
@@ -615,7 +671,7 @@ impl Store {
     /// # Errors
     /// Returns an error if the lease is stale or the transaction fails.
     pub fn complete_child_reply(&mut self, lease: &Lease, now_ms: i64) -> Result<bool, Error> {
-        self.settle_child_reply(lease, None, now_ms)
+        self.settle_child_reply(lease, None, None, now_ms)
     }
 
     /// Settles an implementation reply and its server-generated plan together.
@@ -633,22 +689,32 @@ impl Store {
         if plan.is_empty() {
             return Err(Error::InvalidInput("empty implementation proposal"));
         }
-        self.settle_child_reply(lease, Some((child_goal, plan)), now_ms)
+        self.settle_child_reply(lease, Some(child_goal), Some(plan), now_ms)
+    }
+
+    /// Settles an implementation reply when no patch was prepared.
+    /// # Errors
+    /// Returns an error for a stale lease or transaction failure.
+    pub fn complete_implementation_without_patch(
+        &mut self,
+        lease: &Lease,
+        child_goal: i64,
+        now_ms: i64,
+    ) -> Result<bool, Error> {
+        self.settle_child_reply(lease, Some(child_goal), None, now_ms)
     }
 
     fn settle_child_reply(
         &mut self,
         lease: &Lease,
-        proposal: Option<(i64, &[u8])>,
+        implementation_goal: Option<i64>,
+        proposal: Option<&[u8]>,
         now_ms: i64,
     ) -> Result<bool, Error> {
         let transaction = self.write()?;
         require_lease(&transaction, lease, now_ms)?;
-        let Some((goal_id, reply)) = saved_child_reply(
-            &transaction,
-            lease.session(),
-            proposal.map(|(goal, _)| goal),
-        )?
+        let Some((goal_id, reply)) =
+            saved_child_reply(&transaction, lease.session(), implementation_goal)?
         else {
             return Ok(false);
         };
@@ -664,7 +730,7 @@ impl Store {
             GoalOutcome::ChildReply(&reply),
             now_ms,
         )?;
-        if let Some((_, plan)) = proposal {
+        if let Some(plan) = proposal {
             let digest = save_payload(&transaction, plan)?;
             let inserted = transaction.execute(
                 "INSERT INTO implementation_proposals (result_inbox, payload_digest)

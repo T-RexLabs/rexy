@@ -1254,7 +1254,9 @@ impl Run<'_, '_> {
             // for the audit trail, but never start a cancelled model call.
             if matches!(
                 self.claim_scope,
-                harness_store::ClaimScope::Advisory | harness_store::ClaimScope::Explorer
+                harness_store::ClaimScope::Advisory
+                    | harness_store::ClaimScope::Explorer
+                    | harness_store::ClaimScope::Implementation
             ) && self.store.runnable_goals(self.lease.session())?.is_empty()
             {
                 return self.end_activation();

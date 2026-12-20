@@ -1,8 +1,8 @@
 //! Implementation proposals become reviewable only through exact-attempt settlement.
 
 use harness_store::{
-    ClaimScope, Error, GoalKind, Lease, Message, ParentLink, Store, Submission,
-    IMPLEMENTATION_CONTRACT, IMPLEMENTATION_KIND, IMPLEMENTATION_TOOLS,
+    ActionOutcome, ClaimScope, Error, GoalKind, Lease, Message, ParentLink, Store, Submission,
+    TurnActionIntent, IMPLEMENTATION_CONTRACT, IMPLEMENTATION_KIND, IMPLEMENTATION_TOOLS,
 };
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -121,6 +121,74 @@ fn implementation_assignment_requires_the_live_child_lease() -> TestResult {
     let scope = store.child_parent(child)?.ok_or("missing parent link")?;
     assert!(store.cancel_child(&scope, "owner", child, 17)?);
     assert_eq!(store.implementation_assignment(&successor, 18)?, None);
+    Ok(())
+}
+
+#[test]
+fn implementation_patch_ignores_failed_and_interrupted_actions() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let mut store = Store::open(directory.path().join("history.sqlite3"))?;
+    let (parent, input) = owner_turn(&mut store)?;
+    let _admitted = store.submit_turn_implementation(&parent, input, &request(), 4)?;
+    let worker = store
+        .claim_next_in(ClaimScope::Implementation, 5, 10)?
+        .ok_or("missing implementation lease")?;
+    let patch = IMPLEMENTATION_TOOLS
+        .iter()
+        .copied()
+        .find(|pin| pin.name == "subagent.patch")
+        .ok_or("missing patch pin")?;
+    store.import_inbox(&worker, 6)?;
+    let input = store.begin_model_turn(&worker, 0, b"{}", 7)?;
+    store.record_model_response(&worker, input, b"{}", false, 8)?;
+    for action in ["valid-patch", "failed-patch", "interrupted-patch"] {
+        store.begin_turn_action(
+            &worker,
+            &TurnActionIntent {
+                id: action,
+                input_sequence: input,
+                actor: "owner",
+                capability: patch,
+                input: b"{}",
+            },
+            9,
+        )?;
+    }
+    assert_eq!(store.implementation_patch(&worker, 9)?, None);
+    store.record_turn_action_outcome(&worker, "valid-patch", ActionOutcome::Succeeded(PLAN), 10)?;
+    store.record_turn_action_outcome(
+        &worker,
+        "failed-patch",
+        ActionOutcome::Failed(b"not a plan"),
+        11,
+    )?;
+    assert_eq!(
+        store.implementation_patch(&worker, 12)?.as_deref(),
+        Some(PLAN)
+    );
+    assert!(matches!(
+        store.implementation_patch(&parent, 12),
+        Err(Error::GoalUnavailable)
+    ));
+
+    store.reconcile(15)?;
+    let successor = store
+        .claim_next_in(ClaimScope::Implementation, 15, 100)?
+        .ok_or("missing successor lease")?;
+    store.record_turn_action_outcome(
+        &successor,
+        "interrupted-patch",
+        ActionOutcome::Succeeded(b"not completed by dispatching run"),
+        16,
+    )?;
+    assert!(matches!(
+        store.implementation_patch(&worker, 16),
+        Err(Error::StaleLease)
+    ));
+    assert_eq!(
+        store.implementation_patch(&successor, 17)?.as_deref(),
+        Some(PLAN)
+    );
     Ok(())
 }
 
