@@ -578,6 +578,32 @@ mod tests {
     }
 
     #[test]
+    fn patch_prepared_in_snapshot_preserves_the_original_base() -> Result<(), crate::Failure> {
+        let project = tempfile::tempdir()?;
+        let path = project.path().join("note.txt");
+        fs::write(&path, "original\n")?;
+        let workspace = Workspace::open(project.path())?;
+        let snapshot = workspace.stage(&|| false)?;
+        let staging = Workspace::open(snapshot.path())?;
+        fs::write(&path, "concurrent\n")?;
+
+        let arguments = json!({
+            "patch": "*** Begin Patch\n*** Update File: note.txt\n@@\n-original\n+proposed\n*** End Patch",
+            "preview": false,
+            "revisions": {"note.txt": workspace::text_revision("original\n")},
+        });
+        let plan = Arguments::parse(&arguments)?.plan(&staging)?;
+        plan.apply_to_snapshot(&snapshot)?;
+        assert_eq!(
+            fs::read_to_string(snapshot.path().join("note.txt"))?,
+            "proposed\n"
+        );
+        assert_eq!(fs::read_to_string(&path)?, "concurrent\n");
+        assert!(!plan.matches_base(&workspace)?);
+        Ok(())
+    }
+
+    #[test]
     fn staged_patch_checks_every_base_before_writing() -> Result<(), crate::Failure> {
         let root = tempfile::tempdir()?;
         let project = root.path().join("project");

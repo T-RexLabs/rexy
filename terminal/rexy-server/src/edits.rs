@@ -70,6 +70,21 @@ impl Plan {
         Ok(true)
     }
 
+    /// Writes only to an owned staging tree. Discard the snapshot on any error.
+    fn apply_to_snapshot(&self, snapshot: &workspace::Snapshot) -> Result<(), crate::Failure> {
+        let staging = Workspace::open(snapshot.path())?;
+        if !self.matches_base(&staging)? {
+            return Err("The proposed edit no longer matches the staged file.".into());
+        }
+        for (index, file) in self.files().iter().enumerate() {
+            let ticket = format!("rexy-edit-command-preview-{index}");
+            if staging.apply(file, &ticket)? != Apply::Applied {
+                return Err("The proposed edit no longer matches the staged file.".into());
+            }
+        }
+        Ok(())
+    }
+
     fn label(&self) -> String {
         match self.files() {
             [file] => file.path.clone(),
@@ -461,15 +476,7 @@ pub(crate) fn stage_edit(
         .get(session, id)?
         .filter(|edit| edit.state == rexy_protocol::EditState::Pending)
         .ok_or("The proposed edit is unavailable.")?;
-    let staging = Workspace::open(snapshot.path())?;
-    if !edit.plan.matches_base(&staging)? {
-        return Err("The proposed edit no longer matches the staged file.".into());
-    }
-    for (index, file) in edit.plan.files().iter().enumerate() {
-        if staging.apply(file, &format!("rexy-edit-command-preview-{index}"))? != Apply::Applied {
-            return Err("The proposed edit no longer matches the staged file.".into());
-        }
-    }
+    edit.plan.apply_to_snapshot(snapshot)?;
     let mut binding = Sha256::new();
     binding.update(b"rexy staged edit v1\0");
     binding.update(snapshot.stamp());
