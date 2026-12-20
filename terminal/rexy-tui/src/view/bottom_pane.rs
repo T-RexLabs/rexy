@@ -66,6 +66,7 @@ fn stopped_feedback<'a>(app: &'a App, reason: &str) -> Cow<'a, str> {
         "provider_response_failed" | "provider_transport" => {
             "Provider request failed. Press Ctrl+R to retry."
         }
+        "repeated_work" => "No new tool results. Ctrl+R Retry",
         "work_review_required" => "Work remains open. Ctrl+R Retry · /roadmap Details",
         "tool_call_limit" => "Run reached its tool-call limit. Press Ctrl+R to continue.",
         "model_call_limit" => "Run reached its model-call limit. Press Ctrl+R to continue.",

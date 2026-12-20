@@ -338,7 +338,7 @@ impl Roadmap {
                 .collect(),
         };
         let mut detail = format!(
-            "Goal #{} task {} remains open: {}. Follow work_state.continuation even with an empty next_step. Reuse original tool_result IDs in update_plan. Mark done only with checked=true and successful results. Explain specific blockers. Open task IDs: ",
+            "Goal #{} task {} remains open: {}. Continue the remaining work even with an empty next_step. Reuse original tool_result IDs in update_plan. Mark done only with checked=true and successful results. Explain specific blockers. Open task IDs: ",
             self.source, task.id, task.outcome.chars().take(240).collect::<String>()
         );
         let ids = progress
@@ -422,7 +422,6 @@ impl Run<'_, '_> {
         &mut self,
         message: &[u8],
         executing: Option<i64>,
-        latest_repeat: Option<i64>,
         tools: &[crate::model::TurnToolDefinition],
     ) -> Result<Context<'_>, Error> {
         self.roadmaps.refresh(self.store, self.lease.session())?;
@@ -449,7 +448,7 @@ impl Run<'_, '_> {
                                 version: &tool.version,
                             })
                     });
-                goal.continuation(self.store, &self.lease, source, latest_repeat, reader)?
+                goal.continuation(self.store, &self.lease, source, reader)?
             }
             _ => None,
         };
@@ -508,24 +507,13 @@ pub(super) struct Context<'a> {
     other_goals: Vec<serde_json::Value>,
 }
 
-// Limit requests for another action when a provider repeats reads or plans.
-// Give a revised approach the same opportunity as the initial approach.
-const REPLAN_AFTER: u32 = 12;
-const STOP_AFTER: u32 = 2 * REPLAN_AFTER;
-
 /// One actionable outcome from the original roadmap. Never a permission grant.
 #[derive(Serialize)]
 pub(super) struct Continuation {
     task: usize,
     outcome: String,
-    action: &'static str,
-    memory: memory::WorkingSet,
-    #[serde(skip)]
-    pub(super) rebuild_from: Option<i64>,
     rejections: u32,
-    instruction: &'static str,
-    #[serde(skip)]
-    pub(super) stalled: bool,
+    memory: memory::WorkingSet,
 }
 
 impl Roadmap {
@@ -534,7 +522,6 @@ impl Roadmap {
         store: &Store,
         lease: &harness_store::Lease,
         source: i64,
-        latest_repeat: Option<i64>,
         reader: Option<&dyn crate::gateway::TurnTool>,
     ) -> Result<Option<Continuation>, Error> {
         let Some(task) = self.pending().next() else {
@@ -545,51 +532,14 @@ impl Roadmap {
         if self.checkpoint == 0 && activity.rejections == 0 && self.tasks.len() < 2 {
             return Ok(None);
         }
-        let retry = activity.rejections >= 2 && activity.retrying;
         let memory = task
             .memory
             .project(store, lease.session(), self, reader, &activity)?;
-        // New source material can sustain a long investigation. Varying command
-        // arguments alone must still hit the outer bound between observations.
-        let (page, check) = if activity.calls >= REPLAN_AFTER {
-            store.review_observations(lease, activity.boundary)?
-        } else {
-            (None, None)
-        };
-        let calls = memory.idle_calls(store, lease, &activity, page.max(check))?;
-        let without_source = match page {
-            Some(sequence) => store.responses_after(lease, sequence)?,
-            None => activity.calls,
-        };
-        // A long investigation can still be collecting new evidence. Only
-        // discard context on the timer if a result repeated since progress.
-        let repeated = latest_repeat.is_some_and(|prior| prior > activity.boundary);
-        let recover = activity.resumed || retry || (calls == REPLAN_AFTER && repeated);
-        let (action, instruction) = if recover && memory.has_decision() {
-            ("replan", memory.instruction())
-        } else if recover {
-            (
-                "replan",
-                "History was reduced after a stall. Keep the original outcomes. Use update_plan with focus.task and one testable step. Use saved findings and source results. Start that step now with a failing test, an implementation or a check. If blocked by a missing fact, state one specific question and investigate only that gap.",
-            )
-        } else if task.needs_review {
-            (
-                "repair",
-                "Correct this task's coverage using original results. Check the review issues \
-                 before repeating any work.",
-            )
-        } else {
-            ("execute", memory.instruction())
-        };
         Ok(Some(Continuation {
             task: task.id,
             outcome: task.outcome.chars().take(480).collect(),
-            action,
             rejections: activity.rejections,
-            instruction,
-            rebuild_from: recover.then_some(activity.latest.unwrap_or(i64::MAX)),
             memory,
-            stalled: calls >= STOP_AFTER || without_source >= STOP_AFTER + REPLAN_AFTER,
         }))
     }
 }

@@ -909,7 +909,7 @@ pub struct ProviderRoute<'run> {
     pub source: Option<i64>,
     /// Advisory profile for initial tool exposure.
     pub tools: model::routing::ToolProfile,
-    /// Whether the advisory semantic route requires a plan before edits.
+    /// Whether the advisory semantic route requires a plan and coverage before completion.
     pub requires_plan: bool,
 }
 
@@ -1913,6 +1913,21 @@ impl Run<'_, '_> {
         self.call_model(sequence, &request)
     }
 
+    /// Protect continuous plain work from repeated tool cycles, including
+    /// work without a roadmap. New deliveries and explicit retries start fresh.
+    fn repeated_work(&self, through: i64) -> Result<bool, Error> {
+        const LIMIT: u32 = 24;
+        if self.finalizer.is_some()
+            || !self.store.repeated_followups(&self.lease, through, LIMIT)?
+        {
+            return Ok(false);
+        }
+        Ok(self
+            .gateway
+            .host_status(self.store, self.lease.session())
+            .is_some_and(|host| host["workspace_mode"] == "work"))
+    }
+
     fn refresh_saved_request(
         &mut self,
         turn: &ModelTurn,
@@ -1921,13 +1936,23 @@ impl Run<'_, '_> {
         if !self.continuous {
             return Ok(false);
         }
-        let missing_state = !request
-            .messages
-            .iter()
-            .any(|item| item.kind == work::WORK_STATE);
-        if missing_state {
+        // A pre-upgrade request can still contain a superseded step and
+        // mandatory phase instructions. Reproject only the derived state.
+        let refresh = model::work_state(request).is_none_or(|state| {
+            state["continuation"]["action"].is_string() || state["planning_required"] == true
+        });
+        if refresh {
             let state = self.work_state(request, turn.source_through)?;
-            request.messages.insert(0, state.message);
+            if let Some(saved) = request
+                .messages
+                .iter_mut()
+                .rev()
+                .find(|m| m.kind == work::WORK_STATE)
+            {
+                *saved = state.message;
+            } else {
+                request.messages.insert(0, state.message);
+            }
         }
         let timed_out = self
             .store
@@ -1938,7 +1963,7 @@ impl Run<'_, '_> {
                 request,
                 self.context_window(),
             )?;
-        Ok(missing_state || reduced)
+        Ok(refresh || reduced)
     }
 
     fn stop_requested(&self) -> Result<Option<&'static str>, Error> {
@@ -2792,9 +2817,6 @@ impl Run<'_, '_> {
     ) -> Result<Screen, Error> {
         let input_sequence = turn.input_sequence;
         let output_sequence = turn.output_sequence.ok_or(Error::Protocol)?;
-        if !self.planning_allows(proposal, output_sequence)? {
-            return Ok(Screen::Refused("work_plan_required"));
-        }
         let TurnCall { grant, call } = selected;
         // Static validation must precede baseline capture and model review.
         if let Err(error) = self.gateway.validate_turn_tool(grant, call) {

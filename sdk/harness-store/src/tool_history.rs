@@ -118,6 +118,53 @@ impl Store {
             .optional()?)
     }
 
+    /// Checks the latest follow-ups for a loop within one delivery and run.
+    /// A batch with even one new observation breaks the loop. Compare against
+    /// one preceding window too, so alternating calls cannot evade detection.
+    /// A new command receipt ID alone does not change an observation.
+    ///
+    /// # Errors
+    /// Returns an error if the handled turns or their actions cannot be read.
+    pub fn repeated_followups(
+        &self,
+        lease: &crate::Lease,
+        through: i64,
+        limit: u32,
+    ) -> Result<bool, Error> {
+        self.connection
+            .query_row(
+                "WITH turns AS MATERIALIZED (
+                 SELECT t.input_sequence AS input
+                 FROM model_turns t JOIN events e
+                   ON e.session_id=t.session_id AND e.sequence=t.output_sequence
+                 WHERE t.session_id=?1 AND e.run_id=?2 AND t.source_through=?3
+                   AND t.handled=1 AND t.followup=1 AND t.suppressed=0
+                   AND t.input_sequence > coalesce((
+                       SELECT max(input_sequence) FROM model_turns
+                       WHERE session_id=?1 AND source_through=?3 AND suppressed=1
+                   ), 0)
+                 ORDER BY t.input_sequence DESC LIMIT 2 * ?4
+             ), recent AS (
+                 SELECT input FROM turns ORDER BY input DESC LIMIT ?4
+             ), observations AS (
+                 SELECT a.tool, a.tool_version, a.input_digest, a.state, t.input,
+                        CASE WHEN a.tool='workspace.command' AND json_valid(CAST(p.bytes AS TEXT))
+                             THEN json_remove(CAST(p.bytes AS TEXT),'$.command_id')
+                             ELSE a.result_digest END AS result
+                 FROM turns t JOIN actions a ON a.session_id=?1 AND a.turn_input_sequence=t.input
+                 LEFT JOIN payloads p ON a.tool='workspace.command' AND p.digest=a.result_digest
+                 WHERE a.program_parent IS NULL
+             )
+             SELECT CASE WHEN ?4 > 0 AND (SELECT count(*) FROM recent) = ?4 THEN NOT EXISTS (
+                 SELECT 1 FROM observations GROUP BY tool, tool_version, input_digest, state, result
+                 HAVING min(input) >= (SELECT min(input) FROM recent)
+             ) ELSE 0 END",
+                params![lease.session(), lease.run_id(), through, limit],
+                |row| row.get(0),
+            )
+            .map_err(Into::into)
+    }
+
     /// Finds recent observations in the current turn that repeat an earlier result.
     /// # Errors
     /// Returns an error if storage cannot read the history.

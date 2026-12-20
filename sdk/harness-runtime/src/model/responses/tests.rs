@@ -79,7 +79,7 @@ fn body_of(provider: &Responses, request: &Request) -> Value {
 }
 
 #[test]
-fn recovery_requires_a_tool_only_while_an_active_work_task_remains() -> TestResult {
+fn an_active_task_allows_a_reply_for_review_or_another_tool() -> TestResult {
     let provider = api_provider()?;
     let recovery = message(
         0,
@@ -88,7 +88,7 @@ fn recovery_requires_a_tool_only_while_an_active_work_task_remains() -> TestResu
     );
     let mut input = request(&provider, vec![recovery]);
     let body = body_of(&provider, &input);
-    assert_eq!(body["tool_choice"], "required");
+    assert_eq!(body["tool_choice"], "auto");
     let tools = body["tools"].as_array().ok_or("missing tools")?;
     for name in ["update_plan", "request_user_input"] {
         assert!(tools.iter().any(|tool| tool["name"] == name));

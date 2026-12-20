@@ -448,7 +448,7 @@ fn distinct_reads_keep_context_and_unfinished_work_still_requires_review() -> Te
                     .count();
                 assert_eq!(work["roadmap"]["tasks"][1]["status"], "pending");
                 assert_eq!(visible, 40);
-                assert_eq!(work["continuation"]["action"], "execute");
+                assert_eq!(work["continuation"]["task"], 1);
                 report()
             }
             _ => report(),

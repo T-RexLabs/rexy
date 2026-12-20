@@ -548,7 +548,7 @@ fn latest_result_sequence(request: &Value) -> Result<i64, Failure> {
 }
 
 #[test]
-fn deep_change_requires_a_plan_in_plain_work_before_the_first_edit() -> Result<(), Failure> {
+fn deep_change_allows_the_first_edit_and_requires_coverage_at_reply() -> Result<(), Failure> {
     planned_change(false)
 }
 
@@ -587,27 +587,18 @@ fn planned_change(stop: bool) -> Result<(), Failure> {
     classifier_reply(socket, &request, "deep change")?;
     let (socket, _, request) = read_provider_request(&listener)?;
     assert_eq!(
-        work_state(&model_projection(&request)?)?["planning_required"],
+        work_state(&model_projection(&request)?)?["review_required"],
         true
     );
     let edit = json!({"name":"workspace.edit","arguments":{"path":"planned.txt","content":"planned","preview":false}});
     write_openai_stream(
         socket,
         "deep-fixture",
-        &json!({"finish":"turn_tools","calls":[edit.clone()]}).to_string(),
+        &json!({"finish":"turn_tools","calls":[edit]}).to_string(),
     )?;
     let (socket, _, request) = read_provider_request(&listener)?;
-    assert!(request.to_string().contains("work_plan_required"));
-    assert!(!workspace.join("planned.txt").exists());
-    let planned = json!({"finish":"work","progress":{
-        "objective":"Build the application","findings":[],"next_step":"Write initial file",
-        "intent":{"profile":"new_application","constraints":[],"steps":["Write the foundation","Check the artifact"],"acceptance":["The file contains planned"]}},
-        "calls":[edit]});
-    write_openai_stream(socket, "deep-fixture", &planned.to_string())?;
-    let (socket, _, request) = read_provider_request(&listener)?;
     let state = work_state(&model_projection(&request)?)?;
-    assert_eq!(state["task_intent"]["profile"], "new_application");
-    assert_eq!(state["task_intent"]["steps"][1], "Check the artifact");
+    assert!(state.get("task_intent").is_none());
     assert!(state.get("host_owned_verification").is_none());
     assert_eq!(
         fs::read_to_string(workspace.join("planned.txt"))?,
@@ -643,7 +634,7 @@ fn planned_change(stop: bool) -> Result<(), Failure> {
     let task = &saved["roadmap"]["tasks"][0];
     assert_eq!(task["status"], "done");
     assert_eq!(task["evidence"], json!([evidence]));
-    assert_eq!(saved["roadmap"]["source"], state["roadmap"]["source"]);
+    assert!(saved["roadmap"]["source"].is_number());
     Ok(())
 }
 
