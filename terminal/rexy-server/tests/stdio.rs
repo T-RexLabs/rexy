@@ -1717,9 +1717,13 @@ fn root_model_can_delegate_and_receive_advice() -> Result<()> {
         r#":delegate {"question":"Review the excerpt","context":"Scoped detail"}"#,
     )?;
     let (_, events) = server.until("parent", 0, |_, events| {
-        messages(events)
-            .iter()
-            .any(|text| text.starts_with("I received the sub-agent's findings:"))
+        // The reply is visible before the run timing has an end timestamp.
+        events
+            .last()
+            .is_some_and(|event| matches!(event.item, EventItem::Ended))
+            && messages(events)
+                .iter()
+                .any(|text| text.starts_with("I received the sub-agent's findings:"))
     })?;
     let replies: Vec<_> = messages(&events)
         .into_iter()
