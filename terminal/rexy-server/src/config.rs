@@ -57,9 +57,9 @@ pub(crate) struct Args {
     /// Use this model for Explorers on the configured connection.
     #[arg(long, requires = "explorer_scope", conflicts_with = "offline")]
     explorer_model: Option<String>,
-    /// Restrict Explorer context and tools (`NAME:CONTEXT_BYTES:TOOLS`).
+    /// Add a named Explorer context and tool policy (`NAME:CONTEXT_BYTES:TOOLS`, repeatable).
     #[arg(long, requires = "explorer_scope", value_parser = crate::workspace_tools::ExplorerProfile::parse)]
-    explorer_profile: Option<crate::workspace_tools::ExplorerProfile>,
+    explorer_profile: Vec<crate::workspace_tools::ExplorerProfile>,
     /// Shorten the offline run budget for crash recovery checks.
     #[arg(long, requires = "offline", hide = true)]
     offline_run_budget_ms: Option<u32>,
@@ -116,7 +116,7 @@ pub(crate) struct Config {
     pub(crate) provider: Box<dyn Provider + Send>,
     pub(crate) sub_agent_providers: Vec<SubAgentProviders>,
     pub(crate) explorer_scope: Option<String>,
-    pub(crate) explorer_profile: Option<crate::workspace_tools::ExplorerProfile>,
+    pub(crate) explorer_profiles: Vec<crate::workspace_tools::ExplorerProfile>,
     pub(crate) model_profile: Option<ModelProfile>,
     pub(crate) triage: Option<Classifier>,
     pub(crate) memory_path: PathBuf,
@@ -244,7 +244,7 @@ impl Args {
             provider,
             sub_agent_providers,
             explorer_scope: self.explorer_scope,
-            explorer_profile: self.explorer_profile,
+            explorer_profiles: self.explorer_profile,
             model_profile,
             triage,
             memory_path,

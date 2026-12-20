@@ -19,6 +19,10 @@ pub(crate) struct Profile {
 }
 
 impl Profile {
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
     pub(crate) fn parse(value: &str) -> io::Result<Self> {
         parse_profile(value).ok_or_else(|| {
             io::Error::new(
@@ -84,7 +88,7 @@ pub(crate) struct Scope {
     pub(crate) identity: String,
     pub(crate) selection: Selection,
     pub(crate) generation: Option<[u8; 16]>,
-    pub(crate) profile: Option<Profile>,
+    profiles: Vec<Profile>,
 }
 
 impl Scope {
@@ -105,7 +109,7 @@ impl Scope {
             identity,
             selection,
             generation,
-            profile: None,
+            profiles: Vec::new(),
         })
     }
 
@@ -129,24 +133,50 @@ impl Scope {
         self.current_directory(&|| false).is_ok()
     }
 
-    pub(crate) fn context_bytes(&self) -> usize {
-        self.profile
-            .as_ref()
-            .map_or(MAX_CONTEXT_BYTES, |profile| profile.context_bytes)
+    pub(crate) fn with_profiles(mut self, profiles: Vec<Profile>) -> io::Result<Self> {
+        let mut names = std::collections::HashSet::new();
+        for profile in &profiles {
+            if !names.insert(profile.name()) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("duplicate --explorer-profile name: {:?}", profile.name()),
+                ));
+            }
+        }
+        self.profiles = profiles;
+        Ok(self)
     }
 
-    pub(crate) fn tool_pins(&self) -> Vec<ToolPin<'static>> {
-        EXPLORER_TOOLS
-            .into_iter()
-            .filter(|pin| self.allows(*pin))
-            .collect()
+    pub(crate) fn profiles(&self) -> &[Profile] {
+        &self.profiles
     }
 
-    fn allows(&self, pin: ToolPin<'_>) -> bool {
-        self.profile
-            .as_ref()
-            .is_none_or(|profile| profile.allows(pin))
+    pub(crate) fn select_profile(
+        &self,
+        name: Option<&str>,
+    ) -> Result<Option<&Profile>, &'static str> {
+        match (name, self.profiles.as_slice()) {
+            (None, []) => Ok(None),
+            (None, [profile]) => Ok(Some(profile)),
+            (None, _) => Err("explorer_profile_required"),
+            (Some(name), profiles) => profiles
+                .iter()
+                .find(|profile| profile.name() == name)
+                .map(Some)
+                .ok_or("explorer_profile_unavailable"),
+        }
     }
+}
+
+pub(crate) fn context_bytes(profile: Option<&Profile>) -> usize {
+    profile.map_or(MAX_CONTEXT_BYTES, |profile| profile.context_bytes)
+}
+
+pub(crate) fn tool_pins(profile: Option<&Profile>) -> Vec<ToolPin<'static>> {
+    EXPLORER_TOOLS
+        .into_iter()
+        .filter(|pin| profile.is_none_or(|profile| profile.allows(*pin)))
+        .collect()
 }
 
 #[derive(Serialize, Deserialize)]
@@ -163,15 +193,30 @@ pub(crate) struct Request<S> {
     pub(crate) profile: Option<Profile>,
 }
 
-fn scope_matches(payload: &[u8], allowed: &Scope) -> bool {
-    serde_json::from_slice::<Request<String>>(payload).is_ok_and(|request| {
-        request.scope == allowed.path
-            && request.directory_identity == allowed.identity
-            && request.selection == allowed.selection
-            && request.generation == allowed.generation
-            && request.profile == allowed.profile
-            && request.context.len() <= allowed.context_bytes()
-    })
+fn matching_request(payload: &[u8], allowed: &Scope) -> Option<Request<String>> {
+    let request = serde_json::from_slice::<Request<String>>(payload).ok()?;
+    let policy_matches = match &request.profile {
+        Some(profile) => allowed.profiles.contains(profile),
+        None => allowed.profiles.is_empty(),
+    };
+    let matches = request.scope == allowed.path
+        && request.directory_identity == allowed.identity
+        && request.selection == allowed.selection
+        && request.generation == allowed.generation
+        && policy_matches
+        && request.context.len() <= context_bytes(request.profile.as_ref());
+    matches.then_some(request)
+}
+
+fn authorized_request(
+    store: &Store,
+    session: &str,
+    allowed: &Scope,
+) -> Result<Option<Request<String>>, harness_store::Error> {
+    Ok(store
+        .explorer_request(session)?
+        .and_then(|payload| matching_request(&payload, allowed))
+        .filter(|_| allowed.is_current()))
 }
 
 pub(crate) fn scope_authorized(
@@ -179,9 +224,7 @@ pub(crate) fn scope_authorized(
     session: &str,
     allowed: &Scope,
 ) -> Result<bool, harness_store::Error> {
-    Ok(store
-        .explorer_request(session)?
-        .is_some_and(|payload| scope_matches(&payload, allowed) && allowed.is_current()))
+    Ok(authorized_request(store, session, allowed)?.is_some())
 }
 
 pub(crate) fn register(gateway: &mut Gateway<'_>, scope: Option<&Arc<Scope>>) -> Result<(), Error> {
@@ -192,7 +235,7 @@ pub(crate) fn register(gateway: &mut Gateway<'_>, scope: Option<&Arc<Scope>>) ->
         .into_iter()
         .zip(EXPLORER_TOOLS)
     {
-        if !scope.allows(pin) {
+        if !scope.profiles.is_empty() && !scope.profiles.iter().any(|profile| profile.allows(pin)) {
             continue;
         }
         gateway.register_turn_tool(Explorer {
@@ -215,8 +258,14 @@ struct Explorer {
 
 impl Explorer {
     fn authorized(&self, store: &Store, session: &str) -> bool {
-        self.scope.allows(self.pin)
-            && scope_authorized(store, session, &self.scope).unwrap_or(false)
+        authorized_request(store, session, &self.scope)
+            .ok()
+            .flatten()
+            .is_some_and(|request| {
+                request
+                    .profile
+                    .is_none_or(|profile| profile.allows(self.pin))
+            })
     }
 
     fn parse(&self, arguments: &Value) -> Result<Arguments, &'static str> {
@@ -308,6 +357,10 @@ mod tests {
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+    fn scope_matches(payload: &[u8], scope: &Scope) -> bool {
+        matching_request(payload, scope).is_some()
+    }
+
     #[test]
     fn explorer_profile_normalizes_tool_order_and_allows_no_tools() -> TestResult {
         assert_eq!(
@@ -338,6 +391,20 @@ mod tests {
             model: "Offline".into(),
             reasoning_effort: None,
         }
+    }
+
+    #[test]
+    fn explorer_scope_rejects_duplicate_policy_names() -> TestResult {
+        let root = tempfile::tempdir()?;
+        fs::create_dir(root.path().join("scope"))?;
+        let workspace = Arc::new(Workspace::open(root.path())?);
+        let scope = Scope::open(&workspace, "scope".into(), selection(), None)?;
+        let result = scope.with_profiles(vec![
+            Profile::parse("review:2:read")?,
+            Profile::parse("review:0:none")?,
+        ]);
+        assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::InvalidInput));
+        Ok(())
     }
 
     fn tool(root: &Path, kind: Kind, pin: ToolPin<'static>) -> std::io::Result<Explorer> {

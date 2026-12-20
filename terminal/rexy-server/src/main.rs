@@ -163,7 +163,7 @@ fn serve_workspace(
     let explorer_scope = delegation::explorer_scope(
         &workspace,
         config.explorer_scope.take(),
-        config.explorer_profile.take(),
+        std::mem::take(&mut config.explorer_profiles),
         &config.hooks,
         &config.sub_agent_providers,
     )?;
