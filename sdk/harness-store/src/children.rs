@@ -105,6 +105,8 @@ pub struct ImportedChildResult {
     pub reply: Option<String>,
 }
 
+pub(crate) const MAX_INSTRUCTION_BYTES: u16 = 1024;
+
 impl Store {
     /// Reads result provenance for one imported event in the given session.
     /// Callers must authorize access to the parent session before displaying it.
@@ -313,7 +315,7 @@ impl Store {
         instruction: &str,
         now_ms: i64,
     ) -> Result<bool, Error> {
-        if instruction.trim().is_empty() || instruction.len() > 1024 {
+        if instruction.trim().is_empty() || instruction.len() > usize::from(MAX_INSTRUCTION_BYTES) {
             return Err(Error::InvalidInput("sub-agent steering instruction"));
         }
         let transaction = self.write()?;
@@ -689,6 +691,8 @@ fn saved_child_reply(
                  AND i.message_id = CAST(g.request_id AS TEXT)
              JOIN model_turns t ON t.session_id = c.session_id
                  AND t.input_sequence > i.consumed_sequence
+             JOIN events input ON input.session_id = t.session_id AND input.sequence = t.input_sequence
+             JOIN payloads projected ON projected.digest = input.payload_digest
              JOIN events e ON e.session_id = t.session_id AND e.sequence = t.output_sequence
              JOIN payloads p ON p.digest = e.payload_digest
              WHERE c.session_id = ?1 AND g.status IN ('queued', 'active')
@@ -697,9 +701,26 @@ fn saved_child_reply(
                  AND g.current_attempt = 1
                  AND t.handled = 1 AND t.suppressed = 0 AND e.kind = 'model_output'
                   AND NOT EXISTS (
-                      SELECT 1 FROM child_steering s JOIN inbox steer ON steer.ordinal = s.inbox_ordinal
+                      SELECT 1 FROM child_steering s
+                      JOIN inbox steer ON steer.ordinal = s.inbox_ordinal
+                      JOIN payloads instruction ON instruction.digest = steer.payload_digest
                       WHERE s.child_goal = g.id AND s.child_attempt = g.current_attempt
-                        AND (steer.consumed_sequence IS NULL OR steer.consumed_sequence > t.source_through)
+                        AND (steer.consumed_sequence IS NULL OR steer.consumed_sequence > t.source_through
+                             OR NOT EXISTS (
+                                 SELECT 1 FROM json_each(
+                                     CASE WHEN json_valid(CAST(projected.bytes AS TEXT))
+                                          THEN CAST(projected.bytes AS TEXT) ELSE '{}' END,
+                                     '$.messages'
+                                 ) message
+                                 WHERE typeof(message.key) = 'integer' AND CASE WHEN message.type = 'object' THEN
+                                     json_type(message.value, '$.sequence') = 'integer'
+                                     AND json_extract(message.value, '$.sequence') = steer.consumed_sequence
+                                     AND json_extract(message.value, '$.kind') = 'message'
+                                     AND json_type(message.value, '$.truncated') = 'false'
+                                     AND json_type(message.value, '$.text') = 'text'
+                                     AND CAST(json_extract(message.value, '$.text') AS BLOB) = instruction.bytes
+                                 END
+                             ))
                   )
              ORDER BY t.input_sequence DESC LIMIT 1",
             params![

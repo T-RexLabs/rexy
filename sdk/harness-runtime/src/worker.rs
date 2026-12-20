@@ -1094,9 +1094,17 @@ fn rejection_payload(
     Ok(serde_json::to_vec(&payload)?)
 }
 
+struct SelectedContext {
+    delivered: i64,
+    records: Vec<harness_store::ContextRecord>,
+    conversation: Vec<i64>,
+    required: Vec<i64>,
+}
+
 struct TurnRequest {
     through: i64,
     request: Request,
+    required: Vec<i64>,
     conversation: Vec<i64>,
     progress: Vec<harness_store::ContextRecord>,
     progress_bytes: usize,
@@ -1544,6 +1552,49 @@ impl Run<'_, '_> {
         Ok(Outcome::Finished)
     }
 
+    /// Both worker modes must present the same active instructions. A short
+    /// history page may omit steering or contain only a clipped copy.
+    fn select_context(&self, through: i64) -> Result<SelectedContext, Error> {
+        let session = self.lease.session();
+        let harness_store::ModelContext {
+            mut records,
+            conversation,
+        } = self.store.project_model_context(
+            session,
+            through,
+            self.limits.context_records,
+            self.limits.context_bytes_per_record,
+        )?;
+        let delivered = records
+            .iter()
+            .filter(|item| item.delivery)
+            .fold(through, |latest, item| latest.max(item.sequence));
+        let settled = self.store.settled_model_source(session)?;
+        let mut required = Vec::new();
+        if self.claim_scope != harness_store::ClaimScope::Root {
+            for instruction in self.store.child_steering_context(session, delivered)? {
+                if instruction.sequence <= settled {
+                    required.push(instruction.sequence);
+                }
+                records.retain(|item| item.sequence != instruction.sequence);
+                records.push(instruction);
+            }
+        }
+        records.sort_unstable_by_key(|item| item.sequence);
+        required.extend(
+            records
+                .iter()
+                .filter(|item| item.delivery && item.sequence > settled)
+                .map(|item| item.sequence),
+        );
+        Ok(SelectedContext {
+            delivered,
+            records,
+            conversation,
+            required,
+        })
+    }
+
     fn build_request(
         &self,
         through: i64,
@@ -1552,19 +1603,12 @@ impl Run<'_, '_> {
         turn_tools: Vec<TurnToolDefinition>,
     ) -> Result<Option<TurnRequest>, Error> {
         let session = self.lease.session();
-        let harness_store::ModelContext {
+        let SelectedContext {
+            delivered: next_through,
             records: mut context,
             conversation,
-        } = self.store.project_model_context(
-            session,
-            through,
-            self.limits.context_records,
-            self.limits.context_bytes_per_record,
-        )?;
-        let next_through = context
-            .iter()
-            .filter(|item| item.delivery)
-            .fold(through, |latest, item| latest.max(item.sequence));
+            required,
+        } = self.select_context(through)?;
         if next_through == through && !followup {
             return Ok(None);
         }
@@ -1631,6 +1675,7 @@ impl Run<'_, '_> {
         Ok(Some(TurnRequest {
             through: next_through,
             request,
+            required,
             conversation,
             progress,
             progress_bytes,
@@ -1688,6 +1733,7 @@ impl Run<'_, '_> {
         let TurnRequest {
             through,
             mut request,
+            required,
             conversation,
             progress,
             progress_bytes,
@@ -1717,21 +1763,16 @@ impl Run<'_, '_> {
                     return Ok(Step::Stop("model_context_limit"));
                 }
             }
-        } else {
-            let settled = self.store.settled_model_source(self.lease.session())?;
-            if let Err(reason) = self.budget().fit(
-                self.provider,
-                &mut request,
-                settled,
-                &conversation,
-                &progress,
-                progress_bytes,
-            ) {
-                return Ok(Step::Stop(reason));
-            }
-        }
-        if self.continuous {
             self.append_saved_context(&mut request)?;
+        } else if let Err(reason) = self.budget().fit(
+            self.provider,
+            &mut request,
+            &required,
+            &conversation,
+            &progress,
+            progress_bytes,
+        ) {
+            return Ok(Step::Stop(reason));
         }
         let Some(payload) = self.encode_request(&mut request)? else {
             return Ok(Step::Stop("projection_size_limit"));
