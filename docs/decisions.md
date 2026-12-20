@@ -455,3 +455,13 @@ A plan can be saved for discussion before work begins. Short continuations and e
 The first schema 40 build recorded the owner message on model turns. A later build also recorded it on goals. Both stored the same database version. Replaying the whole migration would duplicate a column and fail. Schema 41 checks for the goal column inside the migration transaction and adds it only when missing. Existing goal links and evidence stay intact. Historical records without a link remain unassigned.
 
 An ordinary user request can open its recorded edits without a verification event. The client uses its message sequence in the current session. The server still checks ownership and exact action links. The view does not create a verification result.
+
+## Preserve evidence during ordinary work
+
+The roadmap tracks remaining outcomes and saved observations. A planning phase cannot revoke a read that the host permits. At the investigation checkpoint, a recent duplicate result signals a possible loop. Unique reads alone do not trigger recovery. Context limits, the stop for stalled work, authority checks and the evidence required for completion still apply.
+
+## Separate terminal advice from verification
+
+The terminal can start one optional worker with its own store connection, provider and empty tool gateway. It claims only children with the advisory kind and pin. The interactive worker excludes all child sessions. The server owns the worker thread and joins it on shutdown.
+
+An ordinary parent message has no verification contract. The store uses the owner source of a saved root turn to create a non-runnable parent record for review. This keeps the existing child and attempt relationship without adding another user request to the inbox. Recording advice and queuing its delivery share a transaction. The parent retains its own answer and verification requirements.

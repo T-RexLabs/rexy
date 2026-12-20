@@ -31,3 +31,24 @@ Record the build revision, host, provider, verifier revision, elapsed time, mode
 ### Developer experience regression
 
 For changes to the ordinary work loop, include at least one actual development request in the pilot. Compare the same user prompt, initial workspace, provider/model and permissions. Record time to the first meaningful accepted action (first applied edit for an implementation task), total elapsed time, rejected proposals and their causes, model usage, verifier availability and actual outcome. Inspect the final artifact independently. A scripted provider demonstrates control-flow and contract behavior; it does not show how quickly a live model generates a useful action or how well it implements the request. Do not claim a live latency or quality improvement without a matched authorized live trial. Keep failed, unverified, and unfinished runs in the report.
+
+### Long investigation and first send
+
+On macOS arm64, a Standard session used ChatGPT `gpt-6.2-sol` to follow 15 linked files in order, implement a Python function and add and run tests. Both trials started with the same files and prompt. The model had to read one file per response and leave the source files intact. Independent task verification was off. An external check compared the traversal, original files and exact tuple against the seeded data and reran the tests under confinement.
+
+| Runtime | Provider calls | Input / output tokens | First edit | Elapsed | Observed outcome |
+|---|---:|---:|---:|---:|---|
+| Before stable tool exposure | 9 | 85,749 / 873 | None | 26.763 s | The model stopped to request read access after three files. The run ended successfully but the task failed. |
+| Stable tool exposure at `f1dbe5d` | 24 | 260,925 / 1,982 | 46.662 s | 73.986 s | All 15 reads occurred once in order. Both edits applied. The model replied and the independent check passed. |
+
+Neither trial had a rejected edit. These two observations establish the failure and recovery for this prompt. They do not measure a general speed improvement.
+
+The idle first-send test previously showed **Prompt queued** before the first worker claim. It now shows **Starting…** followed by **Working**. One offline run observed acknowledgment, start and first output at 1.35, 20.10 and 38.44 ms cold, and 0.81, 9.15 and 23.00 ms warm. The client observes the start event after the claim. These times exclude live provider latency.
+
+### Delegation and recovery boundaries
+
+A loopback provider holds two requests open and checks the child brief, lack of tools, separate parent reply and single delivery of the advice. A disabled adapter previously blocked an ordinary prompt after restart. The restart test now receives the ordinary reply with delegation off. A queued child cancelled before dispatch previously made one model call. The worker test now records zero.
+
+A saved reply previously completed a child under an unrelated verification contract. The store now rejects that transition. An advisory reply carries no certificate and leaves the goal for review. The parent relationship previously remained runnable and could hold later prompts. The server test now checks for an empty runnable and verification queue after delivery.
+
+In a small context window the excerpt fallback discarded every tool result, so the provider fixture could not cite its latest read. The overflow fixture now completes 54 reads, retries a rejected request with less context and restores the saved summary after restart.
