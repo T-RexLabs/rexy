@@ -9,14 +9,7 @@ macro_rules! indexed_codes {
     ($prefix:literal; $($index:literal)*) => { [$(concat!($prefix, $index)),*] };
 }
 
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "Implementation dispatch does not yet consume staged bases"
-    )
-)]
-mod implementation;
+pub(crate) mod implementation;
 mod patch;
 mod replace;
 mod store;
@@ -571,7 +564,7 @@ pub(crate) fn inspect_proposal(bytes: &[u8]) -> Option<(String, String)> {
     Some((proposal_digest(bytes), diff))
 }
 
-fn proposal_digest(bytes: &[u8]) -> String {
+pub(crate) fn proposal_digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 

@@ -65,7 +65,6 @@ impl Snapshot {
 
     /// Do not share writable cache state with other runs of this workspace.
     #[cfg(target_os = "macos")]
-    #[allow(dead_code, reason = "Implementation dispatch is not enabled yet")]
     pub(crate) fn into_disposable(mut self) -> Self {
         self.disposable = true;
         self

@@ -12,6 +12,7 @@ mod delegation;
 mod edits;
 mod extensions;
 mod goals;
+mod implementation;
 mod improvements;
 mod knowledge;
 mod lua_check;
@@ -167,20 +168,6 @@ fn serve_workspace(
         &config.hooks,
         &config.sub_agent_providers,
     )?;
-    let mut sub_agent_workers = Vec::new();
-    for providers in config.sub_agent_providers.drain(..) {
-        let worker = worker_for(config.run_budget_ms, config.worker)?;
-        let explorer = worker_for(config.run_budget_ms, config.worker)?;
-        let store = Store::open(&config.database)?;
-        sub_agent_workers.push(child_worker::ChildWorker::start(
-            worker,
-            explorer,
-            store,
-            providers,
-            explorer_scope.clone(),
-        )?);
-    }
-    let delegation_enabled = !sub_agent_workers.is_empty();
     let task_profile = config.model_profile.clone();
     let models = models::State::new(
         config.provider.as_ref(),
@@ -227,6 +214,34 @@ fn serve_workspace(
     // Even without task verification, isolated development checks can use the
     // provisioned guest. An explicit task registry keeps its own probe policy.
     config.commands.bundled_probes = tasks.as_ref().is_none_or(tasks::Tasks::bundled_probes);
+    let implementation_policy = implementation::Policy::new(
+        &workspace,
+        &config.hooks,
+        &config.sub_agent_providers,
+        commands::PrivateChecks::new(&config.commands, readiness.clone()),
+        stop.clone(),
+    )?;
+    let mut sub_agent_workers = Vec::new();
+    for providers in config.sub_agent_providers.drain(..) {
+        let worker = worker_for(config.run_budget_ms, config.worker)?;
+        let explorer = worker_for(config.run_budget_ms, config.worker)?;
+        let implementation = if let Some(policy) = &implementation_policy {
+            let worker = worker_for(config.run_budget_ms, config.worker)?;
+            Some((worker, policy.clone()))
+        } else {
+            None
+        };
+        let store = Store::open(&config.database)?;
+        sub_agent_workers.push(child_worker::ChildWorker::start(
+            worker,
+            explorer,
+            store,
+            providers,
+            explorer_scope.clone(),
+            implementation,
+        )?);
+    }
+    let delegation_enabled = !sub_agent_workers.is_empty();
     let access = Arc::new(access::Access::new(
         stop.clone(),
         config.workspace_path.clone(),
@@ -312,6 +327,13 @@ fn serve_workspace(
                 .map_err(|error| error.to_string())?;
             gateway
                 .register_turn_tool(delegation::Spawn::Explorer(explorer_store))
+                .map_err(|error| error.to_string())?;
+            let implementation_store = implementation_policy
+                .map(|policy| Store::open(&config.database).map(|store| (store, policy)))
+                .transpose()
+                .map_err(|error| error.to_string())?;
+            gateway
+                .register_turn_tool(implementation::Spawn(implementation_store))
                 .map_err(|error| error.to_string())?;
             knowledge::register(&mut gateway, &workspace, &worker_knowledge)
                 .map_err(|error| error.to_string())?;
@@ -452,6 +474,7 @@ fn serve_workspace(
         Ok(_) => transport.serve(&server, &stop, &watch),
         Err(_) => Ok(()),
     };
+    stop.store(true, Ordering::Relaxed);
     for worker in &sub_agent_workers {
         worker.stop();
     }
@@ -730,6 +753,7 @@ fn workspace_tool_pins(extensions: &extensions::Registry) -> Vec<ToolPin<'_>> {
     // Availability is checked on each turn and again before dispatch.
     pins.push(delegation::PIN);
     pins.push(delegation::EXPLORE);
+    pins.push(implementation::PIN);
     pins.push(delegation::CANCEL);
     pins.push(delegation::WAIT);
     pins.push(delegation::STEER);

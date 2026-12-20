@@ -10,7 +10,7 @@ use serde_json::Value;
 /// The stamp covers the filtered staged tree, not the entire live checkout.
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(in crate::edits) struct Base {
+pub(crate) struct Base {
     directory: String,
     stamp: String,
 }
@@ -18,14 +18,29 @@ pub(in crate::edits) struct Base {
 /// A reviewable plan and the private workspace base it was prepared against.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Proposal {
+pub(crate) struct Proposal {
     pub(super) base: Base,
     pub(super) plan: Plan,
 }
 
 impl Proposal {
+    pub(crate) fn patch_schema() -> Value {
+        patch::schema()
+    }
+
+    pub(crate) fn validate_patch(arguments: &Value) -> Result<(), &'static str> {
+        patch::Arguments::parse(arguments).map(|_| ())
+    }
+
+    pub(crate) fn snapshot_for_test(
+        &self,
+        workspace: &Workspace,
+        stop: &impl Fn() -> bool,
+    ) -> Result<Snapshot, Failure> {
+        self.base.replay_for_test(workspace, &self.plan, stop)
+    }
     /// Prepares one complete patch against the original base, not against an earlier patch.
-    pub(super) fn prepare(
+    pub(crate) fn prepare(
         base: &Base,
         workspace: &Workspace,
         arguments: &Value,
@@ -46,7 +61,7 @@ impl Proposal {
     }
 
     /// The caller loads these bytes from a successful patch action, not from tool arguments.
-    pub(super) fn from_patch_result(bytes: &[u8], base: &Base) -> Result<Self, Failure> {
+    pub(crate) fn from_patch_result(bytes: &[u8], base: &Base) -> Result<Self, Failure> {
         if bytes.len() > MAX_PAYLOAD_BYTES {
             return Err("The sub-agent patch exceeds the saved result limit.".into());
         }
@@ -86,7 +101,13 @@ impl Proposal {
 }
 
 impl Base {
-    pub(in crate::edits) fn capture(
+    pub(crate) fn same_directory(&self, workspace: &Workspace) -> bool {
+        workspace
+            .directory_identity()
+            .is_ok_and(|identity| identity == self.directory)
+    }
+
+    pub(crate) fn capture(
         workspace: &Workspace,
         stop: &impl Fn() -> bool,
     ) -> io::Result<(Self, Snapshot)> {
@@ -100,7 +121,7 @@ impl Base {
     }
 
     /// The caller must resolve the authorized scope afresh before restoring.
-    pub(super) fn restore(
+    pub(crate) fn restore(
         &self,
         workspace: &Workspace,
         stop: &impl Fn() -> bool,

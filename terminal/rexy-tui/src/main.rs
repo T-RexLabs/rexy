@@ -99,9 +99,20 @@ struct Args {
     /// Run a private server for this terminal instead of the shared one.
     #[arg(long, conflicts_with = "attach")]
     standalone: bool,
+    #[command(flatten)]
+    delegation: SubAgentOptions,
+    #[arg(long, requires = "offline", hide = true)]
+    offline_delay_ms: Option<u64>,
+}
+
+#[derive(Clone, clap::Args)]
+struct SubAgentOptions {
     /// Enable experimental sub-agents for this private server.
     #[arg(long, requires = "standalone")]
     sub_agents: bool,
+    /// Allow implementation sub-agents to prepare private patches for review.
+    #[arg(long, requires = "sub_agents")]
+    implementation_sub_agents: bool,
     /// Maximum number of sub-agents that can run concurrently (default: 1).
     #[arg(long, requires = "sub_agents", value_parser = clap::value_parser!(u8).range(1..=16))]
     sub_agent_workers: Option<u8>,
@@ -114,8 +125,29 @@ struct Args {
     /// Add a named Explorer context and tool policy (`NAME:CONTEXT_BYTES:TOOLS`, repeatable).
     #[arg(long, requires = "explorer_scope")]
     explorer_profile: Vec<String>,
-    #[arg(long, requires = "offline", hide = true)]
-    offline_delay_ms: Option<u64>,
+}
+
+impl SubAgentOptions {
+    fn forward(&self, command: &mut Command) {
+        if self.sub_agents {
+            command.arg("--sub-agents");
+        }
+        if self.implementation_sub_agents {
+            command.arg("--implementation-sub-agents");
+        }
+        if let Some(count) = self.sub_agent_workers {
+            command.arg("--sub-agent-workers").arg(count.to_string());
+        }
+        if let Some(scope) = &self.explorer_scope {
+            command.arg("--explorer-scope").arg(scope);
+        }
+        if let Some(model) = &self.explorer_model {
+            command.arg("--explorer-model").arg(model);
+        }
+        for profile in &self.explorer_profile {
+            command.arg("--explorer-profile").arg(profile);
+        }
+    }
 }
 
 #[derive(Clone, clap::Args)]
@@ -307,21 +339,7 @@ impl Args {
         let server = self.server_path()?;
         let mut command = Command::new(server);
         command.arg("--workspace").arg(workspace);
-        if self.sub_agents {
-            command.arg("--sub-agents");
-        }
-        if let Some(count) = self.sub_agent_workers {
-            command.arg("--sub-agent-workers").arg(count.to_string());
-        }
-        if let Some(scope) = &self.explorer_scope {
-            command.arg("--explorer-scope").arg(scope);
-        }
-        if let Some(model) = &self.explorer_model {
-            command.arg("--explorer-model").arg(model);
-        }
-        for profile in &self.explorer_profile {
-            command.arg("--explorer-profile").arg(profile);
-        }
+        self.delegation.forward(&mut command);
         if !self.offline {
             command.env("REXY_EMBEDDED_SETUP", "1");
         }
@@ -970,6 +988,32 @@ impl PendingWorkspace {
 mod tests {
     use super::*;
     use rexy_protocol::Call;
+
+    #[test]
+    fn implementation_workers_require_explicit_private_server_opt_in(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let flag = "--implementation-sub-agents";
+        let base = [
+            "rexy",
+            "--standalone",
+            "--server",
+            "rexy-server",
+            "--sub-agents",
+        ];
+        let forwarded = |args: Args| -> io::Result<bool> {
+            Ok(args
+                .command(Path::new("."), false)?
+                .get_args()
+                .any(|arg| arg == flag))
+        };
+        assert!(!forwarded(Args::try_parse_from(base)?)?);
+        assert!(forwarded(Args::try_parse_from(
+            base.into_iter().chain([flag])
+        )?)?);
+        assert!(Args::try_parse_from(["rexy", "--standalone", flag]).is_err());
+        assert!(Args::try_parse_from(["rexy", "--sub-agents", flag]).is_err());
+        Ok(())
+    }
 
     #[test]
     fn explorer_profiles_are_forwarded_to_the_private_server(

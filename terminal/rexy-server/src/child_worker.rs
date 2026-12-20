@@ -34,97 +34,134 @@ impl Finalizer for ChildReplyFinalizer {
     }
 }
 
+enum Policy {
+    Advisory,
+    Explorer(Arc<ExplorerScope>),
+    Implementation(Arc<crate::implementation::Policy>),
+}
+
+struct Role {
+    worker: Worker,
+    provider: Box<dyn Provider + Send>,
+    gateway: Gateway<'static>,
+    policy: Policy,
+}
+
+impl Role {
+    fn new(
+        worker: Worker,
+        provider: Box<dyn Provider + Send>,
+        policy: Policy,
+    ) -> Result<Self, harness_runtime::gateway::Error> {
+        let mut gateway = Gateway::new();
+        let scope = match &policy {
+            Policy::Advisory => ClaimScope::Advisory,
+            Policy::Explorer(scope) => {
+                crate::workspace_tools::register_explorer(&mut gateway, Some(scope))?;
+                ClaimScope::Explorer
+            }
+            Policy::Implementation(policy) => {
+                crate::implementation::register(&mut gateway, policy)?;
+                ClaimScope::Implementation
+            }
+        };
+        Ok(Self {
+            worker: worker.with_claim_scope(scope),
+            provider,
+            gateway,
+            policy,
+        })
+    }
+
+    fn run(&mut self, store: &mut Store, stopping: &dyn Fn() -> bool) -> Result<Outcome, Error> {
+        let mut implementation;
+        let finalizer: &mut dyn Finalizer = match &self.policy {
+            Policy::Implementation(policy) => {
+                implementation = crate::implementation::Reply(policy.clone());
+                &mut implementation
+            }
+            _ => &mut ChildReplyFinalizer,
+        };
+        self.worker.run_next_configured_gateway(
+            store,
+            |store, session| {
+                let allowed = match &self.policy {
+                    Policy::Advisory => true,
+                    Policy::Explorer(scope) => {
+                        crate::workspace_tools::explorer_scope_authorized(store, session, scope)?
+                    }
+                    Policy::Implementation(policy) => policy.authorizes(store, session)?,
+                };
+                if !allowed {
+                    return Err(Error::SessionPolicyUnavailable);
+                }
+                Ok(self.provider.as_mut())
+            },
+            &mut self.gateway,
+            &super::now_ms,
+            RunOptions {
+                finalizer: Some(finalizer),
+                stopping,
+                on_draft: None,
+            },
+            ContextOptions::default(),
+            |_, _| Ok(()),
+        )
+    }
+}
+
+// A busy role gets one turn before the others get a chance. Skip idle roles
+// in the same pass so an empty queue never delays a ready assignment.
+fn run_ready<T>(
+    roles: &mut [T],
+    mut run: impl FnMut(&mut T) -> Result<Outcome, Error>,
+) -> Result<Outcome, Error> {
+    for _ in 0..roles.len() {
+        let result = run(&mut roles[0]);
+        roles.rotate_left(1);
+        if !matches!(result, Ok(Outcome::Idle)) {
+            return result;
+        }
+    }
+    Ok(Outcome::Idle)
+}
+
 impl ChildWorker {
     pub(crate) fn start(
         worker: Worker,
         explorer: Worker,
         mut store: Store,
-        mut providers: crate::config::SubAgentProviders,
+        providers: crate::config::SubAgentProviders,
         scope: Option<Arc<ExplorerScope>>,
+        implementation: Option<(Worker, Arc<crate::implementation::Policy>)>,
     ) -> std::io::Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
         let thread = thread::Builder::new()
             .name("rexy-sub-agent-worker".into())
             .spawn(move || {
-                let advisory = worker.with_claim_scope(ClaimScope::Advisory);
-                let explorer = explorer.with_claim_scope(ClaimScope::Explorer);
-                // Separate exact claim scopes keep advisory sessions tool-free.
-                let mut advisory_gateway = Gateway::new();
-                let mut explorer_gateway = Gateway::new();
-                if let Err(error) =
-                    crate::workspace_tools::register_explorer(&mut explorer_gateway, scope.as_ref())
-                {
-                    eprintln!("Sub-agent gateway could not start: {error}");
-                    return;
-                }
-                let mut finalizer = ChildReplyFinalizer;
+                let configure = || {
+                    let mut roles = vec![Role::new(worker, providers.advisory, Policy::Advisory)?];
+                    if let (Some(provider), Some(scope)) = (providers.explorer, scope) {
+                        roles.push(Role::new(explorer, provider, Policy::Explorer(scope))?);
+                    }
+                    if let (Some(provider), Some((worker, policy))) =
+                        (providers.implementation, implementation)
+                    {
+                        roles.push(Role::new(worker, provider, Policy::Implementation(policy))?);
+                    }
+                    Ok::<_, harness_runtime::gateway::Error>(roles)
+                };
+                let mut roles = match configure() {
+                    Ok(roles) => roles,
+                    Err(error) => {
+                        eprintln!("Sub-agent gateway could not start: {error}");
+                        return;
+                    }
+                };
                 let stopping = || stopping.load(Ordering::Relaxed);
-                let mut prefer_explorer = false;
                 while !stopping() {
-                    let mut run =
-                        |worker: &Worker,
-                         gateway: &mut Gateway<'_>,
-                         provider: &mut dyn Provider,
-                         explorer_scope: Option<&ExplorerScope>| {
-                            worker.run_next_configured_gateway(
-                                &mut store,
-                                |store, session| {
-                                    if let Some(allowed) = explorer_scope {
-                                        if !crate::workspace_tools::explorer_scope_authorized(
-                                            store, session, allowed,
-                                        )? {
-                                            return Err(Error::SessionPolicyUnavailable);
-                                        }
-                                    }
-                                    Ok(provider)
-                                },
-                                gateway,
-                                &super::now_ms,
-                                RunOptions {
-                                    finalizer: Some(&mut finalizer),
-                                    stopping: &stopping,
-                                    on_draft: None,
-                                },
-                                ContextOptions::default(),
-                                |_, _| Ok(()),
-                            )
-                        };
-                    let result = match (providers.explorer.as_deref_mut(), scope.as_deref()) {
-                        (Some(provider), Some(allowed)) if prefer_explorer => {
-                            run(&explorer, &mut explorer_gateway, provider, Some(allowed)).and_then(
-                                |outcome| match outcome {
-                                    Outcome::Idle if !stopping() => run(
-                                        &advisory,
-                                        &mut advisory_gateway,
-                                        providers.advisory.as_mut(),
-                                        None,
-                                    ),
-                                    _ => Ok(outcome),
-                                },
-                            )
-                        }
-                        (Some(provider), Some(allowed)) => run(
-                            &advisory,
-                            &mut advisory_gateway,
-                            providers.advisory.as_mut(),
-                            None,
-                        )
-                        .and_then(|outcome| match outcome {
-                            Outcome::Idle if !stopping() => {
-                                run(&explorer, &mut explorer_gateway, provider, Some(allowed))
-                            }
-                            _ => Ok(outcome),
-                        }),
-                        _ => run(
-                            &advisory,
-                            &mut advisory_gateway,
-                            providers.advisory.as_mut(),
-                            None,
-                        ),
-                    };
-                    prefer_explorer = !prefer_explorer;
-                    match result {
+                    match run_ready(&mut roles, |role| role.run(&mut store, &stopping)) {
                         Ok(Outcome::Idle) => thread::park_timeout(Duration::from_millis(125)),
                         Ok(_) => {}
                         Err(error) => {
@@ -139,6 +176,7 @@ impl ChildWorker {
             thread: Some(thread),
         })
     }
+
     pub(crate) fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(thread) = &self.thread {
@@ -155,5 +193,42 @@ impl Drop for ChildWorker {
                 eprintln!("Sub-agent worker thread stopped unexpectedly");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{run_ready, Error, Outcome};
+
+    #[test]
+    fn busy_roles_take_turns_and_skip_idle_queues() -> Result<(), Error> {
+        let mut roles = ["advisory", "explorer", "implementation"];
+        let mut order = Vec::new();
+        for _ in 0..6 {
+            run_ready(&mut roles, |role| {
+                order.push(*role);
+                Ok(Outcome::Finished)
+            })?;
+        }
+        assert_eq!(order, ["advisory", "explorer", "implementation"].repeat(2));
+        let result = run_ready(&mut roles, |role| {
+            Ok(if *role == "explorer" {
+                Outcome::Finished
+            } else {
+                Outcome::Idle
+            })
+        })?;
+        assert_eq!(result, Outcome::Finished);
+        assert_eq!(roles[0], "implementation");
+        let mut visits = 0;
+        assert_eq!(
+            run_ready(&mut roles, |_| {
+                visits += 1;
+                Ok(Outcome::Idle)
+            })?,
+            Outcome::Idle
+        );
+        assert_eq!(visits, roles.len());
+        Ok(())
     }
 }
