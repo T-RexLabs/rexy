@@ -920,13 +920,34 @@ pub fn settle_explorer_cancellation(
     let Some(lease) = store.claim_explorer_cancellation(clock(), 5_000)? else {
         return Ok(Outcome::Idle);
     };
+    recover_delegated_cancellation(store, &lease, clock)
+}
 
+/// Settles one implementation cancellation without a provider or tool adapter.
+/// This recovery does not clear an operator pause.
+/// # Errors
+/// Returns an error if the claim, recovery, or audit write fails.
+pub fn settle_implementation_cancellation(
+    store: &mut Store,
+    clock: &dyn Fn() -> i64,
+) -> Result<Outcome, Error> {
+    let Some(lease) = store.claim_implementation_cancellation(clock(), 5_000)? else {
+        return Ok(Outcome::Idle);
+    };
+    recover_delegated_cancellation(store, &lease, clock)
+}
+
+fn recover_delegated_cancellation(
+    store: &mut Store,
+    lease: &Lease,
+    clock: &dyn Fn() -> i64,
+) -> Result<Outcome, Error> {
     let mut gateway = Gateway::new();
-    gateway.recover_turn_tools(store, &lease, clock, clock())?;
-    store.import_inbox(&lease, clock())?;
+    gateway.recover_turn_tools(store, lease, clock, clock())?;
+    store.import_inbox(lease, clock())?;
     // With no adapters, interrupted goal actions are recorded as unknown, not replayed.
-    gateway.recover_before(store, &lease, clock, None)?;
-    store.finish_run(&lease, RunOutcome::Cancelled, clock())?;
+    gateway.recover_before(store, lease, clock, None)?;
+    store.finish_run(lease, RunOutcome::Cancelled, clock())?;
     Ok(Outcome::Finished)
 }
 
@@ -1233,7 +1254,9 @@ impl Run<'_, '_> {
             // for the audit trail, but never start a cancelled model call.
             if matches!(
                 self.claim_scope,
-                harness_store::ClaimScope::Advisory | harness_store::ClaimScope::Explorer
+                harness_store::ClaimScope::Advisory
+                    | harness_store::ClaimScope::Explorer
+                    | harness_store::ClaimScope::Implementation
             ) && self.store.runnable_goals(self.lease.session())?.is_empty()
             {
                 return self.end_activation();

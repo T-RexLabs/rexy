@@ -79,6 +79,8 @@ pub enum ClaimScope {
     Advisory,
     /// Accept only read-only explorer children with the reserved contract.
     Explorer,
+    /// Accept only implementation sub-agents with the reserved contract.
+    Implementation,
 }
 
 impl ClaimScope {
@@ -86,7 +88,7 @@ impl ClaimScope {
         match self {
             Self::All => None,
             Self::Root => Some(false),
-            Self::Child | Self::Advisory | Self::Explorer => Some(true),
+            Self::Child | Self::Advisory | Self::Explorer | Self::Implementation => Some(true),
         }
     }
 
@@ -94,6 +96,9 @@ impl ClaimScope {
         match self {
             Self::Advisory => Some((crate::ADVISORY_KIND, crate::ADVISORY_CONTRACT)),
             Self::Explorer => Some((crate::EXPLORER_KIND, crate::EXPLORER_CONTRACT)),
+            Self::Implementation => {
+                Some((crate::IMPLEMENTATION_KIND, crate::IMPLEMENTATION_CONTRACT))
+            }
             Self::All | Self::Root | Self::Child => None,
         }
     }
@@ -185,6 +190,18 @@ impl Store {
         duration_ms: i64,
     ) -> Result<Option<Lease>, Error> {
         self.claim_activation(ClaimScope::Explorer, true, now_ms, duration_ms)
+    }
+
+    /// Claims a cancelling implementation sub-agent for model-free recovery, even when paused.
+    /// The caller must not run a model or dispatch new tools with this lease.
+    /// # Errors
+    /// Returns an error for an invalid duration or a database failure.
+    pub fn claim_implementation_cancellation(
+        &mut self,
+        now_ms: i64,
+        duration_ms: i64,
+    ) -> Result<Option<Lease>, Error> {
+        self.claim_activation(ClaimScope::Implementation, true, now_ms, duration_ms)
     }
 
     fn claim_activation(

@@ -779,11 +779,17 @@ Add `--explorer-profile review:2048:read,search` to give Explorer sub-agents a n
 
 Choose any subset of `read`, `list`, and `search`, or use `none` for no tools. The context limit can be 0–16,384 UTF-8 bytes and applies only to the `context` field, not the question or tool output. It is not a secret filter. On restart, the selected profile must still have the same name, limit, and tool set; changes to other profiles do not affect that attempt. An attempt started without a profile requires the server to still have none configured.
 
+To allow patch proposals in Work mode, run `rexy --standalone --sub-agents --implementation-sub-agents`. For a shared server, add both sub-agent flags to its startup command. Enable this only if the configured model may read the filtered workspace. The Explorer directory limit does not apply to implementation sub-agents. Tool-call hooks are incompatible with this option.
+
+An implementation sub-agent can read, list and search the original files and prepare a single patch. Each successful patch replaces its previous proposal. To allow tests, configure [project checks](#project-checks) and use `--workspace-config`. Each check runs on a disposable copy with the proposed patch. Test output and files created by the check cannot change the proposal. If the staged files change or you replace the workspace directory, review your changes and delegate again.
+
 By default, one sub-agent can run alongside the parent. Add `--sub-agent-workers N` with `--sub-agents` to run up to `N` sub-agents concurrently across the server (1–16). Each parent attempt can have up to four open sub-agents, including advice pending review. Use `/sub-agents` to see recent sub-agents, their status, and returned advice. Use `/sub-agents GOAL ATTEMPT` to filter the list. To cancel pending work, use the `/cancel-sub-agent GOAL ATTEMPT SUB_AGENT` command shown for that sub-agent. A request already sent to the provider may still consume quota.
 
 Use `/inspect-sub-agent GOAL ATTEMPT SUB_AGENT` from the list to see status, queued or imported steering, and a preview of settled findings. Imported means saved in the sub-agent's history, not necessarily seen by a model. Inspection does not switch sessions, expose raw tool or model data, or grant control of the sub-agent.
 
 Once the parent imports a settled result, its transcript shows the sub-agent's goal ID, attempt, and status alongside any advisory preview. **Needs review** means the findings have not been verified or approved. A cancelled result does not display a provisional reply.
+
+If an implementation proposal is available, `/inspect-sub-agent-proposal GOAL ATTEMPT SUB_AGENT SUB_AGENT_ATTEMPT` shows its saved diff from the owning parent session. Press `A` to apply the displayed patch in Work mode, `R` to reject it or `Esc` to leave without deciding. Rexy checks the saved workspace state before applying the patch.
 
 The parent can wait for one sub-agent from the current user message. Rexy releases the parent worker while it waits. The parent resumes when the result arrives, when you steer the parent, or after 30 seconds. A restart preserves the original deadline. A timeout leaves the sub-agent running.
 
@@ -793,7 +799,7 @@ The parent model can also request cancellation of sub-agents it delegated for th
 
 The parent receives each result through its saved inbox. Findings have status `needs_review` and cannot verify a goal. To resume eligible work after a restart, start the server with `--sub-agents` again. Explorers also require the same scope, directory, and model selection. Replacing the directory at the same path does not preserve the assignment. The explorer scope requires a filesystem that reports directory creation times. With no scope, explorers stay queued.
 
-Explorers running on API-key connections do not resume after a server restart: the same key source does not prove that the key still belongs to the same account. If an explorer is held because its policy changed or its saved request predates the required checks, cancel it and delegate again. You can cancel a queued or held explorer even when sub-agents are disabled. Settling that cancellation does not call the model.
+To resume an implementation assignment, enable the same role and keep the original workspace and model selection. Explorers and implementation sub-agents using API keys cannot resume after a server restart. The key source alone cannot confirm the account. If Rexy holds a sub-agent because its policy changed, cancel it and delegate again. You can cancel queued or held assignments even when sub-agents are disabled. Settling that cancellation does not call the model.
 
 ## Workspace tools
 

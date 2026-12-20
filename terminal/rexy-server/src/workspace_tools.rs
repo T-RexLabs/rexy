@@ -57,7 +57,7 @@ pub(crate) fn register(
 }
 
 #[derive(Clone, Copy)]
-enum Kind {
+pub(crate) enum Kind {
     List,
     Read,
     Search,
@@ -101,9 +101,65 @@ impl TurnTool for Adapter {
     }
 
     fn argument_schema(&self) -> Value {
+        self.kind.argument_schema()
+    }
+
+    fn validate(&self, arguments: &Value) -> Result<(), &'static str> {
+        self.kind.parse(arguments).map(|_| ())
+    }
+
+    fn program_source(&self) -> Option<&str> {
+        Some("workspace")
+    }
+
+    fn concurrent_read(&self) -> Option<&dyn ConcurrentRead> {
+        Some(self)
+    }
+
+    fn execute(&mut self, context: &TurnContext<'_>, arguments: &Value) -> Outcome {
+        context.run_read(self, arguments)
+    }
+
+    fn reconcile(&mut self, _context: &TurnContext<'_>) -> Option<Outcome> {
+        // No durable external effect may be left by these read-only adapters.
+        Some(Outcome::Failed("workspace_read_interrupted"))
+    }
+}
+
+impl Kind {
+    pub(crate) fn private_schema(self) -> Value {
+        let mut schema = self.argument_schema();
+        if let Some(properties) = schema["properties"].as_object_mut() {
+            properties.remove("include_ignored");
+        }
+        schema
+    }
+
+    pub(crate) fn read_private(
+        self,
+        workspace: &Workspace,
+        arguments: &Value,
+        stop: &impl Fn() -> bool,
+    ) -> Result<Value, &'static str> {
+        Self::perform_parsed(workspace, self.parse_private(arguments)?, stop)
+    }
+
+    pub(crate) fn validate_private(self, arguments: &Value) -> Result<(), &'static str> {
+        self.parse_private(arguments).map(|_| ())
+    }
+
+    fn parse_private(self, arguments: &Value) -> Result<Arguments, &'static str> {
+        let parsed = self.parse(arguments)?;
+        if matches!(&parsed, Arguments::Search { options, .. } if options.include_ignored) {
+            return Err("implementation_search_option_unavailable");
+        }
+        Ok(parsed)
+    }
+
+    fn argument_schema(self) -> Value {
         let directory = json!({"type":"string","description":"Workspace-relative directory. Use . for the workspace root."});
         let pattern = json!({"type":"string","maxLength":512,"description":"Relative to path (the parent for a single file). * and ? match within a name. ** as a whole segment matches zero or more directories."});
-        match self.kind {
+        match self {
             Kind::List => json!({
                 "type":"object","properties":{"path":directory,"pattern":pattern},"required":["path"],"additionalProperties":false,
             }),
@@ -135,27 +191,6 @@ impl TurnTool for Adapter {
                 "required":["path"],"additionalProperties":false,
             }),
         }
-    }
-
-    fn validate(&self, arguments: &Value) -> Result<(), &'static str> {
-        self.kind.parse(arguments).map(|_| ())
-    }
-
-    fn program_source(&self) -> Option<&str> {
-        Some("workspace")
-    }
-
-    fn concurrent_read(&self) -> Option<&dyn ConcurrentRead> {
-        Some(self)
-    }
-
-    fn execute(&mut self, context: &TurnContext<'_>, arguments: &Value) -> Outcome {
-        context.run_read(self, arguments)
-    }
-
-    fn reconcile(&mut self, _context: &TurnContext<'_>) -> Option<Outcome> {
-        // No durable external effect may be left by these read-only adapters.
-        Some(Outcome::Failed("workspace_read_interrupted"))
     }
 }
 

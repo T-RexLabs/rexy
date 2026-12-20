@@ -6,6 +6,7 @@ use rexy_protocol::{
 };
 use serde_json::{json, Value};
 use std::{
+    fs,
     io::{self, BufRead, BufReader, Read, Write},
     net::TcpListener,
     path::Path,
@@ -2309,6 +2310,192 @@ fn assert_cancelled_explorer(
             .any(|event| event.kind == EventKind::ModelInput),
         "a held explorer built a model request"
     );
+    Ok(())
+}
+
+fn prepare_implementation(
+    root: &Path,
+) -> Result<(harness_store::Store, harness_store::ParentLink, i64)> {
+    use harness_store::{
+        ClaimScope, GoalKind, Message, RunOutcome, Store, Submission, IMPLEMENTATION_CONTRACT,
+        IMPLEMENTATION_KIND,
+    };
+
+    drop(Server::start(root, 0)?);
+    let path = offline_database(root)?;
+    let mut store = Store::open(&path)?;
+    store.open_session("parent", "rexy-user")?;
+    store.enqueue_owned(
+        &Message {
+            session: "parent",
+            actor: "rexy-user",
+            id: "first",
+            payload: b"Prepare a proposal",
+        },
+        1,
+    )?;
+    store.activate("parent", 1)?;
+    let parent = store
+        .claim_next_in(ClaimScope::Root, 1, 100)?
+        .ok_or("missing parent lease")?;
+    store.import_inbox(&parent, 2)?;
+    let (source, _) = store
+        .latest_user_message("parent")?
+        .ok_or("missing brief")?;
+    let turn = store.begin_model_turn_for_owner_source(&parent, source, Some(source), b"{}", 3)?;
+    let child = store.submit_turn_implementation(
+        &parent,
+        turn,
+        &Submission {
+            session: "implementation",
+            actor: "rexy-user",
+            source: "fixture",
+            idempotency_key: "implementation-once",
+            kind: GoalKind::new(IMPLEMENTATION_KIND),
+            contract: IMPLEMENTATION_CONTRACT,
+            payload: b"{}",
+        },
+        4,
+    )?;
+    let reply = br#"{"content":{"finish":"reply","text":"Delegated"}}"#;
+    store.record_model_response(&parent, turn, reply, false, 5)?;
+    store.finish_model_turn(&parent, turn, false, 6)?;
+    store.finish_run(&parent, RunOutcome::Succeeded, 7)?;
+    let link = store
+        .child_parent(child.goal_id)?
+        .ok_or("missing parent link")?;
+    Ok((store, link, child.goal_id))
+}
+
+#[test]
+fn paused_implementation_can_be_cancelled_after_restart_without_sub_agents() -> Result<()> {
+    use harness_store::{EventKind, Store};
+
+    let root = tempfile::tempdir()?;
+    let (mut store, link, child) = prepare_implementation(root.path())?;
+    assert!(store.request_worker_pause("implementation", 8)?);
+    assert!(store.claim_implementation_cancellation(9, 100)?.is_none());
+    drop(store);
+
+    let mut server = Server::start(root.path(), 0)?;
+    let cancel = Call::ChildCancel {
+        session: link.session.clone(),
+        goal_id: link.goal_id,
+        attempt: link.attempt,
+        child_goal_id: child,
+    };
+    assert_eq!(server.call(&cancel)?["accepted"], true);
+
+    let store = Store::open(offline_database(root.path())?)?;
+    let result = wait_for_explorer_result(&store)?;
+    assert_eq!(result["status"], "cancelled");
+    assert_eq!(result["child_goal"], child);
+    assert_eq!(result["child_attempt"], 1);
+    assert_eq!(server.call(&cancel)?["accepted"], false);
+    assert!(store.worker_pause_requested("implementation")?);
+    assert!(store
+        .events("implementation", 0)?
+        .iter()
+        .all(|event| event.kind != EventKind::ModelInput));
+    assert!(store
+        .implementation_proposal(&link, "rexy-user", child, 1)?
+        .is_none());
+    Ok(())
+}
+
+#[test]
+fn sub_agent_proposal_inspection_is_exact_and_read_only() -> Result<()> {
+    use harness_store::ClaimScope;
+
+    let root = tempfile::tempdir()?;
+    let file = root.path().join("file.txt");
+    fs::write(&file, "base\n")?;
+    let (mut store, link, child) = prepare_implementation(root.path())?;
+    store.open_session("other-owner", "someone-else")?;
+    let worker = store
+        .claim_next_in(ClaimScope::Implementation, 8, 100)?
+        .ok_or("missing implementation lease")?;
+    store.import_inbox(&worker, 9)?;
+    let input = store.begin_model_turn(&worker, 0, b"{}", 10)?;
+    let reply = br#"{"content":{"finish":"reply","text":"Patch ready"}}"#;
+    store.record_model_response(&worker, input, reply, false, 11)?;
+    store.finish_model_turn(&worker, input, false, 12)?;
+    let plan = serde_json::to_vec(&json!({
+        "base": {"directory": "inspection-fixture", "stamp": "inspection-fixture"},
+        "plan": [{
+            "path": "file.txt",
+            "before": {"text":"base\n", "executable":false},
+            "after": {"text":"changed\u{202e}\\u{202e}\n", "executable":true},
+        }],
+    }))?;
+    assert!(store.complete_implementation_reply(&worker, child, &plan, 13)?);
+    drop(store);
+
+    let mut server = Server::start(root.path(), 0)?;
+    let inspect = |session: &str, attempt, child_attempt| Call::SubAgentProposal {
+        session: session.into(),
+        goal_id: link.goal_id,
+        attempt,
+        child_goal_id: child,
+        child_attempt,
+    };
+    let list = server.call(&Call::Children {
+        session: link.session.clone(),
+        goal_id: Some(link.goal_id),
+        attempt: Some(link.attempt),
+    })?;
+    assert_eq!(list[0]["goal_id"], child);
+    assert_eq!(list[0]["proposal_attempt"], 1);
+    let call = inspect(&link.session, link.attempt, 1);
+    let proposal = server.call(&call)?;
+    assert_eq!(proposal["parent"]["session"], link.session);
+    assert_eq!(proposal["child_goal_id"], child);
+    assert_eq!(proposal["child_attempt"], 1);
+    assert_eq!(proposal["digest"].as_str().map(str::len), Some(64));
+    let diff = proposal["diff"].as_str().ok_or("missing diff")?;
+    assert!(diff.contains("old mode 100644\nnew mode 100755\n"));
+    assert!(diff.contains("-base\n+changed\\u{202e}\\\\u{202e}\n"));
+    assert!(!diff.contains('\u{202e}'));
+    assert_eq!(server.call(&call)?, proposal);
+    for denied in [
+        inspect("other-owner", link.attempt, 1),
+        inspect(&link.session, link.attempt + 1, 1),
+        inspect(&link.session, link.attempt, 2),
+    ] {
+        assert!(server.call(&denied).is_err());
+    }
+    let decide_for = |session: &str, attempt, child_attempt, digest: &str, approve| {
+        Call::SubAgentProposalDecide {
+            session: session.into(),
+            goal_id: link.goal_id,
+            attempt,
+            child_goal_id: child,
+            child_attempt,
+            digest: digest.to_owned(),
+            approve,
+        }
+    };
+    let digest = proposal["digest"]
+        .as_str()
+        .ok_or("missing proposal digest")?;
+    for denied in [
+        decide_for("other-owner", link.attempt, 1, digest, false),
+        decide_for(&link.session, link.attempt + 1, 1, digest, false),
+        decide_for(&link.session, link.attempt, 2, digest, false),
+    ] {
+        assert!(server.call(&denied).is_err());
+    }
+    let wrong_digest = "0".repeat(64);
+    let decide = |digest, approve| decide_for(&link.session, link.attempt, 1, digest, approve);
+    assert!(server.call(&decide(&wrong_digest, false)).is_err());
+    assert_eq!(server.call(&call)?["state"], "pending");
+    assert_eq!(server.call(&decide(digest, false))?["state"], "rejected");
+    drop(server);
+    let mut server = Server::start(root.path(), 0)?;
+    assert_eq!(server.call(&call)?["state"], "rejected");
+    assert_eq!(server.call(&decide(digest, false))?["state"], "rejected");
+    assert!(server.call(&decide(digest, true)).is_err());
+    assert_eq!(fs::read_to_string(file)?, "base\n");
     Ok(())
 }
 

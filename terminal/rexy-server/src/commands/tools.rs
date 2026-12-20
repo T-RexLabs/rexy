@@ -586,14 +586,14 @@ impl Propose {
                 || crate::now_ms() >= context.deadline_ms
                 || context.pause_requested()
         };
-        self.readiness.wait_standard(&stopping)?;
         if verification {
-            let policy = self
-                .readiness
-                .task_probe_policy(self.settings.bundled_probes)?;
-            self.readiness.wait_bound_probe(Some(&policy), &stopping)?;
-            return Ok(policy);
+            return super::private_check::verification_policy(
+                &self.readiness,
+                self.settings.bundled_probes,
+                &stopping,
+            );
         }
+        self.readiness.wait_standard(&stopping)?;
         if !automatic {
             return Ok(super::POLICY.into());
         }

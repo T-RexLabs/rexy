@@ -4,7 +4,7 @@ use super::layout::section;
 use super::menu::menu_entries;
 use super::workspace::workspace_label;
 use crate::app::{clean, App};
-use ratatui_core::{layout::Rect, terminal::Frame};
+use ratatui_core::{layout::Rect, terminal::Frame, text::Text};
 use ratatui_widgets::paragraph::{Paragraph, Wrap};
 
 pub(super) fn result_view(
@@ -102,7 +102,20 @@ pub(super) fn result_view(
         frame.render_widget(Paragraph::new(lines), body);
         return;
     }
-    let text = Paragraph::new(clean(&result.text)).wrap(Wrap { trim: false });
+    result_text(frame, app, result, body);
+}
+
+fn result_text(frame: &mut Frame, app: &App, result: &crate::app::ResultView, body: Rect) {
+    let mut content = Text::from(clean(&result.text));
+    if let Some(proposal) = &result.proposal {
+        content.push_line("");
+        content.extend(
+            proposal
+                .diff
+                .lines(body.width.into(), app.ui.theme.markdown, true),
+        );
+    }
+    let text = Paragraph::new(content).wrap(Wrap { trim: false });
     let limit = text
         .line_count(body.width)
         .saturating_sub(usize::from(body.height));

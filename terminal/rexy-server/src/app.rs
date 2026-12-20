@@ -305,6 +305,9 @@ impl Server {
             call @ (Call::Children { .. }
             | Call::SubAgentThread { .. }
             | Call::ChildCancel { .. }) => self.child_call(call),
+            call @ (Call::SubAgentProposal { .. } | Call::SubAgentProposalDecide { .. }) => {
+                self.proposal_call(call)
+            }
             Call::SessionCatalog => self.session_catalog(),
             Call::SessionTag {
                 session,
@@ -1916,6 +1919,95 @@ impl Server {
             }
             _ => unreachable!("only child calls are routed here"),
         }
+    }
+
+    fn proposal_call(&mut self, call: Call) -> Result<Value, RemoteError> {
+        match call {
+            Call::SubAgentProposalDecide {
+                session,
+                goal_id,
+                attempt,
+                child_goal_id,
+                child_attempt,
+                digest,
+                approve,
+            } => {
+                self.require_review_session(&session)?;
+                if approve && !crate::mode::writable(&self.store, &session) {
+                    return Err(rpc_error(
+                        -32006,
+                        "Switch to Work mode to apply a sub-agent proposal.",
+                    ));
+                }
+                let parent = ParentLink {
+                    session,
+                    goal_id,
+                    attempt,
+                };
+                let bytes = self.sub_agent_proposal(&parent, child_goal_id, child_attempt)?;
+                let state = self
+                    .edits
+                    .decide_proposal(
+                        &parent,
+                        (child_goal_id, child_attempt),
+                        &bytes,
+                        &digest,
+                        approve,
+                    )
+                    .map_err(|error| edit_error(&*error))?
+                    .ok_or_else(|| {
+                        rpc_error(
+                            -32005,
+                            "The sub-agent proposal or digest is unavailable for that decision.",
+                        )
+                    })?;
+                Ok(
+                    json!({ "parent": parent, "child_goal_id": child_goal_id, "child_attempt": child_attempt, "state": state }),
+                )
+            }
+            Call::SubAgentProposal {
+                session,
+                goal_id,
+                attempt,
+                child_goal_id,
+                child_attempt,
+            } => {
+                self.require_owner(&session)?;
+                let parent = ParentLink {
+                    session,
+                    goal_id,
+                    attempt,
+                };
+                let bytes = self.sub_agent_proposal(&parent, child_goal_id, child_attempt)?;
+                let (digest, diff) = crate::edits::inspect_proposal(&bytes)
+                    .ok_or_else(|| rpc_error(-32004, "Sub-agent proposal unavailable"))?;
+                let state = self
+                    .edits
+                    .proposal_state(&parent, (child_goal_id, child_attempt), &digest)
+                    .map_err(|error| edit_error(&error))?;
+                Ok(json!({
+                    "state": state,
+                    "parent": parent,
+                    "child_goal_id": child_goal_id,
+                    "child_attempt": child_attempt,
+                    "digest": digest,
+                    "diff": diff,
+                }))
+            }
+            _ => Err(rpc_error(-32601, "Unknown proposal method")),
+        }
+    }
+
+    fn sub_agent_proposal(
+        &self,
+        parent: &ParentLink,
+        child_goal_id: i64,
+        child_attempt: i64,
+    ) -> Result<Vec<u8>, RemoteError> {
+        self.store
+            .implementation_proposal(parent, ACTOR, child_goal_id, child_attempt)
+            .map_err(|error| store_error(&error))?
+            .ok_or_else(|| rpc_error(-32004, "Sub-agent proposal unavailable"))
     }
 
     fn history_call(&mut self, call: Call) -> Result<Value, RemoteError> {

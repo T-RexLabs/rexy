@@ -686,7 +686,9 @@ fn result(body: &Value, tool: &str) -> Result<Value, Failure> {
         .filter_map(|text| serde_json::from_str::<Value>(text).ok());
     let field = match tool {
         "workspace.list" | "workspace.search" => "items",
-        "workspace.read" => "revision",
+        "workspace.read" | "subagent.read" => "revision",
+        "subagent.patch" => "plan",
+        "subagent.test" => "proposal_digest",
         "workspace.apply_patch" => "edit_id",
         _ => "command_id",
     };
@@ -845,4 +847,153 @@ esac
         ),
     )?;
     Ok(tools)
+}
+
+#[test]
+fn implementation_proposal_stays_private_until_approved() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let project = root.path().join("project");
+    setup_project(&project)?;
+    fs::write(
+        project.join("src/limit.h"),
+        format!("#define LIMIT_MAX 10\n{HEADER}"),
+    )?;
+    let source = project.join("src/limit.c");
+    let original = fs::read_to_string(&source)?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()),
+    )?;
+    let sandbox = std::env::var_os("REXY_TEST_TASK_SANDBOX");
+    let (_server, mut call) =
+        connect_configured(root.path(), &project, &config, true, |command| {
+            command.args(["--sub-agents", "--implementation-sub-agents"]);
+            if let Some(path) = &sandbox {
+                command.env("REXY_MACOS_SANDBOX_DIR", path).env(
+                    "REXY_MACOS_DEV_SANDBOX_DIR",
+                    root.path().join("no-rust-guest"),
+                );
+            }
+        })?;
+    call("initialize", json!({"version":VERSION}))?;
+    call("session.open", json!({"session":"shared"}))?;
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"fix","text":"parent-only-marker"}),
+    )?;
+    let (connection, _, body) =
+        read_provider_request(&listener).map_err(|e| format!("initial {e}"))?;
+    assert!(model_projection(&body)?["turn_tools"]
+        .to_string()
+        .contains("subagent.implement"));
+    send_tools(
+        connection,
+        &json!([{"name":"subagent.implement","arguments":{"question":"Clamp the C function to 0–10."}}]),
+    )?;
+    let first = read_provider_request(&listener).map_err(|e| format!("first {e}"))?;
+    let second = read_provider_request(&listener).map_err(|e| format!("second {e}"))?;
+    let (parent, worker) = if first.2.to_string().contains("parent-only-marker") {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    assert!(!worker.2.to_string().contains("parent-only-marker"));
+    send_reply(parent.0, "Waiting for a proposal.")?;
+    wait_for_reply(&mut call, "Waiting for a proposal.")?;
+    let tested = propose_range_change(&listener, worker.0, &worker.2, sandbox.is_some())?;
+    let (parent, _, body) =
+        read_provider_request(&listener).map_err(|e| format!("followup {e}"))?;
+    assert!(body.to_string().contains("Ready for review."));
+    send_reply(parent, "Review the proposed change.")?;
+    wait_for_reply(&mut call, "Review the proposed change.")?;
+    let children = call("session.children", json!({"session":"shared"}))?;
+    let child = &children[0];
+    assert_eq!(child["status"], "needs_review");
+    let mut ids = json!({"session":"shared","goal_id":child["parent_goal"],"attempt":child["parent_attempt"],
+        "child_goal_id":child["goal_id"],"child_attempt":child["proposal_attempt"]});
+    let proposal = call("session.sub_agent_proposal", ids.clone())?;
+    assert_eq!(proposal["state"], "pending");
+    if let Some(digest) = tested {
+        assert_eq!(proposal["digest"], digest);
+    }
+    assert!(proposal["diff"]
+        .as_str()
+        .is_some_and(|diff| diff.contains(&format!("-{ORIGINAL}\n+{FIXED}\n"))));
+    assert_eq!(fs::read_to_string(&source)?, original);
+    ids["digest"] = proposal["digest"].clone();
+    ids["approve"] = json!(true);
+    assert_eq!(
+        call("session.sub_agent_proposal_decide", ids)?["state"],
+        "applied"
+    );
+    assert_eq!(
+        fs::read_to_string(source)?,
+        original.replace(ORIGINAL, FIXED)
+    );
+    Ok(())
+}
+
+fn propose_range_change(
+    listener: &TcpListener,
+    stream: TcpStream,
+    body: &Value,
+    run_check: bool,
+) -> Result<Option<String>, Failure> {
+    let tool = |stream, body, name, args: Value| {
+        write_fixture_reply(
+            stream,
+            body,
+            &json!({"finish":"turn_tools","calls":[{"name":name,"arguments":args}]}),
+        )
+    };
+    let projection = model_projection(body)?;
+    let tools = projection["turn_tools"].as_array().ok_or("Missing tools")?;
+    assert!(tools.iter().all(|tool| matches!(
+        tool["name"].as_str(),
+        Some(
+            "subagent.read"
+                | "subagent.list"
+                | "subagent.search"
+                | "subagent.patch"
+                | "subagent.test"
+        )
+    )));
+    tool(stream, body, "subagent.read", json!({"path":"src/limit.c"}))?;
+    let (stream, _, body) = read_provider_request(listener).map_err(|e| format!("read {e}"))?;
+    let read = result(&body, "subagent.read")?;
+    assert!(read.to_string().contains(ORIGINAL));
+    tool(
+        stream,
+        &body,
+        "subagent.patch",
+        json!({
+                "patch":format!("*** Begin Patch\n*** Update File: src/limit.c\n@@\n-{ORIGINAL}\n+{FIXED}\n*** End Patch"),
+                "revisions":{"src/limit.c":read["revision"]},"preview":false
+        }),
+    )?;
+    let (stream, _, body) = read_provider_request(listener).map_err(|e| format!("patch {e}"))?;
+    assert!(result(&body, "subagent.patch")?.to_string().contains(FIXED));
+    let (stream, body, tested) = if run_check {
+        tool(stream, &body, "subagent.test", json!({"check":"range"}))?;
+        let (next, _, body) = read_provider_request_within(listener, Duration::from_secs(60))?;
+        let check = result(&body, "subagent.test")?;
+        assert_eq!(check["state"], "succeeded", "{check}");
+        assert_eq!(check["output"]["exit_code"], 0);
+        assert_eq!(check["output"]["stdout"], "Range check passed\n");
+        let digest = check["proposal_digest"]
+            .as_str()
+            .ok_or("Missing tested digest")?;
+        (next, body, Some(digest.to_owned()))
+    } else {
+        (stream, body, None)
+    };
+    write_fixture_reply(
+        stream,
+        &body,
+        &json!({"finish":"reply","text":"Ready for review."}),
+    )?;
+    Ok(tested)
 }

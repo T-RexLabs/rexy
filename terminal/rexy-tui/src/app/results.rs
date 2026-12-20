@@ -25,6 +25,15 @@ impl App {
         let Some(result) = &mut self.result else {
             return Ok(());
         };
+        if let Some(decision) = result
+            .proposal
+            .as_ref()
+            .and_then(|proposal| proposal.decision(self.session.as_deref(), key))
+        {
+            connection.send(decision)?;
+            self.result = self.return_result.take();
+            return Ok(());
+        }
         if result.task_edits.is_some() {
             return self.task_edit_key(key.code, connection);
         }
@@ -116,6 +125,7 @@ impl App {
             improvement_actions: crate::improvements::Actions::default(),
             task_source: None,
             task_edits: None,
+            proposal: None,
         });
     }
 

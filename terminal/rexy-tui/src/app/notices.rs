@@ -189,6 +189,8 @@ impl App {
             | Call::HistorySend { .. }) => self.history_search_reply(&call, result)?,
             call @ (Call::Children { .. }
             | Call::SubAgentThread { .. }
+            | Call::SubAgentProposal { .. }
+            | Call::SubAgentProposalDecide { .. }
             | Call::ChildCancel { .. }) => {
                 self.delegation_reply(&call, result)?;
             }

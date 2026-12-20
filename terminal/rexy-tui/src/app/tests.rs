@@ -547,7 +547,8 @@ fn child_commands_target_the_current_session_and_selected_attempt() -> io::Resul
         &list,
         serde_json::json!([
             {"parent_goal": 12, "parent_attempt": 3, "goal_id": 19, "status": "queued"},
-            {"parent_goal": 12, "parent_attempt": 3, "goal_id": 18, "status": "needs_review", "reply": "Two entries"}
+            {"parent_goal": 12, "parent_attempt": 3, "goal_id": 18, "status": "needs_review", "reply": "Two entries"},
+            {"parent_goal": 12, "parent_attempt": 3, "goal_id": 17, "status": "needs_review", "proposal_attempt": 1}
         ]),
     )?;
     let result = app
@@ -558,6 +559,13 @@ fn child_commands_target_the_current_session_and_selected_attempt() -> io::Resul
     assert!(result.text.contains("/inspect-sub-agent 12 3 19"));
     assert!(result.text.contains("/cancel-sub-agent 12 3 19"));
     assert!(result.text.contains("Advice · Two entries"));
+    assert!(result
+        .text
+        .contains("/inspect-sub-agent-proposal 12 3 17 1"));
+    assert_eq!(
+        result.text.matches("/inspect-sub-agent-proposal").count(),
+        1
+    );
     Ok(())
 }
 
@@ -597,6 +605,128 @@ fn sub_agent_thread_opens_a_result_without_switching_sessions() -> io::Result<()
         .contains("Result\nThe scheduler reopens the run."));
     assert_eq!(app.session.as_deref(), Some("parent"));
     assert!(calls.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn sub_agent_proposal_command_only_displays_the_exact_attempt_diff() -> io::Result<()> {
+    use ratatui_core::{backend::TestBackend, buffer::Cell, terminal::Terminal};
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.session = Some("parent".into());
+    app.composer = Composer::at_end("/inspect-sub-agent-proposal 12 3 19 1".into());
+    app.input(
+        Input::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        &connection,
+    )?;
+    let call = calls.try_recv().map_err(io::Error::other)?;
+    assert!(matches!(
+        &call,
+        Call::SubAgentProposal {
+            session, goal_id: 12, attempt: 3, child_goal_id: 19, child_attempt: 1,
+        } if session == "parent"
+    ));
+    app.reply(
+        call,
+        serde_json::json!({"state":"pending","digest": "a".repeat(64), "diff": "--- a/file\n+++ b/file\n@@ -1 +1 @@\n-base\n+changed\n"}),
+        &connection,
+    )?;
+    let result = app
+        .result
+        .as_ref()
+        .ok_or_else(|| io::Error::other("Missing sub-agent proposal"))?;
+    assert!(result
+        .text
+        .contains("Sub-agent 19 · Attempt 1 · Needs approval"));
+
+    let colors = app.ui.theme.markdown.diff;
+    for width in [44, 96] {
+        let mut terminal = Terminal::new(TestBackend::new(width, 24)).map_err(io::Error::other)?;
+        terminal
+            .draw(|frame| {
+                crate::view::draw(frame, &app);
+            })
+            .map_err(io::Error::other)?;
+        let screen = &terminal.backend().buffer().content;
+        let display = screen.iter().map(Cell::symbol).collect::<String>();
+        assert!(
+            display.contains("A Apply") && display.contains("R Reject"),
+            "{display}"
+        );
+        assert!(!display.contains(&"a".repeat(64)));
+        for (text, fg, bg) in [
+            ("base", colors.removed, colors.removed_background),
+            ("changed", colors.added, colors.added_background),
+        ] {
+            let word = screen
+                .windows(text.len())
+                .find(|word| word.iter().map(Cell::symbol).collect::<String>() == text)
+                .ok_or_else(|| io::Error::other(format!("Missing {text}")))?;
+            assert!(
+                word.iter().all(|cell| cell.fg == fg && cell.bg == bg),
+                "{text}"
+            );
+        }
+    }
+    assert_eq!(app.session.as_deref(), Some("parent"));
+    assert!(calls.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn proposal_keys_decide_only_the_displayed_attempt_in_its_parent() -> io::Result<()> {
+    for (key, approve) in [('a', true), ('r', false)] {
+        let (connection, calls) = Connection::test_requests();
+        let mut app = App::new(None, Ui::default());
+        app.phase = Phase::Ready;
+        app.session = Some("parent".into());
+        let inspected = Call::SubAgentProposal {
+            session: "parent".into(),
+            goal_id: 12,
+            attempt: 3,
+            child_goal_id: 19,
+            child_attempt: 1,
+        };
+        let digest = "a".repeat(64);
+        let proposal =
+            serde_json::json!({"state":"pending","digest": digest, "diff":"-base\n+changed\n"});
+        app.delegation_reply(&inspected, proposal.clone())?;
+        let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        app.input(Input::Key(press(KeyCode::Esc)), &connection)?;
+        assert!(app.result.is_none());
+        assert!(calls.try_recv().is_err());
+
+        app.delegation_reply(&inspected, proposal)?;
+        let decision = press(KeyCode::Char(key));
+        app.session = Some("another".into());
+        app.input(Input::Key(decision), &connection)?;
+        app.session = Some("parent".into());
+        app.input(
+            Input::Key(KeyEvent::new(decision.code, KeyModifiers::CONTROL)),
+            &connection,
+        )?;
+        app.input(Input::Key(press(KeyCode::Enter)), &connection)?;
+        assert!(calls.try_recv().is_err());
+        app.input(Input::Key(decision), &connection)?;
+        assert!(app.result.is_none());
+        let call = calls.try_recv().map_err(io::Error::other)?;
+        assert!(matches!(
+            call,
+            Call::SubAgentProposalDecide {
+                session, goal_id:12, attempt:3, child_goal_id:19, child_attempt:1,
+                digest: saved, approve: choice,
+            } if session=="parent" && saved == digest && choice == approve
+        ));
+        let settled = if approve { "applied" } else { "rejected" };
+        app.delegation_reply(
+            &inspected,
+            serde_json::json!({"state":settled,"digest":digest,"diff":"-base\n+changed\n"}),
+        )?;
+        app.input(Input::Key(decision), &connection)?;
+        assert!(app.result.is_some());
+        assert!(calls.try_recv().is_err());
+    }
     Ok(())
 }
 

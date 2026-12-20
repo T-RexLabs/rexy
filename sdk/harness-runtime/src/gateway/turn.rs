@@ -152,6 +152,46 @@ impl TurnContext<'_> {
         store.submit_turn_explorer_with_tools(lease, self.input_sequence, request, tools, now_ms)
     }
 
+    /// Admits an implementation sub-agent from this model action's saved turn.
+    /// The host must build the assignment after checking its own workspace policy.
+    ///
+    /// # Errors
+    /// Returns an error if the invocation, lease, saved owner input, or assignment is invalid.
+    pub fn submit_implementation(
+        &self,
+        store: &mut Store,
+        request: &harness_store::Submission<'_>,
+        now_ms: i64,
+    ) -> Result<harness_store::Admission, harness_store::Error> {
+        let lease = self.delegation_lease(request.actor)?;
+        store.submit_turn_implementation(lease, self.input_sequence, request, now_ms)
+    }
+
+    /// Resolves this model action's implementation assignment from the worker lease.
+    /// The returned request does not authorize publication.
+    ///
+    /// # Errors
+    /// Returns an error if this is not a leased model invocation or the store rejects the read.
+    pub fn implementation_assignment(
+        &self,
+        now_ms: i64,
+    ) -> Result<Option<(i64, Vec<u8>)>, harness_store::Error> {
+        let lease = self.delegation_lease(self.actor)?;
+        self.store.implementation_assignment(lease, now_ms)
+    }
+
+    /// Loads the last successful private patch using this model action's exact lease.
+    ///
+    /// # Errors
+    /// Returns an error if the implementation assignment or action record is unavailable.
+    pub fn implementation_patch(
+        &self,
+        now_ms: i64,
+    ) -> Result<Option<Vec<u8>>, harness_store::Error> {
+        let lease = self.delegation_lease(self.actor)?;
+        self.store.implementation_patch(lease, now_ms)
+    }
+
     /// Requests cancellation on behalf of this top-level model action's saved turn.
     /// # Errors
     /// Returns an error if the action, saved turn, or delegated goal is unavailable.

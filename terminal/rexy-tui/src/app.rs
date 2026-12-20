@@ -153,6 +153,7 @@ struct SessionDraft {
 }
 
 pub(crate) struct ResultView {
+    pub(crate) proposal: Option<delegation::ProposalReview>,
     pub(crate) title: &'static str,
     pub(crate) text: String,
     pub(crate) scroll: u16,

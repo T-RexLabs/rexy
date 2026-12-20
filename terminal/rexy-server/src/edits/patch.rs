@@ -126,6 +126,12 @@ impl Arguments {
         }
         Ok(Plan::Group(files))
     }
+
+    pub(super) fn private_plan(mut self, workspace: &Workspace) -> Result<Plan, &'static str> {
+        // A private proposal is still a write candidate, never a preview of a protected path.
+        self.preview = false;
+        self.plan(workspace)
+    }
 }
 
 fn ancestor(parent: &str, child: &str) -> bool {
@@ -574,6 +580,32 @@ mod tests {
         assert_eq!(fs::read_to_string(project.join("dispatch.rs"))?, "new\n");
         assert_eq!(fs::read_to_string(project.join("view.rs"))?, "new\n");
         assert!(!project.join("actions.rs").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn patch_prepared_in_snapshot_preserves_the_original_base() -> Result<(), crate::Failure> {
+        let project = tempfile::tempdir()?;
+        let path = project.path().join("note.txt");
+        fs::write(&path, "original\n")?;
+        let workspace = Workspace::open(project.path())?;
+        let snapshot = workspace.stage(&|| false)?;
+        let staging = Workspace::open(snapshot.path())?;
+        fs::write(&path, "concurrent\n")?;
+
+        let arguments = json!({
+            "patch": "*** Begin Patch\n*** Update File: note.txt\n@@\n-original\n+proposed\n*** End Patch",
+            "preview": false,
+            "revisions": {"note.txt": workspace::text_revision("original\n")},
+        });
+        let plan = Arguments::parse(&arguments)?.plan(&staging)?;
+        plan.apply_to_snapshot(&snapshot)?;
+        assert_eq!(
+            fs::read_to_string(snapshot.path().join("note.txt"))?,
+            "proposed\n"
+        );
+        assert_eq!(fs::read_to_string(&path)?, "concurrent\n");
+        assert!(!plan.matches_base(&workspace)?);
         Ok(())
     }
 

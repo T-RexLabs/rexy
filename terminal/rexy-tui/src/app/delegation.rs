@@ -1,8 +1,9 @@
-//! Operator commands for inspecting and cancelling delegated work.
+//! Operator commands for inspecting, reviewing and cancelling delegated work.
 
 use super::App;
 use crate::{actions::Action, connection::Connection};
-use rexy_protocol::Call;
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
+use rexy_protocol::{Call, EditState};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{fmt::Write as _, io};
@@ -11,6 +12,7 @@ use std::{fmt::Write as _, io};
 struct Child {
     parent_goal: i64,
     parent_attempt: i64,
+    proposal_attempt: Option<i64>,
     reply: Option<String>,
     goal_id: i64,
     status: String,
@@ -27,6 +29,50 @@ struct SubAgentThread {
 struct Steering {
     text: String,
     imported: bool,
+}
+
+#[derive(Deserialize)]
+struct SubAgentProposal {
+    state: EditState,
+    diff: String,
+    digest: String,
+}
+
+pub(crate) struct ProposalReview {
+    pub(crate) pending: bool,
+    pub(crate) diff: crate::diff::Diff,
+    session: String,
+    goal_id: i64,
+    attempt: i64,
+    child_goal_id: i64,
+    child_attempt: i64,
+    digest: String,
+}
+
+impl ProposalReview {
+    pub(super) fn decision(&self, session: Option<&str>, key: KeyEvent) -> Option<Call> {
+        if !self.pending
+            || session != Some(self.session.as_str())
+            || key.kind != KeyEventKind::Press
+            || !key.modifiers.is_empty()
+        {
+            return None;
+        }
+        let approve = match key.code {
+            KeyCode::Char('a' | 'A') => true,
+            KeyCode::Char('r' | 'R') => false,
+            _ => return None,
+        };
+        Some(Call::SubAgentProposalDecide {
+            session: self.session.clone(),
+            goal_id: self.goal_id,
+            attempt: self.attempt,
+            child_goal_id: self.child_goal_id,
+            child_attempt: self.child_attempt,
+            digest: self.digest.clone(),
+            approve,
+        })
+    }
 }
 
 impl App {
@@ -62,6 +108,21 @@ impl App {
                     child_goal_id: *child_goal_id,
                 }
             }
+            (
+                Action::InspectSubAgentProposal,
+                Ok([goal_id, attempt, child_goal_id, child_attempt]),
+            ) if [goal_id, attempt, child_goal_id, child_attempt]
+                .into_iter()
+                .all(|id| *id > 0) =>
+            {
+                Call::SubAgentProposal {
+                    session,
+                    goal_id: *goal_id,
+                    attempt: *attempt,
+                    child_goal_id: *child_goal_id,
+                    child_attempt: *child_attempt,
+                }
+            }
             (Action::CancelChild, Ok([goal_id, attempt, child_goal_id])) => Call::ChildCancel {
                 session,
                 goal_id: *goal_id,
@@ -72,6 +133,9 @@ impl App {
                 let usage = match action {
                     Action::Children => "/sub-agents GOAL ATTEMPT",
                     Action::InspectSubAgent => "/inspect-sub-agent GOAL ATTEMPT SUB_AGENT",
+                    Action::InspectSubAgentProposal => {
+                        "/inspect-sub-agent-proposal GOAL ATTEMPT SUB_AGENT SUB_AGENT_ATTEMPT"
+                    }
                     _ => "/cancel-sub-agent GOAL ATTEMPT SUB_AGENT",
                 };
                 self.error = Some(format!("Use {usage}."));
@@ -86,33 +150,7 @@ impl App {
         match call {
             Call::Children { session, .. } if self.session.as_ref() == Some(session) => {
                 let children: Vec<Child> = serde_json::from_value(result)?;
-                let mut detail = String::new();
-                if children.is_empty() {
-                    detail.push_str("No sub-agents.");
-                }
-                for child in children {
-                    let _ = writeln!(
-                        detail,
-                        "Sub-agent {} · {} · Parent {} · Attempt {}",
-                        child.goal_id, child.status, child.parent_goal, child.parent_attempt
-                    );
-                    let _ = writeln!(
-                        detail,
-                        "/inspect-sub-agent {} {} {}",
-                        child.parent_goal, child.parent_attempt, child.goal_id
-                    );
-                    if let Some(reply) = child.reply {
-                        let _ = writeln!(detail, "Advice · {reply}");
-                    } else if matches!(child.status.as_str(), "queued" | "running") {
-                        let _ = writeln!(
-                            detail,
-                            "/cancel-sub-agent {} {} {}",
-                            child.parent_goal, child.parent_attempt, child.goal_id
-                        );
-                    }
-                    detail.push('\n');
-                }
-                self.show_result("Sub-agents", detail);
+                self.show_result("Sub-agents", list_detail(children));
             }
             Call::SubAgentThread {
                 session,
@@ -121,6 +159,46 @@ impl App {
             } if self.session.as_ref() == Some(session) => {
                 let thread: SubAgentThread = serde_json::from_value(result)?;
                 self.show_result("Sub-agent thread", thread_detail(*child_goal_id, thread));
+            }
+            Call::SubAgentProposal {
+                session,
+                goal_id,
+                attempt,
+                child_goal_id,
+                child_attempt,
+            } if self.session.as_ref() == Some(session) => {
+                let proposal: SubAgentProposal = serde_json::from_value(result)?;
+                self.show_result(
+                    "Sub-agent proposal",
+                    format!(
+                        "Sub-agent {child_goal_id} · Attempt {child_attempt} · {}",
+                        proposal.state.label()
+                    ),
+                );
+                if let Some(view) = &mut self.result {
+                    view.proposal = Some(ProposalReview {
+                        pending: proposal.state == EditState::Pending,
+                        diff: crate::diff::Diff::parse(&super::clean(&proposal.diff)),
+                        session: session.clone(),
+                        goal_id: *goal_id,
+                        attempt: *attempt,
+                        child_goal_id: *child_goal_id,
+                        child_attempt: *child_attempt,
+                        digest: proposal.digest,
+                    });
+                }
+            }
+            Call::SubAgentProposalDecide {
+                session,
+                child_goal_id,
+                child_attempt,
+                ..
+            } if self.session.as_ref() == Some(session) => {
+                let state: EditState = serde_json::from_value(result["state"].clone())?;
+                self.local_notice(format!(
+                    "Sub-agent {child_goal_id} · Attempt {child_attempt} · {}",
+                    state.label()
+                ));
             }
             Call::ChildCancel {
                 session,
@@ -138,6 +216,43 @@ impl App {
         }
         Ok(())
     }
+}
+
+fn list_detail(children: Vec<Child>) -> String {
+    let mut detail = String::new();
+    if children.is_empty() {
+        detail.push_str("No sub-agents.");
+    }
+    for child in children {
+        let _ = writeln!(
+            detail,
+            "Sub-agent {} · {} · Parent {} · Attempt {}",
+            child.goal_id, child.status, child.parent_goal, child.parent_attempt
+        );
+        let _ = writeln!(
+            detail,
+            "/inspect-sub-agent {} {} {}",
+            child.parent_goal, child.parent_attempt, child.goal_id
+        );
+        if let Some(attempt) = child.proposal_attempt {
+            let _ = writeln!(
+                detail,
+                "/inspect-sub-agent-proposal {} {} {} {attempt}",
+                child.parent_goal, child.parent_attempt, child.goal_id
+            );
+        }
+        if let Some(reply) = child.reply {
+            let _ = writeln!(detail, "Advice · {reply}");
+        } else if matches!(child.status.as_str(), "queued" | "running") {
+            let _ = writeln!(
+                detail,
+                "/cancel-sub-agent {} {} {}",
+                child.parent_goal, child.parent_attempt, child.goal_id
+            );
+        }
+        detail.push('\n');
+    }
+    detail
 }
 
 fn thread_detail(goal_id: i64, thread: SubAgentThread) -> String {

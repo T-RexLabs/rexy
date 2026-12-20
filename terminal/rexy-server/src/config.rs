@@ -60,6 +60,9 @@ pub(crate) struct Args {
     /// Add a named Explorer context and tool policy (`NAME:CONTEXT_BYTES:TOOLS`, repeatable).
     #[arg(long, requires = "explorer_scope", value_parser = crate::workspace_tools::ExplorerProfile::parse)]
     explorer_profile: Vec<crate::workspace_tools::ExplorerProfile>,
+    /// Allow implementation sub-agents to propose changes to this workspace.
+    #[arg(long, requires = "sub_agents")]
+    implementation_sub_agents: bool,
     /// Shorten the offline run budget for crash recovery checks.
     #[arg(long, requires = "offline", hide = true)]
     offline_run_budget_ms: Option<u32>,
@@ -271,7 +274,16 @@ impl Args {
             .map_err(|error| Issue::provider(error.as_ref(), false))?;
         let explorer_generation = explorer_profile
             .filter(|profile| profile.chatgpt_account().is_none())
-            .map(|_| explorer_generation())
+            .map(|_| delegated_generation())
+            .transpose()?;
+        let implementation_profile = profile.filter(|_| self.implementation_sub_agents);
+        let connect_implementation = implementation_profile
+            .map(ModelProfile::implementation_connector)
+            .transpose()
+            .map_err(|error| Issue::provider(error.as_ref(), false))?;
+        let implementation_generation = implementation_profile
+            .filter(|profile| profile.chatgpt_account().is_none())
+            .map(|_| delegated_generation())
             .transpose()?;
         let delay = Duration::from_millis(self.offline_delay_ms.unwrap_or_default());
         (0..self.sub_agent_worker_count())
@@ -290,6 +302,14 @@ impl Args {
                     advisory,
                     explorer,
                     explorer_generation,
+                    implementation: match &connect_implementation {
+                        Some(connect) => Some(
+                            connect().map_err(|error| Issue::provider(error.as_ref(), false))?,
+                        ),
+                        None if self.implementation_sub_agents => Some(Box::new(Offline(delay))),
+                        None => None,
+                    },
+                    implementation_generation,
                 })
             })
             .collect()
@@ -300,13 +320,15 @@ pub(crate) struct SubAgentProviders {
     pub(crate) advisory: Box<dyn Provider + Send>,
     pub(crate) explorer: Option<Box<dyn Provider + Send>>,
     pub(crate) explorer_generation: Option<[u8; 16]>,
+    pub(crate) implementation: Option<Box<dyn Provider + Send>>,
+    pub(crate) implementation_generation: Option<[u8; 16]>,
 }
 
-fn explorer_generation() -> io::Result<[u8; 16]> {
+fn delegated_generation() -> io::Result<[u8; 16]> {
     // API key sources do not attest tenant continuity across server starts.
     let mut generation = [0; 16];
     getrandom::fill(&mut generation)
-        .map_err(|_| io::Error::other("explorer generation unavailable"))?;
+        .map_err(|_| io::Error::other("delegated model generation unavailable"))?;
     Ok(generation)
 }
 

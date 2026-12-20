@@ -9,6 +9,7 @@ macro_rules! indexed_codes {
     ($prefix:literal; $($index:literal)*) => { [$(concat!($prefix, $index)),*] };
 }
 
+pub(crate) mod implementation;
 mod patch;
 mod replace;
 mod store;
@@ -21,6 +22,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use similar::TextDiff;
 use std::{
+    fmt::Write as _,
     fs::{File, OpenOptions, TryLockError},
     io,
     path::{Path, PathBuf},
@@ -68,6 +70,21 @@ impl Plan {
             }
         }
         Ok(true)
+    }
+
+    /// Writes only to an owned staging tree. Discard the snapshot on any error.
+    fn apply_to_snapshot(&self, snapshot: &workspace::Snapshot) -> Result<(), crate::Failure> {
+        let staging = Workspace::open(snapshot.path())?;
+        if !self.matches_base(&staging)? {
+            return Err("The proposed edit no longer matches the staged file.".into());
+        }
+        for (index, file) in self.files().iter().enumerate() {
+            let ticket = format!("rexy-edit-command-preview-{index}");
+            if staging.apply(file, &ticket)? != Apply::Applied {
+                return Err("The proposed edit no longer matches the staged file.".into());
+            }
+        }
+        Ok(())
     }
 
     fn label(&self) -> String {
@@ -135,6 +152,7 @@ pub(crate) enum Revert {
 }
 
 const INVALID_REVISION: &str = "invalid_revision_use_64_lowercase_hex_from_workspace.read";
+const PROPOSAL_ACTION: &str = "operator-sub-agent-proposal:";
 
 fn valid_revision(revision: &str) -> bool {
     revision.len() == 64
@@ -222,7 +240,10 @@ impl Edits {
     }
 
     pub(crate) fn diff(&self, session: &str, id: i64) -> rusqlite::Result<Option<String>> {
-        Ok(self.ledger.get(session, id)?.map(|edit| edit.plan.diff()))
+        Ok(self
+            .ledger
+            .ordinary_edit(session, id)?
+            .map(|edit| edit.plan.diff()))
     }
 
     /// Creates a new pending edit; never changes the original record or files.
@@ -241,7 +262,7 @@ impl Edits {
         }
         let Some(original) = self
             .ledger
-            .get(session, id)?
+            .ordinary_edit(session, id)?
             .filter(|edit| edit.state == EditState::Applied)
         else {
             return Ok(Revert::Unavailable);
@@ -279,7 +300,7 @@ impl Edits {
     ) -> Result<bool, crate::Failure> {
         let Some(edit) = self
             .ledger
-            .get(session, id)?
+            .ordinary_edit(session, id)?
             .filter(|edit| edit.digest == digest)
         else {
             return Ok(false);
@@ -288,7 +309,95 @@ impl Edits {
             return Err("Another workspace edit is being applied.".into());
         };
         self.recover()?;
-        match self.ledger.decide(session, id, digest, approve)? {
+        self.decide_locked(session, &edit, approve)
+    }
+
+    fn proposal_record(
+        &self,
+        parent: &harness_store::ParentLink,
+        child: (i64, i64),
+        digest: &str,
+    ) -> rusqlite::Result<(String, Option<store::Edit>)> {
+        let (goal, attempt) = child;
+        let action = format!(
+            "{PROPOSAL_ACTION}{}:{}:{goal}:{attempt}:{digest}",
+            parent.goal_id, parent.attempt,
+        );
+        let session = &parent.session;
+        let existing = match self.ledger.find_action(&action)? {
+            Some(id) => self.ledger.get(session, id)?,
+            None => None,
+        };
+        Ok((action, existing))
+    }
+
+    pub(crate) fn proposal_state(
+        &self,
+        parent: &harness_store::ParentLink,
+        child: (i64, i64),
+        digest: &str,
+    ) -> rusqlite::Result<EditState> {
+        let (_, edit) = self.proposal_record(parent, child, digest)?;
+        Ok(edit.map_or(EditState::Pending, |edit| edit.state))
+    }
+
+    /// Only call after authorizing the exact parent and sub-agent attempts.
+    pub(crate) fn decide_proposal(
+        &self,
+        parent: &harness_store::ParentLink,
+        child: (i64, i64),
+        bytes: &[u8],
+        digest: &str,
+        approve: bool,
+    ) -> Result<Option<EditState>, crate::Failure> {
+        let Some((proposal, _)) = implementation::Proposal::for_review(bytes) else {
+            return Ok(None);
+        };
+        if proposal_digest(bytes) != digest {
+            return Ok(None);
+        }
+        let Some(_lock) = self.try_lock()? else {
+            return Err("Another workspace edit is being applied.".into());
+        };
+        self.recover()?;
+
+        let session = &parent.session;
+        let (action, existing) = self.proposal_record(parent, child, digest)?;
+        if existing
+            .as_ref()
+            .is_none_or(|edit| edit.state == EditState::Pending)
+            && approve
+        {
+            proposal.check_write_paths()?;
+            proposal.base.restore(&self.workspace, &|| false)?;
+        }
+        let edit = if let Some(edit) = existing {
+            edit
+        } else {
+            let id = self
+                .ledger
+                .request_plan(&action, session, &proposal.plan)?
+                .ok_or("Resolve pending edits before applying a sub-agent proposal.")?;
+            self.ledger
+                .get(session, id)?
+                .ok_or("Missing proposal edit record")?
+        };
+        if !self.decide_locked(session, &edit, approve)? {
+            return Ok(None);
+        }
+        Ok(self.ledger.get(session, edit.id)?.map(|edit| edit.state))
+    }
+
+    fn decide_locked(
+        &self,
+        session: &str,
+        edit: &store::Edit,
+        approve: bool,
+    ) -> Result<bool, crate::Failure> {
+        match self
+            .ledger
+            .decide(session, edit.id, &edit.digest, approve)?
+        {
             None => Ok(false),
             Some(false) => Ok(true),
             Some(true) => {
@@ -306,9 +415,9 @@ impl Edits {
                             eprintln!("Could not record edit Git metadata: {error}");
                         }
                     }
-                    let ticket = self.ledger.ticket(&edit);
+                    let ticket = self.ledger.ticket(edit);
                     let result = self.apply(&edit.plan, &ticket);
-                    self.settle(&edit, result)?;
+                    self.settle(edit, result)?;
                 }
                 Ok(true)
             }
@@ -446,6 +555,56 @@ fn diff(patch: &Patch) -> String {
         .to_string()
 }
 
+// Keep the escaped diff and its metadata comfortably within one RPC frame.
+const MAX_PROPOSAL_BYTES: usize = 1024 * 1024;
+
+/// Renders the immutable plan without creating an edit ledger entry.
+pub(crate) fn inspect_proposal(bytes: &[u8]) -> Option<(String, String)> {
+    let (_, diff) = implementation::Proposal::for_review(bytes)?;
+    Some((proposal_digest(bytes), diff))
+}
+
+pub(crate) fn proposal_digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn proposal_diff(file: &Patch) -> String {
+    let display = |image: &Image| Image {
+        text: escape_review_text(&image.text),
+        executable: image.executable,
+    };
+    let visible = Patch {
+        path: escape_review_text(&file.path),
+        before: file.before.as_ref().map(display),
+        after: file.after.as_ref().map(display),
+    };
+    let mode = |image: &Image| if image.executable { "100755" } else { "100644" };
+    let modes = match (&file.before, &file.after) {
+        (Some(before), Some(after)) if before.executable != after.executable => {
+            format!("old mode {}\nnew mode {}\n", mode(before), mode(after))
+        }
+        (None, Some(after)) => format!("new file mode {}\n", mode(after)),
+        (Some(before), None) => format!("deleted file mode {}\n", mode(before)),
+        _ => String::new(),
+    };
+    modes + &diff(&visible)
+}
+
+fn escape_review_text(text: &str) -> String {
+    let mut visible = String::new();
+    for ch in text.chars() {
+        match ch {
+            '\\' => visible.push_str("\\\\"),
+            '\n' | '\t' => visible.push(ch),
+            ch if crate::review_character_is_hidden(ch) => {
+                let _ = write!(visible, "\\u{{{:x}}}", u32::from(ch));
+            }
+            ch => visible.push(ch),
+        }
+    }
+    visible
+}
+
 /// Applies a saved proposal only to the private command staging directory.
 pub(crate) fn stage_edit(
     database: &Path,
@@ -458,18 +617,10 @@ pub(crate) fn stage_edit(
     };
     let ledger = Ledger::open(&store::path(database))?;
     let edit = ledger
-        .get(session, id)?
+        .ordinary_edit(session, id)?
         .filter(|edit| edit.state == rexy_protocol::EditState::Pending)
         .ok_or("The proposed edit is unavailable.")?;
-    let staging = Workspace::open(snapshot.path())?;
-    if !edit.plan.matches_base(&staging)? {
-        return Err("The proposed edit no longer matches the staged file.".into());
-    }
-    for (index, file) in edit.plan.files().iter().enumerate() {
-        if staging.apply(file, &format!("rexy-edit-command-preview-{index}"))? != Apply::Applied {
-            return Err("The proposed edit no longer matches the staged file.".into());
-        }
-    }
+    edit.plan.apply_to_snapshot(snapshot)?;
     let mut binding = Sha256::new();
     binding.update(b"rexy staged edit v1\0");
     binding.update(snapshot.stamp());

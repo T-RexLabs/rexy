@@ -44,7 +44,7 @@ impl Disk {
                 "The development cache must be outside the workspace.",
             ));
         }
-        if snapshot.external_input().try_exists()? {
+        if snapshot.is_disposable() || snapshot.external_input().try_exists()? {
             return Self::scratch(scratch);
         }
         let metadata = fs::metadata(&workspace)?;
@@ -199,6 +199,42 @@ mod tests {
         let mut bytes = [0; 4];
         File::open(path)?.read_exact(&mut bytes)?;
         Ok(bytes)
+    }
+
+    #[test]
+    fn disposable_snapshot_neither_reads_nor_updates_workspace_cache() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let cache = root.path().join("cache");
+        let project = root.path().join("project");
+        fs::create_dir(&cache)?;
+        fs::create_dir(&project)?;
+        let workspace = Workspace::open(&project)?;
+        let ordinary = workspace.stage(&|| false)?;
+        let disposable = workspace.stage(&|| false)?.into_disposable();
+        assert_eq!(ordinary.stamp(), disposable.stamp());
+
+        let scratch = tempfile::tempdir_in(root.path())?;
+        {
+            let mut cached = Disk::for_workspace(&cache, &ordinary, "guest", scratch.path())?;
+            OpenOptions::new()
+                .write(true)
+                .open(cached.path())?
+                .write_all(b"warm")?;
+            cached.confirm()?;
+        }
+        {
+            let mut isolated = Disk::for_workspace(&cache, &disposable, "guest", scratch.path())?;
+            assert_eq!(isolated.path().parent(), Some(scratch.path()));
+            assert_eq!(marker(isolated.path())?, [0; 4]);
+            OpenOptions::new()
+                .write(true)
+                .open(isolated.path())?
+                .write_all(b"test")?;
+            isolated.confirm()?;
+        }
+        let cached = Disk::for_workspace(&cache, &ordinary, "guest", scratch.path())?;
+        assert_eq!(marker(cached.path())?, *b"warm");
+        Ok(())
     }
 
     #[test]

@@ -18,6 +18,7 @@ pub(crate) struct Edit {
     pub(crate) digest: String,
     pub(super) plan: Plan,
     pub(crate) state: EditState,
+    pub(super) action: String,
 }
 
 const SUMMARY: &str = "id, path, digest, state, detail";
@@ -155,22 +156,28 @@ impl Ledger {
 
     pub(super) fn list(&self, session: &str) -> rusqlite::Result<Vec<EditSummary>> {
         let sql = format!(
-            "SELECT {SUMMARY} FROM edits WHERE session = ?1
+            "SELECT {SUMMARY} FROM edits WHERE session = ?1 AND instr(action, ?2) != 1
              ORDER BY CASE WHEN state IN ('pending','applying') THEN 0 ELSE 1 END, id DESC LIMIT 32"
         );
         let mut statement = self.connection.prepare(&sql)?;
-        let rows = statement.query_map([session], summary)?;
+        let rows = statement.query_map(params![session, super::PROPOSAL_ACTION], summary)?;
         rows.collect()
     }
 
     pub(super) fn get(&self, session: &str, id: i64) -> rusqlite::Result<Option<Edit>> {
         self.connection
             .query_row(
-                "SELECT id,digest,patch,state FROM edits WHERE session = ?1 AND id = ?2",
+                "SELECT id,digest,patch,state,action FROM edits WHERE session = ?1 AND id = ?2",
                 params![session, id],
                 decode,
             )
             .optional()
+    }
+
+    pub(super) fn ordinary_edit(&self, session: &str, id: i64) -> rusqlite::Result<Option<Edit>> {
+        Ok(self
+            .get(session, id)?
+            .filter(|edit| !edit.action.starts_with(super::PROPOSAL_ACTION)))
     }
 
     pub(super) fn decide(
@@ -199,7 +206,7 @@ impl Ledger {
 
     pub(super) fn unsettled(&self) -> rusqlite::Result<Vec<Edit>> {
         let mut statement = self.connection.prepare(
-            "SELECT id,digest,patch,state FROM edits WHERE state = 'applying' ORDER BY id",
+            "SELECT id,digest,patch,state,action FROM edits WHERE state = 'applying' ORDER BY id",
         )?;
         let rows = statement.query_map([], decode)?;
         rows.collect()
@@ -228,6 +235,7 @@ fn decode(row: &Row<'_>) -> rusqlite::Result<Edit> {
         digest: row.get(1)?,
         plan,
         state: read_state(row.get_ref(3)?.as_str()?)?,
+        action: row.get(4)?,
     })
 }
 

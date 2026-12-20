@@ -68,6 +68,7 @@ run_native_test() {
 
 REXY_TEST_LUA_CONFINEMENT=1 run_native_test lua_runner uses_the_platform_sandbox_where_it_is_required
 run_native_test providers coding_checks::named_check_resumes_after_restart_and_repairs_a_grouped_patch
+run_native_test providers coding_checks::implementation_proposal_stays_private_until_approved
 run_native_test providers autonomous_repository_task_rejects_a_hardcoded_cli_and_repairs_it
 if [[ $(uname -s) == Darwin ]]; then
     run_native_test stdio native_automatic_command_runs_without_review_and_keeps_the_live_workspace_read_only

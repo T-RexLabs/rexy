@@ -3,6 +3,8 @@
 mod automatic;
 mod background;
 mod output;
+mod private_check;
+pub(crate) use private_check::PrivateChecks;
 mod profile;
 pub(crate) use profile::Reviewer;
 mod review;
@@ -119,7 +121,7 @@ pub(crate) fn join_background() {
 
 pub(crate) type ProjectChecks = BTreeMap<String, ProjectCheck>;
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProjectCheck {
     argv: Vec<String>,
@@ -876,7 +878,7 @@ fn execute(
 }
 
 /// Keep the tail of verbose preflight output in the development VM. This
-/// adapter is exclusive to workspace.command. The task evidence collector
+/// adapter serves workspace commands and private checks. The task evidence collector
 /// continues to use `run_approved` directly with its original output limits.
 fn run_staged(
     snapshot: &crate::workspace::Snapshot,
