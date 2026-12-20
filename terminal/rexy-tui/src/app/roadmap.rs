@@ -38,12 +38,11 @@ fn status(task: &Value) -> &str {
         "Deferred"
     } else if task["scope"] == "removed" {
         "Removed"
-    } else if task["needs_review"] == true {
-        "Needs review"
     } else {
         match task["status"].as_str() {
-            Some("done") => "Done",
             Some("in_progress") => "In progress",
+            _ if task["needs_review"] == true => "Needs review",
+            Some("done") => "Done",
             Some("needs_decision") => "Needs decision",
             Some("blocked") => "Blocked",
             _ => "Pending",
@@ -70,7 +69,7 @@ pub(super) fn describe(goal: &Value) -> String {
     }
     for label in [
         "Pending",
-        "Needs review",
+        "In progress",
         "Blocked",
         "Needs decision",
         "Deferred",
@@ -80,6 +79,15 @@ pub(super) fn describe(goal: &Value) -> String {
         if n > 0 {
             let _ = write!(text, "    {label} {n}");
         }
+    }
+    let warnings = tasks
+        .iter()
+        .filter(|task| {
+            task["needs_review"] == true && !matches!(status(task), "Deferred" | "Removed")
+        })
+        .count();
+    if warnings > 0 {
+        let _ = write!(text, "    Needs review {warnings}");
     }
     text.push('\n');
     let priority = goal["priority"].as_array();
@@ -148,12 +156,17 @@ mod tests {
                 {"id":0,"milestone":"Build","status":"done","outcome":"Pack","note":"Saved","evidence":[18]},
                 {"id":1,"milestone":"Build","status":"pending","outcome":"Check","needs_review":true,"review_issues":["#19 lookup, check original #18"]},
                 {"id":2,"milestone":"Release","status":"blocked","outcome":"Upload","note":"Offline"},
-                {"id":3,"milestone":"Release","status":"needs_decision","outcome":"Publish"}
+                {"id":3,"milestone":"Release","status":"needs_decision","outcome":"Publish"},
+                {"id":4,"milestone":"Release","status":"in_progress","outcome":"Audit","needs_review":true,"review_issues":["#23 lookup, check original #20"]}
             ]
         }));
         for part in [
             "Goal #13",
-            "Reported done 1/4",
+            "Reported done 1/5",
+            "In progress 1",
+            "In progress  Audit",
+            "Needs review 2",
+            "check original #20",
             "Attempts 2",
             "Build",
             "Release",
