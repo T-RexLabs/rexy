@@ -5332,6 +5332,11 @@ fn advisory_request_is_isolated_and_runs_alongside_its_parent() -> Result<(), Fa
             .as_array()
             .map(|ts| ts.iter().map(|t| &t["name"]).collect::<Vec<_>>())
     );
+    assert!(!tools
+        .as_array()
+        .ok_or("Missing parent tools")?
+        .iter()
+        .any(|tool| tool["name"] == "subagent.implement"));
     let spawn = json!({"finish":"turn_tools","calls":[
         {"name":"subagent.spawn","arguments":{"question":"Count the entries","context":"Alpha and Beta"}}
     ]});
