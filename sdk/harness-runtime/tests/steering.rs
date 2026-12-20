@@ -24,7 +24,24 @@ fn continuous_requests_preserve_steering_beyond_history_limits() -> TestResult {
     check_steering_projection(true)
 }
 
-fn check_steering_projection(continuous: bool) -> TestResult {
+#[test]
+fn bounded_requests_stop_when_required_steering_cannot_fit() -> TestResult {
+    check_steering_does_not_fit(false)
+}
+
+#[test]
+fn continuous_requests_stop_when_required_steering_cannot_fit() -> TestResult {
+    check_steering_does_not_fit(true)
+}
+
+struct ExplorerRun {
+    outcome: Outcome,
+    instructions: Vec<i64>,
+    observed: Vec<Request>,
+    saved: Vec<Request>,
+}
+
+fn run_explorer(continuous: bool, steering_exceeds_window: bool) -> TestResult<ExplorerRun> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("harness.db");
     let mut store = Store::open(&path)?;
@@ -35,6 +52,7 @@ fn check_steering_projection(continuous: bool) -> TestResult {
         source,
         goal,
         requests: Vec::new(),
+        steering_exceeds_window,
     };
     let worker = Worker::new(Limits {
         context_records: 1,
@@ -47,10 +65,7 @@ fn check_steering_projection(continuous: bool) -> TestResult {
     } else {
         worker
     };
-    assert_eq!(
-        worker.run_next(&mut store, &mut observer, &mut Gateway::new(), &|| 10)?,
-        Outcome::Finished
-    );
+    let outcome = worker.run_next(&mut store, &mut observer, &mut Gateway::new(), &|| 10)?;
 
     let events = store.events(EXPLORER, 0)?;
     let instructions: Vec<_> = events
@@ -58,7 +73,6 @@ fn check_steering_projection(continuous: bool) -> TestResult {
         .filter(|event| event.kind == EventKind::Message)
         .map(|event| event.sequence)
         .collect();
-    assert_eq!(instructions.len(), 2);
     let mut saved = Vec::new();
     for event in events
         .iter()
@@ -67,13 +81,46 @@ fn check_steering_projection(continuous: bool) -> TestResult {
         let payload = store.event_payload(EXPLORER, event.sequence)?;
         saved.push(serde_json::from_slice::<Request>(&payload)?);
     }
-    for requests in [&observer.requests, &saved] {
+    Ok(ExplorerRun {
+        outcome,
+        instructions,
+        observed: observer.requests,
+        saved,
+    })
+}
+
+fn check_steering_projection(continuous: bool) -> TestResult {
+    let ExplorerRun {
+        outcome,
+        instructions,
+        observed,
+        saved,
+    } = run_explorer(continuous, false)?;
+    assert_eq!(outcome, Outcome::Finished);
+    assert_eq!(instructions.len(), 2);
+    for requests in [&observed, &saved] {
         // The brief consumes the first delivery slot. The next request sees
         // the first steer, and the final one must retain it past that cursor.
         assert_eq!(requests.len(), 3);
         assert_instructions(&requests[0], &instructions, &[]);
         assert_instructions(&requests[1], &instructions, &[FIRST]);
         assert_instructions(&requests[2], &instructions, &[FIRST, SECOND]);
+    }
+    Ok(())
+}
+
+fn check_steering_does_not_fit(continuous: bool) -> TestResult {
+    let ExplorerRun {
+        outcome,
+        instructions,
+        observed,
+        saved,
+    } = run_explorer(continuous, true)?;
+    assert_eq!(outcome, Outcome::Suspended("model_context_limit"));
+    assert_eq!(instructions.len(), 1);
+    for requests in [&observed, &saved] {
+        assert_eq!(requests.len(), 1, "only the brief should be sent or saved");
+        assert_instructions(&requests[0], &instructions, &[]);
     }
     Ok(())
 }
@@ -138,6 +185,7 @@ struct SteeringProvider {
     source: i64,
     goal: i64,
     requests: Vec<Request>,
+    steering_exceeds_window: bool,
 }
 
 impl SteeringProvider {
@@ -162,6 +210,20 @@ impl SteeringProvider {
 }
 
 impl Provider for SteeringProvider {
+    fn context_window(&self) -> Option<u32> {
+        self.steering_exceeds_window.then_some(4096)
+    }
+
+    fn estimate_input_tokens(&self, request: &Request) -> Option<u32> {
+        self.steering_exceeds_window.then(|| {
+            if request.messages.iter().any(|message| message.text == FIRST) {
+                8192
+            } else {
+                16
+            }
+        })
+    }
+
     fn selection(&self) -> Selection {
         Selection {
             provider: "scripted".to_owned(),
@@ -171,7 +233,7 @@ impl Provider for SteeringProvider {
     }
 
     fn complete(&mut self, request: &Request, _: Duration) -> Result<Response, model::Error> {
-        if self.requests.is_empty() {
+        if self.requests.is_empty() && !self.steering_exceeds_window {
             self.send_follow_up().map_err(|error| model::Error {
                 detail: Some(error.to_string()),
                 ..model::Error::new("steering_fixture_enqueue_failed")
