@@ -58,7 +58,7 @@ fn tool(name: &str, description: String, parameters: Value) -> NativeTool {
 fn task_focus() -> Value {
     json!({
         "type":"object", "additionalProperties":false,
-        "description":"Bind next_step and findings to one pending roadmap task. Respect user priority. Keep prior decisions unless new evidence contradicts them. Name a specific unanswered question before investigating. After resolving it, clear question and record the decision with the saved source result in findings.",
+        "description":"Attach useful findings or decisions to a pending task. Questions and decisions are optional. Continue with the next useful tool in the same response.",
         "properties":{
             "task":{"type":"integer","minimum":0,"description":"Stable roadmap task ID, independent of coverage order."},
             "question":{"type":"string"},

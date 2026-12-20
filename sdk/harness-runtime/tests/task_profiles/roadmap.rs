@@ -391,3 +391,72 @@ fn compact_view_prioritizes_late_pending_work_and_keeps_the_full_inspector() -> 
 
 mod continuation;
 mod conversation;
+
+#[test]
+fn distinct_reads_keep_context_and_unfinished_work_still_requires_review() -> TestResult {
+    struct Files;
+    impl super::TurnTool for Files {
+        fn capability(&self) -> super::Capability<'_> {
+            READ
+        }
+        fn description(&self) -> &'static str {
+            "Inspect a source file"
+        }
+        fn argument_schema(&self) -> serde_json::Value {
+            json!({"type":"object"})
+        }
+        fn validate(&self, _: &serde_json::Value) -> Result<(), &'static str> {
+            Ok(())
+        }
+        fn execute(
+            &mut self,
+            _: &super::TurnContext<'_>,
+            args: &serde_json::Value,
+        ) -> super::ToolOutcome {
+            let path = &args["path"];
+            super::ToolOutcome::Succeeded(json!({"path":path,"text":format!("source of {path}")}))
+        }
+    }
+
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path().join("session.sqlite"))?;
+    store.open_session(SESSION, "owner")?;
+    store.pin_session_tools(SESSION, "owner", &[READ])?;
+    enqueue(&mut store, "one", b"Build both features", 1)?;
+    let mut gateway = Gateway::new();
+    gateway.set_host_status(json!({"workspace_mode":"work"}));
+    gateway.register_turn_tool(Files)?;
+    let mut calls = 0;
+    let mut provider = Probe(|request: &Request| {
+        calls += 1;
+        assert!(calls <= 20);
+        match calls {
+            1 => update(None, Some(tasks(0..2)), true),
+            2 => update(None, Some(review(request, 0..1, false)), false),
+            3..=14 => response(Content::TurnTools {
+                calls: vec![TurnProposal {
+                    name: READ.name.into(),
+                    arguments: json!({"path": format!("module_{calls}.rs")}),
+                }],
+            }),
+            15 => {
+                let work = state(request);
+                let visible = request
+                    .messages
+                    .iter()
+                    .filter(|m| m.kind == "tool_result" && m.text.contains("module_"))
+                    .count();
+                assert_eq!(work["roadmap"]["tasks"][1]["status"], "pending");
+                assert_eq!(visible, 12);
+                assert_eq!(work["continuation"]["action"], "execute");
+                report()
+            }
+            _ => report(),
+        }
+    });
+    let worker = Worker::new(Limits::default())?.with_continuous_context();
+    let outcome = worker.run_next(&mut store, &mut provider, &mut gateway, &|| 2)?;
+    assert_eq!(outcome, Outcome::Suspended("work_review_required"));
+    assert_eq!(calls, 16);
+    Ok(())
+}

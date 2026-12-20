@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 
 pub(super) const WORK_STATE: &str = "work_state";
 
-// Source inspection can be unavailable on an implementation turn. Allow
-// one question to reopen it, without granting credit or another plan after it.
+// A saved decision can lead to one new question. Preserve that transition
+// for existing sessions without granting credit for another plan.
 pub(super) fn reopens_investigation(
     request: &Request,
     previous: &WorkProgress,
@@ -412,7 +412,6 @@ impl Run<'_, '_> {
             task_qualification,
             progress,
             waiting,
-            repeated_results,
             tool_discovery: ToolDiscovery::of(request),
             host,
             // Reading a saved plan is independent of permission to carry it out.
@@ -420,10 +419,15 @@ impl Run<'_, '_> {
                 Some((source, message)) => self.roadmap_context(
                     &message,
                     executing.then_some(source),
+                    repeated_results
+                        .iter()
+                        .map(|result| result.prior_result_sequence)
+                        .max(),
                     &request.turn_tools,
                 )?,
                 None => super::roadmap::Context::default(),
             },
+            repeated_results,
         };
         state.project(window, current)
     }

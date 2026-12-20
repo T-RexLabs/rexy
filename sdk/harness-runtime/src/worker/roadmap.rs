@@ -422,6 +422,7 @@ impl Run<'_, '_> {
         &mut self,
         message: &[u8],
         executing: Option<i64>,
+        latest_repeat: Option<i64>,
         tools: &[crate::model::TurnToolDefinition],
     ) -> Result<Context<'_>, Error> {
         self.roadmaps.refresh(self.store, self.lease.session())?;
@@ -448,7 +449,7 @@ impl Run<'_, '_> {
                                 version: &tool.version,
                             })
                     });
-                goal.continuation(self.store, &self.lease, source, reader)?
+                goal.continuation(self.store, &self.lease, source, latest_repeat, reader)?
             }
             _ => None,
         };
@@ -533,6 +534,7 @@ impl Roadmap {
         store: &Store,
         lease: &harness_store::Lease,
         source: i64,
+        latest_repeat: Option<i64>,
         reader: Option<&dyn crate::gateway::TurnTool>,
     ) -> Result<Option<Continuation>, Error> {
         let Some(task) = self.pending().next() else {
@@ -548,7 +550,10 @@ impl Roadmap {
             .memory
             .project(store, lease.session(), self, reader, &activity)?;
         let calls = memory.idle_calls(store, lease, &activity)?;
-        let recover = activity.resumed || retry || calls == REPLAN_AFTER;
+        // A long investigation can still be collecting new evidence. Only
+        // discard context on the timer if a result repeated since progress.
+        let repeated = latest_repeat.is_some_and(|prior| prior > activity.boundary);
+        let recover = activity.resumed || retry || (calls == REPLAN_AFTER && repeated);
         let (action, instruction) = if recover && memory.has_decision() {
             ("replan", memory.instruction())
         } else if recover {

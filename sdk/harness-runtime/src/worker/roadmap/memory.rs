@@ -266,18 +266,10 @@ impl WorkingSet {
     }
 
     pub(super) fn instruction(&self) -> &'static str {
-        if !self.stale.is_empty() && self.decision.is_empty() && self.phase == "decide" {
-            return "The stale result IDs are historical. Recheck only changed prerequisites before using the proposed step. Cite current results in findings and record focus.task and focus.decision.";
-        }
-        if self.has_decision() {
-            return "Use the saved decision and next step now. Apply a focused change or run a regression. If a necessary fact is missing, call update_plan alone with focus.task and a specific focus.question to reopen source inspection. Never guess an edit.";
-        }
-        match self.phase {
-            "investigate" => "Answer only the open question. Cite the result in findings, clear focus.question and record focus.decision. Use saved results before requesting new reads.",
-            "implement" => "Apply the smallest change or regression test for this task now. Reopen investigation only for a specific new question or contradictory evidence. Use update_plan with focus.task.",
-            "verify" => "Run the focused check for the applied change. If it is incomplete, finish that step first. Keep focus.task and record the result.",
-            "review" => "Inspect the actual check result. Update coverage with original evidence only for proven outcomes. Continue the next unfinished step with focus.task.",
-            _ => "Choose one testable step for this task. Record focus.task and focus.decision with the first useful action. Investigate only a specific missing fact named in focus.question. Reuse saved findings. Continue independent work past blockers.",
+        if self.stale.is_empty() {
+            "Continue this task using saved results. Take the next useful action directly. Update notes alongside tools only when useful. Verify the outcome before marking it done."
+        } else {
+            "Some saved results changed. Check affected prerequisites before relying on them. Continue with the next useful action."
         }
     }
 }
