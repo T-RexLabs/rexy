@@ -1896,6 +1896,20 @@ impl Run<'_, '_> {
         if request.selection != selection {
             return self.retry_with_selected_model(turn, request, selection);
         }
+        // An unanswered call has no effects to reconcile. A later delivery
+        // changes its input. Use the ordinary projection and owner binding
+        // on the next iteration instead of sending a stale request first.
+        if self.continuous
+            && self.store.has_undelivered_context(
+                self.lease.session(),
+                turn.input_sequence,
+                i64::MAX,
+            )?
+        {
+            self.store
+                .supersede_unanswered(&self.lease, turn.input_sequence, (self.clock)())?;
+            return Ok(Step::Continue);
+        }
         if self.refresh_saved_request(turn, &mut request)? {
             let Some(payload) = self.encode_request(&mut request)? else {
                 return Ok(Step::Stop("projection_size_limit"));
@@ -2327,10 +2341,11 @@ impl Run<'_, '_> {
             Content::Waiting { .. } => (false, Step::Continue),
             Content::Work { progress, calls }
                 if calls.is_empty()
-                    && progress
-                        .intent
-                        .as_ref()
-                        .is_some_and(|intent| intent.review.is_some()) =>
+                    && (!progress.updates.is_empty()
+                        || progress
+                            .intent
+                            .as_ref()
+                            .is_some_and(|intent| intent.review.is_some())) =>
             {
                 (true, Step::Continue)
             }

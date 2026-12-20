@@ -937,19 +937,42 @@ impl Store {
         input: i64,
         now: i64,
     ) -> Result<(), Error> {
+        self.retire_input(lease, input, now, "context_overflow")
+    }
+
+    /// Retire an unanswered input when a newer delivery requires a fresh projection.
+    /// The original input remains in history. A saved response cannot be discarded.
+    /// # Errors
+    /// Returns an error for a stale lease or input, or if the write fails.
+    pub fn supersede_unanswered(
+        &mut self,
+        lease: &Lease,
+        input: i64,
+        now: i64,
+    ) -> Result<(), Error> {
+        self.retire_input(lease, input, now, "model_replaced")
+    }
+
+    fn retire_input(
+        &mut self,
+        lease: &Lease,
+        input: i64,
+        now: i64,
+        reason: &'static str,
+    ) -> Result<(), Error> {
         let transaction = self.write()?;
         require_lease(&transaction, lease, now)?;
-        let failure = append_worker_record(
+        let retired = append_worker_record(
             &transaction,
             lease,
-            "context_overflow",
+            reason,
             input.to_string().as_bytes(),
             now,
         )?;
         let changed = transaction.execute(
             "UPDATE model_turns SET handled = 1, followup = 1, suppressed = 1, output_sequence = ?3
              WHERE session_id = ?1 AND input_sequence = ?2 AND handled = 0 AND output_sequence IS NULL",
-            params![lease.session(), input, failure],
+            params![lease.session(), input, retired],
         )?;
         if changed != 1 {
             return Err(Error::TurnState);
