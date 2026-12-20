@@ -2089,24 +2089,7 @@ impl Run<'_, '_> {
         }
         let timeout = Duration::from_millis(millis);
         let started = Instant::now();
-        let mut response = self.request_model(input, request, timeout);
-        if self.continuous
-            && response
-                .as_ref()
-                .is_err_and(|error| error.code == "provider_output_shape")
-        {
-            if let Some(reason) = self.stop_requested()? {
-                return Ok(Step::Stop(reason));
-            }
-            let remaining = timeout.saturating_sub(started.elapsed());
-            if !remaining.is_zero() {
-                if let Some(observer) = &mut self.on_draft {
-                    observer(self.lease.session(), input, None);
-                }
-                // No validated output was saved, so retry this input without replaying tools.
-                response = self.request_model(input, request, remaining);
-            }
-        }
+        let response = self.request_model(input, request, timeout);
         let settled = match self.retry_transient(input, request, response, started)? {
             Ok(settled) => settled,
             Err(reason) => return Ok(Step::Stop(reason)),
@@ -2190,11 +2173,14 @@ impl Run<'_, '_> {
             if matches!(error.code, "user_paused" | SHUTDOWN_REQUESTED) {
                 return Ok(Err(error.code));
             }
-            // A deadline is retried with a smaller request after the run ends, not here.
-            if !error.is_transient()
-                || error.code == "provider_deadline"
-                || repeats >= self.retry.attempts
-            {
+            // Invalid interactive output has no committed actions. It shares the
+            // in-run budget but cannot schedule later wakes. Deadlines need a smaller request.
+            let repeat = match error.code {
+                "provider_output_shape" => self.continuous,
+                "provider_deadline" => false,
+                _ => error.is_transient(),
+            };
+            if !repeat || repeats >= self.retry.attempts {
                 break;
             }
             let delay = self.backoff_delay(error, repeats);
