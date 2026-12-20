@@ -178,6 +178,72 @@ fn parent_result(store: &mut Store, lease: &Lease) -> TestResult<Value> {
 }
 
 #[test]
+fn waiting_parent_releases_its_lease_and_wakes_on_result_after_restart() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("history.sqlite3");
+    let mut store = Store::open(&path)?;
+    let (parent, turn) = owner_turn(&mut store)?;
+    let explorer = store.submit_turn_explorer(&parent, turn, &request(b"scope"), 4)?;
+    let deadline = store.wait_for_turn_child(&parent, turn, "owner", explorer.goal_id, 5)?;
+    assert_eq!(deadline, 30_005);
+    assert_eq!(
+        store.wait_for_turn_child(&parent, turn, "owner", explorer.goal_id, 6)?,
+        deadline
+    );
+    store.record_model_response(&parent, turn, b"{}", false, 7)?;
+    store.finish_model_turn(&parent, turn, true, 8)?;
+    assert!(store.suspend_for_turn_child(&parent, turn, 9)?);
+    drop(store);
+
+    let mut store = Store::open(&path)?;
+    store.reconcile(10)?;
+    assert!(store.claim_next_in(ClaimScope::Root, 10, 100)?.is_none());
+    let worker = store
+        .claim_next_in(ClaimScope::Explorer, 10, 100)?
+        .ok_or("explorer lease")?;
+    assert_eq!(store.finish_cancellations(&worker, 11)?, 0);
+    let link = store.child_parent(explorer.goal_id)?.ok_or("parent link")?;
+    assert!(store.cancel_child(&link, "owner", explorer.goal_id, 12)?);
+    assert_eq!(store.finish_cancellations(&worker, 13)?, 1);
+
+    let parent = store
+        .claim_next_in(ClaimScope::Root, 14, 100)?
+        .ok_or("parent wake")?;
+    let result = parent_result(&mut store, &parent)?;
+    assert_eq!(result["child_goal"], explorer.goal_id);
+    assert_eq!(result["status"], "cancelled");
+    assert!(!store.suspend_for_turn_child(&parent, turn, 21)?);
+    assert_eq!(store.import_inbox(&parent, 22)?, 0);
+    Ok(())
+}
+
+#[test]
+fn wait_times_out_without_cancelling_the_explorer() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path().join("history.sqlite3"))?;
+    let (parent, turn) = owner_turn(&mut store)?;
+    let explorer = store.submit_turn_explorer(&parent, turn, &request(b"scope"), 4)?;
+    let deadline = store.wait_for_turn_child(&parent, turn, "owner", explorer.goal_id, 5)?;
+    store.record_model_response(&parent, turn, b"{}", false, 6)?;
+    store.finish_model_turn(&parent, turn, true, 7)?;
+    assert!(store.suspend_for_turn_child(&parent, turn, 8)?);
+
+    assert!(store
+        .claim_next_in(ClaimScope::Root, deadline - 1, 100)?
+        .is_none());
+    let parent = store
+        .claim_next_in(ClaimScope::Root, deadline, 100)?
+        .ok_or("timeout wake")?;
+    assert_eq!(store.import_inbox(&parent, deadline)?, 0);
+    assert!(!store.suspend_for_turn_child(&parent, turn, deadline)?);
+    assert_eq!(
+        store.goal(explorer.goal_id)?.ok_or("explorer goal")?.status,
+        GoalStatus::Queued
+    );
+    Ok(())
+}
+
+#[test]
 fn explorer_reply_survives_restart_and_is_delivered_once() -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("history.sqlite3");
@@ -304,6 +370,39 @@ fn cancellation_rejects_another_owner_source_in_the_same_session() -> TestResult
     assert!(store.cancel_turn_child(&parent, second_turn, "owner", second.goal_id, 13)?);
     assert_eq!(
         store.goal(first.goal_id)?.ok_or("first goal")?.status,
+        GoalStatus::Queued
+    );
+    Ok(())
+}
+
+#[test]
+fn an_imported_owner_message_interrupts_the_parent_wait() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path().join("history.sqlite3"))?;
+    let (parent, turn) = owner_turn(&mut store)?;
+    let explorer = store.submit_turn_explorer(&parent, turn, &request(b"scope"), 4)?;
+    store.wait_for_turn_child(&parent, turn, "owner", explorer.goal_id, 5)?;
+    store.record_model_response(&parent, turn, b"{}", false, 6)?;
+    store.finish_model_turn(&parent, turn, true, 7)?;
+    assert!(store.suspend_for_turn_child(&parent, turn, 8)?);
+
+    store.enqueue_owned(
+        &Message {
+            session: "parent",
+            actor: "owner",
+            id: "redirect",
+            payload: b"Change the priority",
+        },
+        9,
+    )?;
+    store.activate("parent", 10)?;
+    let parent = store
+        .claim_next_in(ClaimScope::Root, 11, 100)?
+        .ok_or("owner wake")?;
+    assert_eq!(store.import_inbox(&parent, 12)?, 1);
+    assert!(!store.suspend_for_turn_child(&parent, turn, 13)?);
+    assert_eq!(
+        store.goal(explorer.goal_id)?.ok_or("explorer goal")?.status,
         GoalStatus::Queued
     );
     Ok(())

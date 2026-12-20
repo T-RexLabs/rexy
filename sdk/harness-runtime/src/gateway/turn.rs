@@ -165,6 +165,20 @@ impl TurnContext<'_> {
         store.cancel_turn_child(lease, self.input_sequence, self.actor, child_goal, now_ms)
     }
 
+    /// Records a bounded wait for this model input's delegated goal.
+    ///
+    /// # Errors
+    /// Returns an error if this is not a leased model invocation or the target is unavailable.
+    pub fn wait_for_child(
+        &self,
+        store: &mut Store,
+        child_goal: i64,
+        now_ms: i64,
+    ) -> Result<i64, harness_store::Error> {
+        let lease = self.delegation_lease(self.actor)?;
+        store.wait_for_turn_child(lease, self.input_sequence, self.actor, child_goal, now_ms)
+    }
+
     fn delegation_lease(&self, actor: &str) -> Result<&Lease, harness_store::Error> {
         if self.source != InvocationSource::Model || actor != self.actor {
             return Err(harness_store::Error::GoalUnavailable);

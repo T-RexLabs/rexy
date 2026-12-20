@@ -25,6 +25,11 @@ pub(crate) const CANCEL: Capability<'static> = Capability {
     version: "1",
 };
 
+pub(crate) const WAIT: Capability<'static> = Capability {
+    name: "subagent.wait",
+    version: "1",
+};
+
 pub(crate) fn explorer_scope(
     workspace: &Arc<crate::workspace::Workspace>,
     scope: Option<String>,
@@ -258,6 +263,8 @@ impl TurnTool for Spawn {
 
 pub(crate) struct Cancel(pub(crate) Option<Store>);
 
+pub(crate) struct Wait(pub(crate) Option<Store>);
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Cancellation {
@@ -323,6 +330,49 @@ impl TurnTool for Cancel {
                 Outcome::Failed("sub_agent_already_finished")
             }
             Err(_) => Outcome::Failed("sub_agent_unavailable"),
+        }
+    }
+}
+
+impl TurnTool for Wait {
+    fn capability(&self) -> Capability<'_> {
+        WAIT
+    }
+
+    fn available_for(&self, _store: &Store, _session: &str) -> bool {
+        self.0.is_some()
+    }
+
+    fn description(&self) -> &'static str {
+        "Wait for one sub-agent delegated for the current owner message. Use its spawn receipt goal ID. The next model step resumes when the result arrives or after 30 seconds."
+    }
+
+    fn argument_schema(&self) -> Value {
+        Cancel(None).argument_schema()
+    }
+
+    fn validate(&self, arguments: &Value) -> Result<(), &'static str> {
+        Cancellation::goal_id(arguments).map(|_| ())
+    }
+
+    fn execute(&mut self, context: &TurnContext<'_>, arguments: &Value) -> Outcome {
+        let Some(store) = &mut self.0 else {
+            return Outcome::Failed("delegation_disabled");
+        };
+        let goal_id = match Cancellation::goal_id(arguments) {
+            Ok(goal_id) => goal_id,
+            Err(code) => return Outcome::Failed(code),
+        };
+        let now = super::now_ms();
+        if now >= context.deadline_ms || context.pause_requested() {
+            return Outcome::Failed("delegation_interrupted");
+        }
+        match context.wait_for_child(store, goal_id, now) {
+            Ok(deadline) => Outcome::Succeeded(json!({
+                "sub_agent_goal_id": goal_id,
+                "wait_deadline_ms": deadline,
+            })),
+            Err(_) => Outcome::Failed("sub_agent_wait_unavailable"),
         }
     }
 }

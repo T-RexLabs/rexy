@@ -458,10 +458,16 @@ An ordinary user request can open its recorded edits without a verification even
 
 ## Preserve evidence during ordinary work
 
-The roadmap tracks remaining outcomes and saved observations. A planning phase cannot revoke a read that the host permits. At the investigation checkpoint, a recent duplicate result signals a possible loop. Unique reads alone do not trigger recovery. Context limits, the stop for stalled work, authority checks and the evidence required for completion still apply.
+The roadmap records outcomes and observations. It cannot force a tool call, remove an authorized tool or shorten the conversation. A newer ambiguous step clears the previous step. The worker checks for repeated actions independently of the roadmap. It checks outcome coverage when the model offers a final reply. This lets a long investigation continue while it produces new results. It also lets a model attempt an early reply, so the review must run before the terminal publishes that reply.
 
 ## Separate terminal advice from verification
 
-The terminal can start one optional worker with its own store connection, provider and empty tool gateway. It claims only children with the advisory kind and pin. The interactive worker excludes all child sessions. The server owns the worker thread and joins it on shutdown.
+The operator can enable a bounded pool of sub-agent workers. Each worker has its own store connection. Separate claim scopes keep advisory sessions tool-free and limit Explorers to approved read tools. The interactive worker excludes all child sessions. The server joins the worker threads on shutdown.
+
+An Explorer request records the directory identity, model selection, optional profile and provider generation when required. Reopening the same path can yield a different directory. Each read checks the directory identity and the saved policy. If the binding cannot be confirmed after restart, the operator can still cancel the request. Existing advisory sessions retain their original contract.
 
 An ordinary parent message has no verification contract. The store uses the owner source of a saved root turn to create a non-runnable parent record for review. This keeps the existing child and attempt relationship without adding another user request to the inbox. Recording advice and queuing its delivery share a transaction. The parent retains its own answer and verification requirements.
+
+## Release the parent lease while a sub-agent runs
+
+Schema 42 adds an empty `child_waits` table. Each new wait binds a parent model input to one delegated attempt and an absolute deadline. An exact replay preserves the deadline. The parent releases its lease and schedules a wake in one transaction. This avoids polling the model while the sub-agent works. A matching result or a new owner message can wake the parent early. The deadline bounds the wait if the sub-agent cannot finish. Existing model inputs acquire no waits during upgrade.

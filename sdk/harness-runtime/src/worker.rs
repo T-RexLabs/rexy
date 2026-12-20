@@ -1237,12 +1237,8 @@ impl Run<'_, '_> {
                 return self.suspend(PINNED_TOOL_UNAVAILABLE);
             };
             let latest = self.store.latest_model_turn(self.lease.session())?;
-            if self.needs_next_model_route(latest.as_ref())? {
-                // Reroute before choosing the next context window. The delivered
-                // message remains durable across activations.
-                self.store
-                    .defer_worker(&self.lease, "next_model_route", (self.clock)())?;
-                return Ok(Outcome::Suspended("next_model_route"));
+            if let Some(outcome) = self.defer_before_model(latest.as_ref())? {
+                return Ok(outcome);
             }
             if latest.as_ref().is_none_or(|turn| turn.handled) && self.poll_qualification(false)? {
                 continue;
@@ -1308,6 +1304,28 @@ impl Run<'_, '_> {
                 }
             }
         }
+    }
+
+    /// Release the session lease before a wait or a change of provider.
+    /// Both paths persist the next wake-up before returning.
+    fn defer_before_model(&mut self, latest: Option<&ModelTurn>) -> Result<Option<Outcome>, Error> {
+        if let Some(turn) = latest.filter(|turn| turn.handled && turn.followup) {
+            if self.store.suspend_for_turn_child(
+                &self.lease,
+                turn.input_sequence,
+                (self.clock)(),
+            )? {
+                return Ok(Some(Outcome::Suspended("subagent_wait")));
+            }
+        }
+        if self.needs_next_model_route(latest)? {
+            // Reroute before choosing the next context window. The delivered
+            // message remains durable across activations.
+            self.store
+                .defer_worker(&self.lease, "next_model_route", (self.clock)())?;
+            return Ok(Some(Outcome::Suspended("next_model_route")));
+        }
+        Ok(None)
     }
 
     fn needs_next_model_route(&self, latest: Option<&ModelTurn>) -> Result<bool, Error> {

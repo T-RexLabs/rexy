@@ -1983,7 +1983,7 @@ fn seed_deferred_explorer(
     store: &mut harness_store::Store,
     payload: &[u8],
     tools: &[harness_store::ToolPin<'_>],
-    cancel_on_resume: bool,
+    parent_tool: Option<&str>,
 ) -> Result<i64> {
     use harness_runtime::model::{Content, Response, Usage};
     use harness_store::{ClaimScope, GoalKind, Message, RunOutcome, Submission};
@@ -2033,8 +2033,8 @@ fn seed_deferred_explorer(
     );
     store.record_model_response(&parent, turn, &serde_json::to_vec(&response)?, false, 4)?;
     store.finish_model_turn(&parent, turn, false, 4)?;
-    if cancel_on_resume {
-        save_parent_cancellation(store, &parent, source, explorer_goal.goal_id)?;
+    if let Some(name) = parent_tool {
+        save_parent_control(store, &parent, source, explorer_goal.goal_id, name)?;
     } else {
         store.finish_run(&parent, RunOutcome::Succeeded, 4)?;
     }
@@ -2096,7 +2096,7 @@ fn seed_explorer_restart(
         &mut store,
         &serde_json::to_vec(&payload)?,
         tools,
-        cancel_on_resume,
+        cancel_on_resume.then_some("subagent.cancel"),
     )?;
     Ok((store, explorer_goal_id))
 }
@@ -2185,16 +2185,82 @@ fn saved_parent_model_action_can_cancel_a_deferred_explorer() -> Result<()> {
     Ok(())
 }
 
-fn save_parent_cancellation(
+#[test]
+fn saved_parent_model_wait_resumes_after_operator_cancels_the_explorer() -> Result<()> {
+    use harness_store::{EventKind, Store, EXPLORER_TOOLS};
+
+    let root = tempfile::tempdir()?;
+    drop(Server::start(root.path(), 0)?);
+    let mut store = Store::open(offline_database(root.path())?)?;
+    let goal_id =
+        seed_deferred_explorer(&mut store, b"{}", &EXPLORER_TOOLS, Some("subagent.wait"))?;
+    let mut server = Server::with_options(root.path(), 0, &["--sub-agents"])?;
+
+    let start = Instant::now();
+    loop {
+        let events = store.events("parent", 0)?;
+        if events.iter().any(|e| {
+            e.kind == EventKind::RunSuspended
+                && store
+                    .event_payload("parent", e.sequence)
+                    .is_ok_and(|bytes| bytes == b"subagent_wait")
+        }) {
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| e.kind == EventKind::ModelInput)
+                    .count(),
+                2
+            );
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(8),
+            "parent did not wait"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    assert_cancelled_explorer(&mut server, &store, goal_id, false)?;
+    // A cancelled Explorer has no findings. Inspect what the next parent
+    // request actually received, independent of the offline model's prose.
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let turn = loop {
+        if let Some(turn) = store.latest_model_turn("parent")? {
+            if turn.handled && !turn.followup {
+                break turn;
+            }
+        }
+        assert!(Instant::now() < deadline, "parent did not resume");
+        thread::sleep(Duration::from_millis(20));
+    };
+    let request: harness_runtime::model::Request =
+        serde_json::from_slice(&store.event_payload("parent", turn.input_sequence)?)?;
+    let mut results = request
+        .messages
+        .iter()
+        .filter(|item| item.kind == "child_result");
+    let result = results
+        .next()
+        .ok_or("missing cancellation in parent input")?;
+    assert!(results.next().is_none());
+    let payload: Value = serde_json::from_str(&result.text)?;
+    assert_eq!(payload["child_goal"], goal_id);
+    assert_eq!(payload["status"], "cancelled");
+    assert!(payload.get("reply").is_none());
+    Ok(())
+}
+
+fn save_parent_control(
     store: &mut harness_store::Store,
     lease: &harness_store::Lease,
     source: i64,
     goal_id: i64,
+    name: &str,
 ) -> Result<()> {
     use harness_runtime::model::{
         Content, Request, Response, Selection, TurnProposal, TurnToolDefinition, Usage, SCHEMA,
     };
-    let name = "subagent.cancel";
     let request = Request {
         schema: SCHEMA,
         session: "parent".into(),
@@ -2221,7 +2287,7 @@ fn save_parent_cancellation(
         5,
     )?;
     let response = Response::new(
-        "parent-cancellation",
+        "parent-control",
         "offline",
         Content::TurnTools {
             calls: vec![TurnProposal {
