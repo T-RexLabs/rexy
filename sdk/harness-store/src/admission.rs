@@ -1,7 +1,8 @@
 use crate::{
+    activations::queue_activation,
     goals::{read_goal, read_goal_tools},
     history::save_payload,
-    require_value, Error, Store,
+    require_value, ActivationReason, Error, GoalStatus, Store,
 };
 use crate::{scheduler::require_lease, Lease};
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
@@ -102,8 +103,25 @@ enum AdmissionAuthority<'a> {
     Trusted,
     Owner,
     ChildOf(i64),
+    Delegated(i64, i64),
     Session(&'a Lease),
     SessionBrief(&'a Lease, &'a [u8], Option<i64>),
+}
+
+impl AdmissionAuthority<'_> {
+    fn parent_goal(self) -> Option<i64> {
+        match self {
+            Self::ChildOf(goal_id) | Self::Delegated(goal_id, _) => Some(goal_id),
+            _ => None,
+        }
+    }
+
+    fn matches_parent(self, prior: Option<(i64, i64)>) -> bool {
+        match self {
+            Self::Delegated(goal_id, attempt) => prior == Some((goal_id, attempt)),
+            _ => prior.map(|(goal_id, _)| goal_id) == self.parent_goal(),
+        }
+    }
 }
 
 fn validate_submission<'a>(
@@ -217,6 +235,58 @@ impl Store {
         )
     }
 
+    /// Admits and activates a child with no tool pins for a live root goal attempt.
+    ///
+    /// The caller supplies the approved contract and scoped child payload.
+    /// # Errors
+    /// Returns an error for a stale lease or attempt, unavailable parent,
+    /// nested delegation, conflicting submission, or database failure.
+    pub fn submit_delegated_child(
+        &mut self,
+        lease: &Lease,
+        parent_goal: i64,
+        parent_attempt: i64,
+        request: &Submission<'_>,
+        now_ms: i64,
+    ) -> Result<Admission, Error> {
+        let transaction = self.write()?;
+        authorize_delegation(
+            &transaction,
+            lease,
+            parent_goal,
+            parent_attempt,
+            request.actor,
+            now_ms,
+        )?;
+        let authority = AdmissionAuthority::Delegated(parent_goal, parent_attempt);
+        let admitted = Self::admit_in(&transaction, request, &[], now_ms, authority)?;
+        transaction.commit()?;
+        Ok(admitted)
+    }
+
+    /// Admits an isolated child for the owner message attributed to a saved root turn.
+    ///
+    /// The caller passes the durable model input sequence, not a model argument.
+    /// # Errors
+    /// Returns an error if the turn has no owner attribution, the lease is stale,
+    /// or the child cannot be admitted.
+    pub fn submit_turn_child(
+        &mut self,
+        lease: &Lease,
+        input_sequence: i64,
+        request: &Submission<'_>,
+        now_ms: i64,
+    ) -> Result<Admission, Error> {
+        let transaction = self.write()?;
+        require_lease(&transaction, lease, now_ms)?;
+        let (goal, attempt) =
+            turn_parent(&transaction, lease, input_sequence, request.actor, now_ms)?;
+        let authority = AdmissionAuthority::Delegated(goal, attempt);
+        let admitted = Self::admit_in(&transaction, request, &[], now_ms, authority)?;
+        transaction.commit()?;
+        Ok(admitted)
+    }
+
     /// Admits an owner-authorized goal from a live worker in this session.
     ///
     /// # Errors
@@ -280,29 +350,36 @@ impl Store {
         now_ms: i64,
         authority: AdmissionAuthority<'_>,
     ) -> Result<Admission, Error> {
-        let pins = validate_submission(request, tools)?;
-
         let transaction = self.write()?;
-        authorize_session(&transaction, authority, request, now_ms)?;
-        let owner_source = admission_owner_source(&transaction, authority, request)?;
-        let parent_goal = match authority {
-            AdmissionAuthority::ChildOf(goal_id) => Some(goal_id),
-            _ => None,
-        };
-        let digest = save_payload(&transaction, request.payload)?;
-        if let Some(admitted) = find_submission(&transaction, request, &digest)? {
-            let prior = read_goal_tools(&transaction, admitted.goal_id)?;
+        let admission = Self::admit_in(&transaction, request, tools, now_ms, authority)?;
+        transaction.commit()?;
+        Ok(admission)
+    }
+
+    fn admit_in(
+        transaction: &Transaction<'_>,
+        request: &Submission<'_>,
+        tools: &[ToolPin<'_>],
+        now_ms: i64,
+        authority: AdmissionAuthority<'_>,
+    ) -> Result<Admission, Error> {
+        let pins = validate_submission(request, tools)?;
+        authorize_session(transaction, authority, request, now_ms)?;
+        let owner_source = admission_owner_source(transaction, authority, request)?;
+        let digest = save_payload(transaction, request.payload)?;
+        if let Some(admitted) = find_submission(transaction, request, &digest)? {
+            let prior = read_goal_tools(transaction, admitted.goal_id)?;
             let approved = prior
                 .iter()
                 .map(|pin| (pin.name.as_str(), pin.version.as_str()));
-            let prior_parent: Option<i64> = transaction
+            let prior_parent: Option<(i64, i64)> = transaction
                 .query_row(
-                    "SELECT parent_goal FROM child_sessions WHERE child_goal = ?1",
+                    "SELECT parent_goal, parent_attempt FROM child_sessions WHERE child_goal = ?1",
                     [admitted.goal_id],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()?;
-            if prior_parent != parent_goal || !approved.eq(pins.into_iter()) {
+            if !authority.matches_parent(prior_parent) || !approved.eq(pins.into_iter()) {
                 return Err(Error::IdempotencyConflict);
             }
             let prior_source: Option<i64> = transaction.query_row(
@@ -316,8 +393,12 @@ impl Store {
             return Ok(admitted);
         }
 
-        let parent = parent_goal
-            .map(|id| child_parent(&transaction, request, id))
+        if let AdmissionAuthority::Delegated(goal_id, attempt) = authority {
+            require_child_capacity(transaction, goal_id, attempt)?;
+        }
+        let parent = authority
+            .parent_goal()
+            .map(|id| child_parent(transaction, request, id))
             .transpose()?;
 
         transaction.execute(
@@ -355,7 +436,7 @@ impl Store {
                 params![goal_id, name, version],
             )?;
         }
-        let brief_digest = save_brief(&transaction, authority, digest)?;
+        let brief_digest = save_brief(transaction, authority, digest)?;
         transaction.execute(
             "INSERT INTO inbox (session_id, kind, message_id, actor, payload_digest, arrived_at_ms)
              VALUES (?1, 'request', ?2, ?3, ?4, ?5)",
@@ -367,7 +448,14 @@ impl Store {
                 now_ms
             ],
         )?;
-        transaction.commit()?;
+        if matches!(authority, AdmissionAuthority::Delegated(..)) {
+            queue_activation(
+                transaction,
+                request.session,
+                now_ms,
+                ActivationReason::Inbox,
+            )?;
+        }
         Ok(Admission {
             request_id,
             goal_id,
@@ -579,7 +667,112 @@ fn authorize_session(
                 return Err(Error::GoalUnavailable);
             }
         }
-        AdmissionAuthority::Trusted => {}
+        // The live root goal or attributed owner turn was checked in this transaction.
+        AdmissionAuthority::Delegated(..) | AdmissionAuthority::Trusted => {}
+    }
+    Ok(())
+}
+
+fn turn_parent(
+    transaction: &Transaction<'_>,
+    lease: &Lease,
+    input_sequence: i64,
+    actor: &str,
+    now_ms: i64,
+) -> Result<(i64, i64), Error> {
+    let session = lease.session();
+    let source: i64 = transaction
+        .query_row(
+            "SELECT e.sequence FROM model_turns t
+             JOIN sessions s ON s.id = t.session_id AND s.owner = ?3
+             JOIN events e ON e.session_id = t.session_id AND e.sequence = t.owner_source
+             JOIN context_deliveries d ON d.session_id = e.session_id AND d.sequence = e.sequence
+             WHERE t.session_id = ?1 AND t.input_sequence = ?2 AND t.suppressed = 0
+               AND e.kind = 'message' AND e.actor = s.owner AND e.sequence <= t.source_through
+               AND NOT EXISTS (SELECT 1 FROM child_sessions WHERE session_id = s.id)",
+            params![session, input_sequence, actor],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or(Error::GoalUnavailable)?;
+
+    // The backing request records a parent relationship for human review.
+    // It must never enqueue work, hold follow-ups or enter verification.
+    let key = format!("harness:delegation:{session}:{source}");
+    let digest = save_payload(transaction, b"{}")?;
+    let created: Option<i64> = transaction
+        .query_row(
+            "INSERT INTO requests (session_id, actor, source, idempotency_key, payload_digest, created_at_ms)
+             VALUES (?1, ?2, 'harness.delegation', ?3, ?4, ?5)
+             ON CONFLICT (actor, idempotency_key) DO NOTHING RETURNING id",
+            params![session, actor, key, digest, now_ms],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(request_id) = created {
+        return Ok(transaction.query_row(
+            "INSERT INTO goals (request_id, kind, contract_id, contract_digest, status, owner_source)
+             VALUES (?1, 'delegation.anchor', 'harness.delegation', ?2, 'needs_review', ?3)
+             RETURNING id, current_attempt",
+            params![request_id, digest, source],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?);
+    }
+    transaction
+        .query_row(
+            "SELECT g.id, g.current_attempt FROM requests r JOIN goals g ON g.request_id = r.id
+             WHERE r.session_id = ?1 AND r.actor = ?2 AND r.idempotency_key = ?3
+               AND r.source = 'harness.delegation' AND g.kind = 'delegation.anchor'
+               AND g.owner_source = ?4 AND g.status = 'needs_review' AND g.current_attempt = 1",
+            params![session, actor, key, source],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?
+        .ok_or(Error::IdempotencyConflict)
+}
+
+fn require_child_capacity(
+    transaction: &Transaction<'_>,
+    goal_id: i64,
+    attempt: i64,
+) -> Result<(), Error> {
+    const MAX_OPEN_CHILDREN: i64 = 4;
+    let open: i64 = transaction.query_row(
+        "SELECT count(*) FROM child_sessions c JOIN goals g ON g.id = c.child_goal
+         WHERE c.parent_goal = ?1 AND c.parent_attempt = ?2
+           AND g.status NOT IN ('completed', 'failed', 'cancelled')",
+        params![goal_id, attempt],
+        |row| row.get(0),
+    )?;
+    if open >= MAX_OPEN_CHILDREN {
+        return Err(Error::ChildCapacity);
+    }
+    Ok(())
+}
+
+fn authorize_delegation(
+    transaction: &Transaction<'_>,
+    lease: &Lease,
+    goal_id: i64,
+    attempt: i64,
+    actor: &str,
+    now_ms: i64,
+) -> Result<(), Error> {
+    require_lease(transaction, lease, now_ms)?;
+    let active_parent = read_goal(transaction, goal_id)?.is_some_and(|goal| {
+        goal.session == lease.session()
+            && goal.owner == actor
+            && goal.attempt == attempt
+            && matches!(goal.status, GoalStatus::Queued | GoalStatus::Running)
+    });
+    let nested = transaction.query_row(
+        "SELECT EXISTS (SELECT 1 FROM child_sessions WHERE session_id = ?1)",
+        [lease.session()],
+        |row| row.get::<_, bool>(0),
+    )?;
+    let owner = session_owner(transaction, lease.session())?;
+    if !active_parent || nested || owner.as_deref() != Some(actor) {
+        return Err(Error::GoalUnavailable);
     }
     Ok(())
 }

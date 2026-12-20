@@ -43,7 +43,7 @@ pub use actions::{Action, ActionIntent, ActionOutcome, ActionStart, ActionState}
 pub use activations::{Activation, ActivationReason, ActivationStatus};
 pub use admission::{Admission, ContractPin, GoalKind, Message, Submission, ToolPin};
 pub use attempts::{Attempt, Retry, RetryReceipt};
-pub use children::ParentLink;
+pub use children::{ChildStatus, ParentLink, ADVISORY_CONTRACT, ADVISORY_KIND};
 pub use context_search::{ContextMatch, ContextSearch, WebSearchHit};
 pub use goals::{PinnedTool, StoredGoal};
 pub use harness_core::{AttemptStatus, GoalStatus, Verdict};
@@ -51,7 +51,7 @@ pub use history::{ConversationUsage, Event, EventKind, ModelEventKind};
 pub use memory::{MemoryItem, MemoryScope, MemoryStore};
 pub use notifications::GoalNotification;
 pub use routing::RouteRecord;
-pub use scheduler::{Lease, RunOutcome, RunTiming};
+pub use scheduler::{ClaimScope, Lease, RunOutcome, RunTiming};
 pub use timers::{GoalTimer, Timer};
 pub use tool_history::{SavedToolObservation, ToolObservation, ToolResultPage};
 pub use triage::TriageRecord;
@@ -99,6 +99,9 @@ pub enum Error {
     /// A child must start in a separate, newly created session.
     #[error("child work requires a new session")]
     ChildSessionExists,
+    /// There are already too many open children for this parent attempt.
+    #[error("the parent attempt has reached its child limit")]
+    ChildCapacity,
     /// This goal has no matching pinned tool version.
     #[error("tool version is not approved for the goal")]
     ToolUnapproved,

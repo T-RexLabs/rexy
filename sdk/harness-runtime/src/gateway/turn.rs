@@ -64,6 +64,7 @@ pub struct TurnContext<'a> {
     /// lease has ended is not recorded.
     pub deadline_ms: i64,
     pub(super) store: &'a Store,
+    pub(super) lease: Option<&'a Lease>,
     pub(super) extension_tools: &'a [ToolSummary],
     pub(super) discovery_source: Option<i64>,
 }
@@ -108,6 +109,22 @@ impl TurnContext<'_> {
     #[must_use]
     pub fn store(&self) -> &Store {
         self.store
+    }
+
+    /// Admits a no-tools child for this top-level model action's saved turn.
+    /// # Errors
+    /// Returns an error if this is not a live top-level model action or admission fails.
+    pub fn submit_child(
+        &self,
+        store: &mut Store,
+        request: &harness_store::Submission<'_>,
+        now_ms: i64,
+    ) -> Result<harness_store::Admission, harness_store::Error> {
+        if self.source != InvocationSource::Model || request.actor != self.actor {
+            return Err(harness_store::Error::GoalUnavailable);
+        }
+        let lease = self.lease.ok_or(harness_store::Error::GoalUnavailable)?;
+        store.submit_turn_child(lease, self.input_sequence, request, now_ms)
     }
 
     /// Returns whether the session owner requested a pause, or the pause state is unavailable.
@@ -639,6 +656,7 @@ impl<'a> Gateway<'a> {
                 actor,
                 deadline_ms,
                 store,
+                lease: Some(lease),
                 extension_tools: &[],
                 discovery_source: None,
             };
@@ -775,6 +793,7 @@ impl<'a> Gateway<'a> {
             actor: &actor,
             deadline_ms,
             store,
+            lease: Some(lease),
             extension_tools: &extension_tools,
             discovery_source: grant.discovery_source,
         };
@@ -824,6 +843,7 @@ impl<'a> Gateway<'a> {
                 actor: &action.actor,
                 deadline_ms,
                 store,
+                lease: None,
                 extension_tools: &[],
                 discovery_source: None,
             };

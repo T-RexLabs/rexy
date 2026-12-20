@@ -461,6 +461,7 @@ type SummaryObserver = std::sync::Arc<dyn Fn(&str, bool) + Send + Sync>;
 
 /// Runs one session at a time with bounded model and tool work.
 pub struct Worker {
+    claim_scope: harness_store::ClaimScope,
     limits: Limits,
     history_bytes: usize,
     window: WindowPolicy,
@@ -500,6 +501,7 @@ impl Worker {
             return Err(Error::Limits);
         }
         Ok(Self {
+            claim_scope: harness_store::ClaimScope::All,
             limits,
             history_bytes: usize::MAX,
             window: WindowPolicy::default(),
@@ -509,6 +511,13 @@ impl Worker {
             summary_observer: None,
             continuous: false,
         })
+    }
+
+    /// Restricts scheduler claims without changing the configured tool policy.
+    #[must_use]
+    pub fn with_claim_scope(mut self, scope: harness_store::ClaimScope) -> Self {
+        self.claim_scope = scope;
+        self
     }
 
     /// Caps the source bytes replayed from earlier model replies and tool results.
@@ -808,7 +817,7 @@ impl Worker {
         let deadline = now.checked_add(duration).ok_or(Error::Limits)?;
         store.reconcile(now)?;
         // Keep time to record a bounded operation's outcome after its deadline.
-        let Some(lease) = store.claim_next(now, duration + 5_000)? else {
+        let Some(lease) = store.claim_next_in(self.claim_scope, now, duration + 5_000)? else {
             return Ok(Outcome::Idle);
         };
         if let Err(error) = configure(lease.session(), gateway) {
@@ -858,6 +867,7 @@ impl Worker {
             .stream_ceiling_ms
             .filter(|_| self.continuous && route.provider.monitors_stream_progress());
         let mut run = Run {
+            claim_scope: self.claim_scope,
             roadmaps: roadmap::Roadmaps::default(),
             store,
             lease,
@@ -938,6 +948,7 @@ pub struct ContextOptions<'run> {
 pub type DraftObserver<'run> = dyn FnMut(&str, i64, Option<&str>) + 'run;
 
 struct Run<'a, 'tool> {
+    claim_scope: harness_store::ClaimScope,
     roadmaps: roadmap::Roadmaps,
     store: &'a mut Store,
     lease: Lease,
@@ -1181,6 +1192,13 @@ impl Run<'_, '_> {
             self.store
                 .finish_cancellations(&self.lease, (self.clock)())?;
             self.store.import_inbox(&self.lease, (self.clock)())?;
+            // An advisory session owns exactly one child request. Import it
+            // for the audit trail, but never start a cancelled model call.
+            if self.claim_scope == harness_store::ClaimScope::Advisory
+                && self.store.runnable_goals(self.lease.session())?.is_empty()
+            {
+                return self.end_activation();
+            }
             if self.dispatch_operator_command()? {
                 continue;
             }

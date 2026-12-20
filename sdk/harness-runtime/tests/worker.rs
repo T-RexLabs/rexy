@@ -6,8 +6,8 @@ use harness_runtime::{
     worker::{Limits, Outcome, Worker, LEASE_LOST, SHUTDOWN_REQUESTED},
 };
 use harness_store::{
-    ActivationReason, ActivationStatus, ContractPin, EventKind, GoalKind, GoalStatus, Message,
-    Store, Submission,
+    ActivationReason, ActivationStatus, ClaimScope, ContractPin, EventKind, GoalKind, GoalStatus,
+    Message, Store, Submission,
 };
 use serde_json::{json, Value};
 use std::{
@@ -97,6 +97,67 @@ impl<F: FnMut(&Request) -> Result<Response, model::Error>> Provider for Probe<F>
         assert!(!timeout.is_zero());
         (self.0)(request)
     }
+}
+
+#[test]
+fn a_child_worker_runs_during_the_parent_model_boundary() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("harness.db");
+    let mut store = Store::open(&path)?;
+    let mut child_store = Store::open(&path)?;
+    let parent_request = Submission {
+        payload: b"parent-only instructions",
+        ..submission()
+    };
+    let parent = store.submit(&parent_request, 1)?;
+    let child = Submission {
+        session: "child-session",
+        idempotency_key: "child-request",
+        payload: b"answer the delegated question",
+        ..submission()
+    };
+    child_store.submit_child(parent.goal_id, &child, &[], 1)?;
+    child_store.activate(child.session, 1)?;
+    store.activate(SESSION, 1)?;
+
+    let child_worker = Worker::new(Limits::default())?.with_claim_scope(ClaimScope::Child);
+    let mut child_model = Probe(|request: &Request| {
+        assert!(request.tools.is_empty());
+        assert!(request
+            .messages
+            .iter()
+            .any(|message| message.text.contains("delegated question")));
+        assert!(request
+            .messages
+            .iter()
+            .all(|message| !message.text.contains("parent-only instructions")));
+        Ok(reply("Child observation"))
+    });
+    let mut parent_model = Probe(|request: &Request| {
+        assert!(request
+            .messages
+            .iter()
+            .any(|message| message.text.contains("parent-only instructions")));
+        assert!(request
+            .messages
+            .iter()
+            .all(|message| !message.text.contains("delegated question")));
+        let outcome = child_worker.run_next(
+            &mut child_store,
+            &mut child_model,
+            &mut Gateway::new(),
+            &|| 2,
+        );
+        assert!(matches!(outcome, Ok(Outcome::Finished)), "{outcome:?}");
+        Ok(reply("Parent answer"))
+    });
+
+    let parent_worker = Worker::new(Limits::default())?.with_claim_scope(ClaimScope::Root);
+    assert_eq!(
+        parent_worker.run_next(&mut store, &mut parent_model, &mut Gateway::new(), &|| 2)?,
+        Outcome::Finished
+    );
+    Ok(())
 }
 
 #[test]
@@ -1480,5 +1541,38 @@ fn a_model_with_published_limits_gets_a_large_reply_cap_and_a_larger_retry() -> 
         )?;
     assert_eq!(outcome, Outcome::Finished);
     assert_eq!(caps, [32_000, 128_000]);
+    Ok(())
+}
+
+#[test]
+fn cancelled_advice_does_not_spend_a_model_call() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path().join("harness.db"))?;
+    let parent = store.submit(&submission(), 1)?;
+    let brief = Submission {
+        session: "isolated",
+        idempotency_key: "child",
+        kind: GoalKind::new(harness_store::ADVISORY_KIND),
+        contract: harness_store::ADVISORY_CONTRACT,
+        ..submission()
+    };
+    let child = store.submit_child(parent.goal_id, &brief, &[], 2)?;
+    store.activate(brief.session, 2)?;
+    let link = store.child_parent(child.goal_id)?.ok_or("missing link")?;
+    store.cancel_child(&link, "owner", child.goal_id, 3)?;
+    let mut calls = 0;
+    let mut model = Probe(|_: &Request| {
+        calls += 1;
+        Ok(reply("Cancelled work"))
+    });
+    let worker = Worker::new(Limits::default())?
+        .with_continuous_context()
+        .with_claim_scope(ClaimScope::Advisory);
+    worker.run_next(&mut store, &mut model, &mut Gateway::new(), &|| 4)?;
+    assert_eq!(
+        store.goal(child.goal_id)?.ok_or("child")?.status,
+        GoalStatus::Cancelled
+    );
+    assert_eq!(calls, 0);
     Ok(())
 }

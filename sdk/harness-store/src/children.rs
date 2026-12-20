@@ -1,9 +1,21 @@
 use crate::{
-    activations::queue_activation, history::save_payload, notifications::GoalOutcome,
-    ActivationReason, Error, Store,
+    activations::queue_activation,
+    goals::{read_goal, read_status, request_cancellation_in},
+    history::save_payload,
+    notifications::GoalOutcome,
+    scheduler::require_lease,
+    ActivationReason, Error, GoalStatus, Lease, Store,
 };
-use rusqlite::{params, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::Serialize;
+
+/// Isolated model advice. A reply is never verification evidence.
+pub const ADVISORY_KIND: &str = "delegation.advice";
+/// Reserved pin for a tool-free advisory request.
+pub const ADVISORY_CONTRACT: crate::ContractPin<'static> = crate::ContractPin {
+    id: "harness.advisory",
+    digest: "advisory-v1",
+};
 
 /// The parent goal and attempt associated with a child session at admission.
 #[derive(Debug, Eq, PartialEq, Serialize)]
@@ -16,29 +28,218 @@ pub struct ParentLink {
     pub attempt: i64,
 }
 
+/// A child's durable identity and current goal status.
+#[derive(Debug, Eq, PartialEq, Serialize)]
+pub struct ChildStatus {
+    /// Isolated child session.
+    pub session: String,
+    /// Goal running in the child session.
+    pub goal_id: i64,
+    /// Current child goal status.
+    pub status: GoalStatus,
+    /// Parent goal and attempt needed to cancel this child.
+    pub parent_goal: i64,
+    /// Attempt that admitted this child.
+    pub parent_attempt: i64,
+    /// Advisory text already delivered to this parent, when available.
+    pub reply: Option<String>,
+}
+
 impl Store {
     /// Reads the immutable parent link for a child goal.
     ///
     /// # Errors
     /// Returns an error if the database cannot read the relationship.
     pub fn child_parent(&self, goal_id: i64) -> Result<Option<ParentLink>, Error> {
-        Ok(self
-            .connection
-            .query_row(
-                "SELECT r.session_id, c.parent_goal, c.parent_attempt FROM child_sessions c
+        read_parent_link(&self.connection, goal_id)
+    }
+
+    /// Lists children admitted by the owning session's current parent attempt.
+    ///
+    /// # Errors
+    /// Returns an error if the parent scope is unavailable to the actor or the read fails.
+    pub fn children_for_parent(
+        &self,
+        parent: &ParentLink,
+        actor: &str,
+    ) -> Result<Vec<ChildStatus>, Error> {
+        // Check the parent and read its children from the same snapshot.
+        let snapshot = self.connection.unchecked_transaction()?;
+        require_parent_scope(&snapshot, parent, actor)?;
+        query_children(&snapshot, &parent.session, actor, Some(parent.goal_id))
+    }
+
+    /// Lists up to 32 recent children of the actor's current parent attempts.
+    ///
+    /// # Errors
+    /// Returns an error when the database cannot read the relationships.
+    pub fn recent_children(&self, session: &str, actor: &str) -> Result<Vec<ChildStatus>, Error> {
+        query_children(&self.connection, session, actor, None)
+    }
+
+    /// Requests cancellation of a child in the owning session's current parent attempt.
+    ///
+    /// Returns false if cancellation was already requested.
+    /// # Errors
+    /// Returns an error if the scope or child is unavailable to the actor, the child
+    /// ended without cancellation, or the database rejects the write.
+    pub fn cancel_child(
+        &mut self,
+        parent: &ParentLink,
+        actor: &str,
+        child_goal: i64,
+        now_ms: i64,
+    ) -> Result<bool, Error> {
+        let transaction = self.write()?;
+        require_parent_scope(&transaction, parent, actor)?;
+        if read_parent_link(&transaction, child_goal)?.as_ref() != Some(parent) {
+            return Err(Error::GoalUnavailable);
+        }
+        // An advisory result is already final for this worker, even though
+        // the parent must review it and no verifier has certified the goal.
+        if transaction.query_row(
+            "SELECT EXISTS (SELECT 1 FROM child_results cr JOIN goals g ON g.id = cr.child_goal
+             WHERE cr.child_goal = ?1 AND cr.child_attempt = g.current_attempt
+             AND cr.status = 'needs_review' AND g.kind = ?2 AND g.contract_id = ?3 AND g.contract_digest = ?4)",
+            params![child_goal, ADVISORY_KIND, ADVISORY_CONTRACT.id, ADVISORY_CONTRACT.digest],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Err(Error::GoalInactive);
+        }
+        let changed = request_cancellation_in(&transaction, child_goal, actor, now_ms)?;
+        transaction.commit()?;
+        Ok(changed)
+    }
+
+    /// Delivers an advisory child reply for parent review. Only a verifier can complete a goal.
+    ///
+    /// Returns false if there is no open child with a reply under this lease.
+    ///
+    /// # Errors
+    /// Returns an error if the lease is stale or the transaction fails.
+    pub fn complete_child_reply(&mut self, lease: &Lease, now_ms: i64) -> Result<bool, Error> {
+        let transaction = self.write()?;
+        require_lease(&transaction, lease, now_ms)?;
+        let Some((goal_id, reply)) = saved_child_reply(&transaction, lease.session())? else {
+            return Ok(false);
+        };
+
+        transaction.execute(
+            "UPDATE goals SET status = 'needs_review' WHERE id = ?1",
+            [goal_id],
+        )?;
+        // An advisory reply belongs in the parent inbox, not in certificate-backed notifications.
+        deliver_result(
+            &transaction,
+            goal_id,
+            GoalOutcome::ChildReply(&reply),
+            now_ms,
+        )?;
+        transaction.commit()?;
+        Ok(true)
+    }
+}
+
+fn query_children(
+    connection: &Connection,
+    session: &str,
+    actor: &str,
+    parent: Option<i64>,
+) -> Result<Vec<ChildStatus>, Error> {
+    let mut statement = connection.prepare(
+        "SELECT c.session_id, c.child_goal,
+            CASE WHEN g.status = 'queued' AND EXISTS (
+                 SELECT 1 FROM runs WHERE session_id = c.session_id AND status = 'leased'
+            ) THEN 'active' ELSE g.status END,
+            c.parent_goal, c.parent_attempt,
+            CASE WHEN json_extract(CAST(p.bytes AS TEXT), '$.advisory') = 1
+                 THEN json_extract(CAST(p.bytes AS TEXT), '$.reply') END
+         FROM child_sessions c JOIN goals g ON g.id = c.child_goal
+         JOIN goals anchor ON anchor.id = c.parent_goal AND anchor.current_attempt = c.parent_attempt
+         JOIN requests r ON r.id = anchor.request_id
+         LEFT JOIN child_results result ON result.child_goal = c.child_goal
+             AND result.child_attempt = g.current_attempt AND result.status = 'needs_review'
+         LEFT JOIN inbox i ON i.ordinal = result.inbox_ordinal AND i.session_id = r.session_id
+         LEFT JOIN payloads p ON p.digest = i.payload_digest
+         WHERE r.session_id = ?1 AND r.actor = ?2 AND (?3 IS NULL OR c.parent_goal = ?3)
+         ORDER BY c.child_goal DESC LIMIT CASE WHEN ?3 IS NULL THEN 32 ELSE -1 END",
+    )?;
+    let rows = statement.query_map(params![session, actor, parent], |row| {
+        Ok(ChildStatus {
+            session: row.get(0)?,
+            goal_id: row.get(1)?,
+            status: read_status(row, 2)?,
+            parent_goal: row.get(3)?,
+            parent_attempt: row.get(4)?,
+            reply: row.get(5)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn saved_child_reply(
+    connection: &Connection,
+    session: &str,
+) -> Result<Option<(i64, String)>, Error> {
+    Ok(connection
+        .query_row(
+            "SELECT g.id, CASE WHEN json_valid(CAST(p.bytes AS TEXT)) THEN
+                 CASE WHEN json_extract(CAST(p.bytes AS TEXT), '$.content.finish') = 'reply'
+                      AND json_type(CAST(p.bytes AS TEXT), '$.content.text') = 'text'
+                      THEN json_extract(CAST(p.bytes AS TEXT), '$.content.text') END END
+             FROM child_sessions c JOIN goals g ON g.id = c.child_goal
+             JOIN inbox i ON i.session_id = c.session_id AND i.kind = 'request'
+                 AND i.message_id = CAST(g.request_id AS TEXT)
+             JOIN model_turns t ON t.session_id = c.session_id
+                 AND t.input_sequence > i.consumed_sequence
+             JOIN events e ON e.session_id = t.session_id AND e.sequence = t.output_sequence
+             JOIN payloads p ON p.digest = e.payload_digest
+             WHERE c.session_id = ?1 AND g.status IN ('queued', 'active')
+                 AND g.kind = ?2 AND g.contract_id = ?3 AND g.contract_digest = ?4
+                 AND g.current_attempt = 1
+                 AND t.handled = 1 AND t.suppressed = 0 AND e.kind = 'model_output'
+             ORDER BY t.input_sequence DESC LIMIT 1",
+            params![
+                session,
+                ADVISORY_KIND,
+                ADVISORY_CONTRACT.id,
+                ADVISORY_CONTRACT.digest
+            ],
+            |row| Ok((row.get(0)?, row.get::<_, Option<String>>(1)?)),
+        )
+        .optional()?
+        .and_then(|(goal_id, reply)| reply.map(|reply| (goal_id, reply))))
+}
+
+fn require_parent_scope(
+    connection: &Connection,
+    parent: &ParentLink,
+    actor: &str,
+) -> Result<(), Error> {
+    read_goal(connection, parent.goal_id)?
+        .filter(|goal| {
+            goal.session == parent.session && goal.owner == actor && goal.attempt == parent.attempt
+        })
+        .ok_or(Error::GoalUnavailable)?;
+    Ok(())
+}
+
+fn read_parent_link(connection: &Connection, goal_id: i64) -> Result<Option<ParentLink>, Error> {
+    Ok(connection
+        .query_row(
+            "SELECT r.session_id, c.parent_goal, c.parent_attempt FROM child_sessions c
              JOIN goals g ON g.id = c.parent_goal JOIN requests r ON r.id = g.request_id
              WHERE c.child_goal = ?1",
-                [goal_id],
-                |row| {
-                    Ok(ParentLink {
-                        session: row.get(0)?,
-                        goal_id: row.get(1)?,
-                        attempt: row.get(2)?,
-                    })
-                },
-            )
-            .optional()?)
-    }
+            [goal_id],
+            |row| {
+                Ok(ParentLink {
+                    session: row.get(0)?,
+                    goal_id: row.get(1)?,
+                    attempt: row.get(2)?,
+                })
+            },
+        )
+        .optional()?)
 }
 
 // The caller records the child outcome under its lease in this same transaction.
@@ -83,12 +284,18 @@ pub(crate) fn deliver_result(
     }
 
     let (certificate_digest, uncertain_action_id) = outcome.references();
-    let payload = serde_json::to_vec(&serde_json::json!({
+    let mut payload = serde_json::json!({
         "schema": 1, "child_session": child_session, "child_goal": child_goal,
         "child_attempt": child_attempt, "parent_goal": parent_goal, "parent_attempt": parent_attempt,
         "status": outcome.status(), "contract_digest": contract,
         "certificate_digest": certificate_digest, "uncertain_action_id": uncertain_action_id,
-    })).map_err(|_| Error::InvalidInput("child result payload"))?;
+    });
+    if let GoalOutcome::ChildReply(text) = outcome {
+        payload["advisory"] = serde_json::Value::Bool(true);
+        payload["reply"] = serde_json::Value::String(text.to_owned());
+    }
+    let payload =
+        serde_json::to_vec(&payload).map_err(|_| Error::InvalidInput("child result payload"))?;
     let digest = save_payload(transaction, &payload)?;
     let ordinal: i64 = transaction.query_row(
         "INSERT INTO inbox (session_id, kind, message_id, actor, payload_digest, arrived_at_ms)
