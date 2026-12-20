@@ -549,7 +549,18 @@ impl Roadmap {
         let memory = task
             .memory
             .project(store, lease.session(), self, reader, &activity)?;
-        let calls = memory.idle_calls(store, lease, &activity)?;
+        // New source material can sustain a long investigation. Varying command
+        // arguments alone must still hit the outer bound between observations.
+        let (page, check) = if activity.calls >= REPLAN_AFTER {
+            store.review_observations(lease, activity.boundary)?
+        } else {
+            (None, None)
+        };
+        let calls = memory.idle_calls(store, lease, &activity, page.max(check))?;
+        let without_source = match page {
+            Some(sequence) => store.responses_after(lease, sequence)?,
+            None => activity.calls,
+        };
         // A long investigation can still be collecting new evidence. Only
         // discard context on the timer if a result repeated since progress.
         let repeated = latest_repeat.is_some_and(|prior| prior > activity.boundary);
@@ -578,7 +589,7 @@ impl Roadmap {
             instruction,
             rebuild_from: recover.then_some(activity.latest.unwrap_or(i64::MAX)),
             memory,
-            stalled: calls >= STOP_AFTER || activity.calls >= STOP_AFTER + REPLAN_AFTER,
+            stalled: calls >= STOP_AFTER || without_source >= STOP_AFTER + REPLAN_AFTER,
         }))
     }
 }

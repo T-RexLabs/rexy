@@ -250,11 +250,13 @@ impl WorkingSet {
         store: &Store,
         lease: &Lease,
         activity: &ReviewActivity,
+        observation: Option<i64>,
     ) -> Result<u32, Error> {
         let latest = self
             .resolved
             .max(activity.first_failure)
-            .max(activity.first_success);
+            .max(activity.first_success)
+            .max(observation);
         match latest {
             Some(sequence) => Ok(store.responses_after(lease, sequence)?),
             None => Ok(activity.calls),

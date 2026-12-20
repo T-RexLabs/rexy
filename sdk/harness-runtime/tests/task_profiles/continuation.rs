@@ -693,3 +693,46 @@ fn one_question_can_reopen_a_decision_but_a_third_plan_still_stops() -> TestResu
     }
     Ok(())
 }
+
+#[test]
+fn distinct_checks_extend_investigation_but_duplicate_exits_do_not() -> TestResult {
+    let check = Capability {
+        name: "workspace.command",
+        version: "1",
+    };
+    let poll = Capability {
+        name: "workspace.command_result",
+        version: "1",
+    };
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path().join("session.sqlite"))?;
+    store.open_session(SESSION, "owner")?;
+    store.pin_session_tools(SESSION, "owner", &[READ, check, poll])?;
+    enqueue(&mut store, "one", b"Build both tasks", 1)?;
+    let mut gateway = Gateway::new();
+    gateway.set_host_status(json!({"workspace_mode":"work"}));
+    gateway.register_turn_tool(Fixture(READ))?;
+    let receipt = json!({"command_id":3,"state":"succeeded","output":{"exit_code":0}});
+    gateway.register_turn_tool(Command(check, receipt.clone()))?;
+    gateway.register_turn_tool(Command(poll, receipt))?;
+    let mut calls = 0;
+    let mut provider = Probe(|request: &Request| {
+        calls += 1;
+        assert!(calls <= 29);
+        match calls {
+            1 => update(None, Some(tasks(0..2)), true),
+            2 => update(None, Some(review(request, 0..1, false)), false),
+            3 => call(check.name, json!({"argv":["cargo","fmt","--check"]})),
+            4 => call(check.name, json!({"argv":["cargo","clippy"]})),
+            5 => call(check.name, json!({"argv":["cargo","test"]})),
+            _ => call(poll.name, json!({"id":3})),
+        }
+    });
+    let worker = Worker::new(Limits::default())?.with_continuous_context();
+    assert_eq!(
+        worker.run_next(&mut store, &mut provider, &mut gateway, &|| 2)?,
+        Outcome::Suspended("work_review_required")
+    );
+    assert_eq!(calls, 29);
+    Ok(())
+}
