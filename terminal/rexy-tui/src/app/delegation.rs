@@ -11,6 +11,7 @@ use std::{fmt::Write as _, io};
 struct Child {
     parent_goal: i64,
     parent_attempt: i64,
+    proposal_attempt: Option<i64>,
     reply: Option<String>,
     goal_id: i64,
     status: String,
@@ -124,6 +125,13 @@ impl App {
                         "/inspect-sub-agent {} {} {}",
                         child.parent_goal, child.parent_attempt, child.goal_id
                     );
+                    if let Some(attempt) = child.proposal_attempt {
+                        let _ = writeln!(
+                            detail,
+                            "/inspect-sub-agent-proposal {} {} {} {attempt}",
+                            child.parent_goal, child.parent_attempt, child.goal_id
+                        );
+                    }
                     if let Some(reply) = child.reply {
                         let _ = writeln!(detail, "Advice · {reply}");
                     } else if matches!(child.status.as_str(), "queued" | "running") {

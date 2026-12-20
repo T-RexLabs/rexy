@@ -547,7 +547,8 @@ fn child_commands_target_the_current_session_and_selected_attempt() -> io::Resul
         &list,
         serde_json::json!([
             {"parent_goal": 12, "parent_attempt": 3, "goal_id": 19, "status": "queued"},
-            {"parent_goal": 12, "parent_attempt": 3, "goal_id": 18, "status": "needs_review", "reply": "Two entries"}
+            {"parent_goal": 12, "parent_attempt": 3, "goal_id": 18, "status": "needs_review", "reply": "Two entries"},
+            {"parent_goal": 12, "parent_attempt": 3, "goal_id": 17, "status": "needs_review", "proposal_attempt": 1}
         ]),
     )?;
     let result = app
@@ -558,6 +559,13 @@ fn child_commands_target_the_current_session_and_selected_attempt() -> io::Resul
     assert!(result.text.contains("/inspect-sub-agent 12 3 19"));
     assert!(result.text.contains("/cancel-sub-agent 12 3 19"));
     assert!(result.text.contains("Advice · Two entries"));
+    assert!(result
+        .text
+        .contains("/inspect-sub-agent-proposal 12 3 17 1"));
+    assert_eq!(
+        result.text.matches("/inspect-sub-agent-proposal").count(),
+        1
+    );
     Ok(())
 }
 

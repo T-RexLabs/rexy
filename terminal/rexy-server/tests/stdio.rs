@@ -2436,6 +2436,13 @@ fn sub_agent_proposal_inspection_is_exact_and_read_only() -> Result<()> {
         child_goal_id: child,
         child_attempt,
     };
+    let list = server.call(&Call::Children {
+        session: link.session.clone(),
+        goal_id: Some(link.goal_id),
+        attempt: Some(link.attempt),
+    })?;
+    assert_eq!(list[0]["goal_id"], child);
+    assert_eq!(list[0]["proposal_attempt"], 1);
     let call = inspect(&link.session, link.attempt, 1);
     let proposal = server.call(&call)?;
     assert_eq!(proposal["parent"]["session"], link.session);

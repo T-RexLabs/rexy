@@ -88,6 +88,9 @@ pub struct ChildStatus {
     pub parent_goal: i64,
     /// Attempt that admitted this child.
     pub parent_attempt: i64,
+    /// Current attempt with a saved implementation proposal, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proposal_attempt: Option<i64>,
     /// Advisory text already delivered to this parent, when available.
     pub reply: Option<String>,
 }
@@ -692,13 +695,16 @@ fn query_children(
             ) THEN 'active' ELSE g.status END,
             c.parent_goal, c.parent_attempt,
             CASE WHEN json_extract(CAST(p.bytes AS TEXT), '$.advisory') = 1
-                 THEN json_extract(CAST(p.bytes AS TEXT), '$.reply') END
+                 THEN json_extract(CAST(p.bytes AS TEXT), '$.reply') END,
+            CASE WHEN proposal.result_inbox IS NOT NULL AND g.status = 'needs_review'
+                 THEN result.child_attempt END
          FROM child_sessions c JOIN goals g ON g.id = c.child_goal
          JOIN goals anchor ON anchor.id = c.parent_goal AND anchor.current_attempt = c.parent_attempt
          JOIN requests r ON r.id = anchor.request_id
          LEFT JOIN child_results result ON result.child_goal = c.child_goal
              AND result.child_attempt = g.current_attempt AND result.status = 'needs_review'
          LEFT JOIN inbox i ON i.ordinal = result.inbox_ordinal AND i.session_id = r.session_id
+         LEFT JOIN implementation_proposals proposal ON proposal.result_inbox = i.ordinal
          LEFT JOIN payloads p ON p.digest = i.payload_digest
          WHERE r.session_id = ?1 AND r.actor = ?2 AND (?3 IS NULL OR c.parent_goal = ?3)
            AND (?4 IS NULL OR c.child_goal = ?4)
@@ -712,6 +718,7 @@ fn query_children(
             parent_goal: row.get(3)?,
             parent_attempt: row.get(4)?,
             reply: row.get(5)?,
+            proposal_attempt: row.get(6)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
