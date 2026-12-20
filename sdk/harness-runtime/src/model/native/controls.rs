@@ -361,9 +361,8 @@ pub(super) fn ending(kind: Ending, arguments: Value) -> Result<Content, Error> {
 
 /// Reads the arguments of `update_plan` as working notes.
 pub(super) fn progress(arguments: Value) -> Result<WorkProgress, Error> {
-    let progress: WorkProgress = decode(arguments)?;
-    if progress.updates.is_empty() && progress.objective.trim().is_empty() {
+    if arguments.as_object().is_some_and(serde_json::Map::is_empty) {
         return Err(shape());
     }
-    Ok(progress)
+    decode(arguments)
 }

@@ -197,6 +197,7 @@ impl Catalog {
                 if turn.is_empty()
                     && !reply.text.trim().is_empty()
                     && progress.updates.is_empty()
+                    && progress.focus.is_none()
                     && progress.goal_change.is_none()
                     && progress.goal_source.is_none()
                     && progress
