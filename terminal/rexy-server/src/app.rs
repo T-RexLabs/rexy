@@ -1635,22 +1635,15 @@ impl Server {
         page: Vec<SourcedEvent>,
         more: bool,
     ) -> Result<EventPage, RemoteError> {
-        let draft = self.drafts.get(session);
         let through = page.last().map_or(after, |(_, event)| event.sequence);
         let paused = self
             .store
             .worker_pause_requested(session)
             .map_err(|error| store_error(&error))?;
-        let draft = if let Some((input, text)) =
-            draft.filter(|(input, _)| !paused && !more && *input <= through)
-        {
-            self.store
-                .latest_model_turn(session)
-                .map_err(|error| store_error(&error))?
-                .filter(|turn| turn.input_sequence == input && turn.output_sequence.is_none())
-                .map(|_| text)
-        } else {
+        let draft = if paused || more {
             None
+        } else {
+            self.visible_draft(session, through)?
         };
         let saved = self.project_history(session, after, page)?;
         let (task_events, events) = saved
@@ -1727,6 +1720,7 @@ impl Server {
             more,
             paused,
             events,
+            sub_agent_results: saved.sub_agent_results,
             task_events,
             draft,
             commands,
@@ -1737,6 +1731,22 @@ impl Server {
         })
     }
 
+    fn visible_draft(&self, session: &str, through: i64) -> Result<Option<String>, RemoteError> {
+        let Some((input, text)) = self
+            .drafts
+            .get(session)
+            .filter(|(input, _)| *input <= through)
+        else {
+            return Ok(None);
+        };
+        Ok(self
+            .store
+            .latest_model_turn(session)
+            .map_err(|error| store_error(&error))?
+            .filter(|turn| turn.input_sequence == input && turn.output_sequence.is_none())
+            .map(|_| text))
+    }
+
     fn project_history(
         &self,
         session: &str,
@@ -1745,6 +1755,7 @@ impl Server {
     ) -> Result<rexy_protocol::EarlierHistory, RemoteError> {
         let through = page.last().map_or(after, |(_, event)| event.sequence);
         let mut events = Vec::new();
+        let mut sub_agent_results = Vec::new();
         let mut records = Vec::new();
         let mut tool_calls = Vec::new();
         let mut updates = Vec::new();
@@ -1762,7 +1773,11 @@ impl Server {
                 }
             }
             if let Some(projected) = projected {
-                events.push(projected);
+                if matches!(projected.item, EventItem::SubAgentResult { .. }) {
+                    sub_agent_results.push(projected);
+                } else {
+                    events.push(projected);
+                }
             }
         }
         Ok(rexy_protocol::EarlierHistory {
@@ -1770,6 +1785,7 @@ impl Server {
             earlier_through: after,
             through,
             events,
+            sub_agent_results,
             records,
             tool_calls,
             replies: Vec::new(),
@@ -1946,6 +1962,25 @@ impl Server {
         Ok(Some(EventItem::RelatedFinding { finding }))
     }
 
+    fn project_sub_agent_result(
+        &self,
+        session: &str,
+        sequence: i64,
+    ) -> Result<Option<EventItem>, RemoteError> {
+        let result = self
+            .store
+            .imported_child_result(session, sequence)
+            .map_err(|error| store_error(&error))?;
+        Ok(result.map(|result| EventItem::SubAgentResult {
+            sub_agent_goal_id: result.child_goal,
+            sub_agent_attempt: result.child_attempt,
+            parent_goal_id: result.parent_goal,
+            parent_attempt: result.parent_attempt,
+            status: result.status,
+            preview: result.reply.as_deref().map(thread_preview),
+        }))
+    }
+
     fn project_tool_result(
         &self,
         session: &str,
@@ -2061,6 +2096,12 @@ impl Server {
             }
             EventKind::RelatedFinding => {
                 let Some(item) = self.project_finding(&event.payload_digest)? else {
+                    return Ok(None);
+                };
+                item
+            }
+            EventKind::ChildResult => {
+                let Some(item) = self.project_sub_agent_result(session, event.sequence)? else {
                     return Ok(None);
                 };
                 item

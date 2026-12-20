@@ -135,7 +135,7 @@ impl App {
 
     pub(super) fn earlier_reply(
         &mut self,
-        page: EarlierHistory,
+        mut page: EarlierHistory,
         connection: &Connection,
     ) -> io::Result<()> {
         let after = page.earlier_through;
@@ -143,6 +143,10 @@ impl App {
             return Err(io::Error::other(
                 "Server returned an invalid earlier history window",
             ));
+        }
+        if !page.sub_agent_results.is_empty() {
+            page.events.append(&mut page.sub_agent_results);
+            page.events.sort_unstable_by_key(|event| event.sequence);
         }
         if page
             .events

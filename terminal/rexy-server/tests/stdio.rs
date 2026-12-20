@@ -2204,6 +2204,70 @@ fn sub_agent_thread_shows_steering_and_settled_findings_only() -> Result<()> {
 }
 
 #[test]
+fn sub_agent_result_replays_with_the_same_parent_and_origin() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (store, child) = prepare_explorer_restart(root.path(), "Offline", None)?;
+    let parent = store.child_parent(child)?.ok_or("missing child link")?;
+    let before = store.event_cursor(&parent.session)?;
+
+    let mut server = Server::start(root.path(), 0)?;
+    assert!(server
+        .history(&parent.session, before)?
+        .sub_agent_results
+        .is_empty());
+    drop(server);
+
+    let mut server =
+        Server::with_options(root.path(), 0, &["--sub-agents", "--explorer-scope", "old"])?;
+    let result = wait_for_explorer_result(&store)?;
+    let page = server.history(&parent.session, before)?;
+    let [event] = page.sub_agent_results.as_slice() else {
+        return Err("expected one attributed result".into());
+    };
+    let projected = serde_json::to_value(event)?;
+    assert_eq!(projected["kind"], "sub_agent_result");
+    assert_eq!(projected["sub_agent_goal_id"], child);
+    assert_eq!(projected["sub_agent_attempt"], 1);
+    assert_eq!(projected["parent_goal_id"], parent.goal_id);
+    assert_eq!(projected["parent_attempt"], parent.attempt);
+    assert_eq!(projected["status"], "needs_review");
+    assert_eq!(projected["preview"], result["reply"]);
+    assert!(page
+        .events
+        .iter()
+        .all(|other| other.sequence != event.sequence));
+    assert!(server
+        .history(&parent.session, page.through)?
+        .sub_agent_results
+        .is_empty());
+    assert_eq!(
+        serde_json::to_value(server.history(&parent.session, before)?.sub_agent_results)?,
+        serde_json::json!([projected])
+    );
+    assert!(store
+        .imported_child_result("explorer", event.sequence)?
+        .is_none());
+    drop(server);
+
+    let mut server = Server::start(root.path(), 0)?;
+    let open = server.call(&Call::Open {
+        session: parent.session.clone(),
+        inherit_from: None,
+        recent: true,
+    })?;
+    assert_eq!(
+        open["recent"]["page"]["sub_agent_results"],
+        serde_json::json!([projected])
+    );
+    let earlier = server.call(&Call::Earlier {
+        session: parent.session,
+        through: event.sequence,
+    })?;
+    assert_eq!(earlier["sub_agent_results"], serde_json::json!([projected]));
+    Ok(())
+}
+
+#[test]
 fn sub_agent_thread_requires_the_exact_owned_parent_attempt() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (mut store, child) = prepare_explorer_restart(root.path(), "Offline", None)?;

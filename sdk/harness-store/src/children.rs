@@ -88,7 +88,62 @@ pub struct ChildInstruction {
     pub imported: bool,
 }
 
+/// A settled result imported into the parent session's history.
+#[derive(Debug)]
+pub struct ImportedChildResult {
+    /// Originating child goal.
+    pub child_goal: i64,
+    /// Originating child attempt, as recorded at settlement.
+    pub child_attempt: i64,
+    /// Parent goal that admitted the child.
+    pub parent_goal: i64,
+    /// Parent attempt that admitted the child.
+    pub parent_attempt: i64,
+    /// Recorded settlement status, not the current goal status.
+    pub status: String,
+    /// Advisory reply, if settled with one.
+    pub reply: Option<String>,
+}
+
 impl Store {
+    /// Reads result provenance for one imported event in the given session.
+    /// Callers must authorize access to the parent session before displaying it.
+    ///
+    /// # Errors
+    /// Returns an error if the database rejects the read.
+    pub fn imported_child_result(
+        &self,
+        session: &str,
+        sequence: i64,
+    ) -> Result<Option<ImportedChildResult>, Error> {
+        Ok(self.connection.prepare_cached(
+            "SELECT result.child_goal, result.child_attempt, link.parent_goal,
+                    link.parent_attempt, result.status,
+                    CASE WHEN result.status = 'needs_review'
+                           AND json_extract(CAST(p.bytes AS TEXT), '$.advisory') = 1
+                         THEN json_extract(CAST(p.bytes AS TEXT), '$.reply') END
+             FROM events e
+             JOIN inbox i ON i.ordinal = e.inbox_ordinal AND i.session_id = e.session_id
+                         AND i.consumed_sequence = e.sequence AND i.payload_digest = e.payload_digest
+             JOIN child_results result ON result.inbox_ordinal = i.ordinal
+             JOIN child_sessions link ON link.child_goal = result.child_goal
+                                     AND link.parent_goal = e.goal_id
+             JOIN goals parent ON parent.id = link.parent_goal
+             JOIN requests r ON r.id = parent.request_id AND r.session_id = e.session_id
+             JOIN payloads p ON p.digest = e.payload_digest
+             WHERE e.session_id = ?1 AND e.sequence = ?2 AND e.kind = 'child_result'",
+        )?.query_row(params![session, sequence], |row| {
+            Ok(ImportedChildResult {
+                child_goal: row.get(0)?,
+                child_attempt: row.get(1)?,
+                parent_goal: row.get(2)?,
+                parent_attempt: row.get(3)?,
+                status: row.get(4)?,
+                reply: row.get(5)?,
+            })
+        }).optional()?)
+    }
+
     /// Reads the immutable request of a first-attempt explorer session.
     ///
     /// An explorer gateway reads its scope here rather than from a tool call or

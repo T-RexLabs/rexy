@@ -1246,6 +1246,45 @@ fn reopened_session_draws_recent_reply_and_backfills_without_changing_live_state
 }
 
 #[test]
+fn sub_agent_result_appears_in_transcript_order_without_changing_session() -> io::Result<()> {
+    use serde_json::json;
+
+    let (connection, _) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("parent".into());
+    let page = serde_json::from_value(json!({
+        "through": 4, "more": false, "paused": false, "commands": [], "edits": [],
+        "events": [{"sequence": 3, "kind": "assistant", "text": "Parent reply"}],
+        "sub_agent_results": [
+            {"sequence": 2, "kind": "sub_agent_result", "sub_agent_goal_id": 9,
+             "sub_agent_attempt": 1, "parent_goal_id": 4, "parent_attempt": 2,
+             "status": "needs_review", "preview": "Found the relevant file"},
+            {"sequence": 4, "kind": "sub_agent_result", "sub_agent_goal_id": 10,
+             "sub_agent_attempt": 1, "parent_goal_id": 4, "parent_attempt": 2,
+             "status": "cancelled"}
+        ]
+    }))?;
+    app.events(page, &connection)?;
+
+    let lines: Vec<_> = app
+        .transcript
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "Sub-agent #9 · attempt 1 · Needs review\nFound the relevant file",
+            "Parent reply",
+            "Sub-agent #10 · attempt 1 · Cancelled",
+        ]
+    );
+    assert_eq!(app.session.as_deref(), Some("parent"));
+    assert_eq!(app.cursor, 4);
+    Ok(())
+}
+
+#[test]
 fn latest_transcript_shows_reply_after_applied_edit() -> io::Result<()> {
     use ratatui_core::{backend::TestBackend, terminal::Terminal};
 
