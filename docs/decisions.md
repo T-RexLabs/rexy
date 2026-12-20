@@ -471,3 +471,11 @@ An ordinary parent message has no verification contract. The store uses the owne
 ## Release the parent lease while a sub-agent runs
 
 Schema 42 adds an empty `child_waits` table. Each new wait binds a parent model input to one delegated attempt and an absolute deadline. An exact replay preserves the deadline. The parent releases its lease and schedules a wake in one transaction. This avoids polling the model while the sub-agent works. A matching result or a new owner message can wake the parent early. The deadline bounds the wait if the sub-agent cannot finish. Existing model inputs acquire no waits during upgrade.
+
+## Update work by task ID
+
+A worker recorded four progress notes and changed tasks without updating the task list. The tool required the model to repeat the original plan and match review entries by position. The worker also checked that copy separately when the model replied.
+
+Use one roadmap reconstructed from handled turns. The model creates outcomes once. It reports changes with `update_plan.updates`, using each saved task ID, status, note and supporting result sequences. An update can accompany the next tool call. Omitted tasks retain their state. The terminal, the next model input and the reply check read the same tasks. A successful command can support a reported result. It cannot decide which task is complete. An independent contract still requires its own verdict.
+
+The reader resolves old positional reviews when replaying their original plans. No history rewrite is needed. A retry reuses an unanswered request when its input is unchanged. If a new delivery has arrived, the worker retires the unanswered input under its lease and builds the next request from the event stream. A stored response must still be handled before any new call.

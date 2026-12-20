@@ -856,3 +856,29 @@ fn a_saved_decision_preserves_the_authorized_tool_catalog() {
             .any(|tool| { tool.name == catalog.native_name(None, "workspace.read") }));
     }
 }
+
+#[test]
+fn task_updates_need_no_plan_copy_and_survive_accompanying_text() -> Result<(), String> {
+    let asked = request(vec![state(&json!({"roadmap":{"source":1}}))]);
+    let catalog = Catalog::of(&asked);
+    let change =
+        json!({"updates":[{"id":2,"status":"done","note":"Restart passed","evidence":[19]}]});
+    let result = catalog.parse(NativeReply {
+        text: "The restart passed.".into(),
+        calls: vec![call("p", "update_plan", &change)],
+    });
+    let Ok(Content::Work { progress, .. }) = result else {
+        return Err("discarded task change".into());
+    };
+    assert_eq!(json!(progress)["updates"], change["updates"]);
+    let tool = catalog
+        .definitions()
+        .iter()
+        .find(|t| t.name == "update_plan");
+    assert!(tool.is_some_and(|t| {
+        let properties = &t.parameters["properties"];
+        properties["updates"].is_object()
+            && properties["intent"]["properties"].get("review").is_none()
+    }));
+    Ok(())
+}

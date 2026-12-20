@@ -35,6 +35,7 @@ fn tasks(ids: impl Iterator<Item = usize>) -> WorkIntent {
 fn update(source: Option<i64>, intent: Option<WorkIntent>, read: bool) -> Response {
     response(Content::Work {
         progress: WorkProgress {
+            updates: Vec::new(),
             focus: None,
             goal_change: None,
             goal_source: source,
@@ -110,7 +111,8 @@ fn start(store: &mut Store, gateway: &mut Gateway) -> TestResult {
         match turn {
             1 => update(None, Some(tasks(0..12)), true),
             2 => {
-                assert_eq!(work["task_intent"]["acceptance"][11], "Task 11");
+                assert!(work.get("task_intent").is_none());
+                assert_eq!(work["roadmap"]["tasks"][11]["outcome"], "Task 11");
                 assert_eq!(work["roadmap"]["tasks"][11]["milestone"], "Test");
                 update(
                     None,
@@ -462,5 +464,158 @@ fn distinct_reads_keep_context_and_unfinished_work_still_requires_review() -> Te
     let outcome = worker.run_next(&mut store, &mut provider, &mut gateway, &|| 2)?;
     assert_eq!(outcome, Outcome::Suspended("work_review_required"));
     assert_eq!(calls, 44);
+    Ok(())
+}
+
+fn changes(updates: serde_json::Value, read: bool) -> Response {
+    let mut response = update(None, None, read);
+    if let Content::Work { progress, .. } = &mut response.content {
+        progress.updates = serde_json::from_value(updates).unwrap_or_default();
+    }
+    response
+}
+
+#[test]
+fn task_changes_share_one_state_across_review_compaction_and_restart() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("session.sqlite");
+    let mut store = Store::open(&path)?;
+    store.open_session(SESSION, "owner")?;
+    store.pin_session_tools(SESSION, "owner", &[READ])?;
+    enqueue(&mut store, "plan", b"Build all three tasks", 1)?;
+    let mut gateway = Gateway::new();
+    gateway.set_host_status(json!({"workspace_mode":"work"}));
+    gateway.register_turn_tool(Fixture(READ))?;
+    let worker = Worker::new(Limits::default())?.with_continuous_context();
+    let mut turn = 0;
+    let mut provider = Probe(|request: &Request| {
+        turn += 1;
+        let reference = request
+            .messages
+            .iter()
+            .find(|m| m.kind == "tool_result")
+            .map(|m| m.sequence);
+        let work = state(request);
+        let rows = &work["roadmap"]["tasks"];
+        match turn {
+            1 => update(None, Some(tasks(0..3)), true),
+            2 => changes(
+                json!([
+                    {"id":2,"status":"in_progress","note":"Testing the restart"},
+                    {"id":0,"status":"done","note":"Observed","evidence":[reference]},
+                ]),
+                true,
+            ),
+            3 => {
+                assert_eq!(rows[0]["status"], "done");
+                assert_eq!(rows[1]["status"], "pending");
+                assert_eq!(rows[2]["status"], "in_progress");
+                assert_eq!(work["continuation"]["task"], 2);
+                assert!(work["task_intent"].get("review").is_none());
+                changes(
+                    json!([{"id":2,"status":"done","note":"Missing evidence"}]),
+                    false,
+                )
+            }
+            4 => {
+                assert_eq!(rows[2]["needs_review"], true);
+                assert_eq!(rows[2]["status"], "pending");
+                report()
+            }
+            5 => {
+                assert!(request
+                    .messages
+                    .iter()
+                    .any(|m| m.kind == "work_review_required"
+                        && m.text.contains("missing successful tool_result")));
+                changes(
+                    json!([{"id":2,"status":"done","note":"Passed","evidence":[reference]}]),
+                    false,
+                )
+            }
+            6 => changes(
+                json!([{"id":1,"status":"blocked","note":"Access required"}]),
+                false,
+            ),
+            _ => {
+                assert_eq!(turn, 7);
+                report()
+            }
+        }
+    });
+    assert_eq!(
+        worker.run_next(&mut store, &mut provider, &mut gateway, &|| 2)?,
+        Outcome::Finished
+    );
+    let goal = session_roadmap(&store, SESSION, None)?.ok_or("missing goal")?;
+    assert_eq!(goal["tasks"][2]["note"], "Passed");
+    assert_eq!(goal["tasks"][0]["note"], "Observed");
+    compact(&mut store)?;
+    drop(store);
+    let mut reopened = Store::open(&path)?;
+    assert_eq!(
+        session_roadmap(&reopened, SESSION, None)?.as_ref(),
+        Some(&goal)
+    );
+    let mut tracker = harness_runtime::worker::RoadmapTracker::default();
+    let summary = tracker.summary(&reopened, SESSION)?.ok_or("no summary")?;
+    assert_eq!((summary.total, summary.done, summary.blocked), (3, 2, 1));
+    reopened.resume_worker(SESSION, 3)?;
+    let mut inspect = Probe(|request: &Request| {
+        assert_eq!(state(request)["roadmap"], goal);
+        report()
+    });
+    assert_eq!(
+        worker.run_next(&mut reopened, &mut inspect, &mut gateway, &|| 4)?,
+        Outcome::Finished
+    );
+    Ok(())
+}
+
+#[test]
+fn ambiguous_task_batches_cannot_partly_close_the_roadmap() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path().join("session.sqlite"))?;
+    store.open_session(SESSION, "owner")?;
+    store.pin_session_tools(SESSION, "owner", &[READ])?;
+    enqueue(&mut store, "plan", b"Build two tasks", 1)?;
+    let mut gateway = Gateway::new();
+    gateway.set_host_status(json!({"workspace_mode":"work"}));
+    gateway.register_turn_tool(Fixture(READ))?;
+    let worker = Worker::new(Limits::default())?.with_continuous_context();
+    let mut turn = 0;
+    let mut provider = Probe(|request: &Request| {
+        turn += 1;
+        if turn == 1 {
+            return update(None, Some(tasks(0..2)), true);
+        }
+        if turn > 2 {
+            let goal = &state(request)["roadmap"];
+            assert!(goal["update_error"].is_string());
+            assert_eq!(goal["tasks"][0]["status"], "pending");
+            assert_eq!(goal["tasks"][1]["status"], "pending");
+        }
+        if turn > 3 {
+            return report();
+        }
+        let reference = request
+            .messages
+            .iter()
+            .find(|m| m.kind == "tool_result")
+            .map(|m| m.sequence);
+        let other = if turn == 2 { 0 } else { 99 };
+        changes(
+            json!([
+                {"id":0,"status":"done","note":"Saved","evidence":[reference]},
+                {"id":other,"status":"blocked","note":"Not available"}
+            ]),
+            true,
+        )
+    });
+    assert_eq!(
+        worker.run_next(&mut store, &mut provider, &mut gateway, &|| 2)?,
+        Outcome::Suspended("work_review_required")
+    );
+    assert_eq!(turn, 5);
     Ok(())
 }

@@ -81,7 +81,9 @@ impl Roadmap {
                 Disposition::Done => summary.done += 1,
                 Disposition::Blocked => summary.blocked += 1,
                 Disposition::NeedsDecision => summary.decisions += 1,
-                Disposition::Pending => summary.needs_review += usize::from(task.needs_review),
+                Disposition::Pending | Disposition::InProgress => {
+                    summary.needs_review += usize::from(task.needs_review);
+                }
             }
         }
         (summary.total > 0 || summary.deferred > 0).then_some(summary)

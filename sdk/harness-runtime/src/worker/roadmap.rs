@@ -10,7 +10,7 @@ use super::{
 };
 use crate::model::{
     task_profile::TaskProfile,
-    work_review::{Disposition, GoalChange, ReviewCheck},
+    work_review::{Disposition, GoalChange, ReviewCheck, TaskUpdate},
     WorkIntent, WorkProgress,
 };
 use harness_store::{PlanUpdate, ReviewProgress, Store};
@@ -40,6 +40,8 @@ pub(super) struct Roadmap {
     attempts: Vec<i64>,
     tasks: Vec<Task>,
     next_step: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    update_error: Option<&'static str>,
     #[serde(skip)]
     focus: Option<usize>,
     #[serde(skip)]
@@ -148,6 +150,7 @@ impl Roadmaps {
             attempts: Vec::new(),
             tasks: Vec::new(),
             next_step: String::new(),
+            update_error: None,
             focus: None,
             unassigned: Vec::new(),
             first_plan: update.sequence,
@@ -177,10 +180,16 @@ impl Roadmaps {
         } else if let Some(change) = revision {
             goal.revise(change, owner);
         }
+        let active = if progress.goal_source.is_none_or(|id| id == source) {
+            goal.apply_updates(store, session, update.sequence, progress.updates)?
+        } else {
+            None
+        };
         goal.bind_step(
             previous,
             update.sequence,
             progress.focus.as_deref(),
+            active,
             &progress.next_step,
             progress.findings,
         );
@@ -193,6 +202,60 @@ impl Roadmaps {
 }
 
 impl Roadmap {
+    /// Only IDs in the selected goal identify tasks. Ignore an ambiguous batch
+    /// as a unit so a duplicate or unknown ID cannot partly close the plan.
+    fn apply_updates(
+        &mut self,
+        store: &Store,
+        session: &str,
+        sequence: i64,
+        updates: Vec<TaskUpdate>,
+    ) -> Result<Option<usize>, Error> {
+        self.update_error = None;
+        let mut seen = std::collections::HashSet::new();
+        if updates.iter().any(|change| {
+            !seen.insert(change.id)
+                || change.note.trim().is_empty()
+                || !self
+                    .tasks
+                    .get(change.id)
+                    .is_some_and(|task| task.scope.active())
+        }) {
+            self.update_error =
+                Some("No changes applied. Use each active task ID once with a nonempty note.");
+            return Ok(None);
+        }
+        let mut active = None;
+        for change in updates {
+            if change.status == Disposition::InProgress {
+                active = Some(change.id);
+            }
+            self.review_task(store, session, sequence, change, false)?;
+        }
+        Ok(active)
+    }
+
+    fn review_task(
+        &mut self,
+        store: &Store,
+        session: &str,
+        sequence: i64,
+        change: TaskUpdate,
+        legacy_observation: bool,
+    ) -> Result<(), Error> {
+        let task = &mut self.tasks[change.id];
+        if !task.scope.active() {
+            return Ok(());
+        }
+        task.review(store, session, self.source, sequence, change)?;
+        task.needs_review |= legacy_observation && !task.evidence.is_empty();
+        if self.checkpoint == 0 || (task.status == Disposition::Done && !task.completed_once) {
+            self.checkpoint = sequence;
+        }
+        task.completed_once |= task.status == Disposition::Done;
+        Ok(())
+    }
+
     fn merge(
         &mut self,
         store: &Store,
@@ -212,9 +275,6 @@ impl Roadmap {
         }
         let mut checks = HashMap::new();
         if let Some(review) = plan.review {
-            if self.checkpoint == 0 {
-                self.checkpoint = sequence;
-            }
             for check in review.coverage {
                 checks
                     .entry(check.requirement)
@@ -264,15 +324,13 @@ impl Roadmap {
         if let Some((change, owner)) = revision {
             self.revise(change, owner);
         }
+        // Old recordings use positions in a repeated plan. Resolve these once
+        // at replay and apply the same task changes as the current wire format.
         for (id, check) in observations {
-            let task = &mut self.tasks[id];
-            if task.scope.active() {
-                task.review(store, session, self.source, sequence, check.as_ref())?;
-                if task.status == Disposition::Done && !task.completed_once {
-                    task.completed_once = true;
-                    self.checkpoint = sequence;
-                }
-            }
+            let legacy = check
+                .as_ref()
+                .is_some_and(|c| c.status.is_none() && c.checked);
+            self.review_task(store, session, sequence, legacy_update(id, check), legacy)?;
         }
         Ok(())
     }
@@ -315,15 +373,15 @@ impl Roadmap {
         Ok(serde_json::json!({
             "source": self.source, "last_request": self.last_request,
             "objective": self.objective, "constraints": self.constraints, "proposed": self.proposed, "priority": self.priority,
-            "next_step": self.next_step, "attempt_count": self.attempts.len(),
+            "next_step": self.next_step, "update_error":self.update_error, "attempt_count": self.attempts.len(),
             "total_tasks": self.tasks.len(), "omitted_tasks": self.tasks.len()-tasks.len(),
             "tasks": tasks
         }))
     }
 
-    fn remaining(&self) -> Option<(String, ReviewProgress)> {
+    fn remaining(&self, deep: bool) -> Option<(String, ReviewProgress)> {
         // Preserve the lightweight path for simple one-outcome edits without a review.
-        if self.tasks.len() < 2 && self.checkpoint == 0 {
+        if !deep && self.tasks.len() < 2 && self.checkpoint == 0 {
             return None;
         }
         let task = self.pending().next()?;
@@ -338,7 +396,7 @@ impl Roadmap {
                 .collect(),
         };
         let mut detail = format!(
-            "Goal #{} task {} remains open: {}. Continue the remaining work even with an empty next_step. Reuse original tool_result IDs in update_plan. Mark done only with checked=true and successful results. Explain specific blockers. Open task IDs: ",
+            "Goal #{} task {} remains open: {}. Continue the remaining work even with an empty next_step. Use update_plan.updates with the task ID and successful original tool_result sequences for done. Explain specific blockers. Open task IDs: ",
             self.source, task.id, task.outcome.chars().take(240).collect::<String>()
         );
         let ids = progress
@@ -357,7 +415,7 @@ impl Roadmap {
             }
             let _ = write!(
                 detail,
-                ". Task {}: {}",
+                ". Invalid evidence for requirement {}: {}",
                 item.id,
                 item.review_issues.join(", ")
             );
@@ -366,9 +424,30 @@ impl Roadmap {
     }
 }
 
+fn legacy_update(id: usize, check: Option<ReviewCheck>) -> TaskUpdate {
+    let Some(check) = check.filter(|c| !c.note.trim().is_empty()) else {
+        return TaskUpdate {
+            id,
+            status: Disposition::Pending,
+            note: String::new(),
+            evidence: vec![],
+        };
+    };
+    let status = match check.status {
+        Some(Disposition::Done) if !check.checked => Disposition::Pending,
+        other => other.unwrap_or_default(),
+    };
+    TaskUpdate {
+        id,
+        status,
+        note: check.note,
+        evidence: check.evidence,
+    }
+}
+
 impl Task {
     fn actionable(&self) -> bool {
-        self.scope.active() && self.status == Disposition::Pending
+        self.scope.active() && matches!(self.status, Disposition::Pending | Disposition::InProgress)
     }
 
     fn review(
@@ -377,20 +456,16 @@ impl Task {
         session: &str,
         source: i64,
         sequence: i64,
-        check: Option<&ReviewCheck>,
+        check: TaskUpdate,
     ) -> Result<(), Error> {
         self.updated_at = sequence;
         self.status = Disposition::Pending;
         self.needs_review = false;
         self.review_issues.clear();
         self.evidence.clear();
-        self.note.clear();
-        let Some(check) = check.filter(|item| !item.note.trim().is_empty()) else {
-            return Ok(());
-        };
         self.note = check.note.chars().take(400).collect();
         let mut observed_success = false;
-        for &reference in &check.evidence {
+        for reference in check.evidence {
             let result = observation(store, session, source, sequence, reference)?;
             if let Some(reason) = result.problem(check.status) {
                 self.review_issues.push(format!("#{reference} {reason}"));
@@ -400,19 +475,17 @@ impl Task {
             }
             observed_success |= matches!(result, Observation::Success);
         }
-        self.needs_review = check.status.is_none() && check.checked && !self.evidence.is_empty();
+        if check.status == Disposition::Done && !observed_success && self.review_issues.is_empty() {
+            self.review_issues
+                .push("missing successful tool_result".into());
+        }
         // Keep eligible observations for inspection even when another citation
         // is invalid or a command has no confirmed successful exit.
         if !self.review_issues.is_empty() {
             self.needs_review = true;
             return Ok(());
         }
-        self.status = match check.status {
-            Some(Disposition::Blocked) => Disposition::Blocked,
-            Some(Disposition::NeedsDecision) => Disposition::NeedsDecision,
-            Some(Disposition::Done) if check.checked && observed_success => Disposition::Done,
-            _ => Disposition::Pending,
-        };
+        self.status = check.status;
         Ok(())
     }
 }
@@ -469,11 +542,12 @@ impl Run<'_, '_> {
         })
     }
 
-    pub(super) fn open_roadmap(
+    pub(super) fn review_roadmap(
         &mut self,
         source: i64,
         message: &[u8],
-    ) -> Result<Option<(String, ReviewProgress)>, Error> {
+        change: Option<i64>,
+    ) -> Result<Option<(String, Option<ReviewProgress>)>, Error> {
         let session = self.lease.session();
         self.roadmaps.refresh(self.store, session)?;
         let goal = match self.roadmaps.select(message) {
@@ -483,7 +557,14 @@ impl Run<'_, '_> {
                 .current()
                 .filter(|goal| goal.last_request == source),
         };
-        let Some(goal) = goal else { return Ok(None) };
+        let Some(goal) = goal else {
+            return Ok(change.map(|_| {
+                (
+                    "Use update_plan to record the requested steps and outcomes.".into(),
+                    None,
+                )
+            }));
+        };
         if goal.proposed
             && goal.last_request == source
             && self
@@ -493,7 +574,24 @@ impl Run<'_, '_> {
         {
             return Ok(None);
         }
-        Ok(goal.remaining())
+        if let Some((detail, progress)) = goal.remaining(change.is_some()) {
+            return Ok(Some((detail, Some(progress))));
+        }
+        // Every original active outcome is retained by the roadmap. Require
+        // a current review after a deep change, even on a one-task request.
+        if let Some(change) = change {
+            if !goal.tasks.iter().any(|task| {
+                task.scope.active()
+                    && task.updated_at > change
+                    && (task.status != Disposition::Done
+                        || task.evidence.iter().any(|id| *id > source))
+            }) {
+                return Ok(Some((format!(
+                    "Review the affected task after development result #{change} with update_plan.updates."
+                ), None)));
+            }
+        }
+        Ok(None)
     }
 }
 

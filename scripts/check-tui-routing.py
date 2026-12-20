@@ -42,13 +42,7 @@ STEPS = [
     ("deep-fixture", {"finish": "reply", "text": "Premature report one."}),
     ("deep-fixture", {"finish": "reply", "text": "Premature report two."}),
     ("deep-fixture", {"finish": "work", "progress": {
-        "objective": "Create the requested README", "findings": [],
-        "next_step": "Report the result",
-        "intent": {"profile": "feature", "constraints": [],
-                   "steps": ["Create the README", "Check its contents"],
-                   "acceptance": ["README contains the routed fixture heading"],
-                   "review": {"coverage": [{"requirement": 0, "status": "done", "checked": True,
-                                            "evidence": [], "note": "Observed applied patch"}]}},
+        "updates": [{"id": 0, "status": "done", "evidence": [], "note": "Observed applied patch"}],
     }, "calls": []}),
     ("deep-fixture", {"finish": "reply", "text": "Second routed reply."}),
     ("fixed-fixture", {"finish": "reply", "text": "Manual reply."}),
@@ -95,11 +89,11 @@ class Provider(BaseHTTPRequestHandler):
                 elif model == "fixed-fixture":
                     assert "workspace_edit" in names and "web_search" in names
 
-            if answer.get("progress", {}).get("intent", {}).get("review"):
+            if answer.get("progress", {}).get("updates"):
                 answer = json.loads(json.dumps(answer))
                 records = native_provider.context(body)["messages"]
                 result = max(record["sequence"] for record in records if record["kind"] == "tool_result")
-                answer["progress"]["intent"]["review"]["coverage"][0]["evidence"] = [result]
+                answer["progress"]["updates"][0]["evidence"] = [result]
             data, content_type = native_provider.respond(
                 body, answer, {"id": "route-fixture", "model": model},
                 {"prompt_tokens": 10, "completion_tokens": 1},

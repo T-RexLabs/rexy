@@ -43,6 +43,7 @@ fn status(task: &Value) -> &str {
     } else {
         match task["status"].as_str() {
             Some("done") => "Done",
+            Some("in_progress") => "In progress",
             Some("needs_decision") => "Needs decision",
             Some("blocked") => "Blocked",
             _ => "Pending",
@@ -165,6 +166,10 @@ mod tests {
         ] {
             assert!(text.contains(part), "{text}");
         }
+        assert_eq!(
+            super::status(&json!({"status":"in_progress"})),
+            "In progress"
+        );
         assert!(describe(&json!(null)).contains("No matching"));
         assert_eq!(
             super::status(&json!({"status":"pending","needs_review":true})),
