@@ -1,12 +1,14 @@
 //! Reconstruct private implementation inputs without rebasing a saved proposal.
 
-use super::{io, Plan, Workspace};
+use super::{io, patch, Plan, Workspace};
 use crate::{workspace::Snapshot, Failure};
+use harness_runtime::gateway::MAX_PAYLOAD_BYTES;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// Saved by the host from the authorized directory, never supplied by a model.
 /// The stamp covers the filtered staged tree, not the entire live checkout.
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::edits) struct Base {
     directory: String,
@@ -19,6 +21,68 @@ pub(in crate::edits) struct Base {
 pub(super) struct Proposal {
     pub(super) base: Base,
     pub(super) plan: Plan,
+}
+
+impl Proposal {
+    /// Prepares one complete patch against the original base, not against an earlier patch.
+    pub(super) fn prepare(
+        base: &Base,
+        workspace: &Workspace,
+        arguments: &Value,
+        stop: &impl Fn() -> bool,
+    ) -> Result<Value, Failure> {
+        let arguments = patch::Arguments::parse(arguments)?;
+        let snapshot = base.restore(workspace, stop)?;
+        let private = Workspace::open(snapshot.path())?;
+        let plan = arguments.private_plan(&private)?;
+        let proposal = Self {
+            base: base.clone(),
+            plan,
+        };
+        let output = serde_json::to_value(proposal)?;
+        Self::from_patch_result(&serde_json::to_vec(&output)?, base)?;
+        check_stop(stop)?;
+        Ok(output)
+    }
+
+    /// The caller loads these bytes from a successful patch action, not from tool arguments.
+    pub(super) fn from_patch_result(bytes: &[u8], base: &Base) -> Result<Self, Failure> {
+        if bytes.len() > MAX_PAYLOAD_BYTES {
+            return Err("The sub-agent patch exceeds the saved result limit.".into());
+        }
+        let (proposal, _) =
+            Self::for_review(bytes).ok_or("The sub-agent patch cannot be displayed for review.")?;
+        if proposal.base != *base {
+            return Err("The sub-agent patch does not match the assigned base.".into());
+        }
+        proposal.check_write_paths()?;
+        Ok(proposal)
+    }
+
+    pub(super) fn for_review(bytes: &[u8]) -> Option<(Self, String)> {
+        if bytes.len() > super::MAX_PROPOSAL_BYTES {
+            return None;
+        }
+        let proposal: Self = serde_json::from_slice(bytes).ok()?;
+        let files = proposal.plan.files();
+        if files.is_empty() {
+            return None;
+        }
+        let diff = files.iter().map(super::proposal_diff).collect::<String>();
+        (diff.len() <= super::MAX_PROPOSAL_BYTES).then_some((proposal, diff))
+    }
+
+    pub(super) fn check_write_paths(&self) -> Result<(), &'static str> {
+        if self
+            .plan
+            .files()
+            .iter()
+            .any(|file| !crate::workspace::automatic_write_path(&file.path))
+        {
+            return Err("The sub-agent proposal edits a protected path.");
+        }
+        Ok(())
+    }
 }
 
 impl Base {
@@ -221,6 +285,47 @@ mod tests {
             |error| error.to_string() == "The sub-agent proposal edits a protected path."
         ));
         assert!(!review.workspace.path().join(".rexy").try_exists()?);
+        Ok(())
+    }
+
+    #[test]
+    fn private_patch_replays_without_changing_the_live_file() -> Result<(), Failure> {
+        let project = tempfile::tempdir()?;
+        let live = project.path().join("source.txt");
+        fs::write(&live, "original\n")?;
+        let workspace = Workspace::open(project.path())?;
+        let (base, _) = Base::capture(&workspace, &|| false)?;
+        let arguments = serde_json::json!({
+            "patch": "*** Begin Patch\n*** Update File: source.txt\n@@\n-original\n+proposed\n*** End Patch\n",
+            "revisions": {"source.txt": crate::workspace::text_revision("original\n")},
+            "preview": false,
+        });
+        let output = Proposal::prepare(&base, &workspace, &arguments, &|| false)?;
+        let bytes = serde_json::to_vec(&output)?;
+        let proposal = Proposal::from_patch_result(&bytes, &base)?;
+        let replay = base.replay_for_test(&workspace, &proposal.plan, &|| false)?;
+
+        assert_eq!(
+            fs::read_to_string(replay.path().join("source.txt"))?,
+            "proposed\n"
+        );
+        assert_eq!(fs::read_to_string(live)?, "original\n");
+        Ok(())
+    }
+
+    #[test]
+    fn private_patch_cannot_use_preview_to_target_protected_paths() -> Result<(), Failure> {
+        let project = tempfile::tempdir()?;
+        let workspace = Workspace::open(project.path())?;
+        let (base, _) = Base::capture(&workspace, &|| false)?;
+        let arguments = serde_json::json!({
+            "patch": "*** Begin Patch\n*** Add File: .rexy/rules.txt\n+changed\n*** End Patch\n",
+            "revisions": {},
+            "preview": true,
+        });
+        assert!(Proposal::prepare(&base, &workspace, &arguments, &|| false)
+            .is_err_and(|error| error.to_string() == "edit_path_protected"));
+        assert!(!project.path().join(".rexy").try_exists()?);
         Ok(())
     }
 

@@ -126,6 +126,12 @@ impl Arguments {
         }
         Ok(Plan::Group(files))
     }
+
+    pub(super) fn private_plan(mut self, workspace: &Workspace) -> Result<Plan, &'static str> {
+        // A private proposal is still a write candidate, never a preview of a protected path.
+        self.preview = false;
+        self.plan(workspace)
+    }
 }
 
 fn ancestor(parent: &str, child: &str) -> bool {

@@ -357,15 +357,12 @@ impl Edits {
         digest: &str,
         approve: bool,
     ) -> Result<Option<EditState>, crate::Failure> {
-        let Some((actual_digest, _)) = inspect_proposal(bytes) else {
+        let Some((proposal, _)) = implementation::Proposal::for_review(bytes) else {
             return Ok(None);
         };
-        if actual_digest != digest {
+        if proposal_digest(bytes) != digest {
             return Ok(None);
         }
-        let Ok(proposal) = serde_json::from_slice::<implementation::Proposal>(bytes) else {
-            return Ok(None);
-        };
         let Some(_lock) = self.try_lock()? else {
             return Err("Another workspace edit is being applied.".into());
         };
@@ -378,14 +375,7 @@ impl Edits {
             .is_none_or(|edit| edit.state == EditState::Pending)
             && approve
         {
-            if proposal
-                .plan
-                .files()
-                .iter()
-                .any(|file| !workspace::automatic_write_path(&file.path))
-            {
-                return Err("The sub-agent proposal edits a protected path.".into());
-            }
+            proposal.check_write_paths()?;
             proposal.base.restore(&self.workspace, &|| false)?;
         }
         let edit = if let Some(edit) = existing {
@@ -577,16 +567,12 @@ const MAX_PROPOSAL_BYTES: usize = 1024 * 1024;
 
 /// Renders the immutable plan without creating an edit ledger entry.
 pub(crate) fn inspect_proposal(bytes: &[u8]) -> Option<(String, String)> {
-    if bytes.len() > MAX_PROPOSAL_BYTES {
-        return None;
-    }
-    let implementation::Proposal { plan, .. } = serde_json::from_slice(bytes).ok()?;
-    if plan.files().is_empty() {
-        return None;
-    }
-    let digest = format!("{:x}", Sha256::digest(bytes));
-    let diff = plan.files().iter().map(proposal_diff).collect::<String>();
-    (diff.len() <= MAX_PROPOSAL_BYTES).then_some((digest, diff))
+    let (_, diff) = implementation::Proposal::for_review(bytes)?;
+    Some((proposal_digest(bytes), diff))
+}
+
+fn proposal_digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 fn proposal_diff(file: &Patch) -> String {

@@ -2464,19 +2464,30 @@ fn sub_agent_proposal_inspection_is_exact_and_read_only() -> Result<()> {
     ] {
         assert!(server.call(&denied).is_err());
     }
-    let decide = |digest: &str, approve| Call::SubAgentProposalDecide {
-        session: link.session.clone(),
-        goal_id: link.goal_id,
-        attempt: link.attempt,
-        child_goal_id: child,
-        child_attempt: 1,
-        digest: digest.to_owned(),
-        approve,
+    let decide_for = |session: &str, attempt, child_attempt, digest: &str, approve| {
+        Call::SubAgentProposalDecide {
+            session: session.into(),
+            goal_id: link.goal_id,
+            attempt,
+            child_goal_id: child,
+            child_attempt,
+            digest: digest.to_owned(),
+            approve,
+        }
     };
     let digest = proposal["digest"]
         .as_str()
         .ok_or("missing proposal digest")?;
-    assert!(server.call(&decide(&"0".repeat(64), false)).is_err());
+    for denied in [
+        decide_for("other-owner", link.attempt, 1, digest, false),
+        decide_for(&link.session, link.attempt + 1, 1, digest, false),
+        decide_for(&link.session, link.attempt, 2, digest, false),
+    ] {
+        assert!(server.call(&denied).is_err());
+    }
+    let wrong_digest = "0".repeat(64);
+    let decide = |digest, approve| decide_for(&link.session, link.attempt, 1, digest, approve);
+    assert!(server.call(&decide(&wrong_digest, false)).is_err());
     assert_eq!(server.call(&call)?["state"], "pending");
     assert_eq!(server.call(&decide(digest, false))?["state"], "rejected");
     drop(server);
