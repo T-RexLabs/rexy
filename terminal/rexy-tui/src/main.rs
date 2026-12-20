@@ -111,9 +111,9 @@ struct Args {
     /// Use this model for Explorers on the configured connection.
     #[arg(long, requires = "explorer_scope", conflicts_with = "offline")]
     explorer_model: Option<String>,
-    /// Restrict Explorer context and tools (`NAME:CONTEXT_BYTES:TOOLS`).
+    /// Add a named Explorer context and tool policy (`NAME:CONTEXT_BYTES:TOOLS`, repeatable).
     #[arg(long, requires = "explorer_scope")]
-    explorer_profile: Option<String>,
+    explorer_profile: Vec<String>,
     #[arg(long, requires = "offline", hide = true)]
     offline_delay_ms: Option<u64>,
 }
@@ -319,7 +319,7 @@ impl Args {
         if let Some(model) = &self.explorer_model {
             command.arg("--explorer-model").arg(model);
         }
-        if let Some(profile) = &self.explorer_profile {
+        for profile in &self.explorer_profile {
             command.arg("--explorer-profile").arg(profile);
         }
         if !self.offline {
@@ -972,7 +972,7 @@ mod tests {
     use rexy_protocol::Call;
 
     #[test]
-    fn explorer_profile_is_forwarded_to_the_private_server(
+    fn explorer_profiles_are_forwarded_to_the_private_server(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let args = Args::try_parse_from([
             "rexy",
@@ -984,12 +984,17 @@ mod tests {
             "src",
             "--explorer-profile",
             "review:2048:read,search",
+            "--explorer-profile",
+            "index:0:list",
         ])?;
         let command = args.command(Path::new("."), false)?;
         let forwarded: Vec<_> = command.get_args().collect();
-        assert!(forwarded
+        let profiles: Vec<_> = forwarded
             .windows(2)
-            .any(|pair| pair == ["--explorer-profile", "review:2048:read,search"]));
+            .filter(|pair| pair[0] == "--explorer-profile")
+            .map(|pair| pair[1])
+            .collect();
+        assert_eq!(profiles, ["review:2048:read,search", "index:0:list"]);
         Ok(())
     }
 

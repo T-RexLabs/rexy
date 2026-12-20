@@ -1764,7 +1764,7 @@ fn root_model_can_delegate_and_receive_advice() -> Result<()> {
 
 #[test]
 fn root_model_can_delegate_a_scoped_read() -> Result<()> {
-    scoped_explorer_read(&["--sub-agents", "--explorer-scope", "scope"], 3)
+    scoped_explorer_read(&["--sub-agents", "--explorer-scope", "scope"], 3, None)
 }
 
 #[test]
@@ -1778,10 +1778,32 @@ fn explorer_profile_admits_only_the_selected_read_tool() -> Result<()> {
             "review:22:read",
         ],
         1,
+        None,
     )
 }
 
-fn scoped_explorer_read(options: &[&str], expected_pins: usize) -> Result<()> {
+#[test]
+fn explorer_profile_selection_pins_only_the_named_policy() -> Result<()> {
+    scoped_explorer_read(
+        &[
+            "--sub-agents",
+            "--explorer-scope",
+            "scope",
+            "--explorer-profile",
+            "index:0:list",
+            "--explorer-profile",
+            "review:22:read",
+        ],
+        1,
+        Some("review"),
+    )
+}
+
+fn scoped_explorer_read(
+    options: &[&str],
+    expected_pins: usize,
+    profile: Option<&str>,
+) -> Result<()> {
     let root = tempfile::tempdir()?;
     let workspace = root.path().join("project");
     std::fs::create_dir_all(workspace.join("scope"))?;
@@ -1789,11 +1811,14 @@ fn scoped_explorer_read(options: &[&str], expected_pins: usize) -> Result<()> {
     std::fs::write(workspace.join("report.txt"), "outside finding")?;
     let mut server = Server::with_options(root.path(), 0, options)?;
     server.open("parent")?;
-    server.send(
-        "parent",
-        "explore",
-        r#":explore {"question":":read report.txt","context":"first line\nsecond line"}"#,
-    )?;
+    let mut arguments = serde_json::json!({
+        "question": ":read report.txt",
+        "context": "first line\nsecond line",
+    });
+    if let Some(profile) = profile {
+        arguments["profile"] = profile.into();
+    }
+    server.send("parent", "explore", &format!(":explore {arguments}"))?;
     let store = harness_store::Store::open(offline_database(root.path())?)?;
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
@@ -1815,6 +1840,14 @@ fn scoped_explorer_read(options: &[&str], expected_pins: usize) -> Result<()> {
             let pins = store.session_tools(&explorer.session)?;
             assert_eq!(pins.len(), expected_pins);
             assert!(pins.iter().any(|pin| pin.name == "subagent.read"));
+            if let Some(profile) = profile {
+                let payload = store
+                    .explorer_request(&explorer.session)?
+                    .ok_or("missing saved Explorer policy")?;
+                let request: Value = serde_json::from_slice(&payload)?;
+                assert_eq!(request["profile"]["name"], profile);
+                assert_eq!(request["profile"]["tools"], json!(["read"]));
+            }
             break;
         }
         if Instant::now() >= deadline {
@@ -1929,7 +1962,7 @@ fn restarted_explorer_can_be_cancelled_with_an_expired_server_generation() -> Re
 }
 
 #[test]
-fn restarted_explorer_resumes_under_an_identical_profile() -> Result<()> {
+fn restarted_explorer_resumes_with_its_profile_among_other_policies() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (store, _) = prepare_profile_restart(root.path())?;
     let _server = Server::with_options(
@@ -1941,6 +1974,8 @@ fn restarted_explorer_resumes_under_an_identical_profile() -> Result<()> {
             "old",
             "--explorer-profile",
             "review:32:read",
+            "--explorer-profile",
+            "index:0:list",
         ],
     )?;
     assert_eq!(wait_for_explorer_result(&store)?["status"], "needs_review");
@@ -1956,12 +1991,20 @@ fn restarted_explorer_is_held_under_a_changed_profile() -> Result<()> {
         "old",
         "--explorer-profile",
         "review:32:list",
+        "--explorer-profile",
+        "other:32:read",
     ])
 }
 
 #[test]
 fn restarted_explorer_is_held_when_its_profile_is_removed() -> Result<()> {
-    cancel_profile_restart(&["--sub-agents", "--explorer-scope", "old"])
+    cancel_profile_restart(&[
+        "--sub-agents",
+        "--explorer-scope",
+        "old",
+        "--explorer-profile",
+        "other:32:read",
+    ])
 }
 
 fn cancel_profile_restart(options: &[&str]) -> Result<()> {
@@ -1969,6 +2012,112 @@ fn cancel_profile_restart(options: &[&str]) -> Result<()> {
     let (store, goal) = prepare_profile_restart(root.path())?;
     let mut server = Server::with_options(root.path(), 0, options)?;
     assert_cancelled_explorer(&mut server, &store, goal, true)
+}
+
+#[test]
+fn explorer_dispatch_refuses_a_tool_from_another_profile() -> Result<()> {
+    use harness_store::{EventKind, EXPLORER_TOOLS};
+
+    let root = tempfile::tempdir()?;
+    let read = EXPLORER_TOOLS[0];
+    let profile = json!({"name": "review", "context_bytes": 32, "tools": ["list"]});
+    // Deliberately give the fixture a stale read pin and a saved request that offers it.
+    // The adapter is registered for index, but review never authorizes it.
+    let (mut store, _) =
+        seed_explorer_restart(root.path(), "Offline", None, profile, &[read], false)?;
+    std::fs::write(root.path().join("project/old/report.txt"), "not for review")?;
+    save_explorer_read_call(&mut store, read)?;
+
+    let _server = Server::with_options(
+        root.path(),
+        0,
+        &[
+            "--sub-agents",
+            "--explorer-scope",
+            "old",
+            "--explorer-profile",
+            "review:32:list",
+            "--explorer-profile",
+            "index:32:read",
+        ],
+    )?;
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let result = loop {
+        if let Some(event) = store
+            .events("explorer", 0)?
+            .into_iter()
+            .find(|event| event.kind == EventKind::ToolResult)
+        {
+            break store
+                .tool_result_page("explorer", "session.tool_result", event.sequence, 0, 16384)?
+                .ok_or("missing saved Explorer tool outcome")?;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Explorer tool call did not settle"
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(result.tool, read.name);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&result.bytes)?,
+        json!({"code": "turn_tool_unavailable"})
+    );
+    Ok(())
+}
+
+fn save_explorer_read_call(
+    store: &mut harness_store::Store,
+    read: harness_store::ToolPin<'_>,
+) -> Result<()> {
+    use harness_runtime::model::{
+        Content, Request, Response, Selection, TurnProposal, TurnToolDefinition, Usage, SCHEMA,
+    };
+    use harness_store::{ClaimScope, EventKind};
+
+    let lease = store
+        .claim_next_in(ClaimScope::Explorer, 10, 100)?
+        .ok_or("missing Explorer lease")?;
+    let source = store
+        .events("explorer", 0)?
+        .into_iter()
+        .find(|event| event.kind == EventKind::Request)
+        .ok_or("missing Explorer brief")?
+        .sequence;
+    let request = Request {
+        schema: SCHEMA,
+        session: "explorer".into(),
+        selection: Selection::new("offline", "Offline"),
+        messages: Vec::new(),
+        tools: Vec::new(),
+        turn_tools: vec![TurnToolDefinition {
+            name: read.name.into(),
+            version: read.version.into(),
+            description: "Read the report".into(),
+            arguments: json!({}),
+            deferred: false,
+            program_deferred: false,
+        }],
+        memory: Vec::new(),
+        max_output_tokens: 256,
+        response_cache: None,
+    };
+    let input = store.begin_model_turn(&lease, source, &serde_json::to_vec(&request)?, 11)?;
+    let response = Response::new(
+        "explorer-read",
+        "offline",
+        Content::TurnTools {
+            calls: vec![TurnProposal {
+                name: read.name.into(),
+                arguments: json!({"path": "report.txt"}),
+            }],
+        },
+        Usage::default(),
+    );
+    store.record_model_response(&lease, input, &serde_json::to_vec(&response)?, false, 12)?;
+    store.defer_worker(&lease, "fixture_restart", 13)?;
+    Ok(())
 }
 
 fn prepare_profile_restart(root: &Path) -> Result<(harness_store::Store, i64)> {

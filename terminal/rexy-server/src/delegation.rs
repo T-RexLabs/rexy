@@ -5,7 +5,8 @@ use serde_json::{json, Value};
 use std::{io, sync::Arc};
 
 use crate::workspace_tools::{
-    ExplorerProfile, ExplorerRequest, ExplorerScope, MAX_DELEGATION_CONTEXT_BYTES,
+    explorer_context_bytes, explorer_tool_pins, ExplorerProfile, ExplorerRequest, ExplorerScope,
+    MAX_DELEGATION_CONTEXT_BYTES,
 };
 
 pub(crate) const PIN: Capability<'static> = Capability {
@@ -38,12 +39,12 @@ pub(crate) const WAIT: Capability<'static> = Capability {
 pub(crate) fn explorer_scope(
     workspace: &Arc<crate::workspace::Workspace>,
     scope: Option<String>,
-    profile: Option<ExplorerProfile>,
+    profiles: Vec<ExplorerProfile>,
     hooks: &crate::policy::Hooks,
     providers: &[crate::config::SubAgentProviders],
 ) -> io::Result<Option<Arc<ExplorerScope>>> {
     let Some(scope) = scope else {
-        if profile.is_some() {
+        if !profiles.is_empty() {
             return Err(io::Error::other(
                 "--explorer-profile requires --explorer-scope",
             ));
@@ -75,15 +76,13 @@ pub(crate) fn explorer_scope(
             "explorer workers disagree on model selection",
         ));
     }
-    let mut scope =
-        ExplorerScope::open(workspace, scope, selection, generation).map_err(|error| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("cannot bind --explorer-scope: {error}"),
-            )
-        })?;
-    scope.profile = profile;
-    Ok(Some(Arc::new(scope)))
+    let scope = ExplorerScope::open(workspace, scope, selection, generation).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("cannot bind --explorer-scope: {error}"),
+        )
+    })?;
+    Ok(Some(Arc::new(scope.with_profiles(profiles)?)))
 }
 
 pub(crate) enum Spawn {
@@ -97,17 +96,29 @@ struct Brief<'a> {
     question: &'a str,
     #[serde(default)]
     context: &'a str,
+    #[serde(default)]
+    profile: Option<&'a str>,
 }
 
-fn brief(arguments: &Value, context_bytes: usize) -> Result<Brief<'_>, &'static str> {
+fn brief<'a, 's>(
+    arguments: &'a Value,
+    scope: Option<&'s ExplorerScope>,
+) -> Result<(Brief<'a>, Option<&'s ExplorerProfile>), &'static str> {
     let brief = Brief::deserialize(arguments).map_err(|_| "invalid_delegation_brief")?;
+    if arguments.get("profile").is_some() && (scope.is_none() || brief.profile.is_none()) {
+        return Err("invalid_delegation_brief");
+    }
+    let profile = match scope {
+        Some(scope) => scope.select_profile(brief.profile)?,
+        None => None,
+    };
     if brief.question.trim().is_empty()
         || brief.question.len() > MAX_QUESTION_BYTES
-        || brief.context.len() > context_bytes
+        || brief.context.len() > explorer_context_bytes(profile)
     {
         return Err("invalid_delegation_brief");
     }
-    Ok(brief)
+    Ok((brief, profile))
 }
 
 fn session_id(context: &TurnContext<'_>) -> String {
@@ -148,10 +159,14 @@ impl TurnTool for Spawn {
         let Self::Explorer(Some((_, scope))) = self else {
             return None;
         };
-        let policy = scope.profile.as_ref().map_or_else(
-            || format!("Allowed tools: read, list, search. Explicit context is limited to {MAX_DELEGATION_CONTEXT_BYTES} bytes."),
-            ExplorerProfile::description,
-        );
+        let policy = match scope.profiles() {
+            [] => format!("Allowed tools: read, list, search. Explicit context is limited to {MAX_DELEGATION_CONTEXT_BYTES} bytes."),
+            [profile] => profile.description(),
+            profiles => {
+                let policies = profiles.iter().map(ExplorerProfile::description).collect::<Vec<_>>();
+                format!("Select a profile by name. {}", policies.join(" "))
+            }
+        };
         Some(format!(
             "The assigned workspace directory is {:?}. {policy}",
             scope.path
@@ -159,7 +174,7 @@ impl TurnTool for Spawn {
     }
 
     fn argument_schema(&self) -> Value {
-        json!({
+        let mut schema = json!({
             "type": "object",
             "properties": {
                 "question": {"type": "string", "description": "A specific independent question"},
@@ -167,15 +182,25 @@ impl TurnTool for Spawn {
             },
             "required": ["question"],
             "additionalProperties": false
-        })
+        });
+        if let Self::Explorer(Some((_, scope))) = self {
+            let names: Vec<_> = scope.profiles().iter().map(ExplorerProfile::name).collect();
+            if names.len() > 1 {
+                schema["required"] = json!(["question", "profile"]);
+            }
+            if !names.is_empty() {
+                schema["properties"]["profile"] = json!({"type": "string", "enum": names});
+            }
+        }
+        schema
     }
 
     fn validate(&self, arguments: &Value) -> Result<(), &'static str> {
-        let context_bytes = match self {
-            Self::Explorer(Some((_, scope))) => scope.context_bytes(),
-            _ => MAX_DELEGATION_CONTEXT_BYTES,
+        let scope = match self {
+            Self::Explorer(Some((_, scope))) => Some(&**scope),
+            _ => None,
         };
-        brief(arguments, context_bytes).map(|_| ())
+        brief(arguments, scope).map(|_| ())
     }
 
     fn execute(&mut self, context: &TurnContext<'_>, arguments: &Value) -> Outcome {
@@ -184,9 +209,7 @@ impl TurnTool for Spawn {
             Self::Explorer(Some((store, scope))) => (store, EXPLORE.name, Some(&**scope)),
             _ => return Outcome::Failed("delegation_disabled"),
         };
-        let context_bytes =
-            scope.map_or(MAX_DELEGATION_CONTEXT_BYTES, ExplorerScope::context_bytes);
-        let brief = match brief(arguments, context_bytes) {
+        let (brief, profile) = match brief(arguments, scope) {
             Ok(brief) => brief,
             Err(code) => return Outcome::Failed(code),
         };
@@ -210,7 +233,7 @@ impl TurnTool for Spawn {
                     directory_identity: &scope.identity,
                     selection: scope.selection.clone(),
                     generation: scope.generation,
-                    profile: scope.profile.clone(),
+                    profile: profile.cloned(),
                 }),
             )
         } else {
@@ -232,8 +255,8 @@ impl TurnTool for Spawn {
             contract,
             payload: payload.as_bytes(),
         };
-        let admission = if let Some(scope) = scope {
-            context.submit_explorer_with_tools(store, &request, &scope.tool_pins(), now)
+        let admission = if scope.is_some() {
+            context.submit_explorer_with_tools(store, &request, &explorer_tool_pins(profile), now)
         } else {
             context.submit_child(store, &request, now)
         };
@@ -461,10 +484,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn explorer_brief_context_limit_counts_utf8_bytes() {
-        let arguments = json!({"question": "Read a report", "context": "é"});
-        assert!(brief(&arguments, 2).is_ok());
-        assert_eq!(brief(&arguments, 1).err(), Some("invalid_delegation_brief"));
-        assert!(brief(&json!({"question": "Read a report"}), 0).is_ok());
+    fn explorer_requires_an_explicit_policy_and_enforces_its_byte_limit(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        std::fs::create_dir(directory.path().join("scope"))?;
+        let workspace = Arc::new(crate::workspace::Workspace::open(directory.path())?);
+        let scope = ExplorerScope::open(
+            &workspace,
+            "scope".into(),
+            harness_runtime::model::Selection {
+                provider: "offline".into(),
+                model: "Offline".into(),
+                reasoning_effort: None,
+            },
+            None,
+        )?
+        .with_profiles(vec![
+            ExplorerProfile::parse("review:2:read")?,
+            ExplorerProfile::parse("index:1:list")?,
+        ])?;
+        let mut arguments = json!({"question": "Read a report", "context": "é"});
+        assert_eq!(
+            brief(&arguments, Some(&scope)).err(),
+            Some("explorer_profile_required")
+        );
+        arguments["profile"] = json!("review");
+        assert!(brief(&arguments, Some(&scope)).is_ok());
+        assert_eq!(
+            brief(&arguments, None).err(),
+            Some("invalid_delegation_brief")
+        );
+        arguments["profile"] = json!("index");
+        assert_eq!(
+            brief(&arguments, Some(&scope)).err(),
+            Some("invalid_delegation_brief")
+        );
+        arguments["profile"] = json!("unknown");
+        assert_eq!(
+            brief(&arguments, Some(&scope)).err(),
+            Some("explorer_profile_unavailable")
+        );
+        Ok(())
     }
 }

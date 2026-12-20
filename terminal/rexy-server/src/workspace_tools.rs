@@ -15,7 +15,8 @@ use std::{
 
 mod explorer;
 pub(crate) use explorer::{
-    register as register_explorer, scope_authorized as explorer_scope_authorized,
+    context_bytes as explorer_context_bytes, register as register_explorer,
+    scope_authorized as explorer_scope_authorized, tool_pins as explorer_tool_pins,
     Profile as ExplorerProfile, Request as ExplorerRequest, Scope as ExplorerScope,
     MAX_CONTEXT_BYTES as MAX_DELEGATION_CONTEXT_BYTES,
 };
