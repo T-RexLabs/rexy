@@ -9,7 +9,7 @@ use super::Viewport;
 use crate::{
     activity::{Detail, Progress},
     app::{clean, App, ConnectionMode, LineKind, MessageMetadata, Phase},
-    diff::{Preview, PREVIEW_LIMIT},
+    diff::Preview,
     theme::SurfaceColors,
     ui::{Ui, UserAlignment},
 };
@@ -332,10 +332,8 @@ impl TranscriptBlock {
             title,
             Style::new().fg(colors.strong).add_modifier(Modifier::BOLD),
         )];
-        let mut patch = preview.patch.lines(width, colors, false);
-        let partial = preview.partial || patch.len() > PREVIEW_LIMIT;
-        patch.truncate(PREVIEW_LIMIT);
-        if patch.is_empty() && !partial {
+        let mut patch = preview.lines(width, colors);
+        if patch.is_empty() {
             patch.push(Line::styled("No textual changes", muted(surface)));
         }
         lines.extend(patch);

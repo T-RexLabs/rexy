@@ -859,6 +859,61 @@ fn applied_patch_colors_changed_rows_across_the_diff_area() -> io::Result<()> {
 }
 
 #[test]
+fn mixed_edit_preview_shows_both_colors_and_marks_omissions() -> io::Result<()> {
+    use ratatui_core::{backend::TestBackend, buffer::Cell, terminal::Terminal};
+
+    let long = "word ".repeat(110);
+    for patch in [
+        format!("@@ -1 +1 @@\n-old {long}\n+new {long}\n"),
+        format!(
+            "@@ -1,0 +1,10 @@\n{}@@ -20 +30,0 @@\n-old\n",
+            "+new\n".repeat(10)
+        ),
+        format!(
+            "--- a/a\n+++ b/a\n@@ -1 +1,0 @@\n-old {long}\n--- a/b\n+++ b/b\n@@ -0,0 +1 @@\n+new\n"
+        ),
+    ] {
+        let mut app = App::new(None, Ui::default());
+        app.phase = Phase::Ready;
+        app.add_edit_diff(Some(patch), Some(42), 1, 1);
+        let colors = app.ui.theme.markdown.diff;
+        for columns in [42, 96] {
+            let mut terminal =
+                Terminal::new(TestBackend::new(columns, 24)).map_err(io::Error::other)?;
+            terminal
+                .draw(|frame| {
+                    crate::view::draw(frame, &app);
+                })
+                .map_err(io::Error::other)?;
+            let buffer = terminal.backend().buffer();
+            let rows = buffer.content.chunks(usize::from(columns));
+            for (marker, fg, bg) in [
+                ("+ new", colors.added, colors.added_background),
+                ("- old", colors.removed, colors.removed_background),
+            ] {
+                assert!(
+                    rows.clone().any(|cells| {
+                        cells
+                            .iter()
+                            .map(Cell::symbol)
+                            .collect::<String>()
+                            .contains(marker)
+                            && cells.iter().any(|cell| cell.fg == fg && cell.bg == bg)
+                    }),
+                    "missing colored {marker} at width {columns}"
+                );
+            }
+            assert!(rows.clone().any(|cells| cells
+                .iter()
+                .map(Cell::symbol)
+                .collect::<String>()
+                .contains("Alt+D")));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn replayed_edit_links_open_their_own_read_only_patch() -> io::Result<()> {
     use ratatui_core::{backend::TestBackend, buffer::Cell, terminal::Terminal};
     use serde_json::json;

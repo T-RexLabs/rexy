@@ -1951,19 +1951,8 @@ impl Server {
             "workspace.edit" | "workspace.replace" | "workspace.apply_patch"
         ) {
             self.edits
-                .applied_diff(session, id)
+                .applied_preview(session, id)
                 .map_err(|error| edit_error(&error))?
-                .map(|(id, diff)| {
-                    let mut end = diff.len().min(4096);
-                    while !diff.is_char_boundary(end) {
-                        end -= 1;
-                    }
-                    let mut preview = preview_text(&diff[..end]);
-                    if end < diff.len() {
-                        preview.push_str("\n… Open F3 for the full diff.");
-                    }
-                    (id, preview)
-                })
         } else {
             None
         };

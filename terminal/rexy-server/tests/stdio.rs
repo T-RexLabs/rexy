@@ -3892,7 +3892,10 @@ fn applied_edit_links_survive_restart_and_fetch_the_full_patch() -> Result<()> {
         .edit_diff_id
         .ok_or("Second preview has no edit ID")?;
     assert!(second_event.edit_diff.as_ref().is_some_and(|diff| {
-        diff.ends_with("Open F3 for the full diff.") && !diff.contains("+Second edit")
+        diff.ends_with("Open F3 for the full diff.")
+            && diff.contains("-Secondary note 表")
+            && diff.contains("+Second edit 表")
+            && diff.len() <= 4096
     }));
     assert_ne!(second, id);
 
