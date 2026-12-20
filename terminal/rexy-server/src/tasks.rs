@@ -678,7 +678,7 @@ impl Tasks {
             },
             payload: &payload,
         };
-        store.submit_with_brief(lease, &request, &brief, now_ms())?;
+        store.submit_with_owner_brief(lease, &request, &brief, source_sequence, now_ms())?;
         Ok(())
     }
 

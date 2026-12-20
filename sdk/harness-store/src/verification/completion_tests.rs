@@ -419,9 +419,21 @@ fn a_durable_failed_attempt_schedules_one_repair_after_lease_expiry() -> TestRes
     let database = directory.path().join("repair.sqlite");
     let mut store = Store::open(&database)?;
     let seed = admit(&mut store, "seed", PIN)?;
+    store.enqueue_owned(
+        &crate::Message {
+            session: "session",
+            actor: "owner",
+            id: "repair-source",
+            payload: b"write a file",
+        },
+        1,
+    )?;
     let stale_lease = claim(&mut store, 1)?;
+    let (source, _) = store
+        .latest_user_message("session")?
+        .ok_or("missing owner message in fixture")?;
     let id = store
-        .submit_with_brief(
+        .submit_with_owner_brief(
             &stale_lease,
             &Submission {
                 actor: "owner",
@@ -433,10 +445,21 @@ fn a_durable_failed_attempt_schedules_one_repair_after_lease_expiry() -> TestRes
                 payload: b"private probes",
             },
             b"public work brief",
+            source,
             2,
         )?
         .goal_id;
     store.import_inbox(&stale_lease, 2)?;
+    let delivery = store
+        .project_model_context("session", source, 32, 4096)?
+        .records
+        .into_iter()
+        .find(|record| record.delivery && record.sequence > source)
+        .ok_or("missing initial goal delivery")?;
+    assert_eq!(
+        store.model_delivery_owner_source("session", source, delivery.sequence)?,
+        Some(source)
+    );
     let mut failed = certificate(&mut store, &stale_lease, id, 3)?;
     failed.verdict = Verdict::Fail;
     failed.checks[0].result = Verdict::Fail;
@@ -484,6 +507,11 @@ fn a_durable_failed_attempt_schedules_one_repair_after_lease_expiry() -> TestRes
         .filter(|event| event.kind == crate::EventKind::GoalRetry)
         .collect();
     assert_eq!(retries.len(), 1);
+    let retry_sequence = retries[0].sequence;
+    assert_eq!(
+        store.model_delivery_owner_source("session", retry_sequence - 1, retry_sequence)?,
+        Some(source)
+    );
     let brief = String::from_utf8(store.payload(&retries[0].payload_digest)?)?;
     assert!(brief.contains("public work brief"));
     assert!(!brief.contains("private probes"));

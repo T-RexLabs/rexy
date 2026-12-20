@@ -228,6 +228,7 @@ mod tests {
                 actor: "owner",
                 deadline_ms: 100,
                 store: &store,
+                lease: None,
                 extension_tools: &[],
                 discovery_source: None,
             };

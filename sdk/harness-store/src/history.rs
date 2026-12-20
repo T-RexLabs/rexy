@@ -192,14 +192,58 @@ impl Store {
     ///
     /// Returns an error if the session history cannot be read.
     pub fn latest_user_message(&self, session: &str) -> Result<Option<(i64, Vec<u8>)>, Error> {
+        self.latest_user_message_through(session, i64::MAX)
+    }
+
+    /// Reads the newest delivered owner message at or before a session boundary.
+    ///
+    /// # Errors
+    /// Returns an error if the session history cannot be read.
+    pub fn latest_user_message_through(
+        &self,
+        session: &str,
+        through: i64,
+    ) -> Result<Option<(i64, Vec<u8>)>, Error> {
         Ok(self.connection.query_row(
             "SELECT e.sequence, p.bytes FROM events e JOIN payloads p ON p.digest = e.payload_digest
-             WHERE e.session_id = ?1 AND e.kind = 'message' AND e.actor = (
+             WHERE e.session_id = ?1 AND e.sequence <= ?2 AND e.kind = 'message' AND e.actor = (
                  SELECT owner FROM sessions WHERE id = ?1
              ) ORDER BY e.sequence DESC LIMIT 1",
-            [session],
+            params![session, through],
             |row| Ok((row.get(0)?, row.get(1)?)),
         ).optional()?)
+    }
+
+    /// Resolves the owner source for a new model delivery batch. Multiple distinct
+    /// sources or a delivery without lineage leave the batch unassociated.
+    /// # Errors
+    /// Returns an error if session history cannot be read.
+    pub fn model_delivery_owner_source(
+        &self,
+        session: &str,
+        previous: i64,
+        delivered: i64,
+    ) -> Result<Option<i64>, Error> {
+        let source = self.connection.query_row(
+            "WITH sources AS (
+                SELECT CASE WHEN e.kind = 'message' AND e.actor = s.owner THEN e.sequence
+                            WHEN e.kind IN ('request', 'goal_retry') THEN g.owner_source END AS source
+                FROM context_deliveries d
+                JOIN events e ON e.session_id = d.session_id AND e.sequence = d.sequence
+                JOIN sessions s ON s.id = e.session_id
+                LEFT JOIN requests r ON r.session_id = e.session_id AND r.id = CASE
+                    WHEN e.kind = 'request' THEN CAST(e.message_id AS INTEGER)
+                    WHEN e.kind = 'goal_retry' THEN (SELECT request_id FROM goals WHERE id = e.goal_id)
+                END
+                LEFT JOIN goals g ON g.request_id = r.id
+                WHERE d.session_id = ?1 AND d.sequence > ?2 AND d.sequence <= ?3
+            )
+            SELECT CASE WHEN count(*) = count(source) AND min(source) = max(source)
+                        THEN min(source) END FROM sources",
+            params![session, previous, delivered],
+            |row| row.get(0),
+        )?;
+        Ok(source)
     }
 
     /// Reads complete owner messages after a settled boundary, in delivery order.

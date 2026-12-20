@@ -435,6 +435,43 @@ fn shift_tab_cycles_modes_and_lua_can_remap_it() -> io::Result<()> {
 }
 
 #[test]
+fn verify_task_tab_offers_choices_without_changing_the_session() -> io::Result<()> {
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.session = Some("main".into());
+    app.composer = Composer::at_end("/verify-task ".into());
+
+    app.key(KeyCode::Tab.into(), &connection)?;
+    let picker = app
+        .references
+        .as_ref()
+        .ok_or_else(|| io::Error::other("no choices"))?;
+    let choices: Vec<_> = picker
+        .entries
+        .iter()
+        .map(|choice| choice.insertion.as_str())
+        .collect();
+    assert_eq!(choices, ["on", "off"]);
+    assert!(calls.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn knowledge_tab_completes_init_without_creating_anything() -> io::Result<()> {
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.session = Some("main".into());
+    app.composer = Composer::at_end("/knowledge in".into());
+
+    app.key(KeyCode::Tab.into(), &connection)?;
+    assert_eq!(app.composer.text.trim_end(), "/knowledge init");
+    assert!(calls.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
 fn verify_task_asks_the_server_to_verify_this_session_only_when_told() -> io::Result<()> {
     let (connection, calls) = Connection::test_requests();
     let mut app = App::new(None, Ui::default());
@@ -460,6 +497,65 @@ fn verify_task_asks_the_server_to_verify_this_session_only_when_told() -> io::Re
         .error
         .as_deref()
         .is_some_and(|error| error.contains("/verify-task on")));
+    Ok(())
+}
+
+#[test]
+fn child_commands_target_the_current_session_and_selected_attempt() -> io::Result<()> {
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.session = Some("parent".into());
+    let enter = |app: &mut App, text: &str| {
+        app.composer = Composer::at_end(text.into());
+        app.input(
+            Input::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            &connection,
+        )
+    };
+
+    enter(&mut app, "/cancel-child 12 3")?;
+    assert_eq!(
+        app.error.as_deref(),
+        Some("Use /cancel-child GOAL ATTEMPT CHILD.")
+    );
+    assert!(calls.try_recv().is_err());
+
+    enter(&mut app, "/children")?;
+    assert!(matches!(
+        calls.try_recv(),
+        Ok(Call::Children {
+            goal_id: None,
+            attempt: None,
+            ..
+        })
+    ));
+    enter(&mut app, "/children 12 3")?;
+    let list = calls.try_recv().map_err(io::Error::other)?;
+    assert!(
+        matches!(&list, Call::Children { session, goal_id: Some(12), attempt: Some(3) } if session == "parent")
+    );
+
+    enter(&mut app, "/cancel-child 12 3 19")?;
+    assert!(matches!(
+        calls.try_recv().map_err(io::Error::other)?,
+        Call::ChildCancel { session, goal_id: 12, attempt: 3, child_goal_id: 19 } if session == "parent"
+    ));
+    assert!(calls.try_recv().is_err());
+
+    app.delegation_reply(
+        &list,
+        serde_json::json!([
+            {"parent_goal": 12, "parent_attempt": 3, "goal_id": 19, "status": "queued"},
+            {"parent_goal": 12, "parent_attempt": 3, "goal_id": 18, "status": "needs_review", "reply": "Two entries"}
+        ]),
+    )?;
+    let result = app
+        .result
+        .as_ref()
+        .ok_or_else(|| io::Error::other("Missing child list"))?;
+    assert!(result.text.contains("/cancel-child 12 3 19"));
+    assert!(result.text.contains("Advice · Two entries"));
     Ok(())
 }
 
@@ -641,25 +737,7 @@ fn reconnect_keeps_the_session_and_draft_if_the_first_open_is_interrupted() -> i
         app.reconnect(&connection)?;
         assert!(matches!(calls.try_recv(), Ok(Call::Initialize { .. })));
 
-        let info = ServerInfo {
-            provider: None,
-            account: None,
-            version: VERSION,
-            project_config: None,
-            workspace: "workspace".into(),
-            model: "Offline".into(),
-            commands_unavailable: None,
-            sandbox: rexy_protocol::SandboxInfo {
-                backend: "fixture".into(),
-                output_publication: false,
-                external_inputs: false,
-                https_grants: false,
-                unavailable: None,
-                startup: rexy_protocol::SandboxStartup::Finished,
-                development: None,
-            },
-        };
-        app.accept_server(info, &connection)?;
+        app.accept_server(offline_server_info("workspace".into()), &connection)?;
         assert!(matches!(
             calls.try_recv(),
             Ok(Call::Open { session, inherit_from: None, .. }) if session == "original"
@@ -669,6 +747,67 @@ fn reconnect_keeps_the_session_and_draft_if_the_first_open_is_interrupted() -> i
     app.open_reply("original".into(), None, &connection)?;
     assert_eq!(app.composer.text, "my draft");
     assert_eq!(app.composer.cursor, 2);
+    Ok(())
+}
+
+fn offline_server_info(workspace: String) -> ServerInfo {
+    ServerInfo {
+        provider: None,
+        account: None,
+        version: VERSION,
+        project_config: None,
+        config_sources: None,
+        workspace,
+        model: "Offline".into(),
+        commands_unavailable: None,
+        sandbox: rexy_protocol::SandboxInfo {
+            backend: "fixture".into(),
+            output_publication: false,
+            external_inputs: false,
+            https_grants: false,
+            unavailable: None,
+            startup: rexy_protocol::SandboxStartup::Finished,
+            development: None,
+        },
+    }
+}
+
+#[test]
+fn returning_to_a_workspace_recovers_its_draft_from_disk() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let first = temp.path().join("project one");
+    let second = temp.path().join("project two");
+    std::fs::create_dir(&first)?;
+    std::fs::create_dir(&second)?;
+    let open = |path: &std::path::Path| -> io::Result<(App, Connection)> {
+        let (connection, calls) = Connection::test_requests();
+        let mut app = App::new(Some("main".into()), Ui::default());
+        app.draft_store = Some(drafts::Store::new(Some(temp.path()), path, "local")?);
+        app.accept_server(offline_server_info(path.display().to_string()), &connection)?;
+        assert!(matches!(calls.try_recv(), Ok(Call::Open { session, .. }) if session == "main"));
+        app.open_reply("main".into(), None, &connection)?;
+        Ok((app, connection))
+    };
+
+    let (mut app, connection) = open(&first)?;
+    app.composer = Composer::from_draft("Review café".into(), 7);
+    app.key(
+        KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
+        &connection,
+    )?;
+    app.input(Input::Paste("switch".into()), &connection)?;
+    app.key(KeyCode::Enter.into(), &connection)?;
+    app.input(Input::Paste(second.display().to_string()), &connection)?;
+    app.key(KeyCode::Enter.into(), &connection)?;
+    assert!(matches!(&app.switch, Some(Switch::Workspace(path)) if *path == second));
+    assert!(app.error.is_none());
+    drop(app);
+
+    let (other, _) = open(&second)?;
+    assert!(other.composer.text.is_empty());
+    let (reopened, _) = open(&first)?;
+    assert_eq!(reopened.composer.text, "Review café");
+    assert_eq!(reopened.composer.cursor, 7);
     Ok(())
 }
 
@@ -814,6 +953,48 @@ fn replayed_edit_links_open_their_own_read_only_patch() -> io::Result<()> {
     )?;
     let fetch = calls.try_recv().map_err(io::Error::other)?;
     assert!(matches!(fetch, Call::EditDiff { id: 15, .. }));
+    Ok(())
+}
+
+#[test]
+fn accepted_idle_prompt_starts_before_the_worker_claims_it() -> io::Result<()> {
+    let (connection, _requests) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.send_reply(&serde_json::json!({"added": true}), &connection)?;
+    assert_eq!(app.phase.label(), "Starting…");
+
+    let page = serde_json::from_value(serde_json::json!({
+        "through": 1, "more": false, "paused": false, "edits": [], "commands": [],
+        "events": [{"sequence": 1, "kind": "started"}]
+    }))?;
+    app.events(page, &connection)?;
+    assert_eq!(app.phase.label(), "Working");
+    Ok(())
+}
+
+#[test]
+fn duplicate_acknowledgment_does_not_start_an_idle_session() -> io::Result<()> {
+    let (connection, _requests) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.send_reply(&serde_json::json!({"added": false}), &connection)?;
+    assert!(app.phase == Phase::Ready);
+    Ok(())
+}
+
+#[test]
+fn accepted_prompt_does_not_unpause_the_session() -> io::Result<()> {
+    let (connection, _requests) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.paused = true;
+    app.phase = Phase::Paused;
+
+    app.send_reply(&serde_json::json!({"added": true}), &connection)?;
+
+    assert!(app.paused);
+    assert!(app.phase == Phase::Paused);
+    assert!(app.submission == Submission::Acknowledged);
     Ok(())
 }
 
@@ -1274,6 +1455,112 @@ fn rename_command_preserves_the_session_and_picker_tag_edits_apply_on_reply() ->
 }
 
 #[test]
+fn replacing_a_palette_command_keeps_the_original_draft_and_cursor() -> io::Result<()> {
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.session = Some("main".into());
+    app.composer = Composer::from_draft("original draft".into(), 4);
+
+    for (command, expected) in [("revert-edit", "/revert-edit "), ("switch", "/switch ")] {
+        app.open_command_palette();
+        app.input(Input::Paste(command.into()), &connection)?;
+        app.key(KeyCode::Enter.into(), &connection)?;
+        assert_eq!(app.composer.text, expected);
+    }
+
+    app.key(KeyCode::Esc.into(), &connection)?;
+    assert_eq!(app.composer.text, "original draft");
+    assert_eq!(app.composer.cursor, 4);
+    assert!(calls.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn recent_switch_completion_inserts_a_path_without_switching_until_submit() -> io::Result<()> {
+    let (connection, calls) = Connection::test_requests();
+    let temp = tempfile::tempdir()?;
+    let older = temp.path().join("project with spaces");
+    let newer = temp.path().join("another project");
+    std::fs::create_dir(&older)?;
+    std::fs::create_dir(&newer)?;
+    let store = crate::recent_workspaces::Store::new(Some(temp.path()))?;
+    store.remember(&older.to_string_lossy())?;
+    store.remember(&newer.to_string_lossy())?;
+
+    let mut app = App::new(None, Ui::default());
+    app.recent_workspaces = Some(store);
+    app.phase = Phase::Ready;
+    app.session = Some("main".into());
+    app.composer = Composer::at_end("/switch ".into());
+    app.key(KeyCode::Tab.into(), &connection)?;
+    assert!(
+        app.references.is_some(),
+        "expected a recent workspace picker"
+    );
+    app.key(KeyCode::Down.into(), &connection)?;
+    app.key(KeyCode::Enter.into(), &connection)?;
+
+    assert_eq!(app.composer.text, format!("/switch {}", older.display()));
+    assert!(app.switch.is_none());
+    assert!(calls.try_recv().is_err());
+    app.key(KeyCode::Enter.into(), &connection)?;
+    assert!(matches!(app.switch, Some(Switch::Workspace(path)) if path == older));
+    Ok(())
+}
+
+#[test]
+fn recent_switch_completion_does_not_offer_local_paths_when_attached() -> io::Result<()> {
+    let (connection, calls) = Connection::test_requests();
+    let temp = tempfile::tempdir()?;
+    let store = crate::recent_workspaces::Store::new(Some(temp.path()))?;
+    store.remember(&temp.path().to_string_lossy())?;
+
+    let mut app = App::new(None, Ui::default());
+    app.mode = ConnectionMode::Attached;
+    app.recent_workspaces = Some(store);
+    app.phase = Phase::Ready;
+    app.session = Some("main".into());
+    app.composer = Composer::at_end("/switch ".into());
+    app.key(KeyCode::Tab.into(), &connection)?;
+
+    assert!(app.references.is_none());
+    assert_eq!(app.composer.text, "/switch ");
+    assert!(app
+        .status
+        .as_deref()
+        .is_some_and(|text| text.contains("/attach")));
+    assert!(calls.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn help_opens_searchable_commands_without_sending_a_request() -> io::Result<()> {
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.session = Some("main".into());
+    app.composer = Composer::at_end("/help".into());
+    app.key(KeyCode::Enter.into(), &connection)?;
+
+    app.input(Input::Paste("undo".into()), &connection)?;
+    let palette = app
+        .palette
+        .as_ref()
+        .ok_or_else(|| io::Error::other("no command help"))?;
+    let entries = app.command_entries(palette.priority);
+    assert_eq!(
+        palette
+            .matches(&entries)
+            .first()
+            .map(|entry| entry.name.as_str()),
+        Some("revert-edit")
+    );
+    assert!(calls.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
 fn new_session_from_the_palette_inherits_model_and_preserves_the_previous_draft() -> io::Result<()>
 {
     let (connection, requests) = Connection::test_requests();
@@ -1524,6 +1811,7 @@ fn copied_session_info_reports_pending_command_reviews() -> io::Result<()> {
         account: None,
         version: VERSION,
         project_config: None,
+        config_sources: None,
         workspace: "workspace".into(),
         model: "fixture".into(),
         commands_unavailable: None,
@@ -1605,6 +1893,7 @@ fn streaming_reply_remains_scrollable_without_following_new_text() -> io::Result
         account: None,
         version: VERSION,
         project_config: None,
+        config_sources: None,
         workspace: "workspace".into(),
         model: "fixture".into(),
         commands_unavailable: None,

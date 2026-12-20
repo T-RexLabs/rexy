@@ -8,6 +8,7 @@ mod commands;
 mod composer;
 mod connection;
 mod diff;
+mod doctor;
 mod drafts;
 mod editor;
 mod edits;
@@ -21,6 +22,7 @@ mod models;
 mod pacing;
 mod permissions;
 mod queue;
+mod recent_workspaces;
 mod redraw;
 mod references;
 mod selection;
@@ -97,6 +99,9 @@ struct Args {
     /// Run a private server for this terminal instead of the shared one.
     #[arg(long, conflicts_with = "attach")]
     standalone: bool,
+    /// Allow a separate tool-free advisory worker for this private server.
+    #[arg(long, requires = "standalone")]
+    sub_agents: bool,
     #[arg(long, requires = "offline", hide = true)]
     offline_delay_ms: Option<u64>,
 }
@@ -127,6 +132,12 @@ enum ClientCommand {
     },
     #[command(flatten)]
     Account(AccountCommand),
+    /// Inspect local startup paths without launching Rexy or loading Lua.
+    Doctor {
+        /// Emit a structured JSON report instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Manage the shared workspace servers.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[command(subcommand)]
@@ -284,6 +295,9 @@ impl Args {
         let server = self.server_path()?;
         let mut command = Command::new(server);
         command.arg("--workspace").arg(workspace);
+        if self.sub_agents {
+            command.arg("--sub-agents");
+        }
         if !self.offline {
             command.env("REXY_EMBEDDED_SETUP", "1");
         }
@@ -336,6 +350,7 @@ fn check(mut command: Command) -> io::Result<()> {
 
 fn run(args: &Args) -> io::Result<()> {
     match &args.command {
+        Some(ClientCommand::Doctor { json }) => return doctor::run(args, *json),
         Some(ClientCommand::EditorPane {
             workspace,
             path,
@@ -479,6 +494,7 @@ fn run_session(
     let ui = workspace_ui(ui, draft_store.as_ref(), None);
     let mut app = App::new(args.session.clone(), ui);
     app.draft_store = draft_store;
+    app.recent_workspaces = recent_workspaces::Store::new(args.state_dir.as_deref()).ok();
     if args.attach.is_some() {
         app.mode = ConnectionMode::Attached;
     } else if args.offline {
@@ -642,6 +658,8 @@ fn interact(
                     let mut fresh = App::new(None, ui);
                     fresh.mode = next.mode;
                     fresh.draft_store = next.draft_store;
+                    fresh.recent_workspaces =
+                        recent_workspaces::Store::new(args.state_dir.as_deref()).ok();
                     match fresh.notice(notice, &next.connection) {
                         Ok(()) if fresh.info.is_some() => {
                             *app = fresh;

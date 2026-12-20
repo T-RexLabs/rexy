@@ -23,6 +23,7 @@ pub struct OpenAi {
     reasoning_effort: Option<String>,
     session_effort: Option<String>,
     agent: ureq::Agent,
+    session_connections: Vec<String>,
 }
 
 impl OpenAi {
@@ -32,12 +33,7 @@ impl OpenAi {
     ///
     /// Returns an error for an empty model or invalid bearer credential.
     pub fn new(model: impl Into<String>, credential: impl Into<String>) -> Result<Self, Error> {
-        Self::with_system_prompt(
-            model,
-            credential,
-            wire::native_revision(PROVIDER, ENDPOINT, native::prompt::BASE),
-            native::prompt::BASE,
-        )
+        Self::configured(model, credential, None, "")
     }
 
     /// Uses instructions selected by the trusted host.
@@ -70,6 +66,7 @@ impl OpenAi {
             model,
             credential,
             provider_revision,
+            session_connections: Vec::new(),
             system_prompt,
             endpoint: ENDPOINT.to_owned(),
             reasoning_effort: None,
@@ -87,13 +84,12 @@ impl OpenAi {
         endpoint: Option<&str>,
         instructions: &str,
     ) -> Result<Self, Error> {
-        if endpoint.is_none() && instructions.is_empty() {
-            return Self::new(model, credential);
-        }
         let endpoint = wire::endpoint(endpoint.unwrap_or(ENDPOINT))?;
         let prompt = wire::native_prompt(instructions);
         let revision = wire::native_revision(PROVIDER, &endpoint, &prompt);
         let mut provider = Self::with_system_prompt(model, credential, revision, prompt)?;
+        provider.session_connections =
+            wire::session_connections(PROVIDER, &endpoint, None, instructions);
         provider.endpoint = endpoint;
         Ok(provider)
     }
@@ -101,6 +97,7 @@ impl OpenAi {
     /// Bind the adapter to a stable, non-secret credential source.
     #[must_use]
     pub fn with_connection_scope(mut self, scope: &str) -> Self {
+        wire::scope_connections(&mut self.session_connections, scope);
         self.provider_revision = wire::scoped_revision(&self.provider_revision, scope);
         self
     }
@@ -172,7 +169,11 @@ impl OpenAi {
         });
         if !catalog.definitions().is_empty() {
             body["tools"] = catalog.definitions().iter().map(chat_tool).collect();
-            body["tool_choice"] = json!("auto");
+            body["tool_choice"] = json!(if native::requires_action(request) {
+                "required"
+            } else {
+                "auto"
+            });
             body["parallel_tool_calls"] = json!(true);
         }
         if let Some(effort) = self
@@ -268,6 +269,18 @@ impl Provider for OpenAi {
         }
         self.session_effort = Some(effort.to_owned());
         Ok(())
+    }
+
+    fn session_connections(&self) -> &[String] {
+        &self.session_connections
+    }
+
+    fn bind_session_connection(&mut self, identity: &str) -> bool {
+        wire::bind_session(
+            &mut self.provider_revision,
+            &self.session_connections,
+            identity,
+        )
     }
 
     fn selection(&self) -> Selection {

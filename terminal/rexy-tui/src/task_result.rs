@@ -61,10 +61,13 @@ impl History {
                 );
             }
             for (index, condition) in update.conditions.iter().enumerate() {
-                let verdict = match condition.matched {
-                    Some(true) => "Pass",
-                    Some(false) => "Fail",
-                    None => "Required",
+                let verdict = match (update.state, condition.matched) {
+                    (_, Some(true)) => "Pass",
+                    (_, Some(false)) => "Fail",
+                    (TaskState::Working | TaskState::Checking | TaskState::Repairing, None) => {
+                        "Planned"
+                    }
+                    (_, None) => "No observation",
                 };
                 let _ = writeln!(
                     text,
@@ -224,6 +227,30 @@ fn stop_reason(diagnostic: Option<&str>) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn details_distinguish_planned_checks_from_missing_observations() -> serde_json::Result<()> {
+        let mut history = History::default();
+        let condition = serde_json::json!({
+            "condition": "Read a record", "source_sequence": 2, "expected": "record"
+        });
+        let planned = serde_json::from_value(serde_json::json!({
+            "goal_id": 1, "source_sequence": 2, "attempt": 1,
+            "state": "working", "conditions": [condition.clone()]
+        }))?;
+        history.record(3, planned);
+        let blocked = serde_json::from_value(serde_json::json!({
+            "goal_id": 1, "source_sequence": 2, "attempt": 1,
+            "state": "needs_review", "conditions": [condition],
+            "diagnostic": "task_sandbox_unavailable"
+        }))?;
+        history.record(4, blocked);
+
+        let details = history.details();
+        assert!(details.contains("Check 1 · Planned · Read a record"));
+        assert!(details.contains("Check 1 · No observation · Read a record"));
+        Ok(())
+    }
 
     #[test]
     fn details_show_requirement_mapping_and_review_gap() -> serde_json::Result<()> {

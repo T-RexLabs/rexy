@@ -59,6 +59,7 @@ impl App {
         self.context = None;
         self.transcript.clear();
         self.tasks.clear();
+        self.work_goal = None;
         self.references = None;
         self.reference_target = None;
         self.clear_draft();

@@ -41,6 +41,7 @@ pub(crate) const HISTORY_RESULTS_TITLE: &str = "Workspace history";
 
 pub(crate) struct App {
     pub(crate) history_findings: Vec<rexy_protocol::HistoryFinding>,
+    pub(crate) work_goal: Option<rexy_protocol::WorkGoal>,
     pub(crate) pending_findings: u32,
     pub(crate) info: Option<ServerInfo>,
     pub(crate) session: Option<String>,
@@ -52,6 +53,7 @@ pub(crate) struct App {
     composer_width: u16,
     queue_editor_width: u16,
     pub(crate) draft_store: Option<drafts::Store>,
+    pub(crate) recent_workspaces: Option<crate::recent_workspaces::Store>,
     saved_composer: Option<drafts::Saved>,
     pub(crate) phase: Phase,
     /// The provider's explanation recorded with the latest suspension.
@@ -98,6 +100,7 @@ pub(crate) struct App {
     reference_target: Option<Target>,
     pub(crate) ui: Ui,
     pub(crate) show_workspace: bool,
+    pub(crate) workspace_scroll: u16,
     pub(crate) commands: CommandPanel,
     pub(crate) edits: Edits,
     pub(crate) activity: Activity,
@@ -157,6 +160,8 @@ pub(crate) struct ResultView {
     pub(crate) shares: Vec<rexy_protocol::SessionShare>,
     pub(crate) suggestion: Option<crate::improvements::SuggestionReview>,
     pub(crate) improvement_actions: crate::improvements::Actions,
+    pub(crate) task_source: Option<i64>,
+    pub(crate) task_edits: Option<results::TaskEditPage>,
 }
 
 pub(crate) enum Switch {
@@ -247,6 +252,7 @@ impl LineKind {
 pub(crate) enum Phase {
     Connecting,
     Ready,
+    Starting,
     Queued,
     Running,
     Pausing,
@@ -260,6 +266,7 @@ impl Phase {
         match self {
             Self::Connecting => "Connecting",
             Self::Ready => "Ready",
+            Self::Starting => "Starting…",
             Self::Queued => "Queued",
             Self::Running => "Working",
             Self::Pausing => "Pausing",
@@ -268,11 +275,16 @@ impl Phase {
             Self::Disconnected => "Disconnected",
         }
     }
+
+    pub(crate) fn can_pause(&self) -> bool {
+        matches!(self, Self::Starting | Self::Queued | Self::Running)
+    }
 }
 
 mod activity;
 mod commands;
 mod compose;
+mod delegation;
 mod events;
 mod history;
 mod input;
@@ -286,6 +298,7 @@ mod queue;
 mod replies;
 mod results;
 mod review;
+mod roadmap;
 mod session;
 mod session_info;
 #[cfg(test)]
@@ -297,6 +310,7 @@ impl App {
         Self {
             info: None,
             history_findings: Vec::new(),
+            work_goal: None,
             pending_findings: 0,
             session: None,
             transcript: Vec::new(),
@@ -307,6 +321,7 @@ impl App {
             composer_width: 76,
             queue_editor_width: crate::view::queue_editor_width(80),
             draft_store: None,
+            recent_workspaces: None,
             saved_composer: None,
             phase: Phase::Connecting,
             suspension_detail: None,
@@ -361,6 +376,7 @@ impl App {
             following: Following::default(),
             ui,
             show_workspace: false,
+            workspace_scroll: 0,
             commands: CommandPanel::default(),
             edits: Edits::default(),
             requested_session,
@@ -416,6 +432,7 @@ impl App {
         self.activity.position = None;
         self.activity.output_request = None;
         self.show_workspace = false;
+        self.workspace_scroll = 0;
         self.picker = None;
         self.session_editor = None;
         self.palette = None;

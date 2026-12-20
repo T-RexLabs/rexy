@@ -134,6 +134,20 @@ impl App {
             }
             Call::CommandDecide { .. } => self.commands.deciding = false,
             Call::EditDecide { .. } => self.edits.deciding = false,
+            Call::TaskEdits {
+                session,
+                source,
+                before,
+            } => {
+                let message = if error.code == -32601 || error.code == -32600 {
+                    "Task edits are unavailable on this server. Use F3 for session edit review."
+                        .into()
+                } else {
+                    error.message
+                };
+                let _ = self.task_edits_reply(&session, source, before, Err(message));
+                return;
+            }
             Call::EditDiff { session, id } if self.session.as_deref() == Some(&session) => {
                 self.edits.save_diff(id, None);
             }
@@ -173,6 +187,9 @@ impl App {
             call @ (Call::HistorySearch { .. }
             | Call::HistoryRead { .. }
             | Call::HistorySend { .. }) => self.history_search_reply(&call, result)?,
+            call @ (Call::Children { .. } | Call::ChildCancel { .. }) => {
+                self.delegation_reply(&call, result)?;
+            }
             Call::Initialize { .. } => {
                 self.accept_server(serde_json::from_value(result)?, connection)?;
             }
@@ -210,6 +227,11 @@ impl App {
                 self.current_provider = result["model_provider"].as_str().map(str::to_owned);
             }
             Call::SessionFork { target, .. } => self.open_reply(target, None, connection)?,
+            Call::SessionRoadmap { session, .. } => {
+                if self.session.as_deref() == Some(&session) && !self.has_surface() {
+                    self.show_result("Work roadmap", super::roadmap::describe(&result["roadmap"]));
+                }
+            }
             Call::SessionUsage { session } => {
                 if self.session.as_deref() == Some(&session) && !self.has_surface() {
                     let usage: rexy_protocol::UsageReport = serde_json::from_value(result)?;
@@ -268,6 +290,13 @@ impl App {
             | Call::EditDecide { .. }
             | Call::EditRevert { .. }
             | Call::EditDiff { .. }) => self.review_reply(call, result, connection)?,
+            Call::TaskEdits {
+                session,
+                source,
+                before,
+            } => {
+                self.task_edits_reply(&session, source, before, Ok(result))?;
+            }
             call @ (Call::SessionShare { .. } | Call::SharedCatalog | Call::SharedRead { .. }) => {
                 self.share_reply(&call, result)?;
             }

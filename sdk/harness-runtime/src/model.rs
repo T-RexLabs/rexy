@@ -19,6 +19,7 @@ pub mod work_review;
 pub use anthropic::Anthropic;
 pub use openai::OpenAi;
 pub use responses::{Responses, Responses as ChatGpt};
+pub(crate) use wire::work_state;
 
 /// Version of the persisted worker request and response format.
 pub const SCHEMA: u32 = 1;
@@ -189,10 +190,33 @@ pub struct TurnProposal {
     pub arguments: Value,
 }
 
+/// Advisory execution notes for one stable roadmap task.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskFocus {
+    /// Stable task ID from the selected roadmap.
+    pub task: usize,
+    /// Specific missing fact that requires investigation.
+    #[serde(default)]
+    pub question: String,
+    /// Chosen implementation approach supported by findings.
+    #[serde(default)]
+    pub decision: String,
+}
+
 /// Model-authored working notes tied to results in the current session.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkProgress {
+    /// Pending roadmap task for the next action. Older plans have no binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<Box<TaskFocus>>,
+    /// Advisory proposal or owner-directed revision of an existing roadmap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_change: Option<Box<work_review::GoalChange>>,
+    /// Original owner message for a continuing roadmap, scoped to this session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_source: Option<i64>,
     /// Current objective, as understood from the user's instructions.
     pub objective: String,
     /// Advisory interpretation of the current request, never an authorization or contract.
@@ -214,6 +238,9 @@ pub struct WorkIntent {
     /// Constraints from the requester or environment, interpreted by the model.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub constraints: Vec<String>,
+    /// Optional milestone name for each acceptance outcome, in the same order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub milestones: Vec<String>,
     /// Named implementation and validation steps, kept in execution order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<String>,
@@ -222,7 +249,7 @@ pub struct WorkIntent {
     pub acceptance: Vec<String>,
     /// Advisory acceptance coverage submitted using the saved checks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub review: Option<work_review::WorkReview>,
+    pub review: Option<Box<work_review::WorkReview>>,
 }
 
 impl WorkIntent {
@@ -244,8 +271,12 @@ impl WorkIntent {
     /// Keeps advisory context bounded before projection or independent review.
     #[must_use]
     pub fn bounded(mut self) -> Self {
-        for items in [&mut self.constraints, &mut self.steps, &mut self.acceptance] {
-            items.truncate(8);
+        for items in [
+            &mut self.constraints,
+            &mut self.steps,
+            &mut self.acceptance,
+            &mut self.milestones,
+        ] {
             for item in items {
                 *item = item.chars().take(300).collect();
             }
@@ -550,6 +581,18 @@ pub trait Provider {
     /// Returns the provider and model selection for this instance.
     fn selection(&self) -> Selection;
 
+    /// Stable interactive connection ID followed by verified historical IDs.
+    /// Empty for providers that only support exact request revisions.
+    fn session_connections(&self) -> &[String] {
+        &[]
+    }
+
+    /// Bind a newly opened conversation adapter to a compatible saved ID.
+    /// Strict SDK callers retain the original prompt-pinned selection by default.
+    fn bind_session_connection(&mut self, identity: &str) -> bool {
+        self.selection().provider == identity
+    }
+
     /// Sets an explicit session reasoning effort on a newly constructed provider.
     ///
     /// # Errors
@@ -613,6 +656,27 @@ pub trait Provider {
             return Err(Error::new("router_selection_changed"));
         }
         self.complete(request, timeout)
+    }
+
+    /// Whether this adapter can distinguish output progress from transport activity.
+    fn monitors_stream_progress(&self) -> bool {
+        false
+    }
+
+    /// Allows an interactive stream to continue while it makes progress.
+    /// Adapters without progress monitoring keep the original timeout.
+    ///
+    /// # Errors
+    /// Returns a credential-free diagnostic on interruption or provider failure.
+    fn complete_streaming(
+        &mut self,
+        request: &Request,
+        timeout: Duration,
+        ceiling: Duration,
+        on_draft: &mut dyn FnMut(&str),
+        _check: &mut dyn FnMut() -> Result<(), Error>,
+    ) -> Result<Response, Error> {
+        self.complete_with_progress(request, timeout.min(ceiling), on_draft)
     }
 
     /// Returns a finalized response and reports available draft reply text.

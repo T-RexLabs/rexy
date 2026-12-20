@@ -88,7 +88,7 @@ impl Store {
         Ok(())
     }
 
-    /// Adds tool pins to all sessions owned by the actor in one transaction.
+    /// Adds tool pins to root sessions owned by the actor. Children retain their own scope.
     ///
     /// Existing pins keep their original versions. Only trusted hosts can call this method.
     ///
@@ -106,6 +106,7 @@ impl Store {
             let mut insert = transaction.prepare(
                 "INSERT INTO session_tools (session_id, name, version)
                  SELECT id, ?2, ?3 FROM sessions WHERE owner = ?1
+                 AND NOT EXISTS (SELECT 1 FROM child_sessions c WHERE c.session_id = sessions.id)
                  ON CONFLICT (session_id, name) DO NOTHING",
             )?;
             for tool in tools {

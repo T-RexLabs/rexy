@@ -39,13 +39,15 @@ STEPS = [
             "revisions": {}, "preview": False,
         }},
     ]}),
+    ("deep-fixture", {"finish": "reply", "text": "Premature report one."}),
+    ("deep-fixture", {"finish": "reply", "text": "Premature report two."}),
     ("deep-fixture", {"finish": "work", "progress": {
         "objective": "Create the requested README", "findings": [],
         "next_step": "Report the result",
         "intent": {"profile": "feature", "constraints": [],
                    "steps": ["Create the README", "Check its contents"],
                    "acceptance": ["README contains the routed fixture heading"],
-                   "review": {"coverage": [{"requirement": 0, "checked": True,
+                   "review": {"coverage": [{"requirement": 0, "status": "done", "checked": True,
                                             "evidence": [], "note": "Observed applied patch"}]}},
     }, "calls": []}),
     ("deep-fixture", {"finish": "reply", "text": "Second routed reply."}),
@@ -167,12 +169,25 @@ def run(root, client, server):
         fixture.start()
         fixture.screen("Auto · Fast · fast-fixture · Inspect")
         fixture.submit("Create a README.md for this fixture.")
-        fixture.screen("Second routed reply.")
+        stopped = fixture.screen("Ctrl+R Retry")
+        (root / "screen-stopped.txt").write_text(stopped)
+        assert "Premature report" not in stopped, stopped
+        assert fixture.rows(DATABASE, "SELECT count(*) FROM model_turns WHERE suppressed=1") == [(2,)]
+        fixture.key("C-r")
+        resumed = fixture.screen("Second routed reply.")
+        assert "Premature report" not in resumed, resumed
+        assert fixture.rows(DATABASE, "SELECT count(*) FROM actions WHERE tool='workspace.apply_patch'") == [(1,)]
         assert (project / "README.md").read_text() == "# Routed fixture\n"
         fixture.screen("Auto · Deep · deep-fixture · Change")
         fixture.wait(lambda: fixture.rows(DATABASE,
             "SELECT status FROM runs ORDER BY id DESC LIMIT 1") == [("succeeded",)], "settled run")
         (root / "screen-deep.txt").write_text(fixture.capture())
+        fixture.submit("/roadmap")
+        fixture.screen("Reported done 1/1")
+        fixture.screen("README contains the routed fixture heading")
+        (root / "screen-roadmap.txt").write_text(fixture.capture())
+        fixture.key("Escape")
+        fixture.wait_closed("Work roadmap")
         pick(fixture, "fixed-fixture")
         fixture.submit("Manual model check.")
         fixture.screen("Manual reply.")
@@ -187,7 +202,7 @@ def run(root, client, server):
                                       ("manual", provider.requests[-1])]}
         assert schemas["inspect"][1] < schemas["manual"][1]
         assert schemas["change"][1] < schemas["manual"][1]
-        print("TUI selected Auto, narrowed Inspect tools across a tool call and restart, routed Deep with Change tools, and switched to manual.")
+        print("TUI selected Auto, narrowed Inspect tools across a tool call and restart, retried a stopped review without repeating the edit, and switched to manual.")
         print(json.dumps({"native_tool_definitions": schemas, "fields": ["count", "serialized_bytes"]}))
     finally:
         try:

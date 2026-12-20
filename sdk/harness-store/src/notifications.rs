@@ -88,13 +88,14 @@ pub(crate) enum GoalOutcome<'a> {
     Verified(Verdict, &'a str),
     Uncertain(&'a str),
     Cancelled,
+    ChildReply(&'a str),
 }
 
 impl<'a> GoalOutcome<'a> {
     pub(crate) fn status(self) -> GoalStatus {
         match self {
             Self::Verified(verdict, _) => verdict.goal_status(),
-            Self::Uncertain(_) => GoalStatus::NeedsReview,
+            Self::Uncertain(_) | Self::ChildReply(_) => GoalStatus::NeedsReview,
             Self::Cancelled => GoalStatus::Cancelled,
         }
     }
@@ -103,7 +104,9 @@ impl<'a> GoalOutcome<'a> {
         match self {
             Self::Verified(Verdict::Pass, _) => "completed",
             Self::Verified(Verdict::Fail, _) => "failed",
-            Self::Verified(Verdict::NeedsReview, _) | Self::Uncertain(_) => "needs_review",
+            Self::Verified(Verdict::NeedsReview, _) | Self::Uncertain(_) | Self::ChildReply(_) => {
+                "needs_review"
+            }
             Self::Cancelled => "cancelled",
         }
     }
@@ -112,7 +115,7 @@ impl<'a> GoalOutcome<'a> {
         match self {
             Self::Verified(_, digest) => (Some(digest), None),
             Self::Uncertain(action) => (None, Some(action)),
-            Self::Cancelled => (None, None),
+            Self::Cancelled | Self::ChildReply(_) => (None, None),
         }
     }
 }

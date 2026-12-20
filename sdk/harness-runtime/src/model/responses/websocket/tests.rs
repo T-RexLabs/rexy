@@ -80,15 +80,18 @@ fn websocket_delta_and_evicted_response_full_replay() -> TestResult {
         max_output_tokens: 50,
         response_cache: Some(ResponseCache::AppendOnly),
     });
+    let mut budget = StreamDeadline::fixed(remaining(deadline)?);
     let mut input = vec![json!("first")];
-    let (_response, first) = connection.complete(&body(&input), &catalog, deadline, &mut |_| {})?;
+    let (_response, first) =
+        connection.complete(&body(&input), &catalog, &mut budget, &mut |_| {})?;
     assert!(!first.incremental);
     input.extend([assistant(1), json!("second")]);
     let (_response, recovered) =
-        connection.complete(&body(&input), &catalog, deadline, &mut |_| {})?;
+        connection.complete(&body(&input), &catalog, &mut budget, &mut |_| {})?;
     assert!(!recovered.incremental);
     input.extend([assistant(2), json!("third")]);
-    let (_response, last) = connection.complete(&body(&input), &catalog, deadline, &mut |_| {})?;
+    let (_response, last) =
+        connection.complete(&body(&input), &catalog, &mut budget, &mut |_| {})?;
     assert!(last.incremental);
     assert_eq!(last.transport, "websocket");
     server

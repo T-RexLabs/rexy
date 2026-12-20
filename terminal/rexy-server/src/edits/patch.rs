@@ -9,11 +9,16 @@ const SIZE_LIMIT: &str = "patch_exceeds_16384_bytes_split_into_smaller_patches";
 const FILE_LIMIT: &str = "patch_exceeds_8_files_split_into_smaller_patches";
 const MAX_FILES: usize = 8;
 const MAX_PATCH_BYTES: usize = 16 * 1024;
+const AMBIGUOUS: [&str; 32] = indexed_codes!("edit_text_ambiguous_hunk_");
+const NOT_FOUND: [&str; 32] = indexed_codes!("edit_text_not_found_hunk_");
+const CONTEXT_ONLY: [&str; 32] = indexed_codes!("patch_needs_addition_or_removal_in_hunk_");
+const BAD_PREFIX: [&str; 32] =
+    indexed_codes!("patch_prefix_each_line_with_space_plus_or_minus_in_hunk_");
 const BEGIN: &str = "*** Begin Patch";
 const END: &str = "*** End Patch";
 const EOF: &str = "*** End of File";
 
-pub(super) const DESCRIPTION: &str = "Apply a small coherent workspace patch. Maximum 16,384 UTF-8 bytes total and eight files; split larger work into separately applicable patches, preferably one file or a small related group. Do not generate an entire application in one patch. Use *** Begin Patch and *** End Patch, *** Update File: PATH with @@ hunks (use space for context, - to remove, + to add), *** Add File: PATH with + lines, or *** Delete File: PATH. Pass current revisions from workspace.read or workspace.search with context for every existing target. Every target is checked before any write. Set preview=true to review the full patch first or preview=false to apply it in Work mode. Paths are workspace-relative. Rename by adding and deleting files; missing parent directories are created when new files are applied.";
+pub(super) const DESCRIPTION: &str = "Apply a small coherent workspace patch. Maximum 16,384 UTF-8 bytes total and eight files; split larger work into separately applicable patches, preferably one file or a small related group. Do not generate an entire application in one patch. Use *** Begin Patch and *** End Patch, *** Update File: PATH with @@ hunks (use space for context, - to remove, + to add), *** Add File: PATH with + lines, or *** Delete File: PATH. Each hunk must change at least one line and match exactly once. Use @@ followed by a space and a unique anchor on the same line instead of a separate context-only hunk. For an insertion in a nonempty file, include a space-prefixed neighboring line in the hunk body or append with *** End of File. An anchor only narrows the search. For ambiguous or missing matches, hunk indexes start at zero and count @@ headers across all files. Pass current revisions from workspace.read or workspace.search with context for every existing target. Every target is checked before any write. Set preview=true to review the full patch first or preview=false to apply it in Work mode. Paths are workspace-relative. Rename by adding and deleting files; missing parent directories are created when new files are applied.";
 
 pub(super) fn schema() -> Value {
     json!({
@@ -58,15 +63,15 @@ impl Arguments {
         {
             return Err(FILE_LIMIT);
         }
-        if !workspace::valid_text(&args.patch)
-            || args.revisions.values().any(|digest| {
-                digest.len() != 64
-                    || !digest
-                        .bytes()
-                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-            })
-        {
+        if !workspace::valid_text(&args.patch) {
             return Err(INVALID);
+        }
+        if args
+            .revisions
+            .values()
+            .any(|digest| !super::valid_revision(digest))
+        {
+            return Err(super::INVALID_REVISION);
         }
         Ok(args)
     }
@@ -79,6 +84,7 @@ impl Arguments {
         let mut revisions = self.revisions;
         let mut seen = BTreeSet::new();
         let mut files = Vec::new();
+        let mut first_hunk = 0;
         loop {
             let header = lines.next().ok_or(INVALID)?;
             if header == END {
@@ -106,7 +112,14 @@ impl Arguments {
                 lines.next();
             }
             let revision = revisions.remove(path);
-            files.push(operation.prepare(workspace, path, &body, revision.as_deref())?);
+            files.push(operation.prepare(
+                workspace,
+                path,
+                &body,
+                revision.as_deref(),
+                first_hunk,
+            )?);
+            first_hunk += body.iter().filter(|line| line.starts_with("@@")).count();
         }
         if lines.next().is_some() || files.is_empty() || !revisions.is_empty() {
             return Err(INVALID);
@@ -148,6 +161,7 @@ impl Operation {
         path: &str,
         body: &[&str],
         revision: Option<&str>,
+        first_hunk: usize,
     ) -> Result<Patch, &'static str> {
         let before = workspace
             .edit_preimage(path, workspace::MAX_REPLACEMENT_FILE_BYTES)
@@ -160,7 +174,7 @@ impl Operation {
         }
         let after = match (self, &before) {
             (Self::Update, Some(file)) => Some(Image {
-                text: update(&file.text, body)?,
+                text: update(&file.text, body, first_hunk)?,
                 executable: file.executable,
             }),
             (Self::Add, None) => Some(Image {
@@ -196,7 +210,7 @@ fn add(lines: &[&str]) -> Result<String, &'static str> {
     Ok(text)
 }
 
-fn update(original: &str, body: &[&str]) -> Result<String, &'static str> {
+fn update(original: &str, body: &[&str], first_hunk: usize) -> Result<String, &'static str> {
     let lines: Vec<_> = original.split_inclusive('\n').collect();
     let newline = if original.contains("\r\n") {
         "\r\n"
@@ -210,7 +224,7 @@ fn update(original: &str, body: &[&str]) -> Result<String, &'static str> {
         return Err(INVALID);
     }
     let headers = body.iter().filter(|line| line.starts_with("@@"));
-    for (header, hunk) in headers.zip(hunks) {
+    for (index, (header, hunk)) in headers.zip(hunks).enumerate() {
         let anchor = header
             .strip_prefix("@@ ")
             .or_else(|| (*header == "@@").then_some(""))
@@ -218,8 +232,15 @@ fn update(original: &str, body: &[&str]) -> Result<String, &'static str> {
         let (hunk, eof) = hunk
             .strip_suffix(&[EOF])
             .map_or((hunk, false), |items| (items, true));
-        let marks = Hunk::parse(hunk)?;
-        let start = marks.locate(&lines, cursor, anchor, eof)?;
+        let marks = Hunk::parse(hunk, first_hunk + index)?;
+        let start = marks.locate(&lines, cursor, anchor, eof).map_err(|code| {
+            let position = first_hunk + index;
+            match code {
+                "edit_text_ambiguous" => AMBIGUOUS.get(position).copied().unwrap_or(code),
+                "edit_text_not_found" => NOT_FOUND.get(position).copied().unwrap_or(code),
+                _ => code,
+            }
+        })?;
         output.extend(lines[cursor..start].iter().copied());
         cursor = start;
         marks.apply(&lines, &mut cursor, &mut output, newline);
@@ -237,18 +258,18 @@ struct Hunk<'a> {
 }
 
 impl<'a> Hunk<'a> {
-    fn parse(lines: &[&'a str]) -> Result<Self, &'static str> {
+    fn parse(lines: &[&'a str], index: usize) -> Result<Self, &'static str> {
         let mut hunk = Self {
             lines: Vec::new(),
             before: Vec::new(),
         };
         for line in lines {
-            let Some(&kind) = line.as_bytes().first() else {
-                return Err(INVALID);
+            let Some(&kind @ (b' ' | b'+' | b'-')) = line.as_bytes().first() else {
+                return Err(BAD_PREFIX
+                    .get(index)
+                    .copied()
+                    .unwrap_or("patch_invalid_line_prefix"));
             };
-            if !matches!(kind, b' ' | b'+' | b'-') {
-                return Err(INVALID);
-            }
             let text = &line[1..];
             hunk.lines.push((kind, text));
             if kind != b'+' {
@@ -256,7 +277,10 @@ impl<'a> Hunk<'a> {
             }
         }
         if !hunk.lines.iter().any(|(kind, _)| *kind != b' ') {
-            return Err(INVALID);
+            return Err(CONTEXT_ONLY
+                .get(index)
+                .copied()
+                .unwrap_or("patch_needs_addition_or_removal"));
         }
         Ok(hunk)
     }
@@ -289,7 +313,7 @@ impl<'a> Hunk<'a> {
             } else if lines.is_empty() {
                 Ok(0)
             } else {
-                Err(INVALID)
+                Err("patch_insertion_needs_context_line_or_end_of_file")
             };
         }
         let mut hits = (first..=last).filter(|&i| {
@@ -338,6 +362,44 @@ mod tests {
     use crate::edits::Edits;
     use rexy_protocol::EditState;
     use std::{fmt::Write as _, fs, sync::Arc};
+
+    #[test]
+    fn malformed_patches_identify_the_repair() {
+        for size in [62, 70] {
+            let input = json!({"patch":"*** Begin Patch\n*** End Patch","preview":false,
+                "revisions":{"file":"a".repeat(size)}});
+            assert_eq!(
+                Arguments::parse(&input).err(),
+                Some(super::super::INVALID_REVISION)
+            );
+        }
+        assert_eq!(
+            update("first\nlast", &["@@", " first", "@@", "-last", "+end"], 3),
+            Err("patch_needs_addition_or_removal_in_hunk_3")
+        );
+        assert_eq!(update("first", &["@@", "first"], 2), Err(BAD_PREFIX[2]));
+        assert_eq!(
+            update("first\nlast", &["@@ first", "-last", "+end"], 0).as_deref(),
+            Ok("first\nend")
+        );
+    }
+
+    #[test]
+    fn anchored_insertions_identify_the_missing_context() {
+        let original = "first\nlast\n";
+        assert_eq!(
+            update(original, &["@@ last", "+added"], 0),
+            Err("patch_insertion_needs_context_line_or_end_of_file")
+        );
+        assert_eq!(
+            update(original, &["@@ last", "+added", " last"], 0).as_deref(),
+            Ok("first\nadded\nlast\n")
+        );
+        assert_eq!(
+            update(original, &["@@ last", "+added", EOF], 0).as_deref(),
+            Ok("first\nlast\nadded\n")
+        );
+    }
 
     #[test]
     fn patch_limits_match_the_advertised_contract() {
@@ -516,15 +578,39 @@ mod tests {
     }
 
     #[test]
+    fn ambiguous_hunk_identifies_its_index_across_files_without_writing(
+    ) -> Result<(), crate::Failure> {
+        let project = tempfile::tempdir()?;
+        let workspace = Workspace::open(project.path())?;
+        let original = "first\nold\nold\n";
+        for path in ["one", "two"] {
+            fs::write(project.path().join(path), original)?;
+        }
+        let revision = workspace::text_revision(original);
+        let arguments = json!({
+            "patch": "*** Begin Patch\n*** Update File: one\n@@\n-first\n+new\n*** Update File: two\n@@\n-first\n+new\n@@\n-old\n+new\n*** End Patch",
+            "revisions": {"one": revision, "two": revision},
+            "preview": false
+        });
+        let result = Arguments::parse(&arguments)?.plan(&workspace);
+        assert_eq!(result.err(), Some("edit_text_ambiguous_hunk_2"));
+        for path in ["one", "two"] {
+            assert_eq!(fs::read_to_string(project.path().join(path))?, original);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn update_rejects_ambiguous_context_and_preserves_line_endings() -> Result<(), crate::Failure> {
         assert_eq!(
-            update("old\nold\n", &["@@", "-old", "+new"]),
-            Err("edit_text_ambiguous")
+            update("old\nold\n", &["@@", "-old", "+new"], 0),
+            Err("edit_text_ambiguous_hunk_0")
         );
         assert_eq!(
             update(
                 "fn x() {\r\nold\r\n}\r\ntail",
-                &["@@ fn x() {", "-old", "+new", "@@", "-tail", "+end",]
+                &["@@ fn x() {", "-old", "+new", "@@", "-tail", "+end",],
+                0
             )?,
             "fn x() {\r\nnew\r\n}\r\nend"
         );

@@ -46,6 +46,11 @@ fn stopped_feedback<'a>(app: &'a App, reason: &str) -> Cow<'a, str> {
         "provider_endpoint_not_found" => {
             "The provider URL was not found. Check OPENAI_BASE_URL or ANTHROPIC_BASE_URL."
         }
+        "provider_connection_unavailable"
+            if app.current_provider.as_deref().is_some_and(|name| name != "Unavailable connection") =>
+        {
+            "Ctrl+R Resume with the saved connection"
+        }
         "provider_connection_unavailable" => {
             "Connection unavailable. Press Ctrl+L to select a connection, then Ctrl+R."
         }
@@ -61,6 +66,7 @@ fn stopped_feedback<'a>(app: &'a App, reason: &str) -> Cow<'a, str> {
         "provider_response_failed" | "provider_transport" => {
             "Provider request failed. Press Ctrl+R to retry."
         }
+        "work_review_required" => "Work remains open. Ctrl+R Retry · /roadmap Details",
         "tool_call_limit" => "Run reached its tool-call limit. Press Ctrl+R to continue.",
         "model_call_limit" => "Run reached its model-call limit. Press Ctrl+R to continue.",
         "token_limit" => "Run reached its token limit. Press Ctrl+R to continue.",
@@ -237,7 +243,7 @@ fn footer_shortcuts(app: &App, width: u16, visible_shortcut: &str) -> Cow<'stati
     } else if app.commands.visible {
         command_shortcuts(app, width)
     } else if app.show_workspace {
-        "Esc Back"
+        "↑↓ Scroll  Esc Back"
     } else if let Some(result) = &app.result {
         if result.profile_cursor.is_some() {
             return Cow::Borrowed(
@@ -264,6 +270,25 @@ fn footer_shortcuts(app: &App, width: u16, visible_shortcut: &str) -> Cow<'stati
             && !app.history_findings.is_empty()
         {
             "↑↓ Move  Enter Open  F5 Send to this session  Esc Back"
+        } else if let Some(page) = &result.task_edits {
+            let Some(data) = page.data.as_ref().filter(|data| !data.edits.is_empty()) else {
+                return Cow::Borrowed("Esc Back");
+            };
+            let mut hints = vec!["↑↓ Move", "Enter Diff"];
+            if data
+                .edits
+                .get(usize::from(result.scroll))
+                .is_some_and(|edit| edit.state == rexy_protocol::EditState::Applied)
+            {
+                hints.push("R Prepare reverse");
+            }
+            if data.before.is_some() {
+                hints.push("N Older");
+            }
+            hints.push("Esc Back");
+            return Cow::Owned(hints.join("  "));
+        } else if result.task_source.is_some() {
+            "E Task edits  ↑↓ Scroll  Esc Back"
         } else if result.shares.is_empty() {
             "↑↓ Scroll  Esc Back"
         } else {
@@ -285,7 +310,7 @@ fn footer_shortcuts(app: &App, width: u16, visible_shortcut: &str) -> Cow<'stati
         "F2 Review command"
     } else if review_edit {
         "F3 Review edit"
-    } else if width < 22 && matches!(app.phase, Phase::Running | Phase::Queued) {
+    } else if width < 22 && app.phase.can_pause() {
         "Ctrl+C Pause"
     } else if width < 22 && app.phase == Phase::Paused {
         "Ctrl+R Resume"
@@ -517,7 +542,7 @@ fn composer_context(frame: &mut Frame, app: &App, area: Rect, focused: bool, bor
         && !app.replaying
         && app.slash.is_none()
         && width >= 42
-        && matches!(app.phase, Phase::Queued | Phase::Running | Phase::Pausing)
+        && (app.phase.can_pause() || app.phase == Phase::Pausing)
     {
         "Enter queue"
     } else {

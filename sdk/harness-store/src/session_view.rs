@@ -185,6 +185,24 @@ impl Store {
         reply_sources(&self.connection, session, after, through)
     }
 
+    /// Returns a reply whose work review is still pending. A live reader
+    /// must keep its cursor before this event until the decision commits.
+    ///
+    /// # Errors
+    /// Returns an error if turn history cannot be read.
+    pub fn pending_reply(&self, session: &str) -> Result<Option<i64>, Error> {
+        Ok(self.connection.query_row(
+            "SELECT output_sequence FROM model_turns t
+             JOIN events e ON e.session_id=t.session_id AND e.sequence=t.output_sequence
+             JOIN payloads p ON p.digest=e.payload_digest
+             WHERE t.session_id=?1 AND t.handled=0 AND e.kind='model_output'
+               AND t.input_sequence=(SELECT MAX(input_sequence) FROM model_turns WHERE session_id=?1)
+               AND CASE WHEN json_valid(CAST(p.bytes AS TEXT))
+                        THEN json_extract(CAST(p.bytes AS TEXT),'$.content.finish')='reply' END",
+            [session], |row| row.get(0),
+        ).optional()?)
+    }
+
     /// Derives turn boundaries and pending messages from durable records.
     ///
     /// # Errors

@@ -104,6 +104,7 @@ fn reply(text: &str) -> Response {
 struct Session {
     dir: tempfile::TempDir,
     now_ms: i64,
+    summaries: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
     store: Store,
     goal: i64,
     selection: Selection,
@@ -133,6 +134,7 @@ impl Session {
         Ok(Self {
             dir,
             now_ms: 2,
+            summaries: std::sync::Arc::default(),
             store,
             goal: admitted.goal_id,
             selection: Selection {
@@ -189,7 +191,15 @@ impl Session {
             context_bytes_per_record: 32 * 1024,
             ..Limits::default()
         };
+        let summaries = self.summaries.clone();
         Ok(Worker::new(limits)?
+            .with_summary_observer(move |session, active| {
+                assert_eq!(session, SESSION);
+                summaries
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(active);
+            })
             .with_continuous_context()
             .with_context_token_limit(cap)
             .run_next(
@@ -435,6 +445,10 @@ fn crossing_the_summary_threshold_makes_one_call_and_keeps_recent_records_verbat
     assert_eq!(session.run(9_000, 0, &mut answer)?, Outcome::Finished);
     assert_eq!(summaries, 1);
 
+    assert_eq!(
+        *session.summaries.lock().map_err(|_| "summary observer")?,
+        [true, false]
+    );
     let position = requests
         .iter()
         .position(asks_for_summary)
@@ -633,6 +647,10 @@ fn a_failed_summary_falls_back_to_excerpts_and_the_run_continues() -> TestResult
     };
     assert_eq!(session.run(9_000, 0, &mut answer)?, Outcome::Finished);
 
+    assert_eq!(
+        *session.summaries.lock().map_err(|_| "summary observer")?,
+        [true, false]
+    );
     let position = requests
         .iter()
         .position(asks_for_summary)
@@ -718,6 +736,33 @@ impl Session {
         self.store = Store::open(self.dir.path().join("harness.db"))?;
         Ok(())
     }
+}
+
+#[test]
+fn an_unavailable_connection_does_not_hide_the_original_timeout() -> TestResult {
+    let mut session = Session::start()?;
+    session.deadline_after_reads()?;
+    let now = session.now_ms;
+    let lease = session
+        .store
+        .claim_next(now, 10_000)?
+        .ok_or("missing retry")?;
+    session.store.hold_worker(
+        &lease,
+        &harness_store::Suspension::new("provider_connection_unavailable"),
+        now,
+    )?;
+    session.store.resume_worker(SESSION, now)?;
+    let result = session.run(100_000, 12, &mut |request| {
+        assert!(results(request).len() < 12);
+        assert!(request
+            .messages
+            .iter()
+            .any(|message| message.kind == "model_deadline_retry"));
+        Ok(reply("recovered"))
+    })?;
+    assert_eq!(result, Outcome::Finished);
+    Ok(())
 }
 
 #[test]
@@ -858,6 +903,13 @@ fn byte_limit_compacts_native_history_before_the_token_window_fills() -> TestRes
     };
     assert_eq!(session.run(500_000, 0, &mut answer)?, Outcome::Finished);
     assert_eq!(summaries, 1);
+    let history = checkpoints(&session.store)?;
+    assert!(
+        !history
+            .windows(3)
+            .any(|batch| batch.iter().all(|c| c["kind"] == "clearing")),
+        "clearing results cannot make room for a growing native history"
+    );
     let inputs: Vec<_> = session
         .store
         .events(SESSION, 0)?

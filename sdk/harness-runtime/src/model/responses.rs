@@ -14,6 +14,8 @@ use std::{
 };
 
 mod continuation;
+mod deadline;
+use deadline::StreamDeadline;
 mod websocket;
 
 const ENDPOINT: &str = "https://api.openai.com/v1/responses";
@@ -44,6 +46,7 @@ pub struct Responses {
     prompt: String,
     access_token: AccessToken,
     agent: ureq::Agent,
+    session_connections: Vec<String>,
     kind: ConnectionKind,
     account_context_window: Option<u32>,
     reasoning_effort: Option<String>,
@@ -81,6 +84,12 @@ impl Responses {
                 model,
                 reasoning_effort: None,
             },
+            session_connections: wire::session_connections(
+                PLAN_PROVIDER,
+                ENDPOINT,
+                Some(registration),
+                instructions,
+            ),
             endpoint: ENDPOINT.to_owned(),
             prompt,
             access_token: Box::new(access_token),
@@ -155,6 +164,12 @@ impl Responses {
                 model,
                 reasoning_effort: None,
             },
+            session_connections: wire::session_connections(
+                API_PROVIDER,
+                &endpoint,
+                None,
+                instructions,
+            ),
             kind: if endpoint == ENDPOINT {
                 ConnectionKind::OfficialApi
             } else {
@@ -182,6 +197,7 @@ impl Responses {
         if self.kind == ConnectionKind::Plan {
             return Err(wire::invalid_configuration());
         }
+        wire::scope_connections(&mut self.session_connections, scope);
         self.selection.provider = wire::scoped_revision(&self.selection.provider, scope);
         Ok(self)
     }
@@ -275,7 +291,11 @@ impl Responses {
         }
         if !catalog.definitions().is_empty() {
             body["tools"] = catalog.definitions().iter().map(function_tool).collect();
-            body["tool_choice"] = json!("auto");
+            body["tool_choice"] = json!(if native::requires_action(request) {
+                "required"
+            } else {
+                "auto"
+            });
             body["parallel_tool_calls"] = json!(true);
         }
         if let Some(effort) = reasoning_effort {
@@ -298,36 +318,27 @@ impl Responses {
         &mut self,
         request: &Request,
         classifier: Option<ClassifierEffort>,
-        timeout: Duration,
+        mut budget: StreamDeadline<'_>,
         on_draft: &mut dyn FnMut(&str),
     ) -> Result<Response, Error> {
         if request.schema != SCHEMA || request.selection != self.selection {
             return Err(Error::new("provider_request_mismatch"));
         }
-        let started = Instant::now();
-        let token = (self.access_token)(timeout)?;
+        let token = (self.access_token)(budget.remaining()?)?;
         if !wire::valid_credential(&token) {
             return Err(Error::new("provider_unauthorized"));
         }
-        let duration = timeout.saturating_sub(started.elapsed());
-        if duration.is_zero() {
-            return Err(Error::new("provider_deadline"));
-        }
+        budget.check()?;
         let catalog = Catalog::of(request);
         let effort = self.request_effort(classifier)?;
         let body = self.body(request, &catalog, effort);
-        let deadline = started + timeout;
         let (mut reply, trace) = if let Some(result) =
-            self.try_websocket(&body, &catalog, &token, deadline, on_draft)?
+            self.try_websocket(&body, &catalog, &token, &mut budget, on_draft)?
         {
             result
         } else {
-            let duration = deadline.saturating_duration_since(Instant::now());
-            if duration.is_zero() {
-                return Err(Error::new("provider_deadline"));
-            }
             let mut trace = continuation::Snapshot::trace(self.last_wire.as_ref(), &body);
-            let reply = self.http(&body, &catalog, &token, duration, on_draft, &mut trace)?;
+            let reply = self.http(&body, &catalog, &token, &mut budget, on_draft, &mut trace)?;
             (reply, trace)
         };
         reply.prompt_revision = Some(wire::prompt_revision(&self.prompt, request));
@@ -350,7 +361,7 @@ impl Responses {
         body: &Value,
         catalog: &Catalog,
         token: &str,
-        deadline: Instant,
+        budget: &mut StreamDeadline<'_>,
         on_draft: &mut dyn FnMut(&str),
     ) -> Result<Option<(Response, super::CacheTrace)>, Error> {
         if !self.websocket_preferred || self.websocket_disabled || body.get("include").is_none() {
@@ -366,7 +377,7 @@ impl Responses {
                 &self.endpoint,
                 token,
                 key,
-                deadline.min(Instant::now() + wire::CONNECT),
+                budget.until().min(Instant::now() + wire::CONNECT),
             ) {
                 connection = Some(opened);
             } else {
@@ -376,7 +387,7 @@ impl Responses {
             }
         }
         let mut connection = connection.ok_or_else(shape)?;
-        let result = connection.complete(body, catalog, deadline, on_draft)?;
+        let result = connection.complete(body, catalog, budget, on_draft)?;
         self.websocket = Some(connection);
         Ok(Some(result))
     }
@@ -386,7 +397,7 @@ impl Responses {
         body: &Value,
         catalog: &Catalog,
         token: &str,
-        duration: Duration,
+        budget: &mut StreamDeadline<'_>,
         on_draft: &mut dyn FnMut(&str),
         trace: &mut super::CacheTrace,
     ) -> Result<Response, Error> {
@@ -395,7 +406,7 @@ impl Responses {
             .agent
             .post(self.endpoint.as_str())
             .config()
-            .timeout_global(Some(duration))
+            .timeout_global(Some(budget.overall_remaining()?))
             .build()
             .header("Authorization", &format!("Bearer {token}"))
             .header("Content-Type", "application/json")
@@ -415,7 +426,10 @@ impl Responses {
         }
         let mut events = wire::Events::new(response.into_body().into_reader());
         measured_stream(
-            || serde_json::from_slice(events.next()?).map_err(|_| shape()),
+            |budget| {
+                serde_json::from_slice(events.next_checked(|| budget.check())?).map_err(|_| shape())
+            },
+            budget,
             catalog,
             on_draft,
             started,
@@ -536,6 +550,18 @@ impl Provider for Responses {
         Ok(())
     }
 
+    fn session_connections(&self) -> &[String] {
+        &self.session_connections
+    }
+
+    fn bind_session_connection(&mut self, identity: &str) -> bool {
+        wire::bind_session(
+            &mut self.selection.provider,
+            &self.session_connections,
+            identity,
+        )
+    }
+
     fn selection(&self) -> Selection {
         self.selection.clone()
     }
@@ -599,7 +625,12 @@ impl Provider for Responses {
         effort: ClassifierEffort,
         timeout: Duration,
     ) -> Result<Response, Error> {
-        self.stream(request, Some(effort), timeout, &mut |_| {})
+        self.stream(
+            request,
+            Some(effort),
+            StreamDeadline::fixed(timeout),
+            &mut |_| {},
+        )
     }
 
     fn complete_with_progress(
@@ -608,15 +639,34 @@ impl Provider for Responses {
         timeout: Duration,
         on_draft: &mut dyn FnMut(&str),
     ) -> Result<Response, Error> {
-        self.stream(request, None, timeout, on_draft)
-            .map_err(|error| {
-                // Keep the existing transient failure behavior for conversation turns.
-                if error.code == "provider_max_output_tokens" {
-                    Error::new("provider_response_failed")
-                } else {
-                    error
-                }
-            })
+        self.stream(request, None, StreamDeadline::fixed(timeout), on_draft)
+            .map_err(conversation_error)
+    }
+
+    fn monitors_stream_progress(&self) -> bool {
+        true
+    }
+
+    fn complete_streaming(
+        &mut self,
+        request: &Request,
+        timeout: Duration,
+        ceiling: Duration,
+        on_draft: &mut dyn FnMut(&str),
+        check: &mut dyn FnMut() -> Result<(), Error>,
+    ) -> Result<Response, Error> {
+        let budget = StreamDeadline::monitored(timeout, ceiling, check);
+        self.stream(request, None, budget, on_draft)
+            .map_err(conversation_error)
+    }
+}
+
+// Keep the existing transient failure behavior for conversation turns.
+fn conversation_error(error: Error) -> Error {
+    if error.code == "provider_max_output_tokens" {
+        Error::new("provider_response_failed")
+    } else {
+        error
     }
 }
 
@@ -807,7 +857,8 @@ impl Stream {
 
 /// Keep only timings and counts. Event data can contain untrusted text and opaque items.
 fn measured_stream(
-    mut next: impl FnMut() -> Result<Event, Error>,
+    mut next: impl FnMut(&mut StreamDeadline<'_>) -> Result<Event, Error>,
+    budget: &mut StreamDeadline<'_>,
     catalog: &Catalog,
     on_draft: &mut dyn FnMut(&str),
     started: Instant,
@@ -816,20 +867,26 @@ fn measured_stream(
     let mut last = started;
     consume_events(
         || {
-            let event = next().map_err(|mut error| {
-                if matches!(
-                    error.code,
-                    "provider_deadline" | "provider_transport" | "provider_stream_incomplete"
-                ) {
-                    let reason = error.detail.as_deref().unwrap_or("Stream interrupted.");
-                    error.detail = Some(format!(
-                        "{reason} Events received {}. Last activity {} ms ago.",
-                        trace.stream_events,
-                        last.elapsed().as_millis()
-                    ));
-                }
-                error
-            })?;
+            let event = next(budget)
+                .and_then(|event| {
+                    budget.observe(&event)?;
+                    Ok(event)
+                })
+                .map_err(|mut error| {
+                    if matches!(
+                        error.code,
+                        "provider_deadline" | "provider_transport" | "provider_stream_incomplete"
+                    ) {
+                        let reason = error.detail.as_deref().unwrap_or("Stream interrupted.");
+                        error.detail = Some(format!(
+                            "{reason} Events received {}. Last activity {} ms ago. {}",
+                            trace.stream_events,
+                            last.elapsed().as_millis(),
+                            budget.diagnostic()
+                        ));
+                    }
+                    error
+                })?;
             last = Instant::now();
             if trace.stream_events == 0 {
                 trace.first_event_ms = u64::try_from(last.duration_since(started).as_millis()).ok();

@@ -5303,3 +5303,83 @@ fn improvement_drafts_and_preview_inherit_the_selected_session_model_by_default(
         .map_err(|_| "Default improvement provider panicked")??;
     Ok(())
 }
+
+#[test]
+fn advisory_request_is_isolated_and_runs_alongside_its_parent() -> Result<(), Failure> {
+    const PRIVATE: &str = "parent-only-marker";
+    const ADVICE: &str = "The excerpt has two entries.";
+    let root = tempfile::tempdir()?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()),
+    )?;
+    let (_server, mut call) =
+        connect_configured(root.path(), root.path(), &config, false, |command| {
+            command.arg("--sub-agents");
+        })?;
+    call("initialize", json!({"version":VERSION}))?;
+    call("session.open", json!({"session":"shared"}))?;
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"scope","text":PRIVATE}),
+    )?;
+    let (connection, _, body) =
+        read_provider_request(&listener).map_err(|e| format!("initial {e}"))?;
+    let tools = &model_projection(&body)?["turn_tools"];
+    assert!(
+        tools
+            .as_array()
+            .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "subagent.spawn")),
+        "offered {:?}",
+        tools
+            .as_array()
+            .map(|ts| ts.iter().map(|t| &t["name"]).collect::<Vec<_>>())
+    );
+    let spawn = json!({"finish":"turn_tools","calls":[
+        {"name":"subagent.spawn","arguments":{"question":"Count the entries","context":"Alpha and Beta"}}
+    ]});
+    write_openai_stream(connection, "openai-fixture", &spawn.to_string())?;
+
+    // Neither response is released until both workers have reached the provider.
+    let first = read_provider_request(&listener).map_err(|e| format!("first {e}"))?;
+    let second = read_provider_request(&listener).map_err(|e| format!("second {e}"))?;
+    let (parent, child) = if first.2.to_string().contains(PRIVATE) {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    assert!(parent.2.to_string().contains("child_goal_id"));
+    let children = call("session.children", json!({"session":"shared"}))?;
+    assert_eq!(children[0]["status"], "running");
+    assert_eq!(call("session.list", Value::Null)?, json!(["shared"]));
+    assert!(!child.2.to_string().contains(PRIVATE));
+    assert!(child.2.to_string().contains("Count the entries"));
+    assert!(child.2.to_string().contains("Alpha and Beta"));
+    assert_eq!(model_projection(&child.2)?["turn_tools"], json!([]));
+    let answer = |stream, text: &str| {
+        write_openai_stream(
+            stream,
+            "openai-fixture",
+            &json!({"finish":"reply","text":text}).to_string(),
+        )
+    };
+    answer(parent.0, "Parent result")?;
+    wait_for_reply(&mut call, "Parent result")?;
+    let mut child_stream = child.0;
+    let reply = json!({"id":"fixture","model":"openai-fixture",
+        "choices":[{"index":0,"message":{"role":"assistant","content":ADVICE},"finish_reason":"stop"}],
+        "usage":{"prompt_tokens":1,"completion_tokens":1}}).to_string();
+    write!(child_stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len())?;
+    let (followup, _, body) =
+        read_provider_request(&listener).map_err(|e| format!("followup {e}"))?;
+    assert_eq!(body.to_string().matches(ADVICE).count(), 1);
+    answer(followup, "Advice received")?;
+    wait_for_reply(&mut call, "Advice received")?;
+    let children = call("session.children", json!({"session":"shared"}))?;
+    assert_eq!(children[0]["status"], "needs_review");
+    assert_eq!(children[0]["reply"], ADVICE);
+    Ok(())
+}

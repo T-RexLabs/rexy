@@ -1,9 +1,7 @@
 //! Key routing: the terminal event entry point and the keys of each screen.
 
 use super::{App, Input, Phase, Unanswered};
-use crate::{
-    actions, actions::Palette, composer, connection::Connection, keys, ui::KeyOutcome, ui::Screen,
-};
+use crate::{actions, composer, connection::Connection, keys, ui::KeyOutcome, ui::Screen};
 use crossterm::{event::KeyCode, event::KeyEvent, event::KeyEventKind, event::KeyModifiers};
 use rexy_protocol::Call;
 use std::io;
@@ -156,9 +154,7 @@ impl App {
                 self.command_action(action, connection)?;
             }
         } else if self.show_workspace {
-            if matches!(key.code, KeyCode::Esc | KeyCode::F(1)) {
-                self.show_workspace = false;
-            }
+            self.workspace_key(key.code);
         } else if self.session_editor.is_some() {
             self.session_editor_key(key, connection)?;
         } else if self.picker.is_some() {
@@ -258,6 +254,25 @@ impl App {
             None
         } else {
             self.palette.as_ref().map(|_| Screen::Palette)
+        }
+    }
+
+    fn workspace_key(&mut self, code: KeyCode) {
+        let page = self
+            .viewport
+            .workspace
+            .as_ref()
+            .map_or(1, |view| view.page_height);
+        match code {
+            KeyCode::Esc | KeyCode::F(1) => {
+                self.show_workspace = false;
+                self.workspace_scroll = 0;
+            }
+            KeyCode::Up => self.workspace_scroll = self.workspace_scroll.saturating_sub(1),
+            KeyCode::Down => self.workspace_scroll = self.workspace_scroll.saturating_add(1),
+            KeyCode::PageUp => self.workspace_scroll = self.workspace_scroll.saturating_sub(page),
+            KeyCode::PageDown => self.workspace_scroll = self.workspace_scroll.saturating_add(page),
+            _ => {}
         }
     }
 
@@ -407,13 +422,7 @@ impl App {
             return Ok(());
         }
         match key {
-            KeyCode::Char('p') => {
-                self.slash = None;
-                self.palette = Some(Palette {
-                    priority: self.palette_priority(),
-                    ..Palette::default()
-                });
-            }
+            KeyCode::Char('p') => self.open_command_palette(),
             KeyCode::Char('l') => self.show_models(connection)?,
             KeyCode::Char('f') => {
                 self.run_builtin("history", "", connection)?;

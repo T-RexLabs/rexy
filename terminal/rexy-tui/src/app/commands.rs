@@ -1,14 +1,52 @@
 //! Slash commands and the command palette: completion, activation, and built-in commands.
 
-use super::{App, Phase, Unanswered};
+use super::{App, ConnectionMode, Phase, Unanswered};
 use crate::{
-    actions, actions::Action, actions::Priority, commands::Action as CommandAction,
-    composer::Composer, connection::Connection, references, references::Suggestion,
-    references::Target, ui::CommandResult,
+    actions,
+    actions::Action,
+    actions::Priority,
+    commands::Action as CommandAction,
+    composer::Composer,
+    connection::Connection,
+    references,
+    references::Suggestion,
+    references::Target,
+    ui::{Choice, CommandResult},
 };
 use crossterm::event::KeyCode;
 use rexy_protocol::Call;
 use std::io;
+
+const VERIFICATION_CHOICES: [(&str, &str, bool); 2] = [
+    ("on", "Enable task verification from the next run", true),
+    ("off", "Disable task verification from the next run", false),
+];
+const KNOWLEDGE_INIT: &str = "init";
+
+fn builtin_choices(name: &str, arguments: &str) -> Option<Vec<Choice>> {
+    let prefix = arguments.trim_start();
+    match name {
+        "verify-task" => Some(
+            VERIFICATION_CHOICES
+                .iter()
+                .filter(|(value, _, _)| value.starts_with(prefix))
+                .map(|&(value, description, _)| Choice {
+                    value: value.into(),
+                    description: description.into(),
+                })
+                .collect(),
+        ),
+        "knowledge" => Some(if KNOWLEDGE_INIT.starts_with(prefix) {
+            vec![Choice {
+                value: KNOWLEDGE_INIT.into(),
+                description: "Initialize the workspace knowledge directory".into(),
+            }]
+        } else {
+            Vec::new()
+        }),
+        _ => None,
+    }
+}
 
 impl App {
     pub(super) fn command_action(
@@ -40,7 +78,15 @@ impl App {
     }
 
     pub(super) fn complete(&mut self, connection: &Connection) -> io::Result<()> {
-        if let Some(target) = Target::at(&self.composer.text, self.composer.cursor) {
+        // A switch argument is a literal path, including any `@` characters.
+        let switch = self
+            .composer
+            .text
+            .strip_prefix("/switch")
+            .is_some_and(|suffix| suffix.starts_with(char::is_whitespace));
+        if switch {
+            self.complete_arguments();
+        } else if let Some(target) = Target::at(&self.composer.text, self.composer.cursor) {
             if self.reference_target.is_none() {
                 connection.send(Call::References {
                     prefix: target.prefix.clone(),
@@ -55,8 +101,7 @@ impl App {
         Ok(())
     }
 
-    /// Offers the choices a `ui.lua` command returns for the arguments typed
-    /// so far. A choice replaces those arguments.
+    /// Offers built-in or `ui.lua` choices for arguments without running the command.
     pub(super) fn complete_arguments(&mut self) {
         let text = &self.composer.text;
         let Some((name, start)) = text.strip_prefix('/').and_then(|rest| {
@@ -69,24 +114,42 @@ impl App {
         let Some(arguments) = text.get(start..self.composer.cursor) else {
             return;
         };
+        if name == "switch" && self.composer.cursor != text.len() {
+            return;
+        }
         let target = Target {
             start,
             end: self.composer.cursor,
             prefix: arguments.to_owned(),
         };
-        let mut choices = if name == "permissions" {
+        let mut choices = if name == "switch" && self.mode == ConnectionMode::Attached {
+            self.status = Some("Use /attach ENDPOINT to switch from an attached server.".into());
+            return;
+        } else if name == "permissions" {
             crate::permissions::choices(arguments)
-        } else if let Some(choices) = self.ui.complete(&name, arguments) {
+        } else if let Some(choices) = self
+            .ui
+            .complete(&name, arguments)
+            .or_else(|| builtin_choices(&name, arguments))
+            .or_else(|| (name == "switch").then(|| self.recent_workspace_choices(arguments)))
+        {
             choices
         } else {
             return;
         };
         match choices.len() {
+            0 if name == "switch" => {
+                self.status = Some("No matching recent workspaces. Enter an absolute path.".into());
+            }
             0 => self.status = Some(format!("/{name} has no matching choices.")),
             1 => self.insert_suggestion(&target, &choices.remove(0).value),
             _ => {
                 self.references = Some(references::Picker {
-                    title: "Choices",
+                    title: if name == "switch" {
+                        "Workspace paths"
+                    } else {
+                        "Choices"
+                    },
                     target,
                     entries: choices
                         .into_iter()
@@ -102,14 +165,40 @@ impl App {
         }
     }
 
-    pub(super) fn palette_priority(&self) -> Priority {
+    fn recent_workspace_choices(&self, arguments: &str) -> Vec<Choice> {
+        let Some(store) = &self.recent_workspaces else {
+            return Vec::new();
+        };
+        let current = self
+            .info
+            .as_ref()
+            .map_or("", |info| info.workspace.as_str());
+        store
+            .matching(current, arguments.trim_start())
+            .into_iter()
+            .map(|value| Choice {
+                value,
+                description: String::new(),
+            })
+            .collect()
+    }
+
+    pub(super) fn open_command_palette(&mut self) {
+        self.slash = None;
+        self.palette = Some(actions::Palette {
+            priority: self.palette_priority(),
+            ..actions::Palette::default()
+        });
+    }
+
+    fn palette_priority(&self) -> Priority {
         if self.commands.pending() != 0 {
             Priority::Commands
         } else if self.edits.pending() {
             Priority::Edits
         } else if matches!(self.phase, Phase::Paused | Phase::Stopped(_)) {
             Priority::Resume
-        } else if matches!(self.phase, Phase::Queued | Phase::Running) {
+        } else if self.phase.can_pause() {
             Priority::Pause
         } else {
             Priority::Regular
@@ -141,7 +230,10 @@ impl App {
                     return Ok(());
                 };
                 let palette = self.palette.take();
-                if entry.takes_arguments && !self.composer.text.is_empty() {
+                if entry.takes_arguments
+                    && self.command_draft.is_none()
+                    && !self.composer.text.is_empty()
+                {
                     self.command_draft = Some(std::mem::take(&mut self.composer));
                 }
                 self.activate_entry(entry, connection)?;
@@ -256,13 +348,12 @@ impl App {
         arguments: &str,
         connection: &Connection,
     ) -> io::Result<bool> {
-        let enabled = match arguments {
-            "on" => true,
-            "off" => false,
-            _ => {
-                self.error = Some("Use /verify-task on or /verify-task off.".into());
-                return Ok(false);
-            }
+        let Some(&(_, _, enabled)) = VERIFICATION_CHOICES
+            .iter()
+            .find(|&&(value, _, _)| value == arguments)
+        else {
+            self.error = Some("Use /verify-task on or /verify-task off.".into());
+            return Ok(false);
         };
         self.session_call(
             |session| Call::SessionVerification { session, enabled },
@@ -283,7 +374,7 @@ impl App {
     }
 
     fn knowledge_command(&mut self, arguments: &str, connection: &Connection) -> io::Result<bool> {
-        if arguments != "init" {
+        if arguments != KNOWLEDGE_INIT {
             self.error = Some("Usage: /knowledge init".into());
             return Ok(false);
         }
@@ -294,6 +385,23 @@ impl App {
             self.error = Some("Open a session before initializing workspace knowledge.".into());
             Ok(false)
         }
+    }
+
+    fn run_memory_command(
+        &mut self,
+        command: &actions::Builtin,
+        arguments: &str,
+        connection: &Connection,
+    ) -> io::Result<bool> {
+        let call = match command.memory_call(arguments) {
+            Ok(call) => call,
+            Err(usage) => {
+                self.error = Some(usage);
+                return Ok(false);
+            }
+        };
+        connection.send(call)?;
+        Ok(true)
     }
 
     pub(super) fn run_builtin(
@@ -311,6 +419,7 @@ impl App {
         self.error = None;
         self.status = None;
         match command.action {
+            Action::Help => self.open_command_palette(),
             Action::Models => self.show_models(connection)?,
             Action::Theme => self.show_themes(),
             Action::Mode => self.switch_mode(connection)?,
@@ -318,6 +427,9 @@ impl App {
             Action::History => self.show_search(),
             Action::WorkspaceHistory | Action::OpenFinding | Action::SendFinding => {
                 return self.workspace_history_call(command.action, arguments, connection);
+            }
+            Action::Children | Action::CancelChild => {
+                return self.delegation_command(command.action, arguments, connection);
             }
             Action::Queue => self.show_queue(connection)?,
             Action::Steer | Action::QueueNext => {
@@ -327,6 +439,7 @@ impl App {
                     connection,
                 )
             }
+            Action::Roadmap => return self.roadmap_command(arguments, connection),
             Action::Usage => {
                 self.session_call(|session| Call::SessionUsage { session }, connection)?;
             }
@@ -392,14 +505,7 @@ impl App {
             | Action::Forget
             | Action::ShareMemory
             | Action::UnshareMemory => {
-                let call = match command.memory_call(arguments) {
-                    Ok(call) => call,
-                    Err(usage) => {
-                        self.error = Some(usage);
-                        return Ok(false);
-                    }
-                };
-                connection.send(call)?;
+                return self.run_memory_command(command, arguments, connection);
             }
         }
         Ok(true)

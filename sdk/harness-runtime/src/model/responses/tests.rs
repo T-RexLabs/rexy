@@ -79,6 +79,36 @@ fn body_of(provider: &Responses, request: &Request) -> Value {
 }
 
 #[test]
+fn recovery_requires_a_tool_only_while_an_active_work_task_remains() -> TestResult {
+    let provider = api_provider()?;
+    let recovery = message(
+        0,
+        "work_state",
+        r#"{"host":{"workspace_mode":"work"},"continuation":{"task":2}}"#,
+    );
+    let mut input = request(&provider, vec![recovery]);
+    let body = body_of(&provider, &input);
+    assert_eq!(body["tool_choice"], "required");
+    let tools = body["tools"].as_array().ok_or("missing tools")?;
+    for name in ["update_plan", "request_user_input"] {
+        assert!(tools.iter().any(|tool| tool["name"] == name));
+    }
+    input.messages.push(message(
+        0,
+        "work_state",
+        r#"{"host":{"workspace_mode":"work"}}"#,
+    ));
+    assert_eq!(body_of(&provider, &input)["tool_choice"], "auto");
+    input.messages.push(message(
+        0,
+        "work_state",
+        r#"{"host":{"workspace_mode":"plan"},"continuation":{"task":2}}"#,
+    ));
+    assert_eq!(body_of(&provider, &input)["tool_choice"], "auto");
+    Ok(())
+}
+
+#[test]
 fn explicit_session_effort_overrides_connection_effort_and_is_saved() -> TestResult {
     let mut provider = api_provider()?.with_reasoning_effort(Some("low"))?;
     provider.set_session_effort("high")?;
@@ -183,6 +213,56 @@ fn read_calls() -> Vec<TurnProposal> {
         name: "workspace.read".to_owned(),
         arguments: json!({"path": "README.md"}),
     }]
+}
+
+#[test]
+fn legacy_sessions_require_the_same_account_and_host_instructions() -> TestResult {
+    let plan = |registration: &str, instructions: &str| {
+        Responses::configured("fixture-model".into(), registration, instructions, |_| {
+            Ok("synthetic-access".into())
+        })
+    };
+    // Golden IDs from each native prompt manifest, newest first. These must
+    // keep working even if every current template changes.
+    let saved = [
+        "chatgpt-responses-v2:c99231fa075085bfbb80250366e724c21ad3383e74c37f3638c177bb46686458",
+        "chatgpt-responses-v2:4b461499552b46bdf6406a5e0c3a375a1d3fe0abfb85fd82b7e23340fb0b240c",
+        "chatgpt-responses-v2:533d953e6d3c94be15eca47a440bd167c656874ce599cc52af8ebd7856728a20",
+        "chatgpt-responses-v2:277314f8c0dde34c312ad18e3cb7671e75dc7cb29cbf00d6feb226249029e433",
+        "chatgpt-responses-v2:0fa45df98306a589d88c33f8fc04af3ed72bb3338495b2cd7458226b70442a22",
+        "chatgpt-responses-v2:5c8470155e289203fd11f47ecbfacb767128a6eba106d3666eba2a0fdac724ee",
+        "chatgpt-responses-v2:b3020e2808b6af26be298ba970d55ddbc92194b5e75bba0c5b14bebd17ffe8cc",
+    ];
+    let mut same = plan("registration", "fixture rules")?;
+    let mut changed_account = plan("other", "fixture rules")?;
+    let mut changed_rules = plan("registration", "other")?;
+    let stable = same.session_connections()[0].clone();
+    assert!(!saved.contains(&stable.as_str()));
+    for id in saved.into_iter().chain([stable.as_str()]) {
+        assert!(same.bind_session_connection(id), "{id}");
+        assert_eq!(same.selection().provider, id);
+        assert!(!changed_account.bind_session_connection(id));
+        assert!(!changed_rules.bind_session_connection(id));
+    }
+    Ok(())
+}
+
+#[test]
+fn session_aliases_keep_the_endpoint_and_credential_source() -> TestResult {
+    let api = |endpoint: &str, source: &str, key: &str| {
+        Responses::with_api_key_at("fixture", key, endpoint, "")?.with_api_key_scope(source)
+    };
+    let endpoint = "http://127.0.0.1:8000/v1/responses";
+    let original = api(endpoint, "env:ONE", "fixture")?;
+    let mut rotated = api(endpoint, "env:ONE", "rotated")?;
+    let mut other_source = api(endpoint, "env:TWO", "fixture")?;
+    let mut other_endpoint = api("http://127.0.0.1:8010/v1/responses", "env:ONE", "fixture")?;
+    for id in original.session_connections() {
+        assert!(rotated.bind_session_connection(id));
+        assert!(!other_source.bind_session_connection(id));
+        assert!(!other_endpoint.bind_session_connection(id));
+    }
+    Ok(())
 }
 
 #[test]
@@ -1023,5 +1103,83 @@ fn modern_official_api_keeps_reasoning_and_gateway_omits_vendor_cache_controls()
     );
     assert!(body.get("prompt_cache_options").is_none());
     assert!(body.get("include").is_none());
+    Ok(())
+}
+
+#[test]
+fn active_plan_stream_finishes_in_one_call_beyond_the_initial_window() -> TestResult {
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let endpoint = format!("http://{}/v1/responses", listener.local_addr()?);
+    let server = thread::spawn(move || -> std::io::Result<()> {
+        let (mut socket, _) = listener.accept()?;
+        read_responses_request(&socket)?;
+        socket.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+        )?;
+        for part in ["a", "b", "c", "d", "e", "f"] {
+            let event = json!({"type":"response.output_text.delta","delta":part});
+            writeln!(socket, "data: {event}\n")?;
+            thread::sleep(Duration::from_millis(120));
+        }
+        let done = completed(&json!([]), &usage());
+        writeln!(socket, "data: {done}\n")
+    });
+    let mut provider = Responses::configured("fixture-model".into(), "registration", "", |_| {
+        Ok("synthetic-access".into())
+    })?;
+    provider.endpoint = endpoint;
+    let asked = request(&provider, Vec::new());
+    let reply = provider.complete_streaming(
+        &asked,
+        Duration::from_millis(500),
+        Duration::from_secs(5),
+        &mut |_| {},
+        &mut || Ok(()),
+    );
+    server.join().map_err(|_| "stream fixture panicked")??;
+    let response = reply?;
+    assert_eq!(
+        response.cache_trace.map(|trace| trace.stream_events),
+        Some(7)
+    );
+    assert_eq!(
+        response.content,
+        Content::Reply {
+            text: "abcdef".into()
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn interrupted_stream_reports_kinds_of_progress_without_partial_content() -> TestResult {
+    let mut budget = StreamDeadline::fixed(Duration::from_secs(5));
+    let mut events = [
+        Event::Other,
+        Event::Delta {
+            delta: "private".into(),
+        },
+        Event::SummaryDelta {
+            delta: "private".into(),
+        },
+    ]
+    .into_iter();
+    let result = measured_stream(
+        |_| {
+            events
+                .next()
+                .ok_or_else(|| wire::deadline("at the overall deadline"))
+        },
+        &mut budget,
+        &catalog()?,
+        &mut |_| {},
+        Instant::now(),
+        &mut continuation::Snapshot::trace(None, &json!({})),
+    );
+    let error = result.err().ok_or("expected timeout")?;
+    let detail = error.detail.ok_or("missing timeout detail")?;
+    assert!(detail.contains("Events received 3"));
+    assert!(detail.contains("1 text, 1 summary, 0 tool arguments"));
+    assert!(!detail.contains("private"));
     Ok(())
 }

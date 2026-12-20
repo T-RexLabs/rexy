@@ -1,7 +1,7 @@
 use super::Plan;
 use crate::workspace::Patch;
-use rexy_protocol::{EditState, EditSummary};
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rexy_protocol::{EditState, EditSummary, TaskEdits};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
 use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
@@ -24,6 +24,43 @@ const SUMMARY: &str = "id, path, digest, state, detail";
 
 pub(crate) fn path(database: &Path) -> PathBuf {
     database.with_extension("sqlite3-edits")
+}
+
+pub(super) fn task_list(
+    database: &Path,
+    session: &str,
+    source: i64,
+    before: Option<i64>,
+) -> rusqlite::Result<TaskEdits> {
+    const PAGE: u16 = 32;
+
+    let connection = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    connection.busy_timeout(Duration::from_secs(2))?;
+    connection.execute(
+        "ATTACH DATABASE ?1 AS ledger",
+        [path(database).to_string_lossy().as_ref()],
+    )?;
+    let mut statement = connection.prepare(
+        "SELECT e.id, e.path, e.digest, e.state, e.detail
+         FROM ledger.edits e
+         JOIN actions a ON a.id = e.action AND a.session_id = e.session
+         JOIN model_turns t ON t.session_id = a.session_id AND t.input_sequence = a.turn_input_sequence
+         JOIN sessions s ON s.id = e.session AND s.owner = a.actor
+         JOIN events m ON m.session_id = s.id AND m.sequence = t.owner_source
+             AND m.kind = 'message' AND m.actor = s.owner
+         WHERE e.session = ?1 AND t.owner_source = ?2 AND (?3 IS NULL OR e.id < ?3)
+             AND a.operator_command IS NULL AND a.program_parent IS NULL
+         ORDER BY e.id DESC LIMIT ?4",
+    )?;
+    let rows = statement.query_map(params![session, source, before, PAGE + 1], summary)?;
+    let mut edits = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    let before = if edits.len() > usize::from(PAGE) {
+        edits.truncate(usize::from(PAGE));
+        edits.last().map(|edit| edit.id)
+    } else {
+        None
+    };
+    Ok(TaskEdits { edits, before })
 }
 
 impl Ledger {

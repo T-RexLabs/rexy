@@ -65,6 +65,21 @@ impl TurnTool for Adapter {
         self.kind.pin()
     }
 
+    fn revision_matches(&self, path: &str, revision: &str) -> bool {
+        if !matches!(self.kind, Kind::Read) || !workspace::valid_path(path) {
+            return false;
+        }
+        let range = ReadRange {
+            start: ReadPosition {
+                first: 1,
+                offset: 0,
+            },
+            count: 1,
+            revision: Some(revision.to_owned()),
+        };
+        self.workspace.read(path, &range, &|| false).is_ok()
+    }
+
     fn description(&self) -> &'static str {
         match self.kind {
             Kind::List => "List files and subdirectories, up to 500 items per call. Set pattern to find paths recursively, for example **/*.rs. If truncated, list narrower directories or use a more specific pattern.",
@@ -267,10 +282,12 @@ impl Kind {
                         && value.len() <= bytes
                         && !value.chars().any(char::is_control)
                 };
+                if input.context > MAX_CONTEXT {
+                    return Err("workspace_search_context_must_be_0_to_10");
+                }
                 if queries.is_empty()
                     || queries.len() > 8
                     || queries.iter().any(|query| !valid(query, 256))
-                    || input.context > MAX_CONTEXT
                     || input
                         .suffix
                         .as_ref()
@@ -841,9 +858,12 @@ mod tests {
                 .count(),
             21
         );
-        assert!(Kind::Search
-            .parse(&json!({"path":".","query":"row","context":11}))
-            .is_err());
+        assert_eq!(
+            Kind::Search
+                .parse(&json!({"path":".","query":"row","context":11}))
+                .err(),
+            Some("workspace_search_context_must_be_0_to_10")
+        );
         Ok(())
     }
 

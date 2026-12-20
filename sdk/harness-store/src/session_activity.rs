@@ -80,7 +80,8 @@ impl Store {
     /// Reads when model work first began after the previous settled reply.
     ///
     /// Pass the reply or suspension sequence for historical work, or `i64::MAX`
-    /// for current work. A resumed turn retains the original model input time.
+    /// for current work. Tool follow-ups share a clock. After a suspension,
+    /// the first new model input starts a new clock.
     ///
     /// # Errors
     /// Returns an error if the turn history cannot be read.
@@ -96,6 +97,10 @@ impl Store {
                    WHERE session_id = ?1 AND output_sequence < ?2
                      AND handled = 1 AND followup = 0 AND suppressed = 0
                    ORDER BY output_sequence DESC LIMIT 1
+               ), 0)
+               AND input.input_sequence > COALESCE((
+                   SELECT MAX(sequence) FROM events
+                   WHERE session_id = ?1 AND sequence < ?2 AND kind = 'run_suspended'
                ), 0)
              ORDER BY input.input_sequence LIMIT 1",
                 params![session, before],

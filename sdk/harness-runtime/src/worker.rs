@@ -5,6 +5,8 @@ mod conversation;
 mod program;
 mod projection;
 mod review;
+mod roadmap;
+pub use roadmap::{session_roadmap, RoadmapSummary, RoadmapTracker};
 mod saved_context;
 mod tools;
 mod work;
@@ -263,6 +265,11 @@ pub trait Finalizer {
     fn enabled_for(&self, _store: &Store, _session: &str) -> bool {
         true
     }
+    /// Whether this host implements direct goal admission from a saved message.
+    fn accepts_goal_proposals(&self) -> bool {
+        false
+    }
+
     /// Checks a model proposal against the user's stored request before admitting a goal.
     ///
     /// Returns a diagnostic when the host must decline the request.
@@ -450,17 +457,33 @@ pub trait Finalizer {
 /// Largest per-record context a host can configure.
 const MAX_CONTEXT_BYTES_PER_RECORD: u32 = 256 * 1024;
 
+type SummaryObserver = std::sync::Arc<dyn Fn(&str, bool) + Send + Sync>;
+
 /// Runs one session at a time with bounded model and tool work.
 pub struct Worker {
+    claim_scope: harness_store::ClaimScope,
     limits: Limits,
     history_bytes: usize,
     window: WindowPolicy,
     model_timeout_ms: Option<NonZeroU32>,
+    stream_ceiling_ms: Option<NonZeroU32>,
     provider_retry: ProviderRetry,
+    summary_observer: Option<SummaryObserver>,
     continuous: bool,
 }
 
 impl Worker {
+    /// Reports when a provider starts and stops summarizing a session.
+    /// The observer receives the session ID and whether the call is active.
+    #[must_use]
+    pub fn with_summary_observer(
+        mut self,
+        observe: impl Fn(&str, bool) + Send + Sync + 'static,
+    ) -> Self {
+        self.summary_observer = Some(std::sync::Arc::new(observe));
+        self
+    }
+
     /// Creates a worker that enforces the given limits.
     ///
     /// # Errors
@@ -478,13 +501,23 @@ impl Worker {
             return Err(Error::Limits);
         }
         Ok(Self {
+            claim_scope: harness_store::ClaimScope::All,
             limits,
             history_bytes: usize::MAX,
             window: WindowPolicy::default(),
             model_timeout_ms: None,
+            stream_ceiling_ms: None,
             provider_retry: ProviderRetry::default(),
+            summary_observer: None,
             continuous: false,
         })
+    }
+
+    /// Restricts scheduler claims without changing the configured tool policy.
+    #[must_use]
+    pub fn with_claim_scope(mut self, scope: harness_store::ClaimScope) -> Self {
+        self.claim_scope = scope;
+        self
     }
 
     /// Caps the source bytes replayed from earlier model replies and tool results.
@@ -535,6 +568,14 @@ impl Worker {
     #[must_use]
     pub fn with_model_timeout(mut self, millis: Option<NonZeroU32>) -> Self {
         self.model_timeout_ms = millis;
+        self
+    }
+
+    /// Allows monitored conversation streams to renew their progress window
+    /// up to this hard limit. Does not extend bounded runs or summary calls.
+    #[must_use]
+    pub fn with_stream_ceiling(mut self, millis: Option<NonZeroU32>) -> Self {
+        self.stream_ceiling_ms = millis;
         self
     }
 
@@ -776,7 +817,7 @@ impl Worker {
         let deadline = now.checked_add(duration).ok_or(Error::Limits)?;
         store.reconcile(now)?;
         // Keep time to record a bounded operation's outcome after its deadline.
-        let Some(lease) = store.claim_next(now, duration + 5_000)? else {
+        let Some(lease) = store.claim_next_in(self.claim_scope, now, duration + 5_000)? else {
             return Ok(Outcome::Idle);
         };
         if let Err(error) = configure(lease.session(), gateway) {
@@ -822,7 +863,12 @@ impl Worker {
         let finalizer = options
             .finalizer
             .filter(|finalizer| finalizer.enabled_for(store, lease.session()));
+        let stream_ceiling_ms = self
+            .stream_ceiling_ms
+            .filter(|_| self.continuous && route.provider.monitors_stream_progress());
         let mut run = Run {
+            claim_scope: self.claim_scope,
+            roadmaps: roadmap::Roadmaps::default(),
             store,
             lease,
             provider: route.provider,
@@ -834,6 +880,7 @@ impl Worker {
             clock,
             stopping: options.stopping,
             on_draft: options.on_draft,
+            summary_observer: self.summary_observer.clone(),
             triage: context.triage,
             memory: context.memory,
             deadline,
@@ -843,6 +890,7 @@ impl Worker {
             model_timeout_ms: self
                 .model_timeout_ms
                 .map_or(self.limits.duration_ms, NonZeroU32::get),
+            stream_ceiling_ms,
             continuous: self.continuous,
             retry: self.provider_retry,
             turns_left: self.limits.model_calls,
@@ -900,6 +948,8 @@ pub struct ContextOptions<'run> {
 pub type DraftObserver<'run> = dyn FnMut(&str, i64, Option<&str>) + 'run;
 
 struct Run<'a, 'tool> {
+    claim_scope: harness_store::ClaimScope,
+    roadmaps: roadmap::Roadmaps,
     store: &'a mut Store,
     lease: Lease,
     provider: &'a mut dyn Provider,
@@ -911,6 +961,7 @@ struct Run<'a, 'tool> {
     clock: &'a dyn Fn() -> i64,
     stopping: &'a dyn Fn() -> bool,
     on_draft: Option<&'a mut DraftObserver<'a>>,
+    summary_observer: Option<SummaryObserver>,
     triage: Option<&'a mut model::triage::Classifier>,
     memory: Option<crate::memory::MemoryContext<'a>>,
     deadline: i64,
@@ -918,6 +969,7 @@ struct Run<'a, 'tool> {
     history_bytes: usize,
     window: WindowPolicy,
     model_timeout_ms: u32,
+    stream_ceiling_ms: Option<NonZeroU32>,
     continuous: bool,
     retry: ProviderRetry,
     turns_left: u32,
@@ -1123,12 +1175,30 @@ impl Run<'_, '_> {
     fn advance(&mut self) -> Result<Outcome, Error> {
         loop {
             if let Some(reason) = self.stop_requested()? {
+                // A provider can finish while the operator pauses. Decide the
+                // saved text before appending the stop so history readers can
+                // reach it. Never start a model call or tool during a pause.
+                if let Some(output) = self.store.pending_reply(self.lease.session())? {
+                    let turn = self
+                        .store
+                        .latest_model_turn(self.lease.session())?
+                        .filter(|turn| turn.output_sequence == Some(output))
+                        .ok_or(harness_store::Error::TurnState)?;
+                    self.resume_turn(&turn)?;
+                }
                 return self.suspend(reason);
             }
             self.renew_operation(self.limits.duration_ms)?;
             self.store
                 .finish_cancellations(&self.lease, (self.clock)())?;
             self.store.import_inbox(&self.lease, (self.clock)())?;
+            // An advisory session owns exactly one child request. Import it
+            // for the audit trail, but never start a cancelled model call.
+            if self.claim_scope == harness_store::ClaimScope::Advisory
+                && self.store.runnable_goals(self.lease.session())?.is_empty()
+            {
+                return self.end_activation();
+            }
             if self.dispatch_operator_command()? {
                 continue;
             }
@@ -1136,23 +1206,12 @@ impl Run<'_, '_> {
                 return self.suspend(PINNED_TOOL_UNAVAILABLE);
             };
             let latest = self.store.latest_model_turn(self.lease.session())?;
-            if let Some(source) = self.route_source {
-                let settled = self.store.settled_model_source(self.lease.session())?;
-                if settled >= source
-                    && latest
-                        .as_ref()
-                        .is_none_or(|turn| turn.handled && !turn.followup)
-                    && self
-                        .store
-                        .latest_user_message(self.lease.session())?
-                        .is_some_and(|(next, _)| next > settled)
-                {
-                    // Start a new activation so the host routes the next request before
-                    // choosing its context window. The delivered message remains durable.
-                    self.store
-                        .defer_worker(&self.lease, "next_model_route", (self.clock)())?;
-                    return Ok(Outcome::Suspended("next_model_route"));
-                }
+            if self.needs_next_model_route(latest.as_ref())? {
+                // Reroute before choosing the next context window. The delivered
+                // message remains durable across activations.
+                self.store
+                    .defer_worker(&self.lease, "next_model_route", (self.clock)())?;
+                return Ok(Outcome::Suspended("next_model_route"));
             }
             if latest.as_ref().is_none_or(|turn| turn.handled) && self.poll_qualification(false)? {
                 continue;
@@ -1200,7 +1259,8 @@ impl Run<'_, '_> {
                     }
                     return self.end_activation();
                 }
-                self.start_turn(request)?
+                let owner_source = self.request_owner_source(latest.as_ref(), request.through)?;
+                self.start_turn(request, owner_source)?
             };
             match step {
                 Step::Continue => {}
@@ -1217,6 +1277,20 @@ impl Run<'_, '_> {
                 }
             }
         }
+    }
+
+    fn needs_next_model_route(&self, latest: Option<&ModelTurn>) -> Result<bool, Error> {
+        let Some(source) = self.route_source else {
+            return Ok(false);
+        };
+        let session = self.lease.session();
+        let settled = self.store.settled_model_source(session)?;
+        Ok(settled >= source
+            && latest.is_none_or(|turn| turn.handled && !turn.followup)
+            && self
+                .store
+                .latest_user_message(session)?
+                .is_some_and(|(next, _)| next > settled))
     }
 
     fn followup_retry(&self, latest: Option<&ModelTurn>) -> Result<conversation::Retry, Error> {
@@ -1514,6 +1588,28 @@ impl Run<'_, '_> {
         }))
     }
 
+    fn request_owner_source(
+        &self,
+        previous: Option<&ModelTurn>,
+        delivered: i64,
+    ) -> Result<Option<i64>, Error> {
+        let through = previous.map_or(0, |turn| turn.source_through);
+        let unfinished = previous.filter(|turn| turn.followup);
+        if delivered == through {
+            return Ok(unfinished.and_then(|turn| turn.owner_source));
+        }
+
+        let source =
+            self.store
+                .model_delivery_owner_source(self.lease.session(), through, delivered)?;
+        // Steering can arrive while work on another request is still in flight.
+        // Attribute actions only if both parts name the same owner message.
+        Ok(
+            source
+                .filter(|source| unfinished.is_none_or(|turn| turn.owner_source == Some(*source))),
+        )
+    }
+
     fn tool_definitions(&self) -> Result<Option<Vec<ToolDefinition>>, Error> {
         let mut definitions = Vec::new();
         for goal_id in self.store.runnable_goals(self.lease.session())? {
@@ -1539,7 +1635,7 @@ impl Run<'_, '_> {
         Ok(Some(definitions))
     }
 
-    fn start_turn(&mut self, input: TurnRequest) -> Result<Step, Error> {
+    fn start_turn(&mut self, input: TurnRequest, owner_source: Option<i64>) -> Result<Step, Error> {
         let TurnRequest {
             through,
             mut request,
@@ -1591,9 +1687,13 @@ impl Run<'_, '_> {
         let Some(payload) = self.encode_request(&mut request)? else {
             return Ok(Step::Stop("projection_size_limit"));
         };
-        let sequence =
-            self.store
-                .begin_model_turn(&self.lease, through, &payload, (self.clock)())?;
+        let sequence = self.store.begin_model_turn_for_owner_source(
+            &self.lease,
+            through,
+            owner_source,
+            &payload,
+            (self.clock)(),
+        )?;
         self.call_model(sequence, &request)
     }
 
@@ -1745,9 +1845,9 @@ impl Run<'_, '_> {
         }
         let selection = self.provider.selection();
         if request.selection != selection {
-            return self.retry_with_selected_model(turn.input_sequence, request, selection);
+            return self.retry_with_selected_model(turn, request, selection);
         }
-        if self.refresh_saved_request(turn.input_sequence, &mut request)? {
+        if self.refresh_saved_request(turn, &mut request)? {
             let Some(payload) = self.encode_request(&mut request)? else {
                 return Ok(Step::Stop("projection_size_limit"));
             };
@@ -1771,7 +1871,7 @@ impl Run<'_, '_> {
 
     fn retry_with_selected_model(
         &mut self,
-        input: i64,
+        turn: &ModelTurn,
         mut request: Request,
         selection: model::Selection,
     ) -> Result<Step, Error> {
@@ -1787,7 +1887,7 @@ impl Run<'_, '_> {
             return Ok(Step::Stop("provider_selection_changed"));
         }
         request.selection = selection;
-        self.refresh_saved_request(input, &mut request)?;
+        self.refresh_saved_request(turn, &mut request)?;
         if !self.continuous {
             if let Err(reason) = self.budget().check_replay(self.provider, &request) {
                 return Ok(Step::Stop(reason));
@@ -1798,7 +1898,7 @@ impl Run<'_, '_> {
         };
         let Some(sequence) = self.store.replace_model_request(
             &self.lease,
-            input,
+            turn.input_sequence,
             &request.selection.provider,
             (
                 &request.selection.model,
@@ -1813,7 +1913,11 @@ impl Run<'_, '_> {
         self.call_model(sequence, &request)
     }
 
-    fn refresh_saved_request(&self, input: i64, request: &mut Request) -> Result<bool, Error> {
+    fn refresh_saved_request(
+        &mut self,
+        turn: &ModelTurn,
+        request: &mut Request,
+    ) -> Result<bool, Error> {
         if !self.continuous {
             return Ok(false);
         }
@@ -1822,12 +1926,12 @@ impl Run<'_, '_> {
             .iter()
             .any(|item| item.kind == work::WORK_STATE);
         if missing_state {
-            let state = self.work_state(request)?;
-            request.messages.insert(0, state);
+            let state = self.work_state(request, turn.source_through)?;
+            request.messages.insert(0, state.message);
         }
         let timed_out = self
             .store
-            .model_request_timed_out(self.lease.session(), input)?;
+            .model_request_timed_out(self.lease.session(), turn.input_sequence)?;
         let reduced = timed_out
             && conversation::reduce_timed_out_request(
                 self.provider,
@@ -1878,8 +1982,15 @@ impl Run<'_, '_> {
         result
     }
 
+    // Reserve the entire possible call before dispatch. No transaction or
+    // lease renewal is needed while the transport waits for the next event.
+    fn call_budget_ms(&self) -> u32 {
+        self.stream_ceiling_ms
+            .map_or(self.model_timeout_ms, NonZeroU32::get)
+    }
+
     fn complete_model(&mut self, input: i64, request: &Request) -> Result<Step, Error> {
-        self.renew_operation(self.model_timeout_ms)?;
+        self.renew_operation(self.call_budget_ms())?;
         let remaining = self.deadline.saturating_sub((self.clock)());
         let millis = u64::try_from(remaining.max(0)).map_err(|_| Error::Limits)?;
         if millis == 0 {
@@ -1988,6 +2099,9 @@ impl Run<'_, '_> {
     ) -> Result<Result<Settled, &'static str>, Error> {
         let mut repeats = 0;
         while let Err(error) = &response {
+            if matches!(error.code, "user_paused" | SHUTDOWN_REQUESTED) {
+                return Ok(Err(error.code));
+            }
             // A deadline is retried with a smaller request after the run ends, not here.
             if !error.is_transient()
                 || error.code == "provider_deadline"
@@ -2004,7 +2118,7 @@ impl Run<'_, '_> {
             self.store
                 .record_model_retry(&self.lease, input, (self.clock)())?;
             repeats += 1;
-            self.renew_operation(self.model_timeout_ms)?;
+            self.renew_operation(self.call_budget_ms())?;
             let remaining = self.deadline.saturating_sub((self.clock)());
             let millis = u64::try_from(remaining.max(0)).map_err(|_| Error::Limits)?;
             if millis == 0 {
@@ -2040,7 +2154,7 @@ impl Run<'_, '_> {
             self.renew_operation(
                 u32::try_from(millis)
                     .unwrap_or(u32::MAX)
-                    .saturating_add(self.model_timeout_ms),
+                    .saturating_add(self.call_budget_ms()),
             )?;
         } else if (self.clock)().saturating_add(millis) >= self.deadline {
             return Ok(Wait::PastDeadline);
@@ -2064,18 +2178,49 @@ impl Run<'_, '_> {
         request: &Request,
         timeout: Duration,
     ) -> Result<model::Response, model::Error> {
-        let publish = self.gateway.reply_guard(request) == gateway::ReplyGuard::Publish;
-        if let Some(observer) = &mut self.on_draft {
-            let session = self.lease.session();
-            self.provider
-                .complete_with_progress(request, timeout, &mut |text| {
-                    if publish {
-                        observer(session, input, Some(text));
-                    }
-                })
-        } else {
-            self.provider.complete(request, timeout)
+        let publish = self.gateway.reply_guard(request) == gateway::ReplyGuard::Publish
+            && !self.hold_review_draft(request);
+        let monitored = self.stream_ceiling_ms.is_some();
+        if !monitored && self.on_draft.is_none() {
+            return self.provider.complete(request, timeout);
         }
+        let session = self.lease.session();
+        let mut draft = |text: &str| {
+            if let Some(observer) = self.on_draft.as_mut().filter(|_| publish) {
+                observer(session, input, Some(text));
+            }
+        };
+        if !monitored {
+            return self
+                .provider
+                .complete_with_progress(request, timeout, &mut draft);
+        }
+
+        let mut next_poll = Instant::now();
+        let mut check = || {
+            if (self.stopping)() {
+                return Err(model::Error::new(SHUTDOWN_REQUESTED));
+            }
+            let now = Instant::now();
+            if now >= next_poll {
+                next_poll = now + Duration::from_millis(250);
+                if self
+                    .store
+                    .worker_pause_requested(session)
+                    .map_err(|_| model::Error::new("pause_check_failed"))?
+                {
+                    return Err(model::Error::new("user_paused"));
+                }
+            }
+            Ok(())
+        };
+        self.provider.complete_streaming(
+            request,
+            Duration::from_millis(u64::from(self.model_timeout_ms)),
+            timeout,
+            &mut draft,
+            &mut check,
+        )
     }
 
     fn handle_response(
@@ -2115,8 +2260,10 @@ impl Run<'_, '_> {
             {
                 (true, Step::Continue)
             }
-            Content::Work { calls, .. } if calls.is_empty() => {
-                if self.preceding_plan(turn)?.is_some() {
+            Content::Work { calls, progress } if calls.is_empty() => {
+                if self.preceding_plan(turn)?.is_some_and(|previous| {
+                    !work::reopens_investigation(request, &previous, progress)
+                }) {
                     (false, Step::Stop("repeated_plan_without_action"))
                 } else {
                     (true, Step::Continue)

@@ -5,7 +5,7 @@ use crate::{
     scheduler::require_lease,
     ActivationReason, Error, GoalKind, GoalStatus, Lease, Store,
 };
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 
 /// A tool version pinned to an admitted goal.
 #[derive(Debug, Eq, PartialEq, serde::Serialize)]
@@ -211,27 +211,9 @@ impl Store {
         now_ms: i64,
     ) -> Result<bool, Error> {
         let transaction = self.write()?;
-        let goal = read_goal(&transaction, goal_id)?
-            .filter(|goal| goal.owner == actor)
-            .ok_or(Error::GoalUnavailable)?;
-        match goal.status {
-            GoalStatus::Cancelling | GoalStatus::Cancelled => return Ok(false),
-            GoalStatus::Completed | GoalStatus::Failed => return Err(Error::GoalInactive),
-            _ => {}
-        }
-
-        transaction.execute(
-            "UPDATE goals SET status = 'cancelling', cancel_requested_at_ms = ?2 WHERE id = ?1",
-            params![goal_id, now_ms],
-        )?;
-        queue_activation(
-            &transaction,
-            &goal.session,
-            now_ms,
-            ActivationReason::Cancellation,
-        )?;
+        let changed = request_cancellation_in(&transaction, goal_id, actor, now_ms)?;
         transaction.commit()?;
-        Ok(true)
+        Ok(changed)
     }
 
     /// Finalizes cancellation requests with no outstanding tool dispatches.
@@ -283,6 +265,34 @@ impl Store {
         transaction.commit()?;
         Ok(goals.len())
     }
+}
+
+pub(crate) fn request_cancellation_in(
+    transaction: &Transaction<'_>,
+    goal_id: i64,
+    actor: &str,
+    now_ms: i64,
+) -> Result<bool, Error> {
+    let goal = read_goal(transaction, goal_id)?
+        .filter(|goal| goal.owner == actor)
+        .ok_or(Error::GoalUnavailable)?;
+    match goal.status {
+        GoalStatus::Cancelling | GoalStatus::Cancelled => return Ok(false),
+        GoalStatus::Completed | GoalStatus::Failed => return Err(Error::GoalInactive),
+        _ => {}
+    }
+
+    transaction.execute(
+        "UPDATE goals SET status = 'cancelling', cancel_requested_at_ms = ?2 WHERE id = ?1",
+        params![goal_id, now_ms],
+    )?;
+    queue_activation(
+        transaction,
+        &goal.session,
+        now_ms,
+        ActivationReason::Cancellation,
+    )?;
+    Ok(true)
 }
 
 pub(crate) fn read_goal_tools(

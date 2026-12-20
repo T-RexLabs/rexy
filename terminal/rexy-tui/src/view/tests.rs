@@ -33,8 +33,13 @@ fn screen_at(app: &App, width: u16, height: u16, now_ms: i64) -> io::Result<Stri
             draw_at(frame, app, now_ms);
         })
         .map_err(io::Error::other)?;
-    let buffer = terminal.backend().buffer();
-    Ok(buffer
+    Ok(screen_text(&terminal, width))
+}
+
+fn screen_text(terminal: &Terminal<TestBackend>, width: u16) -> String {
+    terminal
+        .backend()
+        .buffer()
         .content
         .chunks(usize::from(width))
         .map(|line| {
@@ -43,7 +48,7 @@ fn screen_at(app: &App, width: u16, height: u16, now_ms: i64) -> io::Result<Stri
                 .collect::<String>()
         })
         .collect::<Vec<_>>()
-        .join("\n"))
+        .join("\n")
 }
 
 #[test]
@@ -137,11 +142,12 @@ fn work_row_uses_one_timer_and_stops_animating_during_pause() -> io::Result<()> 
 
     let mut app = App::new(None, Ui::default());
     app.phase = Phase::Running;
-    let mut phase = |step, now_ms| {
+    let mut phase = |step, now_ms, summarizing| {
         app.activity.ingest(
             ActivityPage {
                 work: Some(step),
                 task_stage: None,
+                summarizing,
                 work_started_at_ms: Some(1000),
                 records: Vec::new(),
                 tool_calls: Vec::new(),
@@ -151,8 +157,13 @@ fn work_row_uses_one_timer_and_stops_animating_during_pause() -> io::Result<()> 
         );
         screen_at(&app, 76, 22, now_ms)
     };
-    let waiting = phase(WorkStep::WaitingForModel, 3200)?;
-    let streaming = phase(WorkStep::WritingReply, 5320)?;
+    let waiting = phase(WorkStep::WaitingForModel, 3200, false)?;
+    let summary = phase(WorkStep::Preparing, 4200, true)?;
+    assert!(
+        summary.contains("Summarizing conversation · 3s"),
+        "{summary}"
+    );
+    let streaming = phase(WorkStep::WritingReply, 5320, false)?;
     let row = |display: &str, label: &str| {
         display
             .lines()
@@ -644,6 +655,29 @@ fn context_dialog_shows_summary(summary: &str) -> io::Result<()> {
 }
 
 #[test]
+fn accepted_idle_prompt_shows_starting_without_the_queue_label() -> io::Result<()> {
+    use crate::connection::{Connection, Notice};
+    use rexy_protocol::Call;
+    use serde_json::json;
+
+    let (connection, _calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("fixture".into());
+    app.phase = Phase::Ready;
+    let send = Call::Send {
+        session: "fixture".into(),
+        message_id: "first".into(),
+        text: "First prompt".into(),
+    };
+    app.notice(Notice::Reply(send, json!({"added": true})), &connection)?;
+
+    let display = screen(&app, 90, 22)?;
+    assert!(display.contains("Starting…"), "{display}");
+    assert!(!display.contains("queued"), "{display}");
+    Ok(())
+}
+
+#[test]
 fn queued_prompt_has_feedback_before_the_history_reply() -> io::Result<()> {
     use crate::{
         app::Input,
@@ -891,6 +925,22 @@ fn clipped_message_padding_does_not_leave_an_empty_user_card() -> io::Result<()>
 }
 
 #[test]
+fn restored_connection_offers_resume_without_the_picker() -> io::Result<()> {
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Stopped("provider_connection_unavailable".into());
+    app.current_provider = Some("Unavailable connection".into());
+    assert!(screen(&app, 100, 24)?.contains("Ctrl+L"));
+    app.current_provider = Some("ChatGPT · default".into());
+    let restored = screen(&app, 100, 24)?;
+    assert!(
+        restored.contains("Ctrl+R Resume with the saved connection"),
+        "{restored}"
+    );
+    assert!(!restored.contains("Ctrl+L"), "{restored}");
+    Ok(())
+}
+
+#[test]
 fn collapsed_program_issues_keep_causes_and_expansion_keeps_each_record() -> io::Result<()> {
     let mut app = App::new(None, Ui::default());
     app.phase = Phase::Running;
@@ -925,6 +975,34 @@ fn collapsed_program_issues_keep_causes_and_expansion_keeps_each_record() -> io:
         stopped.contains("Ctrl+R Resume") && stopped.contains("waiting for stream data"),
         "{stopped}"
     );
+    Ok(())
+}
+
+#[test]
+fn mixed_activity_colors_the_failure_count_and_failed_row_only() -> io::Result<()> {
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Running;
+    let page = serde_json::from_value(serde_json::json!({
+        "records":[
+            {"sequence":1,"turn":1,"kind":"tool","name":"workspace.apply_patch","outcome":"failed","summary":"Ambiguous"},
+            {"sequence":2,"turn":1,"kind":"tool","name":"workspace.replace","outcome":"succeeded","summary":"Applied"}
+        ]
+    }))?;
+    app.activity.ingest(page, 0, 2);
+    let colors = &app.ui.theme.activity;
+    let turns = app.activity.turns(i64::MAX);
+    let rows = activity::activity_rows(app.activity.transcript(&turns[0], false), colors);
+    let style_for = |line: usize, text: &str| {
+        rows[line]
+            .spans
+            .iter()
+            .find(|span| span.content.contains(text))
+            .and_then(|span| span.style.fg)
+    };
+    assert_eq!(style_for(0, "workspace.replace"), Some(colors.summary));
+    assert_eq!(style_for(0, "1 failed"), Some(colors.error));
+    assert_eq!(style_for(0, "Toggle"), Some(colors.summary));
+    assert_eq!(style_for(1, "Ambiguous"), Some(colors.error));
     Ok(())
 }
 
@@ -972,6 +1050,7 @@ fn activity_modes_keep_tool_failures_and_review_prompts_visible() -> io::Result<
         ActivityPage {
             work: Some(WorkStep::WaitingForModel),
             task_stage: None,
+            summarizing: false,
             work_started_at_ms: None,
             records,
             tool_calls: Vec::new(),
@@ -1433,6 +1512,23 @@ fn wide_transcript_leaves_room_for_the_composer_gap() -> io::Result<()> {
         rows[composer + 1].contains("▏  Write a follow-up"),
         "{display}"
     );
+    Ok(())
+}
+
+#[test]
+fn a_long_reply_can_scroll_past_the_terminal_row_limit() -> io::Result<()> {
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    let reply = format!("```\n{}last visible line\n```", "x\n".repeat(66_000));
+    app.transcript.push(TranscriptLine::message(
+        1,
+        1,
+        LineKind::Assistant,
+        reply,
+        MessageMetadata::default(),
+    ));
+    let display = screen(&app, 80, 20)?;
+    assert!(display.contains("last visible line"), "{display}");
     Ok(())
 }
 
@@ -2118,6 +2214,7 @@ fn workspace_details_explain_a_rejected_sign_in() -> io::Result<()> {
         app.info = Some(rexy_protocol::ServerInfo {
             version: rexy_protocol::VERSION,
             project_config: None,
+            config_sources: None,
             workspace: "/local/project".into(),
             model: "gpt".into(),
             account: None,
@@ -2148,6 +2245,7 @@ fn workspace_view_wraps_sandbox_reason_on_a_narrow_terminal() -> io::Result<()> 
     app.info = Some(rexy_protocol::ServerInfo {
         version: rexy_protocol::VERSION,
         project_config: None,
+        config_sources: None,
         workspace: "/local/project".into(),
         model: "Offline".into(),
         account: None,
@@ -2180,6 +2278,120 @@ fn workspace_view_wraps_sandbox_reason_on_a_narrow_terminal() -> io::Result<()> 
         "{display}"
     );
     assert!(display.contains("Esc Back"));
+    Ok(())
+}
+
+#[test]
+fn workspace_diagnostics_scroll_in_a_short_terminal() -> io::Result<()> {
+    use crate::{app::Input, connection::Connection};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let (connection, _) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.info = Some(rexy_protocol::ServerInfo {
+        version: rexy_protocol::VERSION,
+        project_config: Some(true),
+        config_sources: None,
+        workspace: "/local/project".into(),
+        model: "Offline".into(),
+        account: None,
+        provider: None,
+        commands_unavailable: Some("Command runtime missing.".into()),
+        sandbox: rexy_protocol::SandboxInfo {
+            backend: "Bubblewrap".into(),
+            output_publication: false,
+            external_inputs: false,
+            https_grants: false,
+            unavailable: Some("Cannot create a user namespace.".into()),
+            startup: rexy_protocol::SandboxStartup::Finished,
+            development: None,
+        },
+    });
+    let key = |app: &mut App, code| {
+        app.input(
+            Input::Key(KeyEvent::new(code, KeyModifiers::NONE)),
+            &connection,
+        )
+    };
+
+    let mut terminal = Terminal::new(TestBackend::new(70, 9)).map_err(io::Error::other)?;
+    let mut render = |app: &mut App| -> io::Result<String> {
+        terminal
+            .draw(|frame| {
+                let viewport = draw_at(frame, app, 0);
+                app.update_viewport(viewport);
+            })
+            .map_err(io::Error::other)?;
+        Ok(screen_text(&terminal, 70))
+    };
+
+    key(&mut app, KeyCode::F(1))?;
+    let top = render(&mut app)?;
+    assert!(top.contains("Workspace details"), "{top}");
+    assert!(top.contains("↑↓ Scroll"), "{top}");
+    assert!(!top.contains("Command runtime missing."), "{top}");
+
+    key(&mut app, KeyCode::PageDown)?;
+    let bottom = render(&mut app)?;
+    assert!(bottom.contains("Command runtime missing."), "{bottom}");
+    key(&mut app, KeyCode::Down)?;
+    assert_eq!(render(&mut app)?, bottom);
+    key(&mut app, KeyCode::PageUp)?;
+    assert_eq!(render(&mut app)?, top);
+
+    key(&mut app, KeyCode::PageDown)?;
+    render(&mut app)?;
+    key(&mut app, KeyCode::Esc)?;
+    key(&mut app, KeyCode::F(1))?;
+    assert_eq!(render(&mut app)?, top);
+    Ok(())
+}
+
+#[test]
+fn workspace_diagnostics_show_reported_configuration_sources() -> io::Result<()> {
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.show_workspace = true;
+    let mut info: rexy_protocol::ServerInfo = serde_json::from_value(serde_json::json!({
+        "version": rexy_protocol::VERSION,
+        "workspace": "/local/project",
+        "model": "Fixture",
+        "project_config": true,
+        "sandbox": { "backend": "Fixture" }
+    }))?;
+    assert!(info.config_sources.is_none());
+    info.config_sources = Some(rexy_protocol::ConfigSources {
+        user: rexy_protocol::UserConfigSource::DefaultFile,
+        project: true,
+        saved_provider: true,
+        startup_model: Some(rexy_protocol::StartupModelSource::CommandLine),
+    });
+    app.info = Some(info);
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).map_err(io::Error::other)?;
+    terminal
+        .draw(|frame| {
+            draw(frame, &app);
+        })
+        .map_err(io::Error::other)?;
+    let display = screen_text(&terminal, 80);
+    assert!(
+        display.contains("Project settings  loaded .rexy/config.lua"),
+        "{display}"
+    );
+    assert!(
+        display.contains("User Lua  loaded default init.lua"),
+        "{display}"
+    );
+    assert!(
+        display.contains("Provider setup  loaded saved choice"),
+        "{display}"
+    );
+    assert!(
+        display.contains("Startup model source  --model"),
+        "{display}"
+    );
     Ok(())
 }
 
@@ -2359,5 +2571,75 @@ fn preset_frames_and_activity_indicators_work_at_two_widths() -> io::Result<()> 
     }
     app.ui.apply_theme(Some(Preset::MissionControl));
     assert!(screen_at(&app, 88, 24, 140)?.contains("·█· Working"));
+    Ok(())
+}
+
+#[test]
+fn unfinished_work_explains_the_stop_and_shows_how_to_inspect_it() -> io::Result<()> {
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Stopped("work_review_required".into());
+    let display = screen(&app, 92, 24)?;
+    assert!(
+        display.contains("Work remains open")
+            && display.contains("Ctrl+R")
+            && display.contains("/roadmap"),
+        "{display}"
+    );
+    Ok(())
+}
+
+#[test]
+fn work_goal_uses_the_second_header_row_and_opens_without_a_prompt() -> io::Result<()> {
+    use crate::connection::{Connection, Notice};
+    use rexy_protocol::Call;
+    use serde_json::json;
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("fixture".into());
+    app.phase = Phase::Ready;
+    app.composer = Composer::at_end("Keep this draft".into());
+    let page = json!({
+        "through":0,"more":false,"paused":false,"events":[],"commands":[],"edits":[],
+        "work_goal":{"objective":"Daily development", "next":"Recover drafts", "total":12,
+            "done":7,"blocked":1,"deferred":2,"needs_review":2,"decisions":0,"proposed":false}
+    });
+    app.notice(
+        Notice::Reply(
+            Call::Events {
+                session: "fixture".into(),
+                after: 0,
+            },
+            page,
+        ),
+        &connection,
+    )?;
+    let display = screen(&app, 110, 24)?;
+    let row = display.lines().nth(1).unwrap_or_default();
+    for text in [
+        "7/12 done",
+        "1 blocked",
+        "2 deferred",
+        "2 to review",
+        "Daily development",
+        "Recover drafts",
+    ] {
+        assert!(row.contains(text), "{display}");
+    }
+    assert!(screen(&app, 32, 18)?.contains("7/12 done"));
+    assert!(!screen(&app, 32, 10)?.contains("7/12 done"));
+    let mut terminal = Terminal::new(TestBackend::new(110, 24)).map_err(io::Error::other)?;
+    terminal
+        .draw(|frame| app.viewport = draw(frame, &app))
+        .map_err(io::Error::other)?;
+    let area = app
+        .viewport
+        .goal
+        .ok_or_else(|| io::Error::other("no goal"))?;
+    app.click_transcript(area.x, area.y, &connection)?;
+    assert!(
+        matches!(calls.try_recv(),Ok(Call::SessionRoadmap{session,source:None}) if session=="fixture")
+    );
+    assert_eq!(app.composer.text, "Keep this draft");
+    assert!(calls.try_recv().is_err());
     Ok(())
 }

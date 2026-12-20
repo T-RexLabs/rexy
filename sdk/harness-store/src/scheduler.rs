@@ -65,6 +65,30 @@ pub struct RunTiming {
     pub lease_expired: bool,
 }
 
+/// Selects which durable sessions a worker may claim. This does not grant tool access.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ClaimScope {
+    /// Accept either kind of session, preserving the unpartitioned worker behavior.
+    #[default]
+    All,
+    /// Accept sessions that are not linked to another goal as child sessions.
+    Root,
+    /// Accept only sessions with a durable child link.
+    Child,
+    /// Accept only isolated advisory children with the reserved contract.
+    Advisory,
+}
+
+impl ClaimScope {
+    fn child_filter(self) -> Option<bool> {
+        match self {
+            Self::All => None,
+            Self::Root => Some(false),
+            Self::Child | Self::Advisory => Some(true),
+        }
+    }
+}
+
 impl Store {
     /// Reports whether a worker has claimed this session at least once.
     ///
@@ -125,6 +149,19 @@ impl Store {
     ///
     /// Returns an error for an invalid duration or a database failure.
     pub fn claim_next(&mut self, now_ms: i64, duration_ms: i64) -> Result<Option<Lease>, Error> {
+        self.claim_next_in(ClaimScope::All, now_ms, duration_ms)
+    }
+
+    /// Claims the next eligible activation in this worker's session scope.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid duration or a database failure.
+    pub fn claim_next_in(
+        &mut self,
+        scope: ClaimScope,
+        now_ms: i64,
+        duration_ms: i64,
+    ) -> Result<Option<Lease>, Error> {
         let expires_at_ms = lease_expiry(now_ms, duration_ms)?;
         let transaction = self.write()?;
         let activation: Option<(i64, String, i64, String)> = transaction
@@ -136,8 +173,21 @@ impl Store {
                  ) AND NOT EXISTS (
                      SELECT 1 FROM worker_pauses p WHERE p.session_id = a.session_id
                  )
+                 AND (?2 IS NULL OR ?2 = EXISTS (
+                     SELECT 1 FROM child_sessions c JOIN goals g ON g.id = c.child_goal
+                     WHERE c.session_id = a.session_id AND
+                         (NOT ?3 OR (g.kind = ?4 AND g.contract_id = ?5 AND g.contract_digest = ?6
+                                     AND g.current_attempt = 1))
+                 ))
                  ORDER BY a.ready_at_ms, a.session_id LIMIT 1",
-                [now_ms],
+                params![
+                    now_ms,
+                    scope.child_filter(),
+                    scope == ClaimScope::Advisory,
+                    crate::ADVISORY_KIND,
+                    crate::ADVISORY_CONTRACT.id,
+                    crate::ADVISORY_CONTRACT.digest
+                ],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()?;

@@ -313,6 +313,110 @@ fn recent_open_restores_the_last_exchange_before_earlier_pages() -> Result<()> {
     Ok(())
 }
 
+fn save_large_replies(root: &Path, session: &str) -> Result<Vec<i64>> {
+    use harness_runtime::model::{Content, Response, Usage};
+    use harness_store::{RunOutcome, Store};
+
+    Server::start(root, 0)?.open(session)?;
+
+    // Eight replies fit in a normal event window but overflow a protocol frame
+    // after JSON escapes the newlines. Write through the store without a provider.
+    let database = std::fs::read_dir(root.join("state"))?
+        .filter_map(std::result::Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "sqlite3"))
+        .ok_or("missing session database")?;
+    let mut store = Store::open(database)?;
+    store.enqueue_owned(
+        &harness_store::Message {
+            session,
+            actor: "rexy-user",
+            id: "request",
+            payload: b"Write a long reply",
+        },
+        1,
+    )?;
+    store.activate(session, 1)?;
+    let lease = store.claim_next(1, 1000)?.ok_or("missing lease")?;
+    store.import_inbox(&lease, 2)?;
+    let (source, _) = store
+        .latest_user_message(session)?
+        .ok_or("missing prompt")?;
+    let mut expected = Vec::new();
+    for index in 0..12 {
+        let input = store.begin_model_turn(&lease, source, b"{}", 3)?;
+        let text = format!("{}End of reply {index} — complete", "a\n".repeat(220_000));
+        let reply = Response::new(
+            "fixture",
+            "fixture",
+            Content::Reply { text },
+            Usage::default(),
+        );
+        let bytes = serde_json::to_vec(&reply)?;
+        let sequence = store.record_model_response(&lease, input, &bytes, false, 3)?;
+        store.finish_model_turn(&lease, input, index < 11, 3)?;
+        expected.push(sequence);
+    }
+    store.finish_run(&lease, RunOutcome::Succeeded, 5)?;
+    Ok(expected)
+}
+
+#[test]
+fn large_replies_survive_forward_and_backward_pagination() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let session = "long-replies";
+    let expected = save_large_replies(root.path(), session)?;
+    let mut server = Server::start(root.path(), 0)?;
+    let mut after = 0;
+    let mut forward = Vec::new();
+    loop {
+        let page = server.history(session, after)?;
+        assert!(page.through > after || !page.more);
+        after = page.through;
+        for event in page.events {
+            if let EventItem::Assistant { text } = event.item {
+                let index = forward.len();
+                assert!(text.ends_with(&format!("End of reply {index} — complete")));
+                forward.push(event.sequence);
+            }
+        }
+        if !page.more {
+            break;
+        }
+    }
+    assert_eq!(forward, expected);
+
+    let mut opening = server.call(&Call::Open {
+        session: session.into(),
+        inherit_from: None,
+        recent: true,
+    })?;
+    let recent: rexy_protocol::RecentHistory = serde_json::from_value(opening["recent"].take())?;
+    let mut through = recent.earlier_through;
+    let mut events = recent.page.events;
+    while through > 0 {
+        let earlier: rexy_protocol::EarlierHistory =
+            serde_json::from_value(server.call(&Call::Earlier {
+                session: session.into(),
+                through,
+            })?)?;
+        assert_eq!(earlier.through, through);
+        assert!(earlier.earlier_through < through);
+        through = earlier.earlier_through;
+        events.extend(earlier.events);
+    }
+    let mut backward = Vec::new();
+    for event in events {
+        if let EventItem::Assistant { text } = event.item {
+            assert!(text.len() > 440_000);
+            backward.push(event.sequence);
+        }
+    }
+    backward.sort_unstable();
+    assert_eq!(backward, expected);
+    Ok(())
+}
+
 #[test]
 fn earlier_pages_cross_sparse_fork_history_without_reading_later_source_turns() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -383,7 +487,10 @@ fn only_the_latest_queued_revisions_are_delivered_after_restart() -> Result<()> 
         session: session.clone(),
     })?;
     assert_eq!(pause["accepted"], true);
-    let (paused_at, _) = server.until(&session, 0, |_, events| ended(events))?;
+    let (paused_at, paused) = server.until(&session, 0, |_, events| ended(events))?;
+    assert!(paused.iter().any(|event| matches!(&event.item,
+        EventItem::Suspended { reason, .. } if reason == "user_paused")
+        && event.turn_elapsed_ms.is_some()));
     server.send(&session, "one", "Original text")?;
     server.send(&session, "two", "Withdraw this")?;
     let queue = Call::SessionQueue {
@@ -1313,6 +1420,270 @@ fn messages(events: &[Event]) -> Vec<&str> {
             _ => None,
         })
         .collect()
+}
+
+#[test]
+fn reports_first_send_latency_for_cold_and_warm_server() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start(root.path(), 0)?;
+
+    for session in ["cold", "warm"] {
+        assert_eq!(server.open(session)?["created"], true);
+        let sent = Instant::now();
+        assert_eq!(server.send(session, "first", "Hello")?["added"], true);
+        let acknowledged = sent.elapsed();
+        let mut claimed = None;
+        let mut first_output = None;
+        let mut cursor = 0;
+        loop {
+            let page = server.history(session, cursor)?;
+            let observed = sent.elapsed();
+            cursor = page.through;
+            if page
+                .events
+                .iter()
+                .any(|e| matches!(e.item, EventItem::Started))
+            {
+                claimed.get_or_insert(observed);
+            }
+            if page.draft.is_some()
+                || page
+                    .events
+                    .iter()
+                    .any(|e| matches!(e.item, EventItem::Assistant { .. }))
+            {
+                first_output.get_or_insert(observed);
+            }
+            if ended(&page.events) {
+                break;
+            }
+            if observed >= Duration::from_secs(8) {
+                return Err(format!("{session} prompt did not finish").into());
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        let claimed = claimed.ok_or("missing start event")?;
+        let first_output = first_output.ok_or("missing first output")?;
+        assert!(claimed <= first_output);
+        eprintln!(
+            "{session} offline send: acknowledged at {acknowledged:?}, start observed at {claimed:?}, first output observed at {first_output:?}"
+        );
+    }
+    Ok(())
+}
+
+fn offline_database(root: &Path) -> Result<std::path::PathBuf> {
+    std::fs::read_dir(root.join("state"))?
+        .filter_map(std::result::Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("offline-") && name.ends_with(".sqlite3"))
+        })
+        .ok_or_else(|| "missing offline workspace database".into())
+}
+
+#[test]
+fn operator_can_list_and_cancel_only_children_in_the_selected_parent_attempt() -> Result<()> {
+    use harness_store::{ContractPin, GoalKind, Store, Submission};
+
+    let root = tempfile::tempdir()?;
+    drop(Server::start(root.path(), 0)?);
+    let mut store = Store::open(offline_database(root.path())?)?;
+    let request = |session| Submission {
+        actor: "rexy-user",
+        session,
+        source: "fixture",
+        idempotency_key: session,
+        kind: GoalKind::new("fixture"),
+        contract: ContractPin {
+            id: "fixture",
+            digest: "pinned",
+        },
+        payload: b"{}",
+    };
+    let parent = store.submit(&request("parent"), 1)?;
+    store.submit(&request("other"), 1)?;
+    let child = store.submit_child(parent.goal_id, &request("child"), &[], 2)?;
+    let link = store
+        .child_parent(child.goal_id)?
+        .ok_or("missing child link")?;
+
+    let mut server = Server::start(root.path(), 0)?;
+    let list = Call::Children {
+        session: link.session.clone(),
+        goal_id: Some(link.goal_id),
+        attempt: Some(link.attempt),
+    };
+    let children = server.call(&list)?;
+    assert_eq!(children[0]["goal_id"], child.goal_id);
+    assert_eq!(children[0]["session"], "child");
+
+    let denied = server.reply(&Call::ChildCancel {
+        session: "other".into(),
+        goal_id: link.goal_id,
+        attempt: link.attempt,
+        child_goal_id: child.goal_id,
+    })?;
+    assert!(matches!(denied, ReplyBody::Failure { error } if error.code == -32002));
+
+    let cancel = Call::ChildCancel {
+        session: link.session,
+        goal_id: link.goal_id,
+        attempt: link.attempt,
+        child_goal_id: child.goal_id,
+    };
+    assert_eq!(server.call(&cancel)?["accepted"], true);
+    assert_ne!(children[0]["status"], server.call(&list)?[0]["status"]);
+    assert_eq!(server.call(&cancel)?["accepted"], false);
+    Ok(())
+}
+
+#[test]
+fn durable_child_work_requires_opt_in_after_restart() -> Result<()> {
+    use harness_store::{
+        ClaimScope, ContractPin, EventKind, GoalKind, GoalStatus, Store, Submission,
+    };
+
+    let root = tempfile::tempdir()?;
+    drop(Server::start(root.path(), 0)?);
+    let mut store = Store::open(offline_database(root.path())?)?;
+    let request = |session| Submission {
+        actor: "fixture",
+        session,
+        source: "fixture",
+        idempotency_key: session,
+        kind: GoalKind::new("fixture"),
+        contract: ContractPin {
+            id: "fixture",
+            digest: "pinned",
+        },
+        payload: b"{}",
+    };
+    let parent = store.submit(&request("parent"), 1)?;
+    let child = store.submit_child(
+        parent.goal_id,
+        &Submission {
+            kind: GoalKind::new(harness_store::ADVISORY_KIND),
+            contract: harness_store::ADVISORY_CONTRACT,
+            ..request("child")
+        },
+        &[],
+        2,
+    )?;
+    store.activate("child", 2)?;
+
+    let mut server = Server::start(root.path(), 0)?;
+    server.open("interactive")?;
+    server.send("interactive", "first", "Ordinary prompt")?;
+    let (_, events) = server.until("interactive", 0, |_, events| ended(events))?;
+    assert_eq!(
+        messages(&events),
+        ["Ordinary prompt", "Received: Ordinary prompt"]
+    );
+    assert!(!store.session_has_run("child")?);
+    drop(server);
+
+    let _server = Server::with_options(root.path(), 0, &["--sub-agents"])?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let timings = store.run_timings("child")?;
+        if timings
+            .iter()
+            .any(|run| run.ended_at_ms.is_some() && !run.lease_expired)
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "child did not finish: {timings:?}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(store.claim_next_in(ClaimScope::Child, 3, 100)?.is_none());
+    let status = store.goal(child.goal_id)?.map(|goal| goal.status);
+    assert_eq!(status, Some(GoalStatus::NeedsReview));
+    loop {
+        let results = store
+            .events("parent", 0)?
+            .into_iter()
+            .filter(|event| event.kind == EventKind::ChildResult)
+            .collect::<Vec<_>>();
+        if let [result] = results.as_slice() {
+            let payload = store.event_payload("parent", result.sequence)?;
+            let payload: serde_json::Value = serde_json::from_slice(&payload)?;
+            assert_eq!(payload["child_goal"], child.goal_id);
+            assert_eq!(payload["advisory"], true);
+            assert_eq!(payload["status"], "needs_review");
+            assert!(payload["reply"]
+                .as_str()
+                .is_some_and(|reply| !reply.is_empty()));
+            break;
+        }
+        assert!(
+            results.is_empty(),
+            "child reply was delivered more than once"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "parent did not receive child reply"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+#[test]
+fn root_model_can_delegate_and_receive_advice() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut server = Server::with_options(root.path(), 150, &["--sub-agents"])?;
+    server.open("parent")?;
+    server.send(
+        "parent",
+        "delegate",
+        r#":delegate {"question":"Review the excerpt","context":"Scoped detail"}"#,
+    )?;
+    let (_, events) = server.until("parent", 0, |_, events| {
+        messages(events)
+            .iter()
+            .any(|text| text.starts_with("I received the child's advice:"))
+    })?;
+    let replies: Vec<_> = messages(&events)
+        .into_iter()
+        .filter(|text| text.starts_with("I received the child's advice:"))
+        .collect();
+    assert_eq!(replies.len(), 1);
+    assert!(replies[0].contains("Scoped detail"));
+
+    let store = harness_store::Store::open(offline_database(root.path())?)?;
+    let results: Vec<_> = store
+        .events("parent", 0)?
+        .into_iter()
+        .filter(|event| event.kind == harness_store::EventKind::ChildResult)
+        .collect();
+    assert_eq!(results.len(), 1);
+    let payload: serde_json::Value =
+        serde_json::from_slice(&store.event_payload("parent", results[0].sequence)?)?;
+    let child_session = payload["child_session"]
+        .as_str()
+        .ok_or("missing child session in result")?;
+    assert!(store.runnable_goals("parent")?.is_empty());
+    assert!(store.pending_verifications("parent")?.is_empty());
+    let child_runs = store.run_timings(child_session)?;
+    let parent_runs = store.run_timings("parent")?;
+    assert_eq!(child_runs.len(), 1);
+    let child_started = child_runs[0].started_at_ms;
+    assert!(
+        parent_runs.iter().any(|parent| {
+            parent.started_at_ms <= child_started
+                && parent
+                    .ended_at_ms
+                    .is_some_and(|ended| child_started < ended)
+        }),
+        "child did not start while the parent was active: {parent_runs:?}, {child_runs:?}"
+    );
+    Ok(())
 }
 
 #[test]

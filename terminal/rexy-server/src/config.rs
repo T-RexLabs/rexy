@@ -14,6 +14,7 @@ use std::{env, fs, io, path::PathBuf, sync::Arc, time::Duration};
 
 #[derive(Parser)]
 #[command(about = "Serve a local Rexy workspace over standard input and output")]
+#[allow(clippy::struct_excessive_bools)] // Independent command-line switches, not runtime states.
 pub(crate) struct Args {
     #[command(subcommand)]
     pub(crate) account: Option<Command>,
@@ -44,6 +45,9 @@ pub(crate) struct Args {
     /// Delay the offline provider for boundary checks.
     #[arg(long, requires = "offline", hide = true)]
     offline_delay_ms: Option<u64>,
+    /// Enable the experimental isolated worker for delegated child sessions.
+    #[arg(long)]
+    sub_agents: bool,
     /// Shorten the offline run budget for crash recovery checks.
     #[arg(long, requires = "offline", hide = true)]
     offline_run_budget_ms: Option<u32>,
@@ -98,6 +102,7 @@ pub(crate) struct Config {
     /// Operator hooks that can refuse tool calls.
     pub(crate) hooks: crate::policy::Hooks,
     pub(crate) provider: Box<dyn Provider + Send>,
+    pub(crate) child_provider: Option<Box<dyn Provider + Send>>,
     pub(crate) model_profile: Option<ModelProfile>,
     pub(crate) triage: Option<Classifier>,
     pub(crate) memory_path: PathBuf,
@@ -135,6 +140,7 @@ impl Args {
     pub(crate) fn resolve(self) -> Result<Config, super::Failure> {
         let workspace = workspace_directory(&self.workspace)?;
         let mut settings = self.settings(&workspace)?;
+        let config_sources = settings.config_sources(self.offline, self.model.is_some());
         let memory_policy = settings
             .memory()
             .map_err(|error| Issue::repair(error.as_ref()))?;
@@ -173,14 +179,15 @@ impl Args {
                 .map_err(|error| Issue::provider(error.as_ref(), can_configure))?;
             (provider, triage, Some(profile))
         };
-        let mut model = provider.selection().model;
-        if let Some(account) = model_profile
+        let child_provider = connect_child_provider(
+            self.sub_agents,
+            model_profile.as_ref(),
+            self.offline_delay_ms,
+        )?;
+        let account = model_profile
             .as_ref()
-            .and_then(ModelProfile::chatgpt_account)
-        {
-            use std::fmt::Write as _;
-            write!(model, " (ChatGPT: {account})")?;
-        }
+            .and_then(ModelProfile::chatgpt_account);
+        let model = model_label(provider.as_ref(), account);
         let memory_scope = workspace_identity(&workspace);
         let mode = if self.offline { "offline" } else { "workspace" };
         let database = state_dir.join(format!("{mode}-{memory_scope}.sqlite3"));
@@ -202,13 +209,11 @@ impl Args {
                         .map_or("Offline", ModelProfile::provider_name)
                         .into(),
                 ),
-                account: model_profile
-                    .as_ref()
-                    .and_then(ModelProfile::chatgpt_account)
-                    .map(str::to_owned),
+                account: account.map(str::to_owned),
                 version: VERSION,
                 workspace: workspace.to_string_lossy().into_owned(),
                 project_config: Some(self.workspace_config),
+                config_sources: Some(config_sources),
                 model,
                 commands_unavailable: sandbox.unavailable.clone(),
                 sandbox,
@@ -219,6 +224,7 @@ impl Args {
             commands,
             hooks,
             provider,
+            child_provider,
             model_profile,
             triage,
             memory_path,
@@ -232,6 +238,32 @@ impl Args {
             listen: self.listen,
             supervision: self.supervision,
         })
+    }
+}
+
+fn connect_child_provider(
+    enabled: bool,
+    profile: Option<&ModelProfile>,
+    offline_delay_ms: Option<u64>,
+) -> Result<Option<Box<dyn Provider + Send>>, super::Failure> {
+    if !enabled {
+        return Ok(None);
+    }
+    if let Some(profile) = profile {
+        let provider = profile
+            .connect_advisory()
+            .map_err(|error| Issue::provider(error.as_ref(), false))?;
+        return Ok(Some(provider));
+    }
+    let delay = Duration::from_millis(offline_delay_ms.unwrap_or_default());
+    Ok(Some(Box::new(Offline(delay))))
+}
+
+fn model_label(provider: &dyn Provider, account: Option<&str>) -> String {
+    let model = provider.selection().model;
+    match account {
+        Some(account) => format!("{model} (ChatGPT: {account})"),
+        None => model,
     }
 }
 
@@ -318,7 +350,7 @@ impl Offline {
             .messages
             .iter()
             .rev()
-            .find(|message| message.kind == "message")
+            .find(|message| matches!(message.kind.as_str(), "message" | "request"))
         else {
             return Err(model::Error::new("offline_message_missing"));
         };
@@ -369,7 +401,9 @@ fn offline_content(request: &model::Request, message: &model::Message) -> model:
     use serde_json::json;
 
     let text = message.text.trim();
-    let proposal = if let Some(replace) = text.strip_prefix(":replace ") {
+    let proposal = if let Some(arguments) = text.strip_prefix(":delegate ") {
+        return offline_delegation(request, message, arguments);
+    } else if let Some(replace) = text.strip_prefix(":replace ") {
         let Ok(mut arguments) = serde_json::from_str::<serde_json::Value>(replace) else {
             return model::Content::Reply {
                 text: "Use :replace followed by a JSON object with path, revision, expected_text and replacement.".into(),
@@ -484,6 +518,74 @@ fn offline_command_completion<'a>(
     Some((finding, id))
 }
 
+// A new :exec can arrive while a previous approval is being resolved.
+// A late lookup for that command cannot answer the new request.
+fn earlier_command_result(
+    messages: &[model::Message],
+    source: i64,
+    result: &model::Message,
+) -> bool {
+    let Some(id) = serde_json::from_str::<serde_json::Value>(&result.text)
+        .ok()
+        .and_then(|value| value["command_id"].as_i64())
+    else {
+        return false;
+    };
+    messages.iter().rev().any(|entry| {
+        if entry.sequence >= source
+            || !matches!(entry.kind.as_str(), "related_finding" | "tool_result")
+        {
+            return false;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&entry.text) else {
+            return false;
+        };
+        if entry.kind == "related_finding" {
+            return value["command_completion"]["id"].as_i64() == Some(id);
+        }
+        value["approval_required"] == true && value["command_id"].as_i64() == Some(id)
+    })
+}
+
+fn offline_delegation(
+    request: &model::Request,
+    message: &model::Message,
+    arguments: &str,
+) -> model::Content {
+    let receipt = request.messages.iter().find_map(|entry| {
+        if entry.sequence <= message.sequence || entry.kind != "tool_result" {
+            return None;
+        }
+        let payload: serde_json::Value = serde_json::from_str(&entry.text).ok()?;
+        payload["child_goal_id"].as_i64()
+    });
+    if let Some(child_goal) = receipt {
+        let child_reply = request.messages.iter().find_map(|entry| {
+            if entry.sequence <= message.sequence || entry.kind != "child_result" {
+                return None;
+            }
+            let payload: serde_json::Value = serde_json::from_str(&entry.text).ok()?;
+            if payload["child_goal"].as_i64() != Some(child_goal) {
+                return None;
+            }
+            Some(payload["reply"].as_str().map_or_else(
+                || format!("Child finished with status {}.", payload["status"]),
+                |reply| format!("I received the child's advice: {reply}"),
+            ))
+        });
+        if let Some(text) = child_reply {
+            return model::Content::Reply { text };
+        }
+    }
+    let Ok(arguments) = serde_json::from_str(arguments) else {
+        return model::Content::Reply {
+            text: "Use :delegate followed by an object with a question and optional context."
+                .into(),
+        };
+    };
+    offline_dispatch(request, message, (super::delegation::PIN.name, arguments))
+}
+
 fn offline_dispatch(
     request: &model::Request,
     message: &model::Message,
@@ -492,6 +594,9 @@ fn offline_dispatch(
     if let Some(result) = request.messages.iter().rev().find(|entry| {
         entry.sequence > message.sequence
             && matches!(entry.kind.as_str(), "tool_result" | "tool_rejected")
+            && !(proposal.0 == "workspace.command"
+                && entry.kind == "tool_result"
+                && earlier_command_result(&request.messages, message.sequence, entry))
     }) {
         if proposal.0 == "workspace.command" {
             if let Some((finding, id)) = offline_command_completion(request, result) {
@@ -664,4 +769,35 @@ fn offline_tool_reply(message: &model::Message) -> String {
         lines.push("Results limited.".into());
     }
     lines.join("\n")
+}
+
+#[test]
+fn a_delayed_approval_lookup_cannot_consume_the_next_offline_command() {
+    let record = |sequence, kind: &str, text: &str| model::Message {
+        sequence,
+        kind: kind.into(),
+        text: text.into(),
+        goal_id: None,
+        truncated: false,
+        action_id: None,
+        action_state: None,
+    };
+    let approval = record(
+        12,
+        "tool_result",
+        r#"{"command_id":2,"approval_required":true}"#,
+    );
+    let completion = record(
+        16,
+        "related_finding",
+        r#"{"command_completion":{"id":2,"state":"succeeded"}}"#,
+    );
+    let lookup = record(21, "tool_result", r#"{"command_id":2,"state":"succeeded"}"#);
+    let current = record(26, "tool_result", r#"{"command_id":3,"state":"succeeded"}"#);
+    for marker in [approval, completion] {
+        let messages = &[marker];
+        assert!(earlier_command_result(messages, 19, &lookup));
+        assert!(!earlier_command_result(messages, 10, &lookup));
+        assert!(!earlier_command_result(messages, 19, &current));
+    }
 }

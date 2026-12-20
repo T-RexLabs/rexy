@@ -1,0 +1,107 @@
+//! Operator commands for inspecting and cancelling delegated work.
+
+use super::App;
+use crate::{actions::Action, connection::Connection};
+use rexy_protocol::Call;
+use serde::Deserialize;
+use serde_json::Value;
+use std::{fmt::Write as _, io};
+
+#[derive(Deserialize)]
+struct Child {
+    parent_goal: i64,
+    parent_attempt: i64,
+    reply: Option<String>,
+    goal_id: i64,
+    status: String,
+}
+
+impl App {
+    pub(super) fn delegation_command(
+        &mut self,
+        action: Action,
+        arguments: &str,
+        connection: &Connection,
+    ) -> io::Result<bool> {
+        let Some(session) = self.session.clone() else {
+            return Ok(false);
+        };
+        let ids = arguments
+            .split_whitespace()
+            .map(str::parse::<i64>)
+            .collect::<Result<Vec<_>, _>>();
+        let call = match (action, ids.as_deref()) {
+            (Action::Children, Ok([])) => Call::Children {
+                session,
+                goal_id: None,
+                attempt: None,
+            },
+            (Action::Children, Ok([goal_id, attempt])) => Call::Children {
+                session,
+                goal_id: Some(*goal_id),
+                attempt: Some(*attempt),
+            },
+            (Action::CancelChild, Ok([goal_id, attempt, child_goal_id])) => Call::ChildCancel {
+                session,
+                goal_id: *goal_id,
+                attempt: *attempt,
+                child_goal_id: *child_goal_id,
+            },
+            _ => {
+                let usage = if matches!(action, Action::Children) {
+                    "/children GOAL ATTEMPT"
+                } else {
+                    "/cancel-child GOAL ATTEMPT CHILD"
+                };
+                self.error = Some(format!("Use {usage}."));
+                return Ok(false);
+            }
+        };
+        connection.send(call)?;
+        Ok(true)
+    }
+
+    pub(super) fn delegation_reply(&mut self, call: &Call, result: Value) -> io::Result<()> {
+        match call {
+            Call::Children { session, .. } if self.session.as_ref() == Some(session) => {
+                let children: Vec<Child> = serde_json::from_value(result)?;
+                let mut detail = String::new();
+                if children.is_empty() {
+                    detail.push_str("No delegated children.");
+                }
+                for child in children {
+                    let _ = writeln!(
+                        detail,
+                        "Child {} · {} · Parent {} · Attempt {}",
+                        child.goal_id, child.status, child.parent_goal, child.parent_attempt
+                    );
+                    if let Some(reply) = child.reply {
+                        let _ = writeln!(detail, "Advice · {reply}");
+                    } else if matches!(child.status.as_str(), "queued" | "running") {
+                        let _ = writeln!(
+                            detail,
+                            "/cancel-child {} {} {}",
+                            child.parent_goal, child.parent_attempt, child.goal_id
+                        );
+                    }
+                    detail.push('\n');
+                }
+                self.show_result("Delegated children", detail);
+            }
+            Call::ChildCancel {
+                session,
+                child_goal_id,
+                ..
+            } if self.session.as_ref() == Some(session) => {
+                let message = if result["accepted"] == true {
+                    format!("Cancellation requested for child {child_goal_id}.")
+                } else {
+                    format!("Cancellation already requested for child {child_goal_id}.")
+                };
+                self.local_notice(message);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}

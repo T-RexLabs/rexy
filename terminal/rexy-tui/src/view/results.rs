@@ -65,6 +65,27 @@ pub(super) fn result_view(
         frame.render_widget(Paragraph::new(lines), body);
         return;
     }
+    if let Some(page) = result
+        .task_edits
+        .as_ref()
+        .and_then(|page| page.data.as_ref())
+        .filter(|page| !page.edits.is_empty())
+    {
+        let lines = menu_entries(
+            page.edits.iter().map(|edit| {
+                (
+                    format!("#{} {}", edit.id, clean(&edit.path)),
+                    edit.state.label().to_owned(),
+                )
+            }),
+            usize::from(result.scroll),
+            usize::from(body.height),
+            usize::from(body.width),
+            surface,
+        );
+        frame.render_widget(Paragraph::new(lines), body);
+        return;
+    }
     if !result.shares.is_empty() {
         let lines = menu_entries(
             result.shares.iter().map(|share| {

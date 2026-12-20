@@ -5,7 +5,7 @@ use harness_runtime::{
         self,
         routing::ToolProfile,
         task_profile::TaskProfile,
-        work_review::{ReviewCheck, WorkReview},
+        work_review::{Disposition, ReviewCheck, WorkReview},
         Content, Request, Response,
     },
     worker::{ContextOptions, Limits, Outcome, ProviderRoute, RunOptions, Worker},
@@ -21,6 +21,7 @@ const EDIT: Capability<'static> = Capability {
 fn plan(evidence: Option<i64>) -> Response {
     let review = evidence.map(|sequence| WorkReview {
         coverage: vec![ReviewCheck {
+            status: Some(Disposition::Done),
             requirement: 0,
             checked: true,
             evidence: vec![sequence],
@@ -40,15 +41,19 @@ fn plan(evidence: Option<i64>) -> Response {
     };
     response(Content::Work {
         progress: model::WorkProgress {
+            focus: None,
+            goal_change: None,
+            goal_source: None,
             objective: "Make edit".into(),
             findings: vec![],
             next_step: "Check edit".into(),
             intent: Some(model::WorkIntent {
+                milestones: vec![],
                 profile: TaskProfile::Feature,
                 steps: vec!["Edit".into(), "Check".into()],
                 acceptance: vec!["Edit saved".into()],
                 constraints: vec![],
-                review,
+                review: review.map(Box::new),
             }),
         },
         calls,
@@ -166,4 +171,81 @@ fn saved_message_reference_can_be_repaired_with_the_edit_result() -> TestResult 
 #[test]
 fn repeated_message_reference_stops_after_one_repair() -> TestResult {
     exercise_repair(false)
+}
+
+fn incomplete_review(next: &str, blocked: bool) -> Response {
+    let mut result = plan(Some(1));
+    if let Content::Work { progress, .. } = &mut result.content {
+        progress.next_step = next.into();
+        if let Some(review) = progress.intent.as_mut().and_then(|i| i.review.as_mut()) {
+            let check = &mut review.coverage[0];
+            check.checked = false;
+            check.evidence.clear();
+            check.status = blocked.then_some(Disposition::Blocked);
+            check.note = if blocked {
+                "Waiting for repository access"
+            } else {
+                "More work remains"
+            }
+            .into();
+        }
+    }
+    result
+}
+
+#[test]
+fn ordinary_work_continues_an_open_review_but_can_report_a_blocker() -> TestResult {
+    for (next, blocked, expected_turns) in [
+        ("Implement remaining change", false, 6),
+        ("", false, 6),
+        ("", true, 3),
+    ] {
+        let root = tempfile::tempdir()?;
+        let mut store = Store::open(root.path().join("session.sqlite"))?;
+        store.open_session(SESSION, "owner")?;
+        store.pin_session_tools(SESSION, "owner", &[EDIT])?;
+        enqueue(
+            &mut store,
+            "continue",
+            b"Continue until all tasks are done",
+            1,
+        )?;
+        let mut gateway = Gateway::new();
+        gateway.set_host_status(json!({"workspace_mode":"work"}));
+        gateway.register_turn_tool(Fixture(EDIT))?;
+        let mut turn = 0;
+        let mut provider = Probe(|request: &Request| {
+            turn += 1;
+            match turn {
+                1 => plan(None),
+                2 => incomplete_review(next, blocked),
+                4 => {
+                    assert!(request
+                        .messages
+                        .iter()
+                        .any(|message| message.kind == "work_review_required"
+                            && message.text.contains("next_step")));
+                    plan(None)
+                }
+                5 => plan(
+                    request
+                        .messages
+                        .iter()
+                        .rev()
+                        .find(|message| message.kind == "tool_result")
+                        .map(|m| m.sequence),
+                ),
+                _ => response(Content::Reply {
+                    text: "Report".into(),
+                }),
+            }
+        });
+        let worker = Worker::new(Limits::default())?.with_continuous_context();
+        assert_eq!(
+            worker.run_next(&mut store, &mut provider, &mut gateway, &|| 2)?,
+            Outcome::Finished
+        );
+        assert_eq!(turn, expected_turns);
+    }
+    Ok(())
 }

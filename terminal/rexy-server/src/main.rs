@@ -5,8 +5,10 @@ mod activity;
 mod app;
 mod auth;
 mod broker;
+mod child_worker;
 mod commands;
 mod config;
+mod delegation;
 mod edits;
 mod extensions;
 mod goals;
@@ -37,7 +39,7 @@ use harness_runtime::{
     memory::MemoryContext,
     worker::{ContextOptions, Limits, Outcome, RunOptions, Worker},
 };
-use harness_store::{MemoryStore, Store, ToolPin};
+use harness_store::{ClaimScope, MemoryStore, Store, ToolPin};
 use rexy_lua_runtime as program;
 use std::{
     process::ExitCode,
@@ -153,10 +155,23 @@ fn serve_workspace(
     let shares = shares::Shares::open(&config.shares_path)?;
     let memory_scope = config.memory_scope;
     let worker_scope = memory_scope.clone();
-    let worker = worker_for(config.run_budget_ms, config.worker)?;
+    // Child sessions must never reach the interactive gateway, even when
+    // delegation is disabled or child work is recovered after a restart.
+    let worker =
+        worker_for(config.run_budget_ms, config.worker)?.with_claim_scope(ClaimScope::Root);
+    let child_worker = config
+        .child_provider
+        .take()
+        .map(|provider| -> Result<_, Failure> {
+            let worker = worker_for(config.run_budget_ms, config.worker)?;
+            let store = Store::open(&config.database)?;
+            Ok(child_worker::ChildWorker::start(worker, store, provider)?)
+        })
+        .transpose()?;
+    let delegation_enabled = child_worker.is_some();
     let task_profile = config.model_profile.clone();
     let models = models::State::new(
-        config.provider.selection(),
+        config.provider.as_ref(),
         config.model_profile,
         &config.workspace_path,
         worker.window_policy(),
@@ -211,6 +226,10 @@ fn serve_workspace(
     let worker_drafts = drafts.clone();
     let progress = Arc::new(progress::Progress::new());
     let worker_progress = progress.clone();
+    let summary_progress = progress.clone();
+    let worker = worker.with_summary_observer(move |session, active| {
+        summary_progress.set_summarizing(session, active);
+    });
     let progress_store = Store::open_read_only(&config.database)?;
     let wake_dispatcher = progress.clone();
     let dispatcher = {
@@ -247,6 +266,14 @@ fn serve_workspace(
                 config.commands,
             )
             .map_err(|error| error.to_string())?;
+            // Resolve existing pins even after an operator disables delegation.
+            let delegation_store = delegation_enabled
+                .then(|| Store::open(&config.database))
+                .transpose()
+                .map_err(|error| error.to_string())?;
+            gateway
+                .register_turn_tool(delegation::Spawn(delegation_store))
+                .map_err(|error| error.to_string())?;
             knowledge::register(&mut gateway, &workspace, &worker_knowledge)
                 .map_err(|error| error.to_string())?;
             gateway.set_session_host_status_source(move |store, session| {
@@ -372,6 +399,7 @@ fn serve_workspace(
         Ok(_) => transport.serve(&server, &stop, &watch),
         Err(_) => Ok(()),
     };
+    drop(child_worker);
     let stopped = stop_workers(&stop, command_worker, handle);
     wake_dispatcher.wake();
     dispatcher
@@ -550,8 +578,16 @@ fn stop_workers(
 /// Larger records keep their start and end around an omission marker.
 const CONTEXT_BYTES_PER_RECORD: u32 = 32 * 1024;
 
-// Long streaming replies can still be active after two minutes. Transport
-// phase limits stop stalled calls independently of this hard ceiling.
+// Explicit deadlines remain absolute. By default a monitored reply may
+// continue across several five-minute windows, up to twenty minutes total.
+fn stream_ceiling(settings: config::WorkerSettings) -> Option<std::num::NonZeroU32> {
+    if settings.model_timeout_ms.is_some() {
+        None
+    } else {
+        std::num::NonZeroU32::new(1_200_000)
+    }
+}
+
 fn model_timeout(settings: config::WorkerSettings) -> Option<std::num::NonZeroU32> {
     settings
         .model_timeout_ms
@@ -569,7 +605,12 @@ fn streaming_budget_preserves_explicit_deadlines_and_review_limits() {
         review_timeout(settings).map(std::num::NonZeroU32::get),
         Some(120_000)
     );
+    assert_eq!(
+        stream_ceiling(settings).map(std::num::NonZeroU32::get),
+        Some(1_200_000)
+    );
     settings.model_timeout_ms = std::num::NonZeroU32::new(1_500);
+    assert_eq!(stream_ceiling(settings), None);
     assert_eq!(model_timeout(settings), settings.model_timeout_ms);
     assert_eq!(review_timeout(settings), settings.model_timeout_ms);
 }
@@ -605,6 +646,7 @@ fn worker_for(
         worker
             .with_continuous_context()
             .with_model_timeout(model_timeout(settings))
+            .with_stream_ceiling(stream_ceiling(settings))
     })
 }
 
@@ -627,6 +669,8 @@ fn workspace_tool_pins(extensions: &extensions::Registry) -> Vec<ToolPin<'_>> {
     pins.push(harness_runtime::gateway::SAVED_TOOL_RESULT);
     pins.push(harness_runtime::gateway::SEARCH_CONTEXT);
     pins.push(harness_runtime::gateway::SAVED_TASK_DRAFT);
+    // Availability is checked on each turn and again before dispatch.
+    pins.push(delegation::PIN);
     pins.push(harness_runtime::gateway::TOOL_SEARCH);
     pins.extend(commands::PINS);
     pins.extend(edits::PINS);

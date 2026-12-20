@@ -88,6 +88,29 @@ fn recovery(output: &CommandOutput) -> Option<(&'static str, &'static str)> {
         ))
     } else if text.contains("exceeded its output limit") {
         Some(("output_limit", "Use the tool’s quiet mode. Keep the original exit status. Check for partial effects before retrying."))
+    } else if text.contains("no matching package named")
+        && text.contains("offline mode (--offline)")
+    {
+        Some((
+            "cargo_offline_cache",
+            "Cargo could not resolve a dependency offline. Check the cache against Cargo.lock before retrying. For a verification guest, report the missing package and the blocked check. Host tests do not establish guest verification.",
+        ))
+    } else if text.contains("create window failed: fork failed: operation not permitted") {
+        Some((
+            "terminal_unavailable",
+            "The host denied terminal creation. Do not retry the same tmux fixture under these permissions. Report the blocked check and continue independent tests.",
+        ))
+    } else if output
+        .stdout
+        .contains("uses_the_platform_sandbox_where_it_is_required")
+        && output
+            .stdout
+            .contains("assertion failed: runner().sandboxed()")
+    {
+        Some((
+            "lua_confinement",
+            "The Lua sandbox check failed. A confined host may prevent nested sandbox startup. Preserve the failure and run native acceptance from an independent terminal.",
+        ))
     } else if output.exit_code == Some(127)
         || text.contains("command not found")
         || text.contains("host_go_")
@@ -134,6 +157,24 @@ fn failure_hints_are_advisory() {
     output.exit_code = Some(1);
     output.stderr = "open .config/gh/config.yml: operation not permitted".into();
     assert_eq!(summary(&output)["recovery"]["kind"], "authentication");
+    output.exit_code = Some(101);
+    output.stderr = "error: no matching package named `ureq-proto` found".into();
+    assert!(summary(&output).get("recovery").is_none());
+    output
+        .stderr
+        .push_str("\nAs a reminder, you're using offline mode (--offline)");
+    assert_eq!(summary(&output)["recovery"]["kind"], "cargo_offline_cache");
+    output.exit_code = Some(2);
+    assert_eq!(summary(&output)["recovery"]["kind"], "cargo_offline_cache");
+    output.stderr = "create window failed: fork failed: Operation not permitted".into();
+    assert_eq!(summary(&output)["recovery"]["kind"], "terminal_unavailable");
+    output.stderr.clear();
+    output.stdout = "uses_the_platform_sandbox_where_it_is_required ... ok".into();
+    assert!(summary(&output).get("recovery").is_none());
+    output
+        .stdout
+        .push_str("\nassertion failed: runner().sandboxed()");
+    assert_eq!(summary(&output)["recovery"]["kind"], "lua_confinement");
     output.exit_code = Some(0);
     assert!(summary(&output).get("recovery").is_none());
 }

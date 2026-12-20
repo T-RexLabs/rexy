@@ -13,9 +13,10 @@ use ratatui_core::{
     layout::Rect,
     style::{Modifier, Style},
     terminal::Frame,
-    text::Line,
+    text::{Line, Span},
 };
 use ratatui_widgets::paragraph::{Paragraph, Wrap};
+use rexy_protocol::{ServerInfo, StartupModelSource, UserConfigSource};
 use std::borrow::Cow;
 use unicode_width::UnicodeWidthStr;
 
@@ -38,7 +39,7 @@ pub(super) fn header_view(frame: &mut Frame, app: &App, area: Rect) {
         frame.render_widget(id, row);
         row.x += width;
         row.width -= width;
-        if area.height > 1 {
+        if area.height > 1 && (app.work_goal.is_none() || app.has_surface()) {
             let marks = (0..area.width)
                 .map(|column| {
                     if header == HeaderStyle::Ruler
@@ -77,12 +78,60 @@ pub(super) fn header_view(frame: &mut Frame, app: &App, area: Rect) {
     }
 }
 
+/// Use the header's existing second row. Keep counts readable before shortening names.
+pub(super) fn goal_row(frame: &mut Frame, app: &App, header: Rect) -> Option<Rect> {
+    let goal = app.work_goal.as_ref()?;
+    if header.height < 2 || header.width < 18 || app.has_surface() {
+        return None;
+    }
+    let area = Rect::new(header.x, header.y + 1, header.width, 1);
+    let surface = &app.ui.theme.surface;
+    let counts = if goal.proposed {
+        format!("Proposed · {} tasks", goal.total)
+    } else if goal.total == 0 {
+        "On hold".to_owned()
+    } else {
+        format!("{}/{} done", goal.done, goal.total)
+    };
+    let mut line = Line::from(Span::styled(counts, accent(surface)));
+    let width = usize::from(area.width);
+    for (count, label) in [
+        (goal.blocked, "blocked"),
+        (goal.decisions, "need input"),
+        (goal.deferred, "deferred"),
+        (goal.needs_review, "to review"),
+    ] {
+        if count > 0 {
+            let item = format!(" · {count} {label}");
+            if line.width() + item.width() <= width {
+                line.push_span(Span::styled(item, muted(surface)));
+            }
+        }
+    }
+    let space = width.saturating_sub(line.width() + 3);
+    if space > 3 {
+        let show_next = !goal.proposed && space >= 38 && goal.next.is_some();
+        let limit = if show_next { space / 2 } else { space };
+        let name = trim_menu_text(&single_line(&goal.objective), limit);
+        line.push_span(format!("   {name}"));
+        if let Some(next) = goal.next.as_ref().filter(|_| show_next) {
+            let label = format!("   Next  {}", single_line(next));
+            line.push_span(Span::styled(
+                trim_menu_text(&label, width.saturating_sub(line.width())),
+                muted(surface),
+            ));
+        }
+    }
+    frame.render_widget(line, area);
+    Some(area)
+}
+
 pub(super) fn workspace_view(
     frame: &mut Frame,
-    info: &rexy_protocol::ServerInfo,
     app: &App,
     area: Rect,
-) {
+) -> Option<super::WorkspaceViewport> {
+    let info = app.info.as_ref()?;
     let surface = &app.ui.theme.surface;
     let body = section(frame, area, "Workspace details", surface);
     let model = app.current_model.as_deref();
@@ -105,11 +154,7 @@ pub(super) fn workspace_view(
     if let Some(tokens) = app.context_window_tokens {
         lines.push(Line::raw(format!("Context window  {tokens} tokens")));
     }
-    lines.push(Line::raw(match info.project_config {
-        Some(true) => "Project settings  enabled",
-        Some(false) => "Project settings  disabled (use --workspace-config or --trust-workspace)",
-        None => "Project settings  not reported by server",
-    }));
+    lines.extend(config_lines(info));
     if let Some(id) = &app.session {
         lines.push(Line::styled(
             format!("Session  {}", clean(id)),
@@ -163,7 +208,62 @@ pub(super) fn workspace_view(
             lines.push(Line::raw(format!("Commands  {}", clean(reason))));
         }
     }
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), body);
+    if body.is_empty() {
+        return None;
+    }
+    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: true });
+    let max_scroll = paragraph
+        .line_count(body.width)
+        .saturating_sub(usize::from(body.height));
+    let scroll = app
+        .workspace_scroll
+        .min(u16::try_from(max_scroll).unwrap_or(u16::MAX));
+    frame.render_widget(paragraph.scroll((scroll, 0)), body);
+    Some(super::WorkspaceViewport {
+        scroll,
+        page_height: body.height,
+    })
+}
+
+fn config_lines(info: &ServerInfo) -> impl Iterator<Item = Line<'static>> {
+    let project = match (info.project_config, info.config_sources) {
+        (_, Some(sources)) if sources.project => "Project settings  loaded .rexy/config.lua",
+        (Some(true), Some(_)) => "Project settings  enabled; no .rexy/config.lua loaded",
+        (Some(true), None) => "Project settings  enabled; loaded files not reported",
+        (Some(false), _) => {
+            "Project settings  disabled (use --workspace-config or --trust-workspace)"
+        }
+        (None, _) => "Project settings  not reported by server",
+    };
+    let user = info.config_sources.map(|sources| match sources.user {
+        UserConfigSource::None => "User Lua  no file loaded",
+        UserConfigSource::DefaultFile => "User Lua  loaded default init.lua",
+        UserConfigSource::ExplicitFile => "User Lua  loaded --config file",
+    });
+    let saved_provider = info
+        .config_sources
+        .is_some_and(|sources| sources.saved_provider)
+        .then_some("Provider setup  loaded saved choice from provider.json");
+    let startup_model = info
+        .config_sources
+        .and_then(|sources| sources.startup_model)
+        .map(startup_model_source_line);
+    [Some(project), user, saved_provider, startup_model]
+        .into_iter()
+        .flatten()
+        .map(Line::raw)
+}
+
+fn startup_model_source_line(source: StartupModelSource) -> &'static str {
+    match source {
+        StartupModelSource::Offline => "Startup model source  offline provider",
+        StartupModelSource::CommandLine => "Startup model source  --model",
+        StartupModelSource::ProjectFile => "Startup model source  .rexy/config.lua",
+        StartupModelSource::ExplicitFile => "Startup model source  --config file",
+        StartupModelSource::DefaultFile => "Startup model source  default init.lua",
+        StartupModelSource::SavedProvider => "Startup model source  saved provider choice",
+        StartupModelSource::Environment => "Startup model source  REXY_OPENAI_MODEL",
+    }
 }
 
 /// Explains a sign-in stop using the provider the server reported.

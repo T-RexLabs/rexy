@@ -131,7 +131,13 @@ impl App {
         if self.has_surface() || self.access_review.is_some() {
             return Ok(());
         }
-        if let Some(id) = self.viewport.edit_at(column, row) {
+        if self
+            .viewport
+            .goal
+            .is_some_and(|area| area.contains((column, row).into()))
+        {
+            self.roadmap_command("", connection)?;
+        } else if let Some(id) = self.viewport.edit_at(column, row) {
             self.open_applied_edit(id, connection)?;
         } else if let Some(sequence) = self.viewport.summary_at(column, row) {
             self.activity.toggle_summary(sequence);

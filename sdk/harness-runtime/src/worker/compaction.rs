@@ -5,7 +5,7 @@
 //! replaces the summarized records with that text. The durable event log keeps every
 //! record; only the request the model receives shrinks.
 
-use super::conversation::{compact, compaction_load, fits_window, note, Mode};
+use super::conversation::{compact, compaction_load, compaction_pressure, fits_window, note, Mode};
 use super::work::WORK_STATE;
 use super::{Error, Run};
 use crate::model::{Content, Message, Request, Response};
@@ -51,7 +51,7 @@ const SUMMARY_OUTPUT_TOKENS: u32 = 8_192;
 /// Most file paths carried in a summary.
 const FILE_LIMIT: usize = 40;
 
-const INSTRUCTION: &str = "Your next reply is not a work step. Do not call tools. Write a summary of the conversation so far that you can continue from after the earlier records are removed. Cover: the user's goals and constraints; decisions and why; findings with file paths and the sequence numbers of the records that hold them; what is done and the current state; unresolved problems; next steps. Name saved results by sequence so they can be fetched with session.tool_result. The most recent records stay in context verbatim, so spend your words on what came before them. Reply with the summary text only.";
+const INSTRUCTION: &str = "Your next reply is not a work step. Do not call tools. Write a summary of the conversation so far that you can continue from after the earlier records are removed. Cover: the user's goals and constraints, including each unfinished task from any earlier plan the user asked to continue; decisions and why; findings with file paths and the sequence numbers of the records that hold them; what is done and the current state; unresolved problems; next steps. Keep original result numbers and command outcomes, including exit codes and blocked checks. Use session.tool_result only for missing details. The most recent records stay in context verbatim, so spend your words on what came before them. Reply with the summary text only.";
 
 /// The strongest way a request was shrunk, ordered by how much it replaced.
 #[derive(
@@ -149,10 +149,62 @@ fn tool_names(messages: &[Message]) -> HashMap<&str, String> {
         .collect()
 }
 
+#[derive(Deserialize)]
+struct SavedPage {
+    sequence: i64,
+    tool: String,
+    offset: u32,
+    text: String,
+    historical: bool,
+}
+
+/// Only retain structured process status. A successful tool call can report a failed process.
+fn command_status(tool: &str, body: &str) -> Option<String> {
+    if !matches!(
+        tool,
+        "workspace.command" | "workspace.command_result" | "workspace.command_stop"
+    ) {
+        return None;
+    }
+    let result: serde_json::Value = serde_json::from_str(body).ok()?;
+    let state = result["state"].as_str()?;
+    if !matches!(
+        state,
+        "failed" | "succeeded" | "running" | "cancelled" | "rejected" | "interrupted" | "pending"
+    ) {
+        return None;
+    }
+    Some(match result["output"]["exit_code"].as_i64() {
+        Some(code) => format!(" Command {state}, exit code {code}."),
+        None => format!(" Command {state}, no exit code recorded."),
+    })
+}
+
 fn stub(message: &Message, tool: Option<&String>) -> String {
     let name = tool.map_or("tool", String::as_str);
+    // A history lookup is not itself a retrievable result or evidence. Keep
+    // the original reference even when clearing a second copy of the page.
+    if name == "session.tool_result" {
+        if let Ok(page) = serde_json::from_str::<SavedPage>(&message.text) {
+            if page.historical && page.sequence > 0 && page.sequence < message.sequence {
+                let status = if page.offset == 0 {
+                    command_status(&page.tool, &page.text).unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                return format!(
+                    "{STUB_PREFIX}: saved result #{}, offset {}.{status} Use the original #{} for references. Fetch only if more detail is needed.]",
+                    page.sequence, page.offset, page.sequence
+                );
+            }
+        }
+        return format!(
+            "{STUB_PREFIX}: history lookup. Refer to the original result, not this lookup.]"
+        );
+    }
+    let status = command_status(name, &message.text).unwrap_or_default();
     format!(
-        "{STUB_PREFIX}: {name} result #{seq}. Retrieve it with session.tool_result and sequence {seq} if it is needed again.]",
+        "{STUB_PREFIX}: {name} result #{seq}.{status} Use session.tool_result with sequence {seq} only for missing details.]",
         seq = message.sequence
     )
 }
@@ -379,14 +431,16 @@ impl Run<'_, '_> {
                 Compaction::record(&mut done, CheckpointKind::Clearing);
             }
         }
-        let current = if done.is_some() {
-            compaction_load(self.provider, request, window)
+        let (current, record) = if done.is_some() {
+            compaction_pressure(self.provider, request, window)
         } else {
-            initial
+            (initial, 0)
         };
-        // Below the summary trigger we are also below the excerpt trigger.
-        // Avoid encoding and estimating the same request again on every call.
-        if !force && current <= percent(usable, SUMMARY_PERCENT) {
+        // Native model history can fill the durable record even with a large
+        // token window. If clearing cannot get below its own trigger, avoid
+        // rewriting the cached prefix on every subsequent tool result.
+        let clearing_stalled = record > percent(usable, CLEAR_START_PERCENT);
+        if !force && !clearing_stalled && current <= percent(usable, SUMMARY_PERCENT) {
             return Ok(Ok(done));
         }
         let mut summarized = false;
@@ -474,10 +528,16 @@ impl Run<'_, '_> {
         }
         // Streaming matches the worker's other calls; the summary has no draft to show.
         let timeout = Duration::from_millis(millis);
-        let response = match self
+        if let Some(observe) = &self.summary_observer {
+            observe(self.lease.session(), true);
+        }
+        let result = self
             .provider
-            .complete_with_progress(&call, timeout, &mut |_| {})
-        {
+            .complete_with_progress(&call, timeout, &mut |_| {});
+        if let Some(observe) = &self.summary_observer {
+            observe(self.lease.session(), false);
+        }
+        let response = match result {
             Ok(response) => response,
             Err(error) => return Ok(Summarized::failed(error.code)),
         };
@@ -535,4 +595,43 @@ fn summary_budget(
         .min(SUMMARY_OUTPUT_TOKENS)
         .min(request.max_output_tokens);
     (target, budget)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn clearing_retains_process_failure_and_the_original_reference() {
+        let mut messages = Vec::new();
+        let body =
+            json!({"state":"failed","output":{"exit_code":2,"stderr":"private".repeat(150)}})
+                .to_string();
+        let saved = json!({"historical":true,"tool":"workspace.command","sequence":2,"offset":0,"text":body});
+        for (number, name, text) in [
+            (2, "workspace.command", body),
+            (4, "session.tool_result", saved.to_string()),
+        ] {
+            let mut intent = note(number - 1, "tool_intent", &json!({"name":name}).to_string());
+            intent.action_id = Some(number.to_string());
+            let mut result = note(number, "tool_result", &text);
+            result.action_id = intent.action_id.clone();
+            result.action_state = Some("succeeded".into());
+            messages.extend([intent, result]);
+        }
+        messages.extend([
+            note(5, "tool_result", "latest"),
+            note(6, "tool_result", "last"),
+        ]);
+        assert!(clear_old_results(&mut messages, &[], u32::MAX, 0));
+        for index in [1, 3] {
+            let text = &messages[index].text;
+            assert!(text.contains("result #2"));
+            assert!(text.contains("Command failed, exit code 2"));
+            assert!(!text.contains("private"));
+            assert!(!text.contains("sequence 4"));
+        }
+        assert!(!clear_old_results(&mut messages, &[], u32::MAX, 0));
+    }
 }

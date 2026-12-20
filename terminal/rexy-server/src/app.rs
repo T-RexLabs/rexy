@@ -8,7 +8,9 @@ use crate::{
     workspace::Workspace,
 };
 use harness_runtime::model;
-use harness_store::{ActionState, Error, EventKind, MemoryScope, MemoryStore, Message, Store};
+use harness_store::{
+    ActionState, Error, EventKind, MemoryScope, MemoryStore, Message, ParentLink, Store,
+};
 use rexy_protocol::{
     read_frame, write_frame, Call, ContextRecord, ContextReport, Event, EventItem, EventPage,
     Generation, ImprovementCall, Notification, QueueChange, QueuedPrompt, RemoteError, Reply,
@@ -28,7 +30,8 @@ type SourcedEvent = (Option<String>, harness_store::Event);
 
 pub(crate) const ACTOR: &str = "rexy-user";
 const PAGE_SIZE: u32 = 16;
-const DISPLAY_BYTES: usize = 24 * 1024;
+// Auxiliary previews have separate limits from conversation text.
+const PREVIEW_BYTES: usize = 24 * 1024;
 
 #[derive(Default)]
 pub(crate) struct Drafts(Mutex<Option<Draft>>);
@@ -41,12 +44,12 @@ struct Draft {
 
 impl Drafts {
     pub(crate) fn set(&self, session: &str, input: i64, text: Option<&str>) {
-        let mut draft = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        *draft = text.filter(|text| !text.is_empty()).map(|text| Draft {
+        let next = text.filter(|text| !text.is_empty()).map(|text| Draft {
             session: session.into(),
             input,
-            text: display_text(text),
+            text: text.to_owned(),
         });
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = next;
     }
 
     fn get(&self, session: &str) -> Option<(i64, String)> {
@@ -78,6 +81,7 @@ fn push_progress(notices: &Receiver<String>, writer: &Mutex<&mut (impl Write + S
 }
 
 pub(crate) struct Server {
+    roadmaps: harness_runtime::worker::RoadmapTracker,
     store: Store,
     commands: Commands,
     edits: Edits,
@@ -144,6 +148,7 @@ impl Server {
         workspace: WorkspaceContext,
     ) -> Self {
         Self {
+            roadmaps: harness_runtime::worker::RoadmapTracker::default(),
             store,
             commands,
             edits,
@@ -297,6 +302,7 @@ impl Server {
             | Call::HistoryRead { .. }
             | Call::HistorySend { .. }) => self.history_call(call),
             Call::List => self.list(),
+            call @ (Call::Children { .. } | Call::ChildCancel { .. }) => self.child_call(call),
             Call::SessionCatalog => self.session_catalog(),
             Call::SessionTag {
                 session,
@@ -341,6 +347,13 @@ impl Server {
             } => self.fork(&session, through, &target),
             Call::SessionContext { session } => self.context(&session),
             Call::SessionUsage { session } => self.usage(&session),
+            Call::SessionRoadmap { session, source } => {
+                self.require_owner(&session)?;
+                let roadmap =
+                    harness_runtime::worker::session_roadmap(&self.store, &session, source)
+                        .map_err(|_| rpc_error(-32603, "Cannot read the saved work roadmap"))?;
+                Ok(json!({ "roadmap": roadmap }))
+            }
             Call::SessionRename { session, title } => {
                 self.require_owner(&session)?;
                 self.store.rename_session(&session, ACTOR, &title).map_err(
@@ -401,7 +414,7 @@ impl Server {
             Call::Events { session, after } => self.events(&session, after),
             Call::Earlier { session, through } => {
                 self.require_owner(&session)?;
-                encode(self.earlier_history(&session, through)?)
+                history_window(|limit| encode(self.earlier_history(&session, through, limit)?))
             }
             Call::ToolOutput { session, sequence } => self.tool_output(&session, sequence),
             Call::Interrupt { session } => {
@@ -423,6 +436,7 @@ impl Server {
             }
             call @ (Call::CommandDecide { .. }
             | Call::CommandOutput { .. }
+            | Call::TaskEdits { .. }
             | Call::EditDiff { .. }
             | Call::EditRevert { .. }
             | Call::EditDecide { .. }) => self.review(call),
@@ -639,6 +653,18 @@ impl Server {
                         .map_err(|error| command_error(&error))?,
                 )
             }
+            Call::TaskEdits {
+                session,
+                source,
+                before,
+            } => {
+                self.require_owner(&session)?;
+                let page = self
+                    .edits
+                    .task_list(&session, source, before)
+                    .map_err(|error| edit_error(&error))?;
+                encode(page)
+            }
             Call::EditDiff { session, id } => {
                 self.require_owner(&session)?;
                 encode(
@@ -713,7 +739,10 @@ impl Server {
         encode(
             self.store
                 .owned_sessions(ACTOR)
-                .map_err(|error| store_error(&error))?,
+                .map_err(|error| store_error(&error))?
+                .into_iter()
+                .filter(|id| require_id(id).is_ok())
+                .collect::<Vec<_>>(),
         )
     }
 
@@ -728,6 +757,7 @@ impl Server {
             .map_err(|error| store_error(&error))?;
         let catalog = sessions
             .into_iter()
+            .filter(|session| require_id(&session.id).is_ok())
             .map(|session| {
                 let fallback_title = self.fallback_title(&session.id, session.title.as_deref())?;
                 Ok(SessionSummary {
@@ -864,11 +894,13 @@ impl Server {
         self.pin_session(session)?;
 
         if recent {
-            let history = self.recent_history(session)?;
-            return Ok(
-                json!({ "session": session, "created": created, "model": history.page.model,
-                "model_provider": history.page.model_provider, "recent": history }),
-            );
+            return history_window(|limit| {
+                let history = self.recent_history(session, limit)?;
+                Ok(
+                    json!({ "session": session, "created": created, "model": history.page.model,
+                    "model_provider": history.page.model_provider, "recent": history }),
+                )
+            });
         }
         let model = self
             .workspace
@@ -1167,8 +1199,8 @@ impl Server {
                 if !response.update.is_empty() {
                     updates.push(rexy_protocol::ModelUpdate {
                         sequence: event.sequence,
-                        commentary: display_text(&response.update.commentary),
-                        summary: display_text(&response.update.summary),
+                        commentary: preview_text(&response.update.commentary),
+                        summary: preview_text(&response.update.summary),
                     });
                 }
                 Ok(
@@ -1481,29 +1513,32 @@ impl Server {
         encode(crate::activity::output(&self.store, session, sequence)?)
     }
 
-    fn events(&self, session: &str, after: i64) -> Result<Value, RemoteError> {
+    fn events(&mut self, session: &str, after: i64) -> Result<Value, RemoteError> {
         self.require_owner(session)?;
         if after < 0 {
             return Err(rpc_error(-32602, "Event cursor must be nonnegative"));
         }
-        let page = self.conversation_events(session, after, PAGE_SIZE)?;
-        let more = page.len() >= PAGE_SIZE as usize;
-        encode(self.event_page(session, after, page, more)?)
+        history_window(|limit| {
+            let page = self.conversation_events(session, after, limit)?;
+            let more = page.len() >= limit as usize;
+            encode(self.event_page(session, after, page, more)?)
+        })
     }
 
     fn backward_page(
         &self,
         session: &str,
         through: i64,
+        limit: u32,
     ) -> Result<(i64, Vec<SourcedEvent>), RemoteError> {
         if through <= 0 {
             return Err(rpc_error(-32602, "History boundary must be positive"));
         }
         let earlier_through = self
             .store
-            .earlier_cursor(session, through, PAGE_SIZE)
+            .earlier_cursor(session, through, limit)
             .map_err(|error| store_error(&error))?;
-        let mut events = self.conversation_events(session, earlier_through, PAGE_SIZE)?;
+        let mut events = self.conversation_events(session, earlier_through, limit)?;
         events.retain(|(_, event)| event.sequence <= through);
         Ok((earlier_through, events))
     }
@@ -1512,8 +1547,9 @@ impl Server {
         &self,
         session: &str,
         through: i64,
+        limit: u32,
     ) -> Result<rexy_protocol::EarlierHistory, RemoteError> {
-        let (after, events) = self.backward_page(session, through)?;
+        let (after, events) = self.backward_page(session, through, limit)?;
         let mut history = self.project_history(session, after, events)?;
         history.replies = self
             .store
@@ -1522,8 +1558,12 @@ impl Server {
         Ok(history)
     }
 
-    fn recent_history(&self, session: &str) -> Result<rexy_protocol::RecentHistory, RemoteError> {
-        let (earlier_through, events) = self.backward_page(session, i64::MAX)?;
+    fn recent_history(
+        &mut self,
+        session: &str,
+        limit: u32,
+    ) -> Result<rexy_protocol::RecentHistory, RemoteError> {
+        let (earlier_through, events) = self.backward_page(session, i64::MAX, limit)?;
         let mut page = self.event_page(session, earlier_through, events, false)?;
         if earlier_through > 0 {
             let delivered = page
@@ -1570,8 +1610,24 @@ impl Server {
         })
     }
 
+    fn work_goal(&mut self, session: &str) -> Option<rexy_protocol::WorkGoal> {
+        // A missing advisory display must never prevent session recovery.
+        let goal = self.roadmaps.summary(&self.store, session).ok()??;
+        Some(rexy_protocol::WorkGoal {
+            objective: goal.objective,
+            next: goal.next,
+            total: goal.total,
+            done: goal.done,
+            needs_review: goal.needs_review,
+            blocked: goal.blocked,
+            decisions: goal.decisions,
+            deferred: goal.deferred,
+            proposed: goal.proposed,
+        })
+    }
+
     fn event_page(
-        &self,
+        &mut self,
         session: &str,
         after: i64,
         page: Vec<SourcedEvent>,
@@ -1609,6 +1665,7 @@ impl Server {
             .map_err(|error| store_error(&error))?;
         let (title, fallback_title) = self.read_session_titles(session)?;
         Ok(EventPage {
+            work_goal: if more { None } else { self.work_goal(session) },
             updates: saved.updates,
             sandbox: (!more).then(|| self.workspace.readiness.info()),
             permission_profile: Some(
@@ -1633,6 +1690,7 @@ impl Server {
                 &self.store,
                 session,
                 (!paused && !more).then_some(draft.is_some()),
+                self.workspace.progress.summarizing(session),
                 saved.records,
                 saved.tool_calls,
             )?),
@@ -1736,9 +1794,70 @@ impl Server {
                 .store
                 .events_page(session, after, limit - consumed)
                 .map_err(|error| store_error(&error))?;
-            events.extend(own.into_iter().map(|event| (None, event)));
+            // The output and its review are separate commits. Never advance
+            // the cursor past an undecided reply, even for a recent-history read.
+            let pending = if own.iter().any(|e| e.kind == EventKind::ModelOutput) {
+                self.store
+                    .pending_reply(session)
+                    .map_err(|error| store_error(&error))?
+            } else {
+                None
+            };
+            events.extend(
+                own.into_iter()
+                    .take_while(|event| pending.is_none_or(|seq| event.sequence < seq))
+                    .map(|event| (None, event)),
+            );
         }
         Ok(events)
+    }
+
+    fn child_call(&mut self, call: Call) -> Result<Value, RemoteError> {
+        match call {
+            Call::Children {
+                session,
+                goal_id,
+                attempt,
+            } => {
+                self.require_owner(&session)?;
+                let mut children = match (goal_id, attempt) {
+                    (None, None) => self.store.recent_children(&session, ACTOR),
+                    (Some(goal_id), Some(attempt)) => self.store.children_for_parent(
+                        &ParentLink {
+                            session,
+                            goal_id,
+                            attempt,
+                        },
+                        ACTOR,
+                    ),
+                    _ => return Err(rpc_error(-32602, "Specify both goal and attempt")),
+                }
+                .map_err(|error| store_error(&error))?;
+                for child in &mut children {
+                    child.reply = child.reply.as_deref().map(preview_text);
+                }
+                encode(children)
+            }
+            Call::ChildCancel {
+                session,
+                goal_id,
+                attempt,
+                child_goal_id,
+            } => {
+                self.require_owner(&session)?;
+                let parent = ParentLink {
+                    session,
+                    goal_id,
+                    attempt,
+                };
+                let accepted = self
+                    .store
+                    .cancel_child(&parent, ACTOR, child_goal_id, super::now_ms())
+                    .map_err(|error| store_error(&error))?;
+                Ok(json!({ "accepted": accepted }))
+            }
+            _ => unreachable!("only child calls are routed here"),
+        }
     }
 
     fn history_call(&mut self, call: Call) -> Result<Value, RemoteError> {
@@ -1839,7 +1958,7 @@ impl Server {
                     while !diff.is_char_boundary(end) {
                         end -= 1;
                     }
-                    let mut preview = display_text(&diff[..end]);
+                    let mut preview = preview_text(&diff[..end]);
                     if end < diff.len() {
                         preview.push_str("\n… Open F3 for the full diff.");
                     }
@@ -1904,7 +2023,7 @@ impl Server {
                 else {
                     return Ok(None);
                 };
-                let text = display_text(&message.text);
+                let text = message.text;
                 if message.assistant {
                     if let Some(output_tokens) = output_tokens {
                         let duration_ms = self
@@ -1990,11 +2109,11 @@ fn project_suspension(bytes: &[u8]) -> EventItem {
         other => other,
     };
     EventItem::Suspended {
-        reason: display_text(reason),
+        reason: preview_text(reason),
         detail: suspension
             .detail
             .filter(|detail| reason != "provider_deadline" || *detail != reason)
-            .map(display_text),
+            .map(preview_text),
     }
 }
 
@@ -2012,8 +2131,8 @@ fn validate_prompt(text: &str) -> Result<(), RemoteError> {
     Ok(())
 }
 
-fn display_text(text: &str) -> String {
-    let mut end = DISPLAY_BYTES.min(text.len());
+fn preview_text(text: &str) -> String {
+    let mut end = PREVIEW_BYTES.min(text.len());
     while !text.is_char_boundary(end) {
         end -= 1;
     }
@@ -2047,6 +2166,33 @@ fn require_id(id: &str) -> Result<(), RemoteError> {
         Ok(())
     } else {
         Err(rpc_error(-32602, "Invalid session or message ID"))
+    }
+}
+
+// Keep messages intact when several large replies would overflow one frame.
+// Rebuild at the same boundary so cursors, activity and reply anchors agree.
+// The caller performs any session mutations once, before entering this loop.
+fn history_window(
+    mut read: impl FnMut(u32) -> Result<Value, RemoteError>,
+) -> Result<Value, RemoteError> {
+    let mut limit = PAGE_SIZE;
+    loop {
+        let reply = Reply {
+            jsonrpc: JSON_RPC.into(),
+            id: Some(u64::MAX),
+            body: ReplyBody::Success {
+                result: read(limit)?,
+            },
+        };
+        // Include JSON escaping and the longest possible request ID.
+        let fits = write_frame(&mut io::sink(), &reply);
+        if let (Ok(()), ReplyBody::Success { result }) = (fits, reply.body) {
+            return Ok(result);
+        }
+        if limit == 1 {
+            return Err(rpc_error(-32603, "Session history exceeds the frame limit"));
+        }
+        limit /= 2;
     }
 }
 

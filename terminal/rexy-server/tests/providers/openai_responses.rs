@@ -382,3 +382,46 @@ fn send_token_exhaustion(mut connection: TcpStream) -> Result<(), Failure> {
     )?;
     Ok(())
 }
+
+#[test]
+fn pausing_an_active_stream_discards_the_draft_and_preserves_the_request() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "responses", listener.local_addr()?.port()),
+    )?;
+    let (_server, mut call) = connect(root.path(), root.path(), &config, false)?;
+    let session = json!({"session":"shared"});
+    call("initialize", json!({"version":VERSION}))?;
+    call("session.open", session.clone())?;
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"one","text":"Reply."}),
+    )?;
+    let (mut socket, _, original) = read_provider_request(&listener)?;
+    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"unfinished\"}\n\n")?;
+    assert_eq!(
+        call("session.interrupt", session.clone())?["accepted"],
+        true
+    );
+    // Keep the connection open. No completed event is needed to honor pause.
+    thread::sleep(Duration::from_millis(350));
+    let _ = socket.write_all(b": heartbeat\n\n");
+    let page = wait_for_suspensions(&mut call, "user_paused", 1)?;
+    assert!(!page.to_string().contains("unfinished"));
+    drop(socket);
+    assert_eq!(call("session.resume", session)?["accepted"], true);
+    let (retry, _, body) = read_provider_request(&listener)?;
+    assert_eq!(original, body);
+    send_response(
+        retry,
+        "openai-fixture",
+        &json!([{"type":"message","role":"assistant",
+        "content":[{"type":"output_text","text":"Finished once."}]}]),
+    )?;
+    wait_for_reply(&mut call, "Finished once.")?;
+    Ok(())
+}

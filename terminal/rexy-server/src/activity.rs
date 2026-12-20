@@ -20,6 +20,7 @@ pub(crate) fn page(
     store: &Store,
     session: &str,
     streaming: Option<bool>,
+    summarizing: bool,
     records: Vec<ActivityRecord>,
     tool_calls: Vec<ToolCallActivity>,
 ) -> Result<ActivityPage, RemoteError> {
@@ -28,6 +29,7 @@ pub(crate) fn page(
         None => CurrentWork::default(),
     };
     Ok(ActivityPage {
+        summarizing: summarizing && matches!(active.step, Some(WorkStep::Preparing)),
         work: active.step,
         task_stage: active.task_stage,
         work_started_at_ms: active.started_at_ms,
@@ -87,9 +89,16 @@ pub(crate) fn elapsed(
     if !reply && !paused {
         return Ok(None);
     }
-    let started = store
+    let mut started = store
         .turn_started_at(session, event.sequence)
         .map_err(|error| store_error(&error))?;
+    if paused && started.is_none() {
+        // A provider can finish while the pause is in flight. If a reply
+        // immediately precedes the stop, include the turn it just closed.
+        started = store
+            .turn_started_at(session, event.sequence - 1)
+            .map_err(|error| store_error(&error))?;
+    }
     Ok(started
         .and_then(|start| event.at_ms.checked_sub(start))
         .and_then(|elapsed| u64::try_from(elapsed).ok()))
@@ -329,6 +338,9 @@ fn result_activity(
     let summary = match outcome {
         ToolOutcome::Failed | ToolOutcome::Unknown => {
             result["code"].as_str().map(|code| match code {
+                "invalid_revision_use_64_lowercase_hex_from_workspace.read" => {
+                    "Invalid file revision · read the file again".into()
+                }
                 "program_read_failed" => "A nested read failed".into(),
                 "program_lua_syntax" => "Invalid Lua syntax".into(),
                 "program_invalid_escape" => "Invalid Lua escape sequence".into(),
@@ -379,7 +391,13 @@ fn command_activity(result: &Value) -> (ToolOutcome, Option<String>) {
             let detail = output["detail"].as_str();
             let summary = match (exit_code, detail) {
                 (Some(code), Some(crate::sandbox::COMMAND_EXIT_ERROR) | None) if code != 0 => {
-                    Some(format!("Exit code {code}"))
+                    let reason = match output["recovery"]["kind"].as_str() {
+                        Some("cargo_offline_cache") => "Cargo dependency unavailable offline",
+                        Some("terminal_unavailable") => "Terminal creation denied",
+                        Some("lua_confinement") => "Lua sandbox check failed",
+                        _ => return (ToolOutcome::Failed, Some(format!("Exit code {code}"))),
+                    };
+                    Some(reason.into())
                 }
                 (_, detail) => detail.map(short_text),
             };
@@ -594,6 +612,25 @@ mod tests {
                 serde_json::json!({"items":[{}],"incomplete":incomplete,"truncated":truncated});
             assert_eq!(knowledge_hits(&result).as_deref(), Some(expected));
         }
+    }
+
+    #[test]
+    fn verification_cache_miss_identifies_why_the_check_could_not_run() {
+        let output = serde_json::json!({
+            "approval_required": false,
+            "state": "failed",
+            "output": {
+                "exit_code": 2,
+                "detail": crate::sandbox::COMMAND_EXIT_ERROR,
+                "recovery": {"kind":"cargo_offline_cache"}
+            }
+        });
+        let (outcome, summary) = command_activity(&output);
+        assert!(matches!(outcome, ToolOutcome::Failed));
+        assert_eq!(
+            summary.as_deref(),
+            Some("Cargo dependency unavailable offline")
+        );
     }
 
     #[test]

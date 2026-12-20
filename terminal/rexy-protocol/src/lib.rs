@@ -15,7 +15,7 @@ pub use command::{
     CommandDecision, CommandOutput, CommandPermission, CommandState, CommandSummary,
     PermissionProfile, PermissionsInfo,
 };
-pub use edit::{EditState, EditSummary};
+pub use edit::{EditState, EditSummary, TaskEdits};
 pub use goal::{
     FileExpectation, FileGoal, GoalCall, GoalReply, TaskCondition, TaskRequirement, TaskState,
     TaskUpdate,
@@ -385,6 +385,15 @@ pub enum Call {
         /// Whether to grant access once.
         approve: bool,
     },
+    /// Inspect an advisory roadmap without requesting model work.
+    #[serde(rename = "session.roadmap")]
+    SessionRoadmap {
+        /// Owned session to inspect.
+        session: String,
+        /// Original owner message, or the latest roadmap if omitted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<i64>,
+    },
     /// Inspect measured usage from saved model responses in a session.
     #[serde(rename = "session.usage")]
     SessionUsage {
@@ -420,6 +429,28 @@ pub enum Call {
         message_id: String,
         /// User's follow-up.
         text: String,
+    },
+    /// List recent delegated children or filter by a parent attempt.
+    #[serde(rename = "session.children")]
+    Children {
+        /// Owned parent session.
+        session: String,
+        /// Parent goal ID. Omit both filters to inspect recent children.
+        goal_id: Option<i64>,
+        /// Parent attempt shown to the operator.
+        attempt: Option<i64>,
+    },
+    /// Request cancellation of a delegated child.
+    #[serde(rename = "session.child_cancel")]
+    ChildCancel {
+        /// Owned parent session.
+        session: String,
+        /// Parent goal ID.
+        goal_id: i64,
+        /// Parent attempt shown to the operator.
+        attempt: i64,
+        /// Child goal ID selected for cancellation.
+        child_goal_id: i64,
     },
     /// List prompts that the worker has not imported.
     #[serde(rename = "session.queue")]
@@ -497,6 +528,16 @@ pub enum Call {
         session: String,
         /// Recorded command ID.
         id: i64,
+    },
+    /// List recorded edits for an owner request in this session.
+    #[serde(rename = "edit.task_list")]
+    TaskEdits {
+        /// Session that owns the task and edits.
+        session: String,
+        /// Owner message sequence that identifies the task.
+        source: i64,
+        /// Exclusive edit ID from the previous page.
+        before: Option<i64>,
     },
     /// Read the exact diff stored for an edit.
     #[serde(rename = "edit.diff")]
@@ -746,12 +787,62 @@ pub struct ServerInfo {
     /// Whether project configuration was enabled for this server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_config: Option<bool>,
+    /// Settings files loaded by the server, when reported by this protocol peer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_sources: Option<ConfigSources>,
     /// Selected model.
     pub model: String,
     /// Reason command execution is unavailable, if any.
     pub commands_unavailable: Option<String>,
     /// Native sandbox status.
     pub sandbox: SandboxInfo,
+}
+
+/// Startup configuration provenance without file paths or contents.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ConfigSources {
+    /// Which user Lua file was loaded, if any.
+    pub user: UserConfigSource,
+    /// Whether `.rexy/config.lua` was loaded.
+    pub project: bool,
+    /// Whether a saved provider choice was loaded as a fallback.
+    pub saved_provider: bool,
+    /// Origin of the startup model, distinct from later session model selections.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup_model: Option<StartupModelSource>,
+}
+
+/// Input that selected the server's startup model. Contains no settings values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartupModelSource {
+    /// The built-in offline provider.
+    Offline,
+    /// The `--model` startup override.
+    CommandLine,
+    /// Trusted project Lua settings.
+    ProjectFile,
+    /// The explicit `--config` Lua file.
+    ExplicitFile,
+    /// The default user Lua file.
+    DefaultFile,
+    /// A saved provider setup choice.
+    SavedProvider,
+    /// The `REXY_OPENAI_MODEL` fallback.
+    Environment,
+}
+
+/// Where the server loaded its user Lua settings from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UserConfigSource {
+    /// No user Lua settings were loaded.
+    #[default]
+    None,
+    /// The default user `init.lua` was loaded.
+    DefaultFile,
+    /// The file selected by `--config` was loaded.
+    ExplicitFile,
 }
 
 /// Reported status of the platform sandbox.
@@ -855,9 +946,36 @@ pub struct ModelUpdate {
     pub summary: String,
 }
 
+/// Progress reported by the work model for the current session goal.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct WorkGoal {
+    /// Short description of the overall goal.
+    pub objective: String,
+    /// First pending outcome, if present.
+    pub next: Option<String>,
+    /// Number of tasks in the current scope.
+    pub total: usize,
+    /// Number reported done.
+    pub done: usize,
+    /// Tasks with prior observations or invalid references to review.
+    #[serde(default)]
+    pub needs_review: usize,
+    /// Number blocked on prerequisites.
+    pub blocked: usize,
+    /// Number waiting for decisions.
+    pub decisions: usize,
+    /// Number explicitly deferred.
+    pub deferred: usize,
+    /// True for a proposed plan before the user asks to start.
+    pub proposed: bool,
+}
+
 /// The result of scanning a page, including events hidden from the client.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct EventPage {
+    /// Current roadmap on the last page, when tracking multi-task work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_goal: Option<WorkGoal>,
     /// Updated sandbox status, including a check that completed during this session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<SandboxInfo>,
@@ -1019,6 +1137,9 @@ pub struct ActivityPage {
     /// Task work performed by the host between model calls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_stage: Option<TaskStage>,
+    /// A provider is compressing older conversation records.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub summarizing: bool,
     /// When the active turn began model work, in Unix milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_started_at_ms: Option<i64>,

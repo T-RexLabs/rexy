@@ -70,8 +70,8 @@ impl Catalog {
                 },
                 None => Route::Turn(candidate.name.clone()),
             };
-            routes.insert(native.clone(), route);
             natives.insert((candidate.goal, candidate.name), native.clone());
+            routes.insert(native.clone(), route);
             if !candidate.offered {
                 continue;
             }
@@ -188,10 +188,12 @@ impl Catalog {
             Some(ref progress)
                 if turn.is_empty()
                     && !reply.text.trim().is_empty()
+                    && progress.goal_change.is_none()
+                    && progress.goal_source.is_none()
                     && progress
                         .intent
                         .as_ref()
-                        .is_none_or(|intent| intent.review.is_none()) =>
+                        .is_none_or(|intent| intent.review.is_none() && !intent.has_plan()) =>
             {
                 return reply_text(reply.text);
             }

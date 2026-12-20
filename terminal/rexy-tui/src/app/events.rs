@@ -191,6 +191,7 @@ impl App {
         self.current_provider = page.model_provider;
         self.pending_findings = page.pending_findings;
         if !page.more {
+            self.work_goal = page.work_goal;
             self.activity.observe_edits(&page.edits);
             self.improvement_suggestion = page.improvement_suggestion;
         }

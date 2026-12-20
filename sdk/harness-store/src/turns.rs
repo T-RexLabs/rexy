@@ -6,6 +6,118 @@ use crate::{
 };
 use rusqlite::{params, OptionalExtension, Row};
 
+/// Current execution activity for an advisory work review.
+pub struct ReviewActivity {
+    /// Rejected replies for this owner request, including previous runs.
+    pub rejections: u32,
+    /// True on the first follow-up after a rejected reply.
+    pub retrying: bool,
+    /// Responses in this run since the latest progress or rejection.
+    pub calls: u32,
+    /// Last applied edit or review boundary in the current interval.
+    pub boundary: i64,
+    /// Most recent distinct applied edit in this run after the review boundary.
+    pub edit: Option<i64>,
+    /// First confirmed process failure in the interval.
+    pub first_failure: Option<i64>,
+    /// First confirmed successful process exit in the interval.
+    pub first_success: Option<i64>,
+    /// Most recent confirmed process failure.
+    pub failed: Option<i64>,
+    /// Most recent confirmed successful process exit.
+    pub passed: Option<i64>,
+    /// Latest model output in this interval, for retaining its complete tool batch.
+    pub latest: Option<i64>,
+    /// First request after reopening a suspended work review.
+    pub resumed: bool,
+}
+
+/// Stable task IDs from the worker's advisory review of one session goal.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct ReviewProgress {
+    /// Original owner message for the goal.
+    pub goal: i64,
+    /// Active tasks still awaiting completion at the first rejection.
+    pub pending: Vec<usize>,
+    /// Active tasks with accepted completion observations.
+    pub done: std::collections::BTreeSet<usize>,
+}
+
+impl ReviewProgress {
+    fn advance(&mut self, current: Self) -> bool {
+        // Freeze the first set so adding, renaming or cycling tasks cannot
+        // replenish retries. Only newly completed work earns another turn.
+        if self.goal != current.goal || !self.done.is_subset(&current.done) {
+            return false;
+        }
+        let advanced = self
+            .pending
+            .iter()
+            .any(|id| current.done.contains(id) && !self.done.contains(id));
+        if advanced {
+            self.done = current.done;
+        }
+        advanced
+    }
+}
+
+/// A handled work update or the first handled turn for an owner request.
+pub struct PlanUpdate {
+    /// Stable source message in the same session.
+    pub source: i64,
+    /// Saved response sequence.
+    pub sequence: i64,
+    /// Worker attempt that produced the response.
+    pub run: i64,
+    /// Original progress JSON, independent of the model context window.
+    /// Absent if the request selected a goal without a plan update.
+    pub progress: Option<String>,
+}
+
+impl Store {
+    /// Read committed plan updates in turn order, excluding rejected or superseded replies.
+    /// Include each new request once even if the model only replies with text.
+    /// # Errors
+    /// Returns an error if the session history cannot be read.
+    pub fn plan_updates(&self, session: &str, after: i64) -> Result<(i64, Vec<PlanUpdate>), Error> {
+        let mut query = self.connection.prepare_cached(
+            "SELECT t.input_sequence, t.output_sequence, e.run_id,
+              CASE WHEN json_valid(CAST(p.bytes AS TEXT))
+                THEN CASE WHEN json_extract(CAST(p.bytes AS TEXT), '$.content.finish')='work'
+                     THEN json_extract(CAST(p.bytes AS TEXT), '$.content.progress') END END
+             FROM model_turns t JOIN events e ON e.session_id=t.session_id AND e.sequence=t.output_sequence
+             JOIN payloads p ON p.digest=e.payload_digest
+             WHERE t.session_id=?1 AND t.input_sequence>?2 AND t.handled=1 AND t.suppressed=0
+               AND e.kind='model_output' ORDER BY t.input_sequence"
+        )?;
+        let mut owner = self.connection.prepare_cached(
+            "SELECT max(sequence) FROM events WHERE session_id=?1 AND sequence<?2 AND sequence>?3
+             AND kind='message' AND actor=(SELECT owner FROM sessions WHERE id=?1)",
+        )?;
+        let mut cursor = after;
+        let mut updates = Vec::new();
+        let mut rows = query.query(params![session, after])?;
+        while let Some(row) = rows.next()? {
+            let progress: Option<String> = row.get(3)?;
+            // A work response needs its original request even on a later turn.
+            // Other turns only need to surface a newly handled owner message.
+            let since = if progress.is_some() { 0 } else { cursor };
+            cursor = row.get(0)?;
+            let source: Option<i64> =
+                owner.query_row(params![session, cursor, since], |r| r.get(0))?;
+            if let Some(source) = source {
+                updates.push(PlanUpdate {
+                    source,
+                    sequence: row.get(1)?,
+                    run: row.get(2)?,
+                    progress,
+                });
+            }
+        }
+        Ok((cursor, updates))
+    }
+}
+
 /// How the worker will handle the stored provider response.
 #[derive(Clone, Copy)]
 enum Handling {
@@ -21,6 +133,8 @@ pub struct ModelTurn {
     pub input_sequence: i64,
     /// Most recent context event included in the model request.
     pub source_through: i64,
+    /// Owner message selected when this request was assembled, if recorded.
+    pub owner_source: Option<i64>,
     /// Sequence of the finalized response, if the provider returned one.
     pub output_sequence: Option<i64>,
     /// Whether the worker handled every proposal from this response.
@@ -129,7 +243,7 @@ impl Store {
         Ok(self
             .connection
             .query_row(
-                "SELECT input_sequence, source_through, output_sequence, handled, followup
+                "SELECT input_sequence, source_through, output_sequence, handled, followup, owner_source
              FROM model_turns WHERE session_id = ?1 ORDER BY input_sequence DESC LIMIT 1",
                 [session],
                 |row| {
@@ -139,6 +253,7 @@ impl Store {
                         output_sequence: row.get(2)?,
                         handled: row.get(3)?,
                         followup: row.get(4)?,
+                        owner_source: row.get(5)?,
                     })
                 },
             )
@@ -871,7 +986,8 @@ impl Store {
         )?)
     }
 
-    /// Checks whether the latest suspension since an unanswered input was a model deadline.
+    /// Checks whether the last attempted call timed out. A missing connection
+    /// prevents dispatch, so its suspension must not mask an earlier deadline.
     /// # Errors
     /// Returns an error if storage cannot read the suspension.
     pub fn model_request_timed_out(&self, session: &str, input: i64) -> Result<bool, Error> {
@@ -881,6 +997,7 @@ impl Store {
                 "SELECT CAST(p.bytes AS TEXT)
              FROM events e JOIN payloads p ON p.digest = e.payload_digest
              WHERE e.session_id = ?1 AND e.sequence > ?2 AND e.kind = 'run_suspended'
+               AND instr(CAST(p.bytes AS TEXT) || char(10), 'provider_connection_unavailable' || char(10)) != 1
              ORDER BY e.sequence DESC LIMIT 1",
                 params![session, input],
                 |row| row.get::<_, String>(0),
@@ -959,13 +1076,40 @@ impl Store {
         payload: &[u8],
         now_ms: i64,
     ) -> Result<i64, Error> {
+        self.begin_model_turn_for_owner_source(lease, source_through, None, payload, now_ms)
+    }
+
+    /// Records a model request and its selected owner message in one transaction.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid source, a stale lease, an open turn, or a database failure.
+    pub fn begin_model_turn_for_owner_source(
+        &mut self,
+        lease: &Lease,
+        source_through: i64,
+        owner_source: Option<i64>,
+        payload: &[u8],
+        now_ms: i64,
+    ) -> Result<i64, Error> {
         let transaction = self.write()?;
         require_lease(&transaction, lease, now_ms)?;
+        if let Some(source) = owner_source {
+            let valid: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM events e JOIN sessions s ON s.id = e.session_id
+                 WHERE e.session_id = ?1 AND e.sequence = ?2 AND e.sequence <= ?3
+                   AND e.kind = 'message' AND e.actor = s.owner)",
+                params![lease.session(), source, source_through],
+                |row| row.get(0),
+            )?;
+            if !valid {
+                return Err(Error::TurnState);
+            }
+        }
         let sequence = append_worker_record(&transaction, lease, "model_input", payload, now_ms)?;
         transaction.execute(
-            "INSERT INTO model_turns (session_id, input_sequence, source_through)
-             VALUES (?1, ?2, ?3)",
-            params![lease.session(), sequence, source_through],
+            "INSERT INTO model_turns (session_id, input_sequence, source_through, owner_source)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![lease.session(), sequence, source_through, owner_source],
         )?;
         transaction.commit()?;
         Ok(sequence)
@@ -1159,6 +1303,136 @@ impl Store {
         Ok(true)
     }
 
+    /// Counts rejected replies for one request and model calls in this run
+    /// since the most recent checkpoint, rejection or applied edit.
+    /// Reading the ledger keeps recovery independent of context compaction.
+    ///
+    /// # Errors
+    /// Returns an error if the session history cannot be read.
+    pub fn work_review_activity(
+        &self,
+        lease: &Lease,
+        source: i64,
+        checkpoint: i64,
+    ) -> Result<ReviewActivity, Error> {
+        let session = lease.session();
+        let (rejections, last): (u32, i64) = self.connection.query_row(
+            "SELECT count(*), coalesce(max(e.sequence), 0)
+             FROM events e JOIN payloads p ON p.digest = e.payload_digest
+             WHERE e.session_id = ?1 AND e.sequence > ?2 AND e.kind = 'work_review_required'
+               AND json_extract(CAST(p.bytes AS TEXT), '$.source_sequence') = ?2
+               AND json_extract(CAST(p.bytes AS TEXT), '$.code') = 'work_review_required'",
+            params![session, source],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let since = source.max(checkpoint).max(last);
+        let retrying = last > 0
+            && self
+                .latest_model_turn(session)?
+                .and_then(|turn| turn.output_sequence)
+                .is_some_and(|output| output < last);
+        let edit: Option<i64> = self.connection.query_row(
+            "SELECT max(e.sequence) FROM events e JOIN actions a ON a.id=e.action_id
+             AND a.session_id=e.session_id JOIN payloads p ON p.digest=e.payload_digest
+             WHERE e.session_id=?1 AND e.run_id=?2 AND e.sequence>?3
+               AND e.kind='tool_result' AND a.state='succeeded' AND a.turn_input_sequence IS NOT NULL
+               AND a.tool IN ('workspace.edit','workspace.apply_patch','workspace.replace')
+               AND json_valid(CAST(p.bytes AS TEXT))
+               AND json_extract(CAST(p.bytes AS TEXT),'$.state')='applied'
+               AND NOT EXISTS (
+                 SELECT 1 FROM actions prior JOIN events earlier ON earlier.session_id=prior.session_id
+                   AND earlier.action_id=prior.id AND earlier.kind='tool_result'
+                 JOIN payloads old ON old.digest=earlier.payload_digest
+                 WHERE prior.session_id=?1 AND earlier.run_id=?2 AND earlier.sequence>?3
+                   AND earlier.sequence<e.sequence AND prior.input_digest=a.input_digest
+                   AND prior.tool=a.tool AND prior.state='succeeded'
+                   AND json_valid(CAST(old.bytes AS TEXT))
+                   AND json_extract(CAST(old.bytes AS TEXT),'$.state')='applied')",
+            params![session, lease.run_id(), since], |row| row.get(0),
+        )?;
+        let boundary = edit.unwrap_or(since);
+        let (calls, latest) = self.connection.query_row(
+            "SELECT count(*), max(sequence) FROM events WHERE session_id=?1 AND run_id=?2
+             AND kind='model_output' AND sequence>?3",
+            params![session, lease.run_id(), boundary],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let resumed = calls == 0
+            && edit.is_none()
+            && self.connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM events e JOIN payloads p ON e.payload_digest=p.digest
+             WHERE e.session_id=?1 AND e.sequence>?2 AND e.kind='run_suspended'
+               AND CAST(p.bytes AS TEXT)='work_review_required'
+               AND NOT EXISTS(SELECT 1 FROM events later WHERE later.session_id=?1
+                 AND later.kind='model_output' AND later.sequence>e.sequence))",
+                params![session, source],
+                |row| row.get(0),
+            )?;
+        // A receipt, dispatch or repeated poll cannot extend the interval.
+        let (first_failure, first_success, failed, passed) = self.connection.query_row(
+            "WITH checks AS (
+               SELECT e.sequence, json_extract(CAST(p.bytes AS TEXT),'$.state') AS status,
+                      json_extract(CAST(p.bytes AS TEXT),'$.output.exit_code') AS code
+               FROM events e JOIN actions a ON a.id=e.action_id AND a.session_id=e.session_id
+               JOIN payloads p ON p.digest=e.payload_digest
+               WHERE e.session_id=?1 AND e.run_id=?2 AND e.sequence>?3 AND e.kind='tool_result'
+                 AND a.turn_input_sequence IS NOT NULL AND a.state='succeeded'
+                 AND a.tool IN ('workspace.command','workspace.command_result')
+                 AND json_valid(CAST(p.bytes AS TEXT))
+                 AND json_type(CAST(p.bytes AS TEXT),'$.output.exit_code')='integer')
+             SELECT min(sequence) FILTER (WHERE status='failed' AND code!=0),
+                    min(sequence) FILTER (WHERE status='succeeded' AND code=0),
+                    max(sequence) FILTER (WHERE status='failed' AND code!=0),
+                    max(sequence) FILTER (WHERE status='succeeded' AND code=0) FROM checks",
+            params![session, lease.run_id(), boundary],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+        Ok(ReviewActivity {
+            rejections,
+            retrying,
+            calls,
+            boundary,
+            edit,
+            first_failure,
+            first_success,
+            failed,
+            passed,
+            latest,
+            resumed,
+        })
+    }
+
+    /// True if the same result has not already been delivered by this tool.
+    /// # Errors
+    /// Returns an error if action history is unavailable.
+    pub fn is_new_observation(
+        &self,
+        session: &str,
+        source: i64,
+        sequence: i64,
+    ) -> Result<bool, Error> {
+        Ok(self.connection.query_row(
+            "SELECT count(*)=1 FROM events e JOIN actions a ON a.id=e.action_id AND a.session_id=e.session_id
+             WHERE e.session_id=?1 AND e.sequence>?2 AND e.sequence<=?3 AND e.kind='tool_result'
+               AND (a.tool,e.payload_digest)=(SELECT t.tool,s.payload_digest FROM events s
+                    JOIN actions t ON t.id=s.action_id AND t.session_id=s.session_id
+                    WHERE s.session_id=?1 AND s.sequence=?3 AND s.kind='tool_result')",
+            params![session, source, sequence], |row| row.get(0),
+        )?)
+    }
+
+    /// Counts responses following a checked observation in the current run.
+    /// # Errors
+    /// Returns an error if the session history cannot be read.
+    pub fn responses_after(&self, lease: &Lease, sequence: i64) -> Result<u32, Error> {
+        Ok(self.connection.query_row(
+            "SELECT count(*) FROM events WHERE session_id=?1 AND run_id=?2
+             AND kind='model_output' AND sequence>?3",
+            params![lease.session(), lease.run_id(), sequence],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Suppresses a premature ordinary work reply and records the review diagnostic.
     /// Returns whether one repair may be attempted for this user request.
     /// # Errors
@@ -1179,7 +1453,7 @@ impl Store {
         )
     }
 
-    /// Records a bounded repair instruction under the same one-retry rule.
+    /// Records a bounded repair instruction without task evidence.
     /// # Errors
     /// Returns an error for a stale lease or storage failure.
     pub fn reject_work_reply_with_detail(
@@ -1190,19 +1464,78 @@ impl Store {
         detail: &str,
         now_ms: i64,
     ) -> Result<bool, Error> {
+        self.reject_work_reply_with_progress(lease, input, source, detail, None, now_ms)
+    }
+
+    /// Rejects a premature reply and records the repair decision with the turn.
+    /// After one repair the same request must complete an original task
+    /// or make a bounded intermediate change with a successful command.
+    /// # Errors
+    /// Returns an error for a stale lease, invalid review record or storage failure.
+    pub fn reject_work_reply_with_progress(
+        &mut self,
+        lease: &Lease,
+        input: i64,
+        source: i64,
+        detail: &str,
+        mut progress: Option<ReviewProgress>,
+        now_ms: i64,
+    ) -> Result<bool, Error> {
         let transaction = self.write()?;
         require_lease(&transaction, lease, now_ms)?;
-        let retry = !transaction.query_row(
-            "SELECT EXISTS (SELECT 1 FROM events e JOIN payloads p ON p.digest = e.payload_digest
-               WHERE e.session_id = ?1 AND e.sequence > ?2 AND e.kind = 'work_review_required'
-               AND json_extract(CAST(p.bytes AS TEXT), '$.code') = 'work_review_required')",
-            params![lease.session(), source],
-            |row| row.get::<_, bool>(0),
-        )?;
-        let payload = serde_json::json!({
+        let previous: Option<(i64, Option<String>, u32)> = transaction
+            .query_row(
+                "SELECT e.sequence, json_extract(CAST(p.bytes AS TEXT), '$.progress'),
+                        COALESCE(json_extract(CAST(p.bytes AS TEXT), '$.partial_retries'), 0)
+             FROM events e JOIN payloads p ON p.digest = e.payload_digest
+             WHERE e.session_id = ?1 AND e.sequence > ?2 AND e.kind = 'work_review_required'
+               AND json_extract(CAST(p.bytes AS TEXT), '$.code') = 'work_review_required'
+             ORDER BY e.sequence DESC LIMIT 1",
+                params![lease.session(), source],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let mut partial_retries = 0;
+        let retry = match previous {
+            None => true,
+            // Older diagnostics lack task IDs. Preserve their original limit.
+            Some((_, None, _)) => {
+                progress = None;
+                false
+            }
+            Some((after, Some(saved), used)) => {
+                let mut prior: ReviewProgress =
+                    serde_json::from_str(&saved).map_err(|_| Error::TurnState)?;
+                partial_retries = used;
+                let mut retry = false;
+                if let Some(current) = progress {
+                    let still_open = prior.goal == current.goal
+                        && prior.done.is_subset(&current.done)
+                        && current.pending.iter().any(|id| prior.pending.contains(id));
+                    retry = prior.advance(current);
+                    // Partial steps can extend the request twice. Neither a new
+                    // plan nor a command status poll can replenish this allowance.
+                    if !retry
+                        && still_open
+                        && used < 2
+                        && changed_then_checked(&transaction, lease.session(), source, after)?
+                    {
+                        partial_retries += 1;
+                        retry = true;
+                    }
+                }
+                progress = Some(prior);
+                retry
+            }
+        };
+        let mut payload = serde_json::json!({
             "code": "work_review_required", "source_sequence": source, "retrying": retry,
-            "detail": detail.chars().take(512).collect::<String>()
+            "detail": detail.chars().take(1024).collect::<String>()
         });
+        if let Some(progress) = progress {
+            payload["progress"] = serde_json::json!(progress);
+            payload["partial_retries"] = partial_retries.into();
+        }
         record_work_review(&transaction, lease, input, &payload, retry, now_ms)?;
         transaction.commit()?;
         Ok(retry)
@@ -1510,8 +1843,23 @@ impl Store {
         let transaction = self.write()?;
         let cleared =
             transaction.execute("DELETE FROM worker_pauses WHERE session_id = ?1", [session])?;
-        // Older workers settled standalone plans as empty tool batches. Restore the
-        // follow-up before routing so an explicit resume uses the original request.
+        // An explicit retry resumes the rejected reply, never its preceding tools.
+        // Leave the review history intact so a retry cannot reset the automatic budget.
+        transaction.execute(
+            "UPDATE model_turns SET followup = 1
+             WHERE session_id = ?1 AND handled = 1 AND suppressed = 1 AND followup = 0
+               AND input_sequence = (SELECT MAX(input_sequence) FROM model_turns WHERE session_id = ?1)
+               AND EXISTS (
+                 SELECT 1 FROM events output
+                 JOIN events stop ON stop.session_id = output.session_id AND stop.run_id = output.run_id
+                 JOIN payloads reason ON reason.digest = stop.payload_digest
+                 WHERE output.session_id = ?1 AND output.sequence = model_turns.output_sequence
+                   AND stop.sequence > output.sequence AND stop.kind = 'run_suspended'
+                   AND CAST(reason.bytes AS TEXT) = 'work_review_required')",
+            [session],
+        )?;
+        // An explicit retry after a stopped standalone plan should use the
+        // original request. Older workers called these empty tool batches.
         transaction.execute(
             "UPDATE model_turns SET followup = 1
              WHERE session_id = ?1 AND handled = 1 AND followup = 0 AND suppressed = 0
@@ -1522,7 +1870,7 @@ impl Store {
                JOIN payloads reason ON reason.digest = stop.payload_digest
                WHERE output.session_id = ?1 AND output.sequence = model_turns.output_sequence
                AND stop.sequence > output.sequence AND stop.kind = 'run_suspended'
-               AND CAST(reason.bytes AS TEXT) = 'empty_tool_response'
+               AND CAST(reason.bytes AS TEXT) IN ('empty_tool_response','repeated_plan_without_action')
                AND CASE WHEN json_valid(CAST(body.bytes AS TEXT)) THEN
                  json_extract(CAST(body.bytes AS TEXT), '$.content.finish') = 'work'
                  AND json_array_length(CAST(body.bytes AS TEXT), '$.content.calls') = 0 END)",
@@ -1572,6 +1920,39 @@ fn map_context(row: &Row<'_>) -> rusqlite::Result<ContextRecord> {
         action_id: row.get(6)?,
         action_state: row.get(7)?,
     })
+}
+
+// Only an applied edit followed by a fresh successful process qualifies.
+// These receipts allow more work, never a completion verdict.
+fn changed_then_checked(
+    transaction: &rusqlite::Transaction<'_>,
+    session: &str,
+    source: i64,
+    after: i64,
+) -> Result<bool, Error> {
+    Ok(transaction.query_row(
+        "WITH results AS (
+           SELECT e.sequence, a.tool, a.input_digest, CAST(p.bytes AS TEXT) AS body
+           FROM events e JOIN actions a ON a.id=e.action_id AND a.session_id=e.session_id
+           JOIN payloads p ON p.digest=e.payload_digest
+           WHERE e.session_id=?1 AND e.sequence>?3 AND e.kind='tool_result'
+             AND a.state='succeeded' AND a.turn_input_sequence IS NOT NULL
+             AND a.tool IN ('workspace.edit','workspace.apply_patch','workspace.replace','workspace.command')
+             AND json_valid(CAST(p.bytes AS TEXT))
+         )
+         SELECT EXISTS (
+           SELECT 1 FROM results edit JOIN results cmd ON cmd.sequence>edit.sequence
+           WHERE edit.tool!='workspace.command' AND json_extract(edit.body,'$.state')='applied'
+             AND cmd.tool='workspace.command' AND json_extract(cmd.body,'$.state')='succeeded'
+             AND json_extract(cmd.body,'$.output.exit_code')=0
+             AND NOT EXISTS (
+               SELECT 1 FROM actions prior
+               WHERE prior.session_id=?1 AND prior.tool=edit.tool AND prior.state='succeeded'
+                 AND prior.turn_input_sequence>?2 AND prior.turn_input_sequence<?3
+                 AND prior.input_digest=edit.input_digest))",
+        params![session,source,after],
+        |row| row.get(0),
+    )?)
 }
 
 fn record_work_review(
@@ -1662,5 +2043,28 @@ impl<'a> Suspension<'a> {
             Some((reason, detail)) => Self::with_detail(reason, detail),
             None => Self::new(payload),
         }
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::ReviewProgress;
+
+    #[test]
+    fn only_new_completions_from_the_initial_backlog_extend_repairs() {
+        let snapshot = |goal, pending: &[usize], done: &[usize]| ReviewProgress {
+            goal,
+            pending: pending.to_vec(),
+            done: done.iter().copied().collect(),
+        };
+        let mut saved = snapshot(12, &[1, 2, 3], &[0]);
+        assert!(!saved.advance(snapshot(12, &[1, 2], &[0])));
+        assert!(!saved.advance(snapshot(12, &[1, 2, 3], &[0, 4])));
+        assert!(!saved.advance(snapshot(88, &[2, 3], &[0, 1])));
+        assert!(saved.advance(snapshot(12, &[2, 3, 4], &[0, 1])));
+        assert!(!saved.advance(snapshot(12, &[1, 3, 4], &[0, 2])));
+        assert!(!saved.advance(snapshot(12, &[2, 3], &[0, 1, 4])));
+        assert!(saved.advance(snapshot(12, &[3], &[0, 1, 2])));
+        assert!(!saved.advance(snapshot(12, &[3], &[0, 1, 2])));
     }
 }

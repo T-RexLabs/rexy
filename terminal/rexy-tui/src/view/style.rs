@@ -19,7 +19,7 @@ pub(super) fn phase_style(phase: &Phase, colors: &ActivityColors) -> Style {
     let tone = match phase {
         Phase::Disconnected | Phase::Stopped(_) => Tone::Error,
         Phase::Paused | Phase::Pausing => Tone::Warning,
-        Phase::Running | Phase::Queued => Tone::Working,
+        Phase::Starting | Phase::Running | Phase::Queued => Tone::Working,
         _ => Tone::Notice,
     };
     activity_style(tone, colors)

@@ -613,6 +613,17 @@ fn update_plan_combines_with_calls_and_degrades_to_a_reply_without_them() -> Res
     };
     assert_eq!(progress.findings[0].sequence, 4);
     assert_eq!(calls.len(), 1);
+    let mut proposed = plan.clone();
+    proposed["goal_change"] = json!({"proposed":true});
+    proposed["intent"] =
+        json!({"profile":"feature", "steps":["Build","Check"],"acceptance":["Works","Tests pass"]});
+    let proposal = catalog.parse(NativeReply {
+        text: "Here is the proposed plan".to_owned(),
+        calls: vec![call("p", "update_plan", &proposed)],
+    });
+    assert!(
+        matches!(proposal, Ok(Content::Work {progress,..}) if progress.goal_change.as_deref().is_some_and(|c|c.proposed))
+    );
     let alone = catalog.parse(NativeReply {
         text: "Here is the answer".to_owned(),
         calls: vec![call("a", "update_plan", &plan)],
@@ -818,5 +829,30 @@ fn program_guidance_requires_an_offered_tool_and_keeps_the_mode() {
             before.split("## Mode").nth(1),
             after.split("## Mode").nth(1)
         );
+    }
+}
+
+#[test]
+fn a_saved_decision_preserves_the_authorized_tool_catalog() {
+    let host = json!({"workspace_mode":"work"});
+    let mut request = request(vec![state(&json!({"host":host}))]);
+    request.turn_tools.extend([
+        turn_tool("workspace.apply_patch"),
+        turn_tool("workspace.search"),
+        turn_tool("workspace.list"),
+        turn_tool("tools.execute"),
+    ]);
+    let initial = Catalog::of(&request);
+    for phase in ["implement", "investigate", "review"] {
+        request.messages.push(state(&json!({
+            "host":host,
+            "continuation":{"memory":{"phase":phase,"decision":"Follow the link","question":""}}
+        })));
+        let catalog = Catalog::of(&request);
+        assert_eq!(catalog.definitions(), initial.definitions());
+        assert!(catalog
+            .definitions()
+            .iter()
+            .any(|tool| { tool.name == catalog.native_name(None, "workspace.read") }));
     }
 }

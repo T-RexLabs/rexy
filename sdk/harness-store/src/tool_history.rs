@@ -260,6 +260,31 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Returns the original sequence named by a successful history lookup.
+    /// The caller must validate that result separately before suggesting it.
+    /// # Errors
+    /// Returns an error if session history cannot be read.
+    pub fn lookup_target(
+        &self,
+        session: &str,
+        lookup_tool: &str,
+        sequence: i64,
+    ) -> Result<Option<i64>, Error> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT json_extract(CAST(p.bytes AS TEXT), '$.sequence')
+             FROM events e JOIN actions a ON a.id=e.action_id AND a.session_id=e.session_id
+             JOIN payloads p ON p.digest=e.payload_digest
+             WHERE e.session_id=?1 AND e.sequence=?2 AND e.kind='tool_result'
+               AND a.tool=?3 AND a.state='succeeded' AND json_valid(CAST(p.bytes AS TEXT))",
+                params![session, sequence, lookup_tool],
+                |row| row.get::<_, Option<i64>>(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
     /// Reads a result by its session-local event sequence and byte offset.
     ///
     /// # Errors

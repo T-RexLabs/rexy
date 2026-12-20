@@ -9,7 +9,7 @@ use url::Url;
 pub(super) const MAX_RESPONSE_BYTES: u64 = 1_048_576;
 
 /// Parses the host's `work_state` record from a request, when present.
-pub(super) fn work_state(request: &Request) -> Option<serde_json::Value> {
+pub(crate) fn work_state(request: &Request) -> Option<serde_json::Value> {
     request
         .messages
         .iter()
@@ -35,6 +35,53 @@ pub(super) fn native_prompt(extra: &str) -> String {
     } else {
         format!("{base}\n\n## Assignment instructions\n{extra}")
     }
+}
+
+/// Separate operator configuration from bundled templates. Preserve the protocol,
+/// endpoint, verified account and host instructions. API adapters scope every ID
+/// to their credential source before exposing it to the session picker.
+pub(super) fn session_connections(
+    backend: &str,
+    endpoint: &str,
+    registration: Option<&str>,
+    instructions: &str,
+) -> Vec<String> {
+    use super::native::legacy;
+    let account = registration.map_or_else(String::new, |value| format!("{value}\0"));
+    let stable = revision(
+        backend,
+        endpoint,
+        &format!("session-v1\0{account}{instructions}"),
+    );
+    let mut previous = format!("{account}{}", legacy::BASE);
+    if !instructions.is_empty() {
+        previous.push_str("\n\n## Assignment instructions\n");
+        previous.push_str(instructions);
+    }
+    std::iter::once(stable)
+        .chain(
+            legacy::MANIFESTS
+                .iter()
+                .map(|manifest| revision(backend, endpoint, &format!("{previous}\0{manifest}"))),
+        )
+        .collect()
+}
+
+pub(super) fn scope_connections(ids: &mut [String], scope: &str) {
+    for id in ids {
+        *id = scoped_revision(id, scope);
+    }
+}
+
+pub(super) fn bind_session(current: &mut String, ids: &[String], identity: &str) -> bool {
+    if *current == identity {
+        return true;
+    }
+    if !ids.iter().any(|id| id == identity) {
+        return false;
+    }
+    identity.clone_into(current);
+    true
 }
 
 /// Pins the composition template manifest and configured instructions.
@@ -336,8 +383,18 @@ impl<R: Read> Events<R> {
     }
 
     pub(super) fn next(&mut self) -> Result<&[u8], Error> {
+        self.next_checked(|| Ok(()))
+    }
+
+    // Check between lines too. An SSE server can send comments indefinitely
+    // without producing a single data event.
+    pub(super) fn next_checked(
+        &mut self,
+        mut check: impl FnMut() -> Result<(), Error>,
+    ) -> Result<&[u8], Error> {
         self.data.clear();
         loop {
+            check()?;
             self.line.clear();
             let used = self
                 .reader

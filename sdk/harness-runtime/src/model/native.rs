@@ -10,6 +10,7 @@ mod catalog;
 mod code_intent;
 mod controls;
 mod history;
+pub(super) mod legacy;
 mod names;
 pub(super) mod prompt;
 mod schema;
@@ -18,6 +19,16 @@ pub(super) use catalog::Catalog;
 pub(super) use history::conversation;
 
 use serde_json::Value;
+
+/// Keep plan updates and requests for prerequisites available during recovery.
+/// The worker still reviews replies from providers that ignore tool choice.
+pub(super) fn requires_action(request: &super::Request) -> bool {
+    !request.turn_tools.is_empty()
+        && !prompt::is_summary(request)
+        && super::wire::work_state(request).is_some_and(|state| {
+            state["host"]["workspace_mode"] == "work" && state["continuation"].is_object()
+        })
+}
 
 /// A function the model may call, under a name valid on every provider.
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -10,9 +10,45 @@ use serde::{Deserialize, Serialize};
 
 pub(super) const WORK_STATE: &str = "work_state";
 
+// A saved decision can lead to one new question. Preserve that transition
+// for existing sessions without granting credit for another plan.
+pub(super) fn reopens_investigation(
+    request: &Request,
+    previous: &WorkProgress,
+    progress: &WorkProgress,
+) -> bool {
+    let (Some(before), Some(next)) = (&previous.focus, &progress.focus) else {
+        return false;
+    };
+    if before.task != next.task
+        || before.decision.trim().is_empty()
+        || !before.question.trim().is_empty()
+        || next.question.trim().is_empty()
+    {
+        return false;
+    }
+    let Some(state) = crate::model::work_state(request) else {
+        return false;
+    };
+    let step = &state["continuation"];
+    state["host"]["workspace_mode"] == "work"
+        && step["task"] == next.task
+        && step["memory"]["phase"] == "implement"
+        && step["memory"]["question"] == ""
+}
+
+pub(super) struct WorkState {
+    pub(super) message: Message,
+    pub(super) stalled: bool,
+    pub(super) rebuild_from: Option<i64>,
+    pub(super) keep: Vec<i64>,
+}
+
 #[derive(Serialize)]
-struct State {
+struct State<'a> {
     goal_proposals_available: bool,
+    #[serde(flatten)]
+    goals: super::roadmap::Context<'a>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     planning_required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -43,6 +79,62 @@ struct State {
     tool_discovery: Option<ToolDiscovery>,
     #[serde(skip_serializing_if = "Option::is_none")]
     host: Option<serde_json::Value>,
+}
+
+impl State<'_> {
+    fn project(self, window: u32, current: Option<i64>) -> Result<WorkState, Error> {
+        let stalled = self
+            .goals
+            .continuation
+            .as_ref()
+            .is_some_and(|step| step.stalled);
+        let focus = self.goals.continuation.as_ref();
+        let rebuild_from = focus.and_then(|step| step.rebuild_from);
+        let keep = focus
+            .map(super::roadmap::Continuation::protected_results)
+            .unwrap_or_default();
+        Ok(WorkState {
+            rebuild_from,
+            keep,
+            message: note(0, WORK_STATE, &self.encode(window, current)?),
+            stalled,
+        })
+    }
+
+    fn encode(mut self, window: u32, current: Option<i64>) -> Result<String, Error> {
+        if self.goals.continuation.is_some() {
+            // The latest unscoped notes can refer to another task or stale file.
+            self.progress = None;
+        }
+        let full = serde_json::to_string(&self)?;
+        let Some(goal) = self.goals.roadmap else {
+            return Ok(full);
+        };
+        // A long review can appear three times in a request. First remove
+        // redundant projections. The completion check always reads the ledger.
+        let budget = (window as usize).min(128 * 1024);
+        if full.len() <= budget {
+            return Ok(full);
+        }
+        if let Some(progress) = &mut self.progress {
+            if progress.intent == self.task_intent {
+                progress.intent = None;
+            }
+        }
+        if current == Some(goal.last_request) {
+            if let Some(intent) = &mut self.task_intent {
+                intent.review = None;
+            }
+        }
+        let reduced = serde_json::to_string(&self)?;
+        if reduced.len() <= budget {
+            return Ok(reduced);
+        }
+        self.goals.roadmap = None;
+        let mut state = serde_json::to_value(self)?;
+        state["roadmap"] = goal.preview(budget / 2)?;
+        Ok(serde_json::to_string(&state)?)
+    }
 }
 
 /// Extension tools that exist in this session but are not offered yet.
@@ -214,13 +306,34 @@ impl Run<'_, '_> {
         .then_some(progress))
     }
 
-    pub(super) fn work_state(&self, request: &Request) -> Result<Message, Error> {
+    fn saved_admission(&self, current: Option<i64>) -> Result<Option<AdmissionDecision>, Error> {
+        let Some(source) = current else {
+            return Ok(None);
+        };
+        self.store
+            .task_admission_decision(self.lease.session(), source)?
+            .map(|bytes| AdmissionDecision::project(&bytes))
+            .transpose()
+            .map_err(Into::into)
+    }
+
+    fn proposal_support(&self) -> bool {
+        self.finalizer
+            .as_deref()
+            .is_some_and(super::Finalizer::accepts_goal_proposals)
+    }
+
+    pub(super) fn work_state(
+        &mut self,
+        request: &Request,
+        through: i64,
+    ) -> Result<WorkState, Error> {
         let waiting = self.saved_prerequisite(request)?;
         let repeated_results = self.repeated_results()?;
-        let current = self
+        let owner = self
             .store
-            .latest_user_message(self.lease.session())?
-            .map(|(sequence, _)| sequence);
+            .latest_user_message_through(self.lease.session(), through)?;
+        let current = owner.as_ref().map(|(sequence, _)| *sequence);
         let progress = self.saved_progress(current)?;
         // Without a finalizer the request is plain work: no verification state reaches the model.
         let verifying = self.finalizer.is_some();
@@ -266,14 +379,7 @@ impl Run<'_, '_> {
                 None => None,
             }
         };
-        let task_admission = match current {
-            Some(source) => self
-                .store
-                .task_admission_decision(self.lease.session(), source)?
-                .map(|bytes| AdmissionDecision::project(&bytes))
-                .transpose()?,
-            None => None,
-        };
+        let task_admission = self.saved_admission(current)?;
         let task_qualification = self.qualification_projection(current)?;
         let task_rules_available = !restricted
             && task_admission.is_none()
@@ -282,18 +388,15 @@ impl Run<'_, '_> {
                 .finalizer
                 .as_deref()
                 .is_some_and(super::Finalizer::task_rules_available);
-        let task_draft = match current {
-            Some(source) if task_rules_available => {
-                let inline_limit = (self.context_window() as usize / 2).min(12_000);
-                self.store
-                    .pending_task_draft(self.lease.session(), source)?
-                    .map(|draft| TaskDraft::project(&draft, inline_limit))
-                    .transpose()?
-            }
-            _ => None,
-        };
+        let task_draft = self.saved_draft(current.filter(|_| task_rules_available))?;
+        let window = self.context_window();
+        let executing = !verifying
+            && !request.turn_tools.is_empty()
+            && host
+                .as_ref()
+                .is_some_and(|status| status["workspace_mode"] == "work");
         let state = State {
-            goal_proposals_available: !restricted && self.finalizer.is_some(),
+            goal_proposals_available: !restricted && self.proposal_support(),
             planning_required,
             task_rules_available: verifying.then_some(task_rules_available),
             host_owned_verification: verifying.then_some(host_owned_verification),
@@ -309,11 +412,35 @@ impl Run<'_, '_> {
             task_qualification,
             progress,
             waiting,
-            repeated_results,
             tool_discovery: ToolDiscovery::of(request),
             host,
+            // Reading a saved plan is independent of permission to carry it out.
+            goals: match owner {
+                Some((source, message)) => self.roadmap_context(
+                    &message,
+                    executing.then_some(source),
+                    repeated_results
+                        .iter()
+                        .map(|result| result.prior_result_sequence)
+                        .max(),
+                    &request.turn_tools,
+                )?,
+                None => super::roadmap::Context::default(),
+            },
+            repeated_results,
         };
-        Ok(note(0, WORK_STATE, &serde_json::to_string(&state)?))
+        state.project(window, current)
+    }
+
+    fn saved_draft(&self, source: Option<i64>) -> Result<Option<TaskDraft>, Error> {
+        let Some(source) = source else {
+            return Ok(None);
+        };
+        let inline_limit = (self.context_window() as usize / 2).min(12_000);
+        self.store
+            .pending_task_draft(self.lease.session(), source)?
+            .map(|draft| TaskDraft::project(&draft, inline_limit))
+            .transpose()
     }
 
     /// The route is tied to the current user request and does not widen tool authority.
@@ -418,19 +545,31 @@ impl Run<'_, '_> {
         Ok(progress.intent.map(crate::model::WorkIntent::bounded))
     }
 
-    fn saved_progress(&self, source: Option<i64>) -> Result<Option<WorkProgress>, Error> {
+    /// Fetch the same handled plan for projection and pre-reply review.
+    pub(super) fn latest_progress(&self) -> Result<Option<(i64, WorkProgress)>, Error> {
         let session = self.lease.session();
         let Some((sequence, bytes)) = self.store.model_work_response(session, "work")? else {
             return Ok(None);
         };
         let response = serde_json::from_slice::<Response>(&bytes)?;
-        let Content::Work { mut progress, .. } = response.content else {
+        let Content::Work { progress, .. } = response.content else {
             return Err(Error::Protocol);
         };
+        Ok(Some((sequence, progress)))
+    }
+
+    fn saved_progress(&self, source: Option<i64>) -> Result<Option<WorkProgress>, Error> {
+        let session = self.lease.session();
+        let Some((sequence, mut progress)) = self.latest_progress()? else {
+            return Ok(None);
+        };
+        progress.focus = None;
         progress.objective = short(&progress.objective);
         progress.next_step = short(&progress.next_step);
         // Steering is new authority. Retain findings, not the old intent.
         progress.intent = if source.is_some_and(|source| source > sequence) {
+            progress.goal_change = None;
+            progress.goal_source = None;
             None
         } else {
             progress.intent.map(crate::model::WorkIntent::bounded)

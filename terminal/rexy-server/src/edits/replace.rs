@@ -42,17 +42,10 @@ enum EntryFailure {
     NoChange,
 }
 
-macro_rules! entry_table {
-    ($prefix:literal) => {
-        entry_table!($prefix; 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31)
-    };
-    ($prefix:literal; $($index:literal)*) => { [$(concat!($prefix, $index)),*] };
-}
-
-const INVALID_CODES: [&str; MAX_ENTRIES] = entry_table!("invalid_replace_entry_");
-const NOT_FOUND_CODES: [&str; MAX_ENTRIES] = entry_table!("edit_text_not_found_entry_");
-const AMBIGUOUS_CODES: [&str; MAX_ENTRIES] = entry_table!("edit_text_ambiguous_entry_");
-const NO_CHANGE_CODES: [&str; MAX_ENTRIES] = entry_table!("edit_has_no_change_entry_");
+const INVALID_CODES: [&str; MAX_ENTRIES] = indexed_codes!("invalid_replace_entry_");
+const NOT_FOUND_CODES: [&str; MAX_ENTRIES] = indexed_codes!("edit_text_not_found_entry_");
+const AMBIGUOUS_CODES: [&str; MAX_ENTRIES] = indexed_codes!("edit_text_ambiguous_entry_");
+const NO_CHANGE_CODES: [&str; MAX_ENTRIES] = indexed_codes!("edit_has_no_change_entry_");
 
 /// Finds the only occurrence of `expected`, counting overlapping matches.
 fn unique_match(text: &str, expected: &str) -> Result<usize, EntryFailure> {
@@ -67,13 +60,6 @@ fn unique_match(text: &str, expected: &str) -> Result<usize, EntryFailure> {
         return Err(EntryFailure::Ambiguous);
     }
     Ok(start)
-}
-
-fn valid_revision(revision: &str) -> bool {
-    revision.len() == 64
-        && revision
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 impl Arguments {
@@ -131,8 +117,8 @@ impl Arguments {
         {
             return Err("invalid_replace_arguments");
         }
-        if !valid_revision(&self.revision) {
-            return Err("invalid_revision_use_64_lowercase_hex_from_workspace.read");
+        if !super::valid_revision(&self.revision) {
+            return Err(super::INVALID_REVISION);
         }
         let mut total = 0;
         for (index, entry) in self.entries.iter().enumerate() {

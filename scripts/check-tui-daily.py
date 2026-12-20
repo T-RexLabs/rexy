@@ -60,6 +60,24 @@ def offline_check(fixture):
     fixture.wait(file.is_file, "applied nested edit")
     assert file.read_text() == "first\n"
     fixture.key("F3")
+    # An ordinary conversation has no verification event to create a task card.
+    fixture.wait_closed("Edits ─")
+    fixture.submit("/task-result")
+    fixture.screen("E Task edits")
+    fixture.key("e")
+    fixture.screen(f"#{original} nested/module/note.txt")
+    fixture.key("Enter")
+    fixture.screen("first")
+    fixture.key("Escape")
+    fixture.screen("R Prepare reverse")
+    fixture.key("F3")
+    fixture.screen("Edits ─")
+    fixture.key("Escape")
+    fixture.screen("R Prepare reverse")
+    fixture.key("Escape")
+    fixture.screen("E Task edits")
+    fixture.key("Escape")
+    fixture.wait_closed("Task details")
     fixture.submit(f"/revert-edit {original}")
     inverse = fixture.wait(pending, "pending reverse edit")[0][0]
     assert inverse != original and file.read_text() == "first\n"

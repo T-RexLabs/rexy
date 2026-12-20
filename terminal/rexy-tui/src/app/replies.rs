@@ -1,6 +1,6 @@
 //! Replies to session, share, permission, and workspace-policy requests.
 
-use super::{App, Phase, ResultView, Submission, Unanswered};
+use super::{App, ConnectionMode, Phase, ResultView, Submission, Unanswered};
 use crate::{composer::Composer, connection::Connection, history::Context, sessions};
 use rexy_protocol::{Call, EventPage, ServerInfo, SessionSummary, VERSION};
 use serde_json::Value;
@@ -8,7 +8,8 @@ use std::{fmt::Write as _, io};
 
 impl App {
     pub(super) fn send_reply(&mut self, reply: &Value, connection: &Connection) -> io::Result<()> {
-        self.submission = if reply["added"] == true {
+        let added = reply["added"] == true;
+        self.submission = if added {
             Submission::Acknowledged
         } else {
             Submission::Idle
@@ -17,8 +18,9 @@ impl App {
         self.pending_send = None;
         self.restore_command_draft();
         self.follow_latest();
-        if !self.paused && matches!(self.phase, Phase::Ready | Phase::Stopped(_)) {
-            self.phase = Phase::Queued;
+        if added && !self.paused && matches!(self.phase, Phase::Ready | Phase::Stopped(_)) {
+            self.suspension_detail = None;
+            self.phase = Phase::Starting;
         }
         self.refresh(connection)
     }
@@ -171,6 +173,8 @@ impl App {
                     profile_cursor: None,
                     suggestion: None,
                     improvement_actions: crate::improvements::Actions::default(),
+                    task_source: None,
+                    task_edits: None,
                 });
                 return Ok(());
             }
@@ -334,10 +338,19 @@ impl App {
         }
         self.info = Some(info);
         if let Some(session) = self.requested_session.clone() {
-            self.open(session, connection)
+            self.open(session, connection)?;
         } else {
-            connection.send(Call::List)
+            connection.send(Call::List)?;
         }
+        if let (false, Some(store), Some(info)) = (
+            self.mode == ConnectionMode::Attached,
+            &self.recent_workspaces,
+            &self.info,
+        ) {
+            // History is best effort; failing to save it must not prevent a connection.
+            let _ = store.remember(&info.workspace);
+        }
+        Ok(())
     }
 
     pub(super) fn update_workspace_policy(&mut self, page: &mut EventPage) {
