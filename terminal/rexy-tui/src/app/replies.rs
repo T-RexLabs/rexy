@@ -175,6 +175,7 @@ impl App {
                     improvement_actions: crate::improvements::Actions::default(),
                     task_source: None,
                     task_edits: None,
+                    diff: None,
                 });
                 return Ok(());
             }

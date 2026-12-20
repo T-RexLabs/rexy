@@ -153,6 +153,7 @@ struct SessionDraft {
 }
 
 pub(crate) struct ResultView {
+    pub(crate) diff: Option<crate::diff::Diff>,
     pub(crate) title: &'static str,
     pub(crate) text: String,
     pub(crate) scroll: u16,

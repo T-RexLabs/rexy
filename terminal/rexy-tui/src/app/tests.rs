@@ -602,6 +602,7 @@ fn sub_agent_thread_opens_a_result_without_switching_sessions() -> io::Result<()
 
 #[test]
 fn sub_agent_proposal_command_only_displays_the_exact_attempt_diff() -> io::Result<()> {
+    use ratatui_core::{backend::TestBackend, buffer::Cell, terminal::Terminal};
     let (connection, calls) = Connection::test_requests();
     let mut app = App::new(None, Ui::default());
     app.phase = Phase::Ready;
@@ -620,7 +621,7 @@ fn sub_agent_proposal_command_only_displays_the_exact_attempt_diff() -> io::Resu
     ));
     app.reply(
         call,
-        serde_json::json!({"diff": "-base\n+changed\n"}),
+        serde_json::json!({"diff": "--- a/file\n+++ b/file\n@@ -1 +1 @@\n-base\n+changed\n"}),
         &connection,
     )?;
     let result = app
@@ -630,7 +631,30 @@ fn sub_agent_proposal_command_only_displays_the_exact_attempt_diff() -> io::Resu
     assert!(result
         .text
         .contains("Sub-agent 19 · Attempt 1 · Needs review"));
-    assert!(result.text.contains("-base\n+changed"));
+
+    let colors = app.ui.theme.markdown.diff;
+    for width in [44, 96] {
+        let mut terminal = Terminal::new(TestBackend::new(width, 24)).map_err(io::Error::other)?;
+        terminal
+            .draw(|frame| {
+                crate::view::draw(frame, &app);
+            })
+            .map_err(io::Error::other)?;
+        let screen = &terminal.backend().buffer().content;
+        for (text, fg, bg) in [
+            ("base", colors.removed, colors.removed_background),
+            ("changed", colors.added, colors.added_background),
+        ] {
+            let word = screen
+                .windows(text.len())
+                .find(|word| word.iter().map(Cell::symbol).collect::<String>() == text)
+                .ok_or_else(|| io::Error::other(format!("Missing {text}")))?;
+            assert!(
+                word.iter().all(|cell| cell.fg == fg && cell.bg == bg),
+                "{text}"
+            );
+        }
+    }
     assert_eq!(app.session.as_deref(), Some("parent"));
     assert!(calls.try_recv().is_err());
     Ok(())

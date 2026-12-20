@@ -154,11 +154,11 @@ impl App {
                 let proposal: SubAgentProposal = serde_json::from_value(result)?;
                 self.show_result(
                     "Sub-agent proposal",
-                    format!(
-                        "Sub-agent {child_goal_id} · Attempt {child_attempt} · Needs review\n\n{}",
-                        proposal.diff
-                    ),
+                    format!("Sub-agent {child_goal_id} · Attempt {child_attempt} · Needs review"),
                 );
+                if let Some(view) = &mut self.result {
+                    view.diff = Some(crate::diff::Diff::parse(&super::clean(&proposal.diff)));
+                }
             }
             Call::ChildCancel {
                 session,
