@@ -188,6 +188,50 @@ fn a_server_error_followed_by_success_completes_without_user_input() -> TestResu
 }
 
 #[test]
+fn invalid_output_uses_one_recorded_retry_budget_without_scheduled_wakes() -> TestResult {
+    let invalid = || {
+        let mut answer = success();
+        answer.body = answer.body.replace("ready", "");
+        answer
+    };
+    for (continuous, attempts, expected) in [
+        (true, 2, Outcome::Finished),
+        (true, 1, Outcome::Suspended("provider_output_shape")),
+        (false, 2, Outcome::Suspended("provider_output_shape")),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path().join("harness.db"))?;
+        store.submit(&submission(), 1)?;
+        let mut answers = vec![invalid()];
+        if continuous {
+            answers.push(invalid());
+        }
+        if expected == Outcome::Finished {
+            answers.push(success());
+        }
+        let count = answers.len();
+        let (endpoint, server) = serve(answers)?;
+        let mut model = provider(&endpoint)?;
+        let mut worker = Worker::new(Limits::default())?.with_provider_retry(ProviderRetry {
+            attempts,
+            ..fast_retry()
+        });
+        if continuous {
+            worker = worker.with_continuous_context();
+        }
+        let outcome = worker.run_next(&mut store, &mut model, &mut Gateway::new(), &|| 2)?;
+        assert_eq!(outcome, expected);
+        assert_eq!(server.join().map_err(|_| "fixture failed")??.len(), count);
+        assert_eq!(retries(&store)?, count - 1);
+        assert_eq!(
+            suspensions(&store)?.len(),
+            usize::from(expected != Outcome::Finished)
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_rate_limit_waits_for_the_requested_retry_after() -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path().join("harness.db"))?;

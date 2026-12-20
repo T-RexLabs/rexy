@@ -856,3 +856,63 @@ fn a_saved_decision_preserves_the_authorized_tool_catalog() {
             .any(|tool| { tool.name == catalog.native_name(None, "workspace.read") }));
     }
 }
+
+#[test]
+fn task_updates_need_no_plan_copy_and_survive_accompanying_text() -> Result<(), String> {
+    let asked = request(vec![state(&json!({"roadmap":{"source":1}}))]);
+    let catalog = Catalog::of(&asked);
+    let change =
+        json!({"updates":[{"id":2,"status":"done","note":"Restart passed","evidence":[19]}]});
+    let result = catalog.parse(NativeReply {
+        text: "The restart passed.".into(),
+        calls: vec![call("p", "update_plan", &change)],
+    });
+    let Ok(Content::Work { progress, .. }) = result else {
+        return Err("discarded task change".into());
+    };
+    assert_eq!(json!(progress)["updates"], change["updates"]);
+    let tool = catalog
+        .definitions()
+        .iter()
+        .find(|t| t.name == "update_plan");
+    assert!(tool.is_some_and(|t| {
+        let properties = &t.parameters["properties"];
+        properties["updates"].is_object()
+            && properties["intent"]["properties"].get("review").is_none()
+    }));
+    Ok(())
+}
+
+#[test]
+fn focus_can_change_without_repeating_the_objective_or_task_status() -> Result<(), String> {
+    let asked = request(vec![state(&json!({"roadmap":{"source":1}}))]);
+    let catalog = Catalog::of(&asked);
+    let focus = json!({"task":2,"decision":"Use the existing worker"});
+    let change = json!({"goal_source":1,"focus":focus,"next_step":"Check the worker"});
+    let result = catalog.parse(NativeReply {
+        text: "Checking the worker.".into(),
+        calls: vec![
+            call("p", "update_plan", &change),
+            call("r", "workspace_read", &json!({"path":"worker.rs"})),
+        ],
+    });
+    let Ok(Content::Work { progress, calls }) = result else {
+        return Err("rejected a focus update".into());
+    };
+    assert_eq!(progress.focus.as_ref().map(|f| f.task), Some(2));
+    assert_eq!(progress.goal_source, Some(1));
+    assert_eq!(progress.next_step, "Check the worker");
+    assert!(progress.updates.is_empty());
+    assert_eq!(calls.len(), 1);
+    let local = catalog.parse(NativeReply {
+        text: "Checking the worker.".into(),
+        calls: vec![call("p", "update_plan", &json!({"focus":focus}))],
+    });
+    assert!(matches!(local, Ok(Content::Work { .. })));
+    for invalid in [json!({}), json!({"focus":{}}), json!({"unknown":1})] {
+        assert!(catalog
+            .parse(reply(vec![call("p", "update_plan", &invalid)]))
+            .is_err());
+    }
+    Ok(())
+}

@@ -208,6 +208,9 @@ pub struct TaskFocus {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkProgress {
+    /// Changes to existing roadmap tasks. The parent goal supplies stable IDs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub updates: Vec<work_review::TaskUpdate>,
     /// Pending roadmap task for the next action. Older plans have no binding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focus: Option<Box<TaskFocus>>,
@@ -218,6 +221,7 @@ pub struct WorkProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal_source: Option<i64>,
     /// Current objective, as understood from the user's instructions.
+    #[serde(default)]
     pub objective: String,
     /// Advisory interpretation of the current request, never an authorization or contract.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -226,6 +230,7 @@ pub struct WorkProgress {
     #[serde(default)]
     pub findings: Vec<Finding>,
     /// The next action that would move the objective forward.
+    #[serde(default)]
     pub next_step: String,
 }
 

@@ -65,3 +65,17 @@ A loopback provider holds two requests open and checks the child brief, lack of 
 A saved reply previously completed a child under an unrelated verification contract. The store now rejects that transition. An advisory reply carries no certificate and leaves the goal for review. The parent relationship previously remained runnable and could hold later prompts. The server test now checks for an empty runnable and verification queue after delivery.
 
 In a small context window the excerpt fallback discarded every tool result, so the provider fixture could not cite its latest read. The overflow fixture now completes 54 reads, retries a rejected request with less context and restores the saved summary after restart.
+
+### Task updates and retry
+
+On the previous build a single task update with saved evidence and accompanying text failed to reach the roadmap. The same test now records the change without a copy of the plan. A restart test checks that missing evidence holds a task open, a correction survives a summary, and the header and inspector report the same outcome. Duplicate and unknown IDs cannot partly apply a batch.
+
+In a long ChatGPT session the provider reported 6,861 tokens for a 28,678-byte summary. The estimate exceeded the 8,192-token budget. A regression with four bytes per token reproduced the fallback to excerpts. With measured usage the worker kept the summary. Oversized responses still fell back to excerpts.
+
+A loopback provider returned two invalid responses and then a valid one. The previous worker suspended after the second response. The updated interactive worker completed with two recorded retries and one file read. A shorter retry budget stopped at its configured limit. A bounded worker stopped on the first invalid response.
+
+A replay of a stopped session sent an old command state on the first retry. It omitted a new message until the second call. With the new worker an offline replay of the same history included both the new message and the failed command on the first call. The original input remained in history.
+
+The macOS arm64 ChatGPT trial repeated the 25-link case above with the same prompt and starting files. The candidate used 33 calls, 365,698 input tokens and 2,081 output tokens. The first applied edit occurred at 69.630 s and the run finished at 95.166 s. One path pattern was rejected and four lookups found no file. Both edits and the test command succeeded. The model updated each task by ID, citing the edit and the test result. Both were reported done before the final reply. An independent check confirmed the exact tuple, all 25 source files and the test in confinement. Independent task verification was off. One run cannot establish a speed improvement.
+
+In a resumed ChatGPT session, a call to `update_plan` specified the goal source, focus and next step. The native parser rejected this valid update because it repeated neither the objective nor a task status. A regression reproduced the rejection. After the change the parser retained the focus and the accompanying read. An empty object, an invalid focus and an unknown field still failed. A change of focus supplies no completion evidence.

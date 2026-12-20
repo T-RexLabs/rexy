@@ -5,7 +5,7 @@ pub(crate) const EXECUTION_SCHEMA_VERSION: i64 = 30;
 
 const GOAL_SOURCE_REPAIR: i64 = 41;
 
-const MIGRATIONS: [(i64, &str); 42] = [
+const MIGRATIONS: [(i64, &str); 43] = [
     (1, include_str!("../migrations/001_sessions.sql")),
     (2, include_str!("../migrations/002_actions.sql")),
     (3, include_str!("../migrations/003_worker.sql")),
@@ -78,6 +78,7 @@ const MIGRATIONS: [(i64, &str); 42] = [
         "ALTER TABLE goals ADD COLUMN owner_source INTEGER",
     ),
     (42, include_str!("../migrations/042_child_waits.sql")),
+    (43, include_str!("../migrations/043_child_steering.sql")),
 ];
 const SCHEMA_VERSION: i64 = MIGRATIONS[MIGRATIONS.len() - 1].0;
 

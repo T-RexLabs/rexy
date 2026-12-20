@@ -410,6 +410,35 @@ impl Store {
         })
     }
 
+    /// Reads the full, imported steering for the current sub-agent attempt up to
+    /// the delivery boundary selected for a model request. Admission bounds this
+    /// history independently of the ordinary projection limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if storage cannot read the records.
+    pub fn child_steering_context(
+        &self,
+        session: &str,
+        through: i64,
+    ) -> Result<Vec<ContextRecord>, Error> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "{CONTEXT_SELECT} AND e.kind = 'message' AND e.sequence IN (
+                 SELECT i.consumed_sequence FROM child_sessions c
+                 JOIN goals g ON g.id = c.child_goal
+                 JOIN child_steering s ON s.child_goal = g.id AND s.child_attempt = g.current_attempt
+                 JOIN inbox i ON i.ordinal = s.inbox_ordinal AND i.session_id = c.session_id
+                 WHERE c.session_id = ?1 AND i.consumed_sequence <= ?2
+                   AND g.status IN ('queued', 'active')
+             ) ORDER BY e.sequence"
+        ))?;
+        let rows = statement.query_map(
+            params![session, through, crate::children::MAX_INSTRUCTION_BYTES],
+            map_context,
+        )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     fn recent_settled_conversation(
         &self,
         session: &str,
@@ -937,19 +966,42 @@ impl Store {
         input: i64,
         now: i64,
     ) -> Result<(), Error> {
+        self.retire_input(lease, input, now, "context_overflow")
+    }
+
+    /// Retire an unanswered input when a newer delivery requires a fresh projection.
+    /// The original input remains in history. A saved response cannot be discarded.
+    /// # Errors
+    /// Returns an error for a stale lease or input, or if the write fails.
+    pub fn supersede_unanswered(
+        &mut self,
+        lease: &Lease,
+        input: i64,
+        now: i64,
+    ) -> Result<(), Error> {
+        self.retire_input(lease, input, now, "model_replaced")
+    }
+
+    fn retire_input(
+        &mut self,
+        lease: &Lease,
+        input: i64,
+        now: i64,
+        reason: &'static str,
+    ) -> Result<(), Error> {
         let transaction = self.write()?;
         require_lease(&transaction, lease, now)?;
-        let failure = append_worker_record(
+        let retired = append_worker_record(
             &transaction,
             lease,
-            "context_overflow",
+            reason,
             input.to_string().as_bytes(),
             now,
         )?;
         let changed = transaction.execute(
             "UPDATE model_turns SET handled = 1, followup = 1, suppressed = 1, output_sequence = ?3
              WHERE session_id = ?1 AND input_sequence = ?2 AND handled = 0 AND output_sequence IS NULL",
-            params![lease.session(), input, failure],
+            params![lease.session(), input, retired],
         )?;
         if changed != 1 {
             return Err(Error::TurnState);

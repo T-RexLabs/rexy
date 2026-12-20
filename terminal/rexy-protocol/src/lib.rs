@@ -452,6 +452,18 @@ pub enum Call {
         /// Child goal ID selected for cancellation.
         child_goal_id: i64,
     },
+    /// Inspect a sub-agent from its owning parent session without opening the sub-agent session.
+    #[serde(rename = "session.sub_agent_thread")]
+    SubAgentThread {
+        /// Owned parent session.
+        session: String,
+        /// Parent goal ID.
+        goal_id: i64,
+        /// Parent attempt shown to the operator.
+        attempt: i64,
+        /// Sub-agent goal ID selected for inspection.
+        child_goal_id: i64,
+    },
     /// List prompts that the worker has not imported.
     #[serde(rename = "session.queue")]
     SessionQueue {
@@ -924,6 +936,9 @@ pub struct EarlierHistory {
     pub through: i64,
     /// Transcript, task and lifecycle events in chronological order.
     pub events: Vec<Event>,
+    /// Settled sub-agent results, kept separate for clients with older event enums.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sub_agent_results: Vec<Event>,
     /// Public model updates. These do not close a turn.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub updates: Vec<ModelUpdate>,
@@ -1023,6 +1038,9 @@ pub struct EventPage {
     pub paused: bool,
     /// Displayable events in durable order.
     pub events: Vec<Event>,
+    /// Settled sub-agent results in the same sequence range.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sub_agent_results: Vec<Event>,
     /// Public model updates. These do not close a turn.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub updates: Vec<ModelUpdate>,
@@ -1324,6 +1342,22 @@ pub enum EventItem {
     RelatedFinding {
         /// Saved excerpt and provenance.
         finding: Box<HistoryFinding>,
+    },
+    /// A result imported into the owning parent session.
+    SubAgentResult {
+        /// Originating sub-agent goal.
+        sub_agent_goal_id: i64,
+        /// Originating sub-agent attempt.
+        sub_agent_attempt: i64,
+        /// Parent goal that admitted the sub-agent.
+        parent_goal_id: i64,
+        /// Parent attempt that admitted the sub-agent.
+        parent_attempt: i64,
+        /// Recorded settlement status.
+        status: String,
+        /// Bounded advisory reply preview, when present.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preview: Option<String>,
     },
     /// A committed assistant reply.
     Assistant {

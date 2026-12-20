@@ -1128,6 +1128,7 @@ fn standalone_plan() -> Response {
     response(
         Content::Work {
             progress: model::WorkProgress {
+                updates: Vec::new(),
                 focus: None,
                 goal_change: None,
                 goal_source: None,
@@ -1574,5 +1575,62 @@ fn cancelled_advice_does_not_spend_a_model_call() -> TestResult {
         GoalStatus::Cancelled
     );
     assert_eq!(calls, 0);
+    Ok(())
+}
+
+#[test]
+fn retry_projects_an_intervening_message_before_the_first_call() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("session.sqlite");
+    let mut store = Store::open(&path)?;
+    store.open_session(SESSION, "owner")?;
+    let message = |id, payload| Message {
+        session: SESSION,
+        actor: "owner",
+        id,
+        payload,
+    };
+    store.enqueue_owned(&message("first", b"Inspect the build"), 1)?;
+    store.activate(SESSION, 1)?;
+    let worker = Worker::new(Limits::default())?.with_continuous_context();
+    let mut disconnected = Probe(|_: &Request| Err(model::Error::new("disconnected")));
+    assert_eq!(
+        worker.run_next(&mut store, &mut disconnected, &mut Gateway::new(), &|| 2)?,
+        Outcome::Suspended("disconnected")
+    );
+    let old = store
+        .latest_model_turn(SESSION)?
+        .ok_or("no turn")?
+        .input_sequence;
+    let original = store.event_payload(SESSION, old)?;
+    drop(store);
+    let mut store = Store::open(&path)?;
+    store.enqueue_owned(&message("second", b"Use the checked out version"), 3)?;
+    store.resume_worker(SESSION, 3)?;
+    let mut calls = 0;
+    let mut provider = Probe(|request: &Request| {
+        calls += 1;
+        let messages: Vec<_> = request
+            .messages
+            .iter()
+            .filter(|m| m.kind == "message")
+            .map(|m| m.text.as_str())
+            .collect();
+        assert_eq!(
+            messages,
+            ["Inspect the build", "Use the checked out version"]
+        );
+        Ok(reply("received"))
+    });
+    assert_eq!(
+        worker.run_next(&mut store, &mut provider, &mut Gateway::new(), &|| 4)?,
+        Outcome::Finished
+    );
+    assert_eq!(calls, 1);
+    assert_eq!(store.event_payload(SESSION, old)?, original);
+    assert!(store
+        .events(SESSION, old)?
+        .iter()
+        .any(|e| e.kind == EventKind::ModelReplaced));
     Ok(())
 }

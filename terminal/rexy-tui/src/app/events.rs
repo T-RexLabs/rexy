@@ -208,8 +208,9 @@ impl App {
         if let Some(activity) = page.activity {
             self.activity.ingest(activity, self.cursor, page.through);
         }
-        if !page.task_events.is_empty() {
+        if !page.task_events.is_empty() || !page.sub_agent_results.is_empty() {
             page.events.append(&mut page.task_events);
+            page.events.append(&mut page.sub_agent_results);
             page.events.sort_unstable_by_key(|event| event.sequence);
         }
         for event in page.events {
@@ -340,6 +341,35 @@ impl App {
                         "Related finding · {} · {}\n{}",
                         finding.workspace_path, finding.source.session, finding.excerpt
                     ),
+                    metadata,
+                ));
+            }
+            EventItem::SubAgentResult {
+                sub_agent_goal_id,
+                sub_agent_attempt,
+                status,
+                preview,
+                ..
+            } => {
+                let status = match status.as_str() {
+                    "needs_review" => "Needs review",
+                    "cancelled" => "Cancelled",
+                    "completed" => "Completed",
+                    "failed" => "Failed",
+                    _ => "Settled",
+                };
+                let mut text = format!(
+                    "Sub-agent #{sub_agent_goal_id} · attempt {sub_agent_attempt} · {status}"
+                );
+                if let Some(preview) = preview {
+                    text.push('\n');
+                    text.push_str(&preview);
+                }
+                self.transcript.push(Line::message(
+                    sequence,
+                    anchor,
+                    LineKind::Tool,
+                    text,
                     metadata,
                 ));
             }

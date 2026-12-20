@@ -157,13 +157,21 @@ impl Catalog {
         {
             return controls::ending(kind, arguments.clone());
         }
-        let mut progress = None;
+        let mut progress: Option<crate::model::WorkProgress> = None;
         let mut turn = Vec::new();
         let mut goal = Vec::new();
         for (route, arguments) in resolved {
             match route {
                 Route::Control(_) => {
-                    progress.get_or_insert(controls::progress(arguments)?);
+                    let change = controls::progress(arguments)?;
+                    if let Some(plan) = &mut progress {
+                        if change.goal_source.is_some() && change.goal_source != plan.goal_source {
+                            return Err(shape());
+                        }
+                        plan.updates.extend(change.updates);
+                    } else {
+                        progress = Some(change);
+                    }
                 }
                 Route::Turn(name) => turn.push(TurnProposal {
                     name: name.clone(),
@@ -188,6 +196,8 @@ impl Catalog {
             Some(ref progress)
                 if turn.is_empty()
                     && !reply.text.trim().is_empty()
+                    && progress.updates.is_empty()
+                    && progress.focus.is_none()
                     && progress.goal_change.is_none()
                     && progress.goal_source.is_none()
                     && progress

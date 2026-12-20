@@ -41,6 +41,7 @@ fn plan(evidence: Option<i64>) -> Response {
     };
     response(Content::Work {
         progress: model::WorkProgress {
+            updates: Vec::new(),
             focus: None,
             goal_change: None,
             goal_source: None,

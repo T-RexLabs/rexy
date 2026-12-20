@@ -179,6 +179,28 @@ impl TurnContext<'_> {
         store.wait_for_turn_child(lease, self.input_sequence, self.actor, child_goal, now_ms)
     }
 
+    /// Queues a steering instruction on behalf of this leased model action.
+    ///
+    /// # Errors
+    /// Returns an error if the invocation or target is not authorized.
+    pub fn steer_child(
+        &self,
+        store: &mut Store,
+        child_goal: i64,
+        instruction: &str,
+        now_ms: i64,
+    ) -> Result<bool, harness_store::Error> {
+        let lease = self.delegation_lease(self.actor)?;
+        store.steer_turn_child(
+            lease,
+            self.input_sequence,
+            self.actor,
+            child_goal,
+            instruction,
+            now_ms,
+        )
+    }
+
     fn delegation_lease(&self, actor: &str) -> Result<&Lease, harness_store::Error> {
         if self.source != InvocationSource::Model || actor != self.actor {
             return Err(harness_store::Error::GoalUnavailable);

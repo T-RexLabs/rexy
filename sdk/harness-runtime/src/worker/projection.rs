@@ -120,7 +120,7 @@ impl Budget {
         &self,
         provider: &dyn Provider,
         request: &mut Request,
-        settled: i64,
+        required: &[i64],
         conversation: &[i64],
         progress: &[ContextRecord],
         progress_bytes: usize,
@@ -146,7 +146,7 @@ impl Budget {
                 .enumerate()
                 .filter(|(_, message)| {
                     message.kind != PROGRESS_KIND
-                        && !(message.sequence > settled && delivery(&message.kind))
+                        && !required.contains(&message.sequence)
                         && message.kind != "model_triage"
                 })
                 .min_by_key(|(_, message)| {

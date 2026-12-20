@@ -302,7 +302,9 @@ impl Server {
             | Call::HistoryRead { .. }
             | Call::HistorySend { .. }) => self.history_call(call),
             Call::List => self.list(),
-            call @ (Call::Children { .. } | Call::ChildCancel { .. }) => self.child_call(call),
+            call @ (Call::Children { .. }
+            | Call::SubAgentThread { .. }
+            | Call::ChildCancel { .. }) => self.child_call(call),
             Call::SessionCatalog => self.session_catalog(),
             Call::SessionTag {
                 session,
@@ -597,7 +599,7 @@ impl Server {
         snapshot: &str,
         decision: rexy_protocol::CommandDecision,
     ) -> Result<Value, RemoteError> {
-        self.require_owner(session)?;
+        self.require_review_session(session)?;
         if matches!(
             decision,
             rexy_protocol::CommandDecision::Approve
@@ -678,7 +680,7 @@ impl Server {
                 id,
                 request,
             } => {
-                self.require_owner(&session)?;
+                self.require_review_session(&session)?;
                 if !crate::mode::writable(&self.store, &session) {
                     return Err(rpc_error(
                         -32006,
@@ -714,7 +716,7 @@ impl Server {
                 digest,
                 approve,
             } => {
-                self.require_owner(&session)?;
+                self.require_review_session(&session)?;
                 if approve && !crate::mode::writable(&self.store, &session) {
                     return Err(rpc_error(-32006, "Switch to Work mode to apply an edit."));
                 }
@@ -1431,6 +1433,21 @@ impl Server {
         }
     }
 
+    fn require_review_session(&self, session: &str) -> Result<(), RemoteError> {
+        self.require_owner(session)?;
+        if self
+            .store
+            .is_delegated_session(session)
+            .map_err(|error| store_error(&error))?
+        {
+            return Err(rpc_error(
+                -32002,
+                "Session is unavailable for review decisions",
+            ));
+        }
+        Ok(())
+    }
+
     fn send(
         &mut self,
         session: &str,
@@ -1633,22 +1650,15 @@ impl Server {
         page: Vec<SourcedEvent>,
         more: bool,
     ) -> Result<EventPage, RemoteError> {
-        let draft = self.drafts.get(session);
         let through = page.last().map_or(after, |(_, event)| event.sequence);
         let paused = self
             .store
             .worker_pause_requested(session)
             .map_err(|error| store_error(&error))?;
-        let draft = if let Some((input, text)) =
-            draft.filter(|(input, _)| !paused && !more && *input <= through)
-        {
-            self.store
-                .latest_model_turn(session)
-                .map_err(|error| store_error(&error))?
-                .filter(|turn| turn.input_sequence == input && turn.output_sequence.is_none())
-                .map(|_| text)
-        } else {
+        let draft = if paused || more {
             None
+        } else {
+            self.visible_draft(session, through)?
         };
         let saved = self.project_history(session, after, page)?;
         let (task_events, events) = saved
@@ -1725,6 +1735,7 @@ impl Server {
             more,
             paused,
             events,
+            sub_agent_results: saved.sub_agent_results,
             task_events,
             draft,
             commands,
@@ -1735,6 +1746,22 @@ impl Server {
         })
     }
 
+    fn visible_draft(&self, session: &str, through: i64) -> Result<Option<String>, RemoteError> {
+        let Some((input, text)) = self
+            .drafts
+            .get(session)
+            .filter(|(input, _)| *input <= through)
+        else {
+            return Ok(None);
+        };
+        Ok(self
+            .store
+            .latest_model_turn(session)
+            .map_err(|error| store_error(&error))?
+            .filter(|turn| turn.input_sequence == input && turn.output_sequence.is_none())
+            .map(|_| text))
+    }
+
     fn project_history(
         &self,
         session: &str,
@@ -1743,6 +1770,7 @@ impl Server {
     ) -> Result<rexy_protocol::EarlierHistory, RemoteError> {
         let through = page.last().map_or(after, |(_, event)| event.sequence);
         let mut events = Vec::new();
+        let mut sub_agent_results = Vec::new();
         let mut records = Vec::new();
         let mut tool_calls = Vec::new();
         let mut updates = Vec::new();
@@ -1760,7 +1788,11 @@ impl Server {
                 }
             }
             if let Some(projected) = projected {
-                events.push(projected);
+                if matches!(projected.item, EventItem::SubAgentResult { .. }) {
+                    sub_agent_results.push(projected);
+                } else {
+                    events.push(projected);
+                }
             }
         }
         Ok(rexy_protocol::EarlierHistory {
@@ -1768,6 +1800,7 @@ impl Server {
             earlier_through: after,
             through,
             events,
+            sub_agent_results,
             records,
             tool_calls,
             replies: Vec::new(),
@@ -1837,6 +1870,31 @@ impl Server {
                     child.reply = child.reply.as_deref().map(preview_text);
                 }
                 encode(children)
+            }
+            Call::SubAgentThread {
+                session,
+                goal_id,
+                attempt,
+                child_goal_id,
+            } => {
+                self.require_owner(&session)?;
+                let parent = ParentLink {
+                    session,
+                    goal_id,
+                    attempt,
+                };
+                let mut thread = self
+                    .store
+                    .child_thread(&parent, ACTOR, child_goal_id)
+                    .map_err(|error| store_error(&error))?;
+                for instruction in &mut thread.steering {
+                    instruction.text = thread_preview(&instruction.text);
+                }
+                Ok(json!({
+                    "status": thread.child.status,
+                    "steering": thread.steering,
+                    "reply": thread.child.reply.as_deref().map(thread_preview),
+                }))
             }
             Call::ChildCancel {
                 session,
@@ -1917,6 +1975,25 @@ impl Server {
         let finding = serde_json::from_value(value["finding"].clone())
             .map_err(|_| rpc_error(-32002, "Invalid saved finding"))?;
         Ok(Some(EventItem::RelatedFinding { finding }))
+    }
+
+    fn project_sub_agent_result(
+        &self,
+        session: &str,
+        sequence: i64,
+    ) -> Result<Option<EventItem>, RemoteError> {
+        let result = self
+            .store
+            .imported_child_result(session, sequence)
+            .map_err(|error| store_error(&error))?;
+        Ok(result.map(|result| EventItem::SubAgentResult {
+            sub_agent_goal_id: result.child_goal,
+            sub_agent_attempt: result.child_attempt,
+            parent_goal_id: result.parent_goal,
+            parent_attempt: result.parent_attempt,
+            status: result.status,
+            preview: result.reply.as_deref().map(thread_preview),
+        }))
     }
 
     fn project_tool_result(
@@ -2038,6 +2115,12 @@ impl Server {
                 };
                 item
             }
+            EventKind::ChildResult => {
+                let Some(item) = self.project_sub_agent_result(session, event.sequence)? else {
+                    return Ok(None);
+                };
+                item
+            }
             EventKind::ToolResult => {
                 let Some(tool) = self.project_tool_result(session, event)? else {
                     return Ok(None);
@@ -2118,6 +2201,19 @@ fn validate_prompt(text: &str) -> Result<(), RemoteError> {
         return Err(rpc_error(-32602, "Enter a message of up to 4 KiB"));
     }
     Ok(())
+}
+
+fn thread_preview(text: &str) -> String {
+    preview_text(text)
+        .chars()
+        .map(|ch| {
+            if ch.is_control() && ch != '\n' {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect()
 }
 
 fn preview_text(text: &str) -> String {

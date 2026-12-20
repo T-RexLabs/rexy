@@ -3,7 +3,7 @@
 use super::{Error, Run, Step};
 use crate::{
     gateway::SAVED_TOOL_RESULT,
-    model::{task_profile::TaskProfile, work_review::Disposition, Content, Response, WorkProgress},
+    model::{task_profile::TaskProfile, work_review::Disposition},
 };
 use harness_store::ModelTurn;
 
@@ -53,30 +53,18 @@ impl Run<'_, '_> {
         {
             return Ok(Some(Step::Continue));
         }
-        // A deep route must still satisfy the current request's own review.
-        let mut problem = None;
-        if let Some(source) = self.route_source.filter(|_| self.route_requires_plan) {
-            if let Some(change) = self.store.latest_development_result(session, source)? {
-                problem = self
-                    .review_problem(source, change, self.latest_progress()?)?
-                    .map(|detail| (source, detail));
-            }
+        let Some((source, message)) = self.store.latest_user_message(session)? else {
+            return Ok(None);
+        };
+        let change = if self.route_requires_plan && self.route_source == Some(source) {
+            self.store.latest_development_result(session, source)?
+        } else {
+            None
+        };
+        if !work && change.is_none() {
+            return Ok(None);
         }
-        let mut progress = None;
-        if work {
-            if let Some((source, message)) = self.store.latest_user_message(session)? {
-                if let Some((remaining, snapshot)) = self.open_roadmap(source, &message)? {
-                    progress = Some(snapshot);
-                    if let Some((_, detail)) = &mut problem {
-                        detail.push(' ');
-                        detail.push_str(&remaining);
-                    } else {
-                        problem = Some((source, remaining));
-                    }
-                }
-            }
-        }
-        let Some((source, detail)) = problem else {
+        let Some((detail, progress)) = self.review_roadmap(source, &message, change)? else {
             return Ok(None);
         };
         let retry = self.store.reject_work_reply_with_progress(
@@ -93,64 +81,6 @@ impl Run<'_, '_> {
             Step::Stop("work_review_required")
         }))
     }
-
-    /// Return the first repair needed, without projecting any cited payload.
-    fn review_problem(
-        &self,
-        source: i64,
-        change: i64,
-        latest: Option<(i64, WorkProgress)>,
-    ) -> Result<Option<String>, Error> {
-        const PLAN: &str = "Use update_plan with the full original intent and acceptance outcomes.";
-        const COVERAGE: &str = "Use update_plan with one coverage entry per acceptance index, an observation or gap note, and saved tool_result sequences for checked entries.";
-        let Some((sequence, progress)) = latest else {
-            return Ok(Some(PLAN.into()));
-        };
-        if sequence <= change {
-            return Ok(Some(format!(
-                "Review must follow the latest development result #{change}. {COVERAGE}"
-            )));
-        }
-        let Some(intent) = progress.intent else {
-            return Ok(Some(PLAN.into()));
-        };
-        let Some(initial) = self.store.initial_work_plan(self.lease.session(), source)? else {
-            return Ok(Some(PLAN.into()));
-        };
-        let initial: Response = serde_json::from_slice(&initial)?;
-        let Content::Work { progress, .. } = initial.content else {
-            return Ok(Some(PLAN.into()));
-        };
-        let Some(original) = progress.intent else {
-            return Ok(Some(PLAN.into()));
-        };
-        if !original
-            .acceptance
-            .iter()
-            .all(|outcome| intent.acceptance.contains(outcome))
-        {
-            return Ok(Some(PLAN.into()));
-        }
-        let Some(review) = intent.review else {
-            return Ok(Some(COVERAGE.into()));
-        };
-        if !review.covers(intent.acceptance.len()) {
-            return Ok(Some(COVERAGE.into()));
-        }
-        let session = self.lease.session();
-        for entry in review.coverage {
-            for evidence in entry.evidence {
-                let result = observation(self.store, session, source, sequence, evidence)?;
-                if let Some(reason) = result.problem(entry.status) {
-                    return Ok(Some(format!(
-                        "Invalid evidence #{evidence} ({reason}) for requirement {}. Use update_plan to cite an eligible saved tool_result after source #{source} and before the review, or mark the requirement unchecked without evidence and explain the gap.",
-                        entry.requirement
-                    )));
-                }
-            }
-        }
-        Ok(None)
-    }
 }
 
 pub(super) enum Observation {
@@ -160,10 +90,10 @@ pub(super) enum Observation {
 }
 
 impl Observation {
-    pub(super) fn problem(&self, status: Option<Disposition>) -> Option<&str> {
+    pub(super) fn problem(&self, status: Disposition) -> Option<&str> {
         match self {
             Self::Invalid(reason) => Some(reason),
-            Self::Unsuccessful(reason) if status == Some(Disposition::Done) => Some(reason),
+            Self::Unsuccessful(reason) if status == Disposition::Done => Some(reason),
             _ => None,
         }
     }

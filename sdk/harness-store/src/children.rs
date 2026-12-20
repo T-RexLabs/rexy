@@ -70,7 +70,82 @@ pub struct ChildStatus {
     pub reply: Option<String>,
 }
 
+/// An owner-visible projection of one delegated thread.
+#[derive(Debug)]
+pub struct ChildThread {
+    /// Goal status and any settled reply queued for the parent.
+    pub child: ChildStatus,
+    /// Admitted steering, in delivery order.
+    pub steering: Vec<ChildInstruction>,
+}
+
+/// One admitted instruction, without any model or tool payloads.
+#[derive(Debug, Serialize)]
+pub struct ChildInstruction {
+    /// Text supplied by the parent.
+    pub text: String,
+    /// Whether the instruction entered durable history, not whether a model saw it.
+    pub imported: bool,
+}
+
+/// A settled result imported into the parent session's history.
+#[derive(Debug)]
+pub struct ImportedChildResult {
+    /// Originating child goal.
+    pub child_goal: i64,
+    /// Originating child attempt, as recorded at settlement.
+    pub child_attempt: i64,
+    /// Parent goal that admitted the child.
+    pub parent_goal: i64,
+    /// Parent attempt that admitted the child.
+    pub parent_attempt: i64,
+    /// Recorded settlement status, not the current goal status.
+    pub status: String,
+    /// Advisory reply, if settled with one.
+    pub reply: Option<String>,
+}
+
+pub(crate) const MAX_INSTRUCTION_BYTES: u16 = 1024;
+
 impl Store {
+    /// Reads result provenance for one imported event in the given session.
+    /// Callers must authorize access to the parent session before displaying it.
+    ///
+    /// # Errors
+    /// Returns an error if the database rejects the read.
+    pub fn imported_child_result(
+        &self,
+        session: &str,
+        sequence: i64,
+    ) -> Result<Option<ImportedChildResult>, Error> {
+        Ok(self.connection.prepare_cached(
+            "SELECT result.child_goal, result.child_attempt, link.parent_goal,
+                    link.parent_attempt, result.status,
+                    CASE WHEN result.status = 'needs_review'
+                           AND json_extract(CAST(p.bytes AS TEXT), '$.advisory') = 1
+                         THEN json_extract(CAST(p.bytes AS TEXT), '$.reply') END
+             FROM events e
+             JOIN inbox i ON i.ordinal = e.inbox_ordinal AND i.session_id = e.session_id
+                         AND i.consumed_sequence = e.sequence AND i.payload_digest = e.payload_digest
+             JOIN child_results result ON result.inbox_ordinal = i.ordinal
+             JOIN child_sessions link ON link.child_goal = result.child_goal
+                                     AND link.parent_goal = e.goal_id
+             JOIN goals parent ON parent.id = link.parent_goal
+             JOIN requests r ON r.id = parent.request_id AND r.session_id = e.session_id
+             JOIN payloads p ON p.digest = e.payload_digest
+             WHERE e.session_id = ?1 AND e.sequence = ?2 AND e.kind = 'child_result'",
+        )?.query_row(params![session, sequence], |row| {
+            Ok(ImportedChildResult {
+                child_goal: row.get(0)?,
+                child_attempt: row.get(1)?,
+                parent_goal: row.get(2)?,
+                parent_attempt: row.get(3)?,
+                status: row.get(4)?,
+                reply: row.get(5)?,
+            })
+        }).optional()?)
+    }
+
     /// Reads the immutable request of a first-attempt explorer session.
     ///
     /// An explorer gateway reads its scope here rather than from a tool call or
@@ -106,6 +181,18 @@ impl Store {
         read_parent_link(&self.connection, goal_id)
     }
 
+    /// Checks whether a session is reserved for delegated execution, even after settlement.
+    ///
+    /// # Errors
+    /// Returns an error if the database cannot read the relationship.
+    pub fn is_delegated_session(&self, session: &str) -> Result<bool, Error> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM child_sessions WHERE session_id = ?1)",
+            [session],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Lists children admitted by the owning session's current parent attempt.
     ///
     /// # Errors
@@ -118,7 +205,39 @@ impl Store {
         // Check the parent and read its children from the same snapshot.
         let snapshot = self.connection.unchecked_transaction()?;
         require_parent_scope(&snapshot, parent, actor)?;
-        query_children(&snapshot, &parent.session, actor, Some(parent.goal_id))
+        query_children(
+            &snapshot,
+            &parent.session,
+            actor,
+            Some(parent.goal_id),
+            None,
+        )
+    }
+
+    /// Reads admitted steering and settled findings without opening the delegated session.
+    ///
+    /// # Errors
+    /// Returns an error if the exact current parent scope or child is unavailable,
+    /// or if the database rejects the read.
+    pub fn child_thread(
+        &self,
+        parent: &ParentLink,
+        actor: &str,
+        child_goal: i64,
+    ) -> Result<ChildThread, Error> {
+        let snapshot = self.connection.unchecked_transaction()?;
+        require_parent_scope(&snapshot, parent, actor)?;
+        let child = query_children(
+            &snapshot,
+            &parent.session,
+            actor,
+            Some(parent.goal_id),
+            Some(child_goal),
+        )?
+        .pop()
+        .ok_or(Error::GoalUnavailable)?;
+        let steering = read_child_steering(&snapshot, parent, &child)?;
+        Ok(ChildThread { child, steering })
     }
 
     /// Lists up to 32 recent children of the actor's current parent attempts.
@@ -126,7 +245,7 @@ impl Store {
     /// # Errors
     /// Returns an error when the database cannot read the relationships.
     pub fn recent_children(&self, session: &str, actor: &str) -> Result<Vec<ChildStatus>, Error> {
-        query_children(&self.connection, session, actor, None)
+        query_children(&self.connection, session, actor, None, None)
     }
 
     /// Requests cancellation of a child in the owning session's current parent attempt.
@@ -179,6 +298,70 @@ impl Store {
             Self::cancel_linked_child_in(&transaction, &parent, actor, child_goal, now_ms)?;
         transaction.commit()?;
         Ok(changed)
+    }
+
+    /// Queues an instruction for an open first-attempt sub-agent of this turn.
+    /// An exact replay returns false without enqueuing a second message.
+    ///
+    /// # Errors
+    /// Returns an error for an unauthorized or inactive target, conflicting replay,
+    /// invalid instruction, exhausted steering budget, or failed write.
+    pub fn steer_turn_child(
+        &mut self,
+        lease: &Lease,
+        input_sequence: i64,
+        actor: &str,
+        child_goal: i64,
+        instruction: &str,
+        now_ms: i64,
+    ) -> Result<bool, Error> {
+        if instruction.trim().is_empty() || instruction.len() > usize::from(MAX_INSTRUCTION_BYTES) {
+            return Err(Error::InvalidInput("sub-agent steering instruction"));
+        }
+        let transaction = self.write()?;
+        require_lease(&transaction, lease, now_ms)?;
+        let session = lease.session();
+        let source = delegation_owner_source(&transaction, session, input_sequence, actor)?;
+        let (parent_goal, parent_attempt) =
+            delegation_anchor(&transaction, session, actor, source)?
+                .ok_or(Error::GoalUnavailable)?;
+        let (target, status) =
+            steering_target(&transaction, child_goal, parent_goal, parent_attempt)?;
+        let replay: Option<Vec<u8>> = transaction
+            .query_row(
+                "SELECT p.bytes FROM child_steering s JOIN inbox i ON i.ordinal = s.inbox_ordinal
+                 JOIN payloads p ON p.digest = i.payload_digest
+                 WHERE s.child_goal = ?1 AND s.child_attempt = 1
+                   AND s.parent_session = ?2 AND s.parent_input = ?3",
+                params![child_goal, session, input_sequence],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(bytes) = replay {
+            return if bytes == instruction.as_bytes() {
+                Ok(false)
+            } else {
+                Err(Error::IdempotencyConflict)
+            };
+        }
+        if !matches!(status.as_str(), "queued" | "active") {
+            return Err(Error::GoalInactive);
+        }
+        let message = crate::Message {
+            session: &target,
+            id: &format!("harness:steer:{child_goal}:{input_sequence}"),
+            actor,
+            payload: instruction.as_bytes(),
+        };
+        enqueue_steering(
+            &transaction,
+            &message,
+            child_goal,
+            (session, input_sequence),
+            now_ms,
+        )?;
+        transaction.commit()?;
+        Ok(true)
     }
 
     /// Records a bounded wait for one child of the saved model input's owner source.
@@ -367,6 +550,7 @@ fn query_children(
     session: &str,
     actor: &str,
     parent: Option<i64>,
+    child: Option<i64>,
 ) -> Result<Vec<ChildStatus>, Error> {
     let mut statement = connection.prepare(
         "SELECT c.session_id, c.child_goal,
@@ -384,9 +568,10 @@ fn query_children(
          LEFT JOIN inbox i ON i.ordinal = result.inbox_ordinal AND i.session_id = r.session_id
          LEFT JOIN payloads p ON p.digest = i.payload_digest
          WHERE r.session_id = ?1 AND r.actor = ?2 AND (?3 IS NULL OR c.parent_goal = ?3)
-         ORDER BY c.child_goal DESC LIMIT CASE WHEN ?3 IS NULL THEN 32 ELSE -1 END",
+           AND (?4 IS NULL OR c.child_goal = ?4)
+          ORDER BY c.child_goal DESC LIMIT CASE WHEN ?3 IS NULL THEN 32 ELSE -1 END",
     )?;
-    let rows = statement.query_map(params![session, actor, parent], |row| {
+    let rows = statement.query_map(params![session, actor, parent, child], |row| {
         Ok(ChildStatus {
             session: row.get(0)?,
             goal_id: row.get(1)?,
@@ -397,6 +582,98 @@ fn query_children(
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn read_child_steering(
+    connection: &Connection,
+    parent: &ParentLink,
+    child: &ChildStatus,
+) -> Result<Vec<ChildInstruction>, Error> {
+    let mut statement = connection.prepare(
+        "SELECT CAST(p.bytes AS TEXT), i.consumed_sequence IS NOT NULL
+         FROM child_steering s JOIN goals g ON g.id = s.child_goal
+         JOIN inbox i ON i.ordinal = s.inbox_ordinal AND i.session_id = ?3
+         JOIN payloads p ON p.digest = i.payload_digest
+         WHERE s.child_goal = ?1 AND s.child_attempt = g.current_attempt AND s.parent_session = ?2
+         ORDER BY i.ordinal LIMIT 4",
+    )?;
+    let rows = statement.query_map(
+        params![child.goal_id, parent.session, child.session],
+        |row| {
+            Ok(ChildInstruction {
+                text: row.get(0)?,
+                imported: row.get(1)?,
+            })
+        },
+    )?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn steering_target(
+    connection: &Connection,
+    child_goal: i64,
+    parent_goal: i64,
+    parent_attempt: i64,
+) -> Result<(String, String), Error> {
+    connection
+        .query_row(
+            "SELECT c.session_id, g.status FROM child_sessions c JOIN goals g ON g.id = c.child_goal
+             WHERE c.child_goal = ?1 AND c.parent_goal = ?2 AND c.parent_attempt = ?3
+               AND g.current_attempt = 1
+               AND ((g.kind, g.contract_id, g.contract_digest) = (?4, ?5, ?6)
+                 OR (g.kind, g.contract_id, g.contract_digest) = (?7, ?8, ?9))",
+            params![
+                child_goal,
+                parent_goal,
+                parent_attempt,
+                ADVISORY_KIND,
+                ADVISORY_CONTRACT.id,
+                ADVISORY_CONTRACT.digest,
+                EXPLORER_KIND,
+                EXPLORER_CONTRACT.id,
+                EXPLORER_CONTRACT.digest,
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?
+        .ok_or(Error::GoalUnavailable)
+}
+
+fn enqueue_steering(
+    transaction: &Transaction<'_>,
+    message: &crate::Message<'_>,
+    child_goal: i64,
+    (parent_session, parent_input): (&str, i64),
+    now_ms: i64,
+) -> Result<(), Error> {
+    const MAX_STEERS: i64 = 4;
+    let count: i64 = transaction.query_row(
+        "SELECT count(*) FROM child_steering WHERE child_goal = ?1 AND child_attempt = 1",
+        [child_goal],
+        |row| row.get(0),
+    )?;
+    if count >= MAX_STEERS {
+        return Err(Error::InvalidInput("sub-agent steering budget exhausted"));
+    }
+    let digest = save_payload(transaction, message.payload)?;
+    let ordinal: i64 = transaction.query_row(
+        "INSERT INTO inbox (session_id, kind, message_id, actor, payload_digest, arrived_at_ms)
+         VALUES (?1, 'message', ?2, ?3, ?4, ?5) RETURNING ordinal",
+        params![message.session, message.id, message.actor, digest, now_ms],
+        |row| row.get(0),
+    )?;
+    transaction.execute(
+        "INSERT INTO child_steering (child_goal, child_attempt, parent_session, parent_input, inbox_ordinal)
+         VALUES (?1, 1, ?2, ?3, ?4)",
+        params![child_goal, parent_session, parent_input, ordinal],
+    )?;
+    queue_activation(
+        transaction,
+        message.session,
+        now_ms,
+        ActivationReason::Inbox,
+    )?;
+    Ok(())
 }
 
 fn saved_child_reply(
@@ -414,6 +691,8 @@ fn saved_child_reply(
                  AND i.message_id = CAST(g.request_id AS TEXT)
              JOIN model_turns t ON t.session_id = c.session_id
                  AND t.input_sequence > i.consumed_sequence
+             JOIN events input ON input.session_id = t.session_id AND input.sequence = t.input_sequence
+             JOIN payloads projected ON projected.digest = input.payload_digest
              JOIN events e ON e.session_id = t.session_id AND e.sequence = t.output_sequence
              JOIN payloads p ON p.digest = e.payload_digest
              WHERE c.session_id = ?1 AND g.status IN ('queued', 'active')
@@ -421,6 +700,28 @@ fn saved_child_reply(
                     OR (g.kind, g.contract_id, g.contract_digest) = (?5, ?6, ?7))
                  AND g.current_attempt = 1
                  AND t.handled = 1 AND t.suppressed = 0 AND e.kind = 'model_output'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM child_steering s
+                      JOIN inbox steer ON steer.ordinal = s.inbox_ordinal
+                      JOIN payloads instruction ON instruction.digest = steer.payload_digest
+                      WHERE s.child_goal = g.id AND s.child_attempt = g.current_attempt
+                        AND (steer.consumed_sequence IS NULL OR steer.consumed_sequence > t.source_through
+                             OR NOT EXISTS (
+                                 SELECT 1 FROM json_each(
+                                     CASE WHEN json_valid(CAST(projected.bytes AS TEXT))
+                                          THEN CAST(projected.bytes AS TEXT) ELSE '{}' END,
+                                     '$.messages'
+                                 ) message
+                                 WHERE typeof(message.key) = 'integer' AND CASE WHEN message.type = 'object' THEN
+                                     json_type(message.value, '$.sequence') = 'integer'
+                                     AND json_extract(message.value, '$.sequence') = steer.consumed_sequence
+                                     AND json_extract(message.value, '$.kind') = 'message'
+                                     AND json_type(message.value, '$.truncated') = 'false'
+                                     AND json_type(message.value, '$.text') = 'text'
+                                     AND CAST(json_extract(message.value, '$.text') AS BLOB) = instruction.bytes
+                                 END
+                             ))
+                  )
              ORDER BY t.input_sequence DESC LIMIT 1",
             params![
                 session,

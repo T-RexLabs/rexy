@@ -546,12 +546,16 @@ impl Run<'_, '_> {
             Content::Limit => return Ok(Summarized::discarded("summary_output_limit", response)),
             _ => return Ok(Summarized::discarded("summary_not_text", response)),
         };
-        // Some plans do not enforce a request's output limit. Check visible text
-        // and the complete reduced projection before replacing any history.
+        // Prefer measured usage. Token density varies with the model and text.
+        // Independently check the full projection against both input limits.
+        let output_tokens = match response.usage.output_tokens {
+            0 => tokens_of(text.len()),
+            measured => measured,
+        };
         let summary = summary_message(&older, text);
         let mut reduced = request.clone();
         reduced.messages = std::iter::once(summary).chain(recent).collect();
-        if tokens_of(text.len()) > output_budget
+        if output_tokens > output_budget
             || compaction_load(self.provider, &reduced, window) > target
         {
             return Ok(Summarized::discarded(

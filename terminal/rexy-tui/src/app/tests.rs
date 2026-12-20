@@ -555,8 +555,48 @@ fn child_commands_target_the_current_session_and_selected_attempt() -> io::Resul
         .as_ref()
         .ok_or_else(|| io::Error::other("Missing sub-agent list"))?;
     assert!(result.text.contains("Sub-agent 19"));
+    assert!(result.text.contains("/inspect-sub-agent 12 3 19"));
     assert!(result.text.contains("/cancel-sub-agent 12 3 19"));
     assert!(result.text.contains("Advice · Two entries"));
+    Ok(())
+}
+
+#[test]
+fn sub_agent_thread_opens_a_result_without_switching_sessions() -> io::Result<()> {
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.session = Some("parent".into());
+    app.composer = Composer::at_end("/inspect-sub-agent 12 3 19".into());
+    app.input(
+        Input::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        &connection,
+    )?;
+    let call = calls.try_recv().map_err(io::Error::other)?;
+    assert!(matches!(
+        &call,
+        Call::SubAgentThread { session, goal_id: 12, attempt: 3, child_goal_id: 19 } if session == "parent"
+    ));
+    app.delegation_reply(
+        &call,
+        serde_json::json!({
+            "status": "needs_review",
+            "steering": [{"text": "Check the scheduler", "imported": true}],
+            "reply": "The scheduler reopens the run."
+        }),
+    )?;
+    let result = app
+        .result
+        .as_ref()
+        .ok_or_else(|| io::Error::other("Missing sub-agent thread"))?;
+    assert!(result
+        .text
+        .contains("Steering (imported)\nCheck the scheduler"));
+    assert!(result
+        .text
+        .contains("Result\nThe scheduler reopens the run."));
+    assert_eq!(app.session.as_deref(), Some("parent"));
+    assert!(calls.try_recv().is_err());
     Ok(())
 }
 
@@ -1202,6 +1242,45 @@ fn reopened_session_draws_recent_reply_and_backfills_without_changing_live_state
             .collect::<Vec<_>>(),
         ["First prompt", "Latest saved reply", "New live reply"]
     );
+    Ok(())
+}
+
+#[test]
+fn sub_agent_result_appears_in_transcript_order_without_changing_session() -> io::Result<()> {
+    use serde_json::json;
+
+    let (connection, _) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("parent".into());
+    let page = serde_json::from_value(json!({
+        "through": 4, "more": false, "paused": false, "commands": [], "edits": [],
+        "events": [{"sequence": 3, "kind": "assistant", "text": "Parent reply"}],
+        "sub_agent_results": [
+            {"sequence": 2, "kind": "sub_agent_result", "sub_agent_goal_id": 9,
+             "sub_agent_attempt": 1, "parent_goal_id": 4, "parent_attempt": 2,
+             "status": "needs_review", "preview": "Found the relevant file"},
+            {"sequence": 4, "kind": "sub_agent_result", "sub_agent_goal_id": 10,
+             "sub_agent_attempt": 1, "parent_goal_id": 4, "parent_attempt": 2,
+             "status": "cancelled"}
+        ]
+    }))?;
+    app.events(page, &connection)?;
+
+    let lines: Vec<_> = app
+        .transcript
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "Sub-agent #9 · attempt 1 · Needs review\nFound the relevant file",
+            "Parent reply",
+            "Sub-agent #10 · attempt 1 · Cancelled",
+        ]
+    );
+    assert_eq!(app.session.as_deref(), Some("parent"));
+    assert_eq!(app.cursor, 4);
     Ok(())
 }
 

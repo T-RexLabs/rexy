@@ -27,12 +27,13 @@ impl Roadmap {
         previous: Option<usize>,
         sequence: i64,
         focus: Option<&TaskFocus>,
+        active: Option<usize>,
         next: &str,
         findings: Vec<Finding>,
     ) {
         // Explicit owner priorities precede the model's choice. A legacy step
         // without a task ID is unambiguous only for a single pending task.
-        let requested = focus.map(|f| f.task);
+        let requested = focus.map(|f| f.task).or(active);
         self.focus = requested
             .or(previous)
             .filter(|&id| self.tasks.get(id).is_some_and(super::Task::actionable));

@@ -88,12 +88,30 @@ pub enum Disposition {
     /// An authorized action remains.
     #[default]
     Pending,
+    /// Work on this task has started and more action is required.
+    InProgress,
     /// The model reports finishing the work and supplies a saved observation.
+    #[serde(alias = "completed")]
     Done,
     /// An external prerequisite prevents further work.
     Blocked,
     /// Further action requires a specific user decision.
     NeedsDecision,
+}
+
+/// A single task change. IDs refer to the saved roadmap, never a list position in this update.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskUpdate {
+    /// Stable task ID within the selected goal.
+    pub id: usize,
+    /// Reported progress, independent of any verifier verdict.
+    pub status: Disposition,
+    /// Observed result, current work or specific blocker.
+    pub note: String,
+    /// Original saved tool results supporting the update.
+    #[serde(default)]
+    pub evidence: Vec<i64>,
 }
 
 /// An advisory observation or an explicit unchecked requirement.

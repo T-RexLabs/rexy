@@ -132,30 +132,22 @@ impl Run<'_, '_> {
         let retry_input = retry.context;
         let session = self.lease.session().to_owned();
         let session = session.as_str();
-        let selected = self.store.project_model_context(
-            session,
-            through,
-            self.limits.context_records,
-            self.limits.context_bytes_per_record,
-        )?;
-        let delivered = selected
-            .records
-            .iter()
-            .filter(|record| record.delivery)
-            .fold(through, |latest, record| latest.max(record.sequence));
+        let super::SelectedContext {
+            delivered,
+            records,
+            conversation,
+            required,
+        } = self.select_context(through)?;
         if delivered == through && !followup {
             return Ok(Ok(None));
         }
         if delivered == through && self.repeated_work(through)? {
             return Ok(Err("repeated_work"));
         }
-        let settled = self.store.settled_model_source(session)?;
-        let protected = selected
-            .records
+        let protected = records
             .into_iter()
             .filter(|record| {
-                (record.delivery && record.sequence > settled)
-                    || selected.conversation.contains(&record.sequence)
+                required.contains(&record.sequence) || conversation.contains(&record.sequence)
             })
             .collect();
         let selection = self.provider.selection();
@@ -207,6 +199,7 @@ impl Run<'_, '_> {
         Ok(Ok(Some(TurnRequest {
             through: delivered,
             request,
+            required: Vec::new(),
             conversation: Vec::new(),
             progress: Vec::new(),
             progress_bytes: 0,
@@ -371,6 +364,13 @@ impl Run<'_, '_> {
                 // Keep active deliveries and the recent conversation even if a
                 // previous checkpoint compacted them for another request.
                 for mut record in protected_records.drain(..) {
+                    if !record.truncated {
+                        request.messages.retain(|item| {
+                            !(item.truncated
+                                && item.sequence == record.sequence
+                                && item.kind == record.kind)
+                        });
+                    }
                     if !request.messages.iter().any(|message| {
                         message.sequence == record.sequence
                             && message.kind != SUMMARY

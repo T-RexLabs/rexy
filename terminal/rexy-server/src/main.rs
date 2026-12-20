@@ -299,6 +299,13 @@ fn serve_workspace(
             gateway
                 .register_turn_tool(delegation::Wait(wait_store))
                 .map_err(|error| error.to_string())?;
+            let steer_store = delegation_enabled
+                .then(|| Store::open(&config.database))
+                .transpose()
+                .map_err(|error| error.to_string())?;
+            gateway
+                .register_turn_tool(delegation::Steer(steer_store))
+                .map_err(|error| error.to_string())?;
             let explorer_store = explorer_scope
                 .map(|scope| Store::open(&config.database).map(|store| (store, scope)))
                 .transpose()
@@ -718,6 +725,7 @@ fn workspace_tool_pins(extensions: &extensions::Registry) -> Vec<ToolPin<'_>> {
     pins.push(delegation::EXPLORE);
     pins.push(delegation::CANCEL);
     pins.push(delegation::WAIT);
+    pins.push(delegation::STEER);
     pins.push(harness_runtime::gateway::TOOL_SEARCH);
     pins.extend(commands::PINS);
     pins.extend(edits::PINS);

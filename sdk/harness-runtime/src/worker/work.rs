@@ -82,46 +82,45 @@ struct State<'a> {
 }
 
 impl State<'_> {
-    fn project(self, window: u32, current: Option<i64>) -> Result<WorkState, Error> {
+    fn project(mut self, window: u32, current: Option<i64>) -> Result<WorkState, Error> {
+        // Once the owner has a roadmap, use it for all task state. Independent
+        // host qualification still consumes its original task interpretation.
+        if self.host_owned_verification.is_none()
+            && self
+                .goals
+                .roadmap
+                .is_some_and(|g| Some(g.last_request) == current)
+        {
+            self.task_intent = None;
+            self.progress = None;
+        }
         let focus = self.goals.continuation.as_ref();
         let keep = focus
             .map(super::roadmap::Continuation::protected_results)
             .unwrap_or_default();
         Ok(WorkState {
             keep,
-            message: note(0, WORK_STATE, &self.encode(window, current)?),
+            message: note(0, WORK_STATE, &self.encode(window)?),
         })
     }
 
-    fn encode(mut self, window: u32, current: Option<i64>) -> Result<String, Error> {
+    fn encode(mut self, window: u32) -> Result<String, Error> {
         if self.goals.continuation.is_some() {
             // The latest unscoped notes can refer to another task or stale file.
             self.progress = None;
         }
+        if let Some(progress) = &mut self.progress {
+            progress.updates.clear();
+            progress.intent = None;
+        }
+        if let Some(intent) = &mut self.task_intent {
+            intent.review = None;
+        }
         let full = serde_json::to_string(&self)?;
-        let Some(goal) = self.goals.roadmap else {
+        let budget = (window as usize).min(128 * 1024);
+        let Some(goal) = self.goals.roadmap.filter(|_| full.len() > budget) else {
             return Ok(full);
         };
-        // A long review can appear three times in a request. First remove
-        // redundant projections. The completion check always reads the ledger.
-        let budget = (window as usize).min(128 * 1024);
-        if full.len() <= budget {
-            return Ok(full);
-        }
-        if let Some(progress) = &mut self.progress {
-            if progress.intent == self.task_intent {
-                progress.intent = None;
-            }
-        }
-        if current == Some(goal.last_request) {
-            if let Some(intent) = &mut self.task_intent {
-                intent.review = None;
-            }
-        }
-        let reduced = serde_json::to_string(&self)?;
-        if reduced.len() <= budget {
-            return Ok(reduced);
-        }
         self.goals.roadmap = None;
         let mut state = serde_json::to_value(self)?;
         state["roadmap"] = goal.preview(budget / 2)?;
@@ -494,8 +493,7 @@ impl Run<'_, '_> {
         Ok(progress.intent.map(crate::model::WorkIntent::bounded))
     }
 
-    /// Fetch the same handled plan for projection and pre-reply review.
-    pub(super) fn latest_progress(&self) -> Result<Option<(i64, WorkProgress)>, Error> {
+    fn latest_progress(&self) -> Result<Option<(i64, WorkProgress)>, Error> {
         let session = self.lease.session();
         let Some((sequence, bytes)) = self.store.model_work_response(session, "work")? else {
             return Ok(None);
@@ -515,14 +513,10 @@ impl Run<'_, '_> {
         progress.focus = None;
         progress.objective = short(&progress.objective);
         progress.next_step = short(&progress.next_step);
-        // Steering is new authority. Retain findings, not the old intent.
-        progress.intent = if source.is_some_and(|source| source > sequence) {
+        if source.is_some_and(|source| source > sequence) {
             progress.goal_change = None;
             progress.goal_source = None;
-            None
-        } else {
-            progress.intent.map(crate::model::WorkIntent::bounded)
-        };
+        }
         progress.findings.truncate(8);
         let mut findings: Vec<crate::model::Finding> = Vec::new();
         for mut finding in std::mem::take(&mut progress.findings) {

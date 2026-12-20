@@ -2189,7 +2189,7 @@ fn one_scoped_search_and_one_patch_complete_related_tui_edits() -> Result<(), Fa
 }
 
 #[test]
-fn malformed_provider_output_retries_once_without_replaying_tools() -> Result<(), Failure> {
+fn malformed_provider_output_recovers_without_replaying_tools() -> Result<(), Failure> {
     let root = tempfile::tempdir()?;
     fs::write(root.path().join("note.txt"), "Known fixture contents\n")?;
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
@@ -2209,16 +2209,15 @@ fn malformed_provider_output_retries_once_without_replaying_tools() -> Result<()
         // A call to a tool the request never offered is an invalid response.
         let malformed =
             r#"{"finish":"turn_tools","calls":[{"name":"not.offered","arguments":{}}]}"#;
-        write_openai_stream(connection, "openai-fixture", malformed)?;
-        let (connection, _, retry) = read_provider_request(&listener)?;
-        assert_eq!(model_projection(&retry)?, model_projection(&original)?);
-        let reply = json!({"finish":"reply","text":"Recovered reply."});
-        write_openai_stream(connection, "openai-fixture", &reply.to_string())?;
-
+        let mut current = connection;
         for _ in 0..2 {
-            let (connection, _, _) = read_provider_request(&listener)?;
-            write_openai_stream(connection, "openai-fixture", malformed)?;
+            write_openai_stream(current, "openai-fixture", malformed)?;
+            let (next, _, retry) = read_provider_request(&listener)?;
+            assert_eq!(model_projection(&retry)?, model_projection(&original)?);
+            current = next;
         }
+        let reply = json!({"finish":"reply","text":"Recovered reply."});
+        write_openai_stream(current, "openai-fixture", &reply.to_string())?;
         Ok(())
     });
     let (_server, mut call) = connect(root.path(), root.path(), &config, false)?;
@@ -2229,11 +2228,6 @@ fn malformed_provider_output_retries_once_without_replaying_tools() -> Result<()
         json!({"session":"shared","message_id":"one","text":"Read the file."}),
     )?;
     assert_eq!(wait_for_tool_batch(&mut call)?, 1);
-    call(
-        "session.send",
-        json!({"session":"shared","message_id":"two","text":"Try again."}),
-    )?;
-    wait_for_reply(&mut call, "provider_output_shape")?;
     fixture
         .join()
         .map_err(|_| "Malformed output fixture panicked")??;
