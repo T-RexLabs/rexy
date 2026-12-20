@@ -103,22 +103,28 @@ enum AdmissionAuthority<'a> {
     Trusted,
     Owner,
     ChildOf(i64),
-    Delegated(i64, i64),
+    Delegated(i64, i64, DelegatedRole),
     Session(&'a Lease),
     SessionBrief(&'a Lease, &'a [u8], Option<i64>),
+}
+
+#[derive(Clone, Copy)]
+enum DelegatedRole {
+    Existing,
+    Implementation,
 }
 
 impl AdmissionAuthority<'_> {
     fn parent_goal(self) -> Option<i64> {
         match self {
-            Self::ChildOf(goal_id) | Self::Delegated(goal_id, _) => Some(goal_id),
+            Self::ChildOf(goal_id) | Self::Delegated(goal_id, _, _) => Some(goal_id),
             _ => None,
         }
     }
 
     fn matches_parent(self, prior: Option<(i64, i64)>) -> bool {
         match self {
-            Self::Delegated(goal_id, attempt) => prior == Some((goal_id, attempt)),
+            Self::Delegated(goal_id, attempt, _) => prior == Some((goal_id, attempt)),
             _ => prior.map(|(goal_id, _)| goal_id) == self.parent_goal(),
         }
     }
@@ -146,6 +152,30 @@ fn require_session_pins(
     }
     if count != tools.len() {
         return Err(Error::IdempotencyConflict);
+    }
+    Ok(())
+}
+
+fn validate_reserved_role(
+    request: &Submission<'_>,
+    authority: AdmissionAuthority<'_>,
+) -> Result<(), Error> {
+    let implementation_kind = request.kind.as_str() == crate::IMPLEMENTATION_KIND;
+    let implementation_contract = request.contract.id == crate::IMPLEMENTATION_CONTRACT.id;
+    if matches!(
+        authority,
+        AdmissionAuthority::Delegated(_, _, DelegatedRole::Implementation)
+    ) {
+        if !implementation_kind
+            || !implementation_contract
+            || request.contract.digest != crate::IMPLEMENTATION_CONTRACT.digest
+        {
+            return Err(Error::InvalidInput("implementation contract"));
+        }
+    } else if implementation_kind || implementation_contract {
+        return Err(Error::InvalidInput(
+            "implementation requires delegated admission",
+        ));
     }
     Ok(())
 }
@@ -284,7 +314,8 @@ impl Store {
             request.actor,
             now_ms,
         )?;
-        let authority = AdmissionAuthority::Delegated(parent_goal, parent_attempt);
+        let authority =
+            AdmissionAuthority::Delegated(parent_goal, parent_attempt, DelegatedRole::Existing);
         let admitted = Self::admit_in(&transaction, request, &[], now_ms, authority)?;
         transaction.commit()?;
         Ok(admitted)
@@ -303,7 +334,14 @@ impl Store {
         request: &Submission<'_>,
         now_ms: i64,
     ) -> Result<Admission, Error> {
-        self.admit_turn_child(lease, input_sequence, request, &[], now_ms)
+        self.admit_turn_child(
+            lease,
+            input_sequence,
+            request,
+            &[],
+            DelegatedRole::Existing,
+            now_ms,
+        )
     }
 
     /// Admits an explorer with exactly the reserved versioned read capabilities.
@@ -354,7 +392,37 @@ impl Store {
                 return Err(Error::InvalidInput("explorer tool pins"));
             }
         }
-        self.admit_turn_child(lease, input_sequence, request, tools, now_ms)
+        self.admit_turn_child(
+            lease,
+            input_sequence,
+            request,
+            tools,
+            DelegatedRole::Existing,
+            now_ms,
+        )
+    }
+
+    /// Admits an implementation sub-agent from an attributed owner turn.
+    /// The caller must enforce the immutable workspace and execution policy in the request.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid contract, stale lease, unauthorized turn,
+    /// conflicting replay, or database failure.
+    pub fn submit_turn_implementation(
+        &mut self,
+        lease: &Lease,
+        input_sequence: i64,
+        request: &Submission<'_>,
+        now_ms: i64,
+    ) -> Result<Admission, Error> {
+        self.admit_turn_child(
+            lease,
+            input_sequence,
+            request,
+            &crate::IMPLEMENTATION_TOOLS,
+            DelegatedRole::Implementation,
+            now_ms,
+        )
     }
 
     fn admit_turn_child(
@@ -363,19 +431,20 @@ impl Store {
         input_sequence: i64,
         request: &Submission<'_>,
         tools: &[ToolPin<'_>],
+        role: DelegatedRole,
         now_ms: i64,
     ) -> Result<Admission, Error> {
         let transaction = self.write()?;
         require_lease(&transaction, lease, now_ms)?;
         let (goal, attempt) =
             turn_parent(&transaction, lease, input_sequence, request.actor, now_ms)?;
-        let authority = AdmissionAuthority::Delegated(goal, attempt);
+        let authority = AdmissionAuthority::Delegated(goal, attempt, role);
         let linked = transaction.query_row(
             "SELECT EXISTS (SELECT 1 FROM child_sessions WHERE session_id = ?1)",
             [request.session],
             |row| row.get::<_, bool>(0),
         )?;
-        // Delegated read capabilities belong to model turns, not goal actions.
+        // Delegated capabilities belong to model turns, not goal actions.
         let admitted = Self::admit_in(&transaction, request, &[], now_ms, authority)?;
         if linked {
             require_session_pins(&transaction, request.session, tools)?;
@@ -467,6 +536,7 @@ impl Store {
         now_ms: i64,
         authority: AdmissionAuthority<'_>,
     ) -> Result<Admission, Error> {
+        validate_reserved_role(request, authority)?;
         let pins = validate_submission(request, tools)?;
         authorize_session(transaction, authority, request, now_ms)?;
         let owner_source = admission_owner_source(transaction, authority, request)?;
@@ -497,7 +567,7 @@ impl Store {
             return Ok(admitted);
         }
 
-        if let AdmissionAuthority::Delegated(goal_id, attempt) = authority {
+        if let AdmissionAuthority::Delegated(goal_id, attempt, _) = authority {
             require_child_capacity(transaction, goal_id, attempt)?;
         }
         let parent = authority

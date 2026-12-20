@@ -79,6 +79,8 @@ pub enum ClaimScope {
     Advisory,
     /// Accept only read-only explorer children with the reserved contract.
     Explorer,
+    /// Accept only implementation sub-agents with the reserved contract.
+    Implementation,
 }
 
 impl ClaimScope {
@@ -86,7 +88,7 @@ impl ClaimScope {
         match self {
             Self::All => None,
             Self::Root => Some(false),
-            Self::Child | Self::Advisory | Self::Explorer => Some(true),
+            Self::Child | Self::Advisory | Self::Explorer | Self::Implementation => Some(true),
         }
     }
 
@@ -94,6 +96,9 @@ impl ClaimScope {
         match self {
             Self::Advisory => Some((crate::ADVISORY_KIND, crate::ADVISORY_CONTRACT)),
             Self::Explorer => Some((crate::EXPLORER_KIND, crate::EXPLORER_CONTRACT)),
+            Self::Implementation => {
+                Some((crate::IMPLEMENTATION_KIND, crate::IMPLEMENTATION_CONTRACT))
+            }
             Self::All | Self::Root | Self::Child => None,
         }
     }
