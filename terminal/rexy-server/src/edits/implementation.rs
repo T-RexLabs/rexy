@@ -1,0 +1,303 @@
+//! Reconstruct private implementation inputs without rebasing a saved proposal.
+
+use super::{io, Plan, Workspace};
+use crate::{workspace::Snapshot, Failure};
+use serde::{Deserialize, Serialize};
+
+/// Saved by the host from the authorized directory, never supplied by a model.
+/// The stamp covers the filtered staged tree, not the entire live checkout.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::edits) struct Base {
+    directory: String,
+    stamp: String,
+}
+
+/// A reviewable plan and the private workspace base it was prepared against.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Proposal {
+    pub(super) base: Base,
+    pub(super) plan: Plan,
+}
+
+impl Base {
+    pub(in crate::edits) fn capture(
+        workspace: &Workspace,
+        stop: &impl Fn() -> bool,
+    ) -> io::Result<(Self, Snapshot)> {
+        let directory = workspace.directory_identity()?;
+        let snapshot = stage(workspace, stop)?;
+        let base = Self {
+            directory,
+            stamp: snapshot.stamp().to_owned(),
+        };
+        Ok((base, snapshot))
+    }
+
+    /// The caller must resolve the authorized scope afresh before restoring.
+    pub(super) fn restore(
+        &self,
+        workspace: &Workspace,
+        stop: &impl Fn() -> bool,
+    ) -> io::Result<Snapshot> {
+        if workspace.directory_identity()? != self.directory {
+            return Err(io::Error::other("The implementation directory changed."));
+        }
+
+        let snapshot = stage(workspace, stop)?;
+        if snapshot.stamp() != self.stamp {
+            return Err(io::Error::other("The staged implementation base changed."));
+        }
+        Ok(snapshot)
+    }
+
+    /// Replay the host's immutable plan into a new owned tree. Nothing from this
+    /// tree is read back into the plan, even if a test changes its files.
+    pub(in crate::edits) fn replay_for_test(
+        &self,
+        workspace: &Workspace,
+        plan: &Plan,
+        stop: &impl Fn() -> bool,
+    ) -> Result<Snapshot, Failure> {
+        let snapshot = self.restore(workspace, stop)?;
+        plan.apply_to_snapshot(&snapshot)?;
+        check_stop(stop)?;
+        #[cfg(target_os = "macos")]
+        let snapshot = snapshot.into_disposable();
+        Ok(snapshot)
+    }
+}
+
+fn stage(workspace: &Workspace, stop: &impl Fn() -> bool) -> io::Result<Snapshot> {
+    check_stop(stop)?;
+    let snapshot = workspace.stage(stop)?;
+    check_stop(stop)?;
+    Ok(snapshot)
+}
+
+fn check_stop(stop: &impl Fn() -> bool) -> io::Result<()> {
+    if stop() {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "Implementation staging was interrupted.",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::{Image, Patch};
+    use harness_store::ParentLink;
+    use rexy_protocol::EditState;
+    use std::{fs, sync::Arc};
+
+    fn proposal() -> Plan {
+        let image = |text: &str| Image {
+            text: text.into(),
+            executable: false,
+        };
+        Plan::Single(Patch {
+            path: "source.txt".into(),
+            before: Some(image("original\n")),
+            after: Some(image("proposed\n")),
+        })
+    }
+
+    struct Review {
+        root: tempfile::TempDir,
+        workspace: Arc<Workspace>,
+        parent: ParentLink,
+        bytes: Vec<u8>,
+        digest: String,
+    }
+
+    impl Review {
+        fn new(plan: Plan) -> Result<Self, Failure> {
+            let root = tempfile::tempdir()?;
+            let project = root.path().join("project");
+            fs::create_dir(&project)?;
+            fs::write(project.join("source.txt"), "original\n")?;
+            let workspace = Arc::new(Workspace::open(&project)?);
+            let (base, _) = Base::capture(&workspace, &|| false)?;
+            let bytes = serde_json::to_vec(&Proposal { base, plan })?;
+            let (digest, _) = super::super::inspect_proposal(&bytes).ok_or("invalid proposal")?;
+            let parent = ParentLink {
+                session: "parent".into(),
+                goal_id: 1,
+                attempt: 1,
+            };
+            Ok(Self {
+                root,
+                workspace,
+                parent,
+                bytes,
+                digest,
+            })
+        }
+
+        fn edits(&self) -> Result<super::super::Edits, Failure> {
+            let database = self.root.path().join("history.sqlite3");
+            super::super::Edits::open(&database, self.workspace.clone())
+        }
+
+        fn decision(
+            &self,
+            edits: &super::super::Edits,
+            approve: bool,
+        ) -> Result<Option<EditState>, Failure> {
+            edits.decide_proposal(&self.parent, (2, 1), &self.bytes, &self.digest, approve)
+        }
+    }
+
+    #[test]
+    fn approval_applies_once_and_does_not_expose_a_legacy_edit() -> Result<(), Failure> {
+        let review = Review::new(proposal())?;
+        let live = review.workspace.path().join("source.txt");
+        let edits = review.edits()?;
+        let child = (2, 1);
+        assert_eq!(
+            edits.proposal_state(&review.parent, child, &review.digest)?,
+            EditState::Pending
+        );
+        assert_eq!(
+            edits.decide_proposal(&review.parent, child, &review.bytes, "wrong", true)?,
+            None
+        );
+        assert_eq!(fs::read_to_string(&live)?, "original\n");
+
+        assert_eq!(review.decision(&edits, true)?, Some(EditState::Applied));
+        assert_eq!(fs::read_to_string(&live)?, "proposed\n");
+        let (_, edit) = edits.proposal_record(&review.parent, child, &review.digest)?;
+        let edit = edit.ok_or("missing record")?;
+        assert!(edits.list(&review.parent.session)?.is_empty());
+        assert!(edits.diff(&review.parent.session, edit.id)?.is_none());
+        assert!(!edits.decide(&review.parent.session, edit.id, &edit.digest, true)?);
+        assert!(matches!(
+            edits.revert(&review.parent.session, edit.id, &"0".repeat(32))?,
+            super::super::Revert::Unavailable
+        ));
+        drop(edits);
+
+        fs::write(&live, "new operator edit\n")?;
+        let reopened = review.edits()?;
+        assert_eq!(review.decision(&reopened, true)?, Some(EditState::Applied));
+        assert_eq!(review.decision(&reopened, false)?, None);
+        assert_eq!(fs::read_to_string(&live)?, "new operator edit\n");
+        Ok(())
+    }
+
+    #[test]
+    fn stale_base_cannot_be_applied_but_can_be_rejected() -> Result<(), Failure> {
+        let review = Review::new(proposal())?;
+        let live = review.workspace.path().join("source.txt");
+        fs::write(review.workspace.path().join("new.txt"), "concurrent\n")?;
+        let edits = review.edits()?;
+        assert!(review
+            .decision(&edits, true)
+            .is_err_and(|error| error.to_string() == "The staged implementation base changed."));
+        assert_eq!(review.decision(&edits, false)?, Some(EditState::Rejected));
+        assert_eq!(review.decision(&edits, false)?, Some(EditState::Rejected));
+        assert_eq!(review.decision(&edits, true)?, None);
+        assert_eq!(fs::read_to_string(&live)?, "original\n");
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_approval_cannot_apply_a_protected_path() -> Result<(), Failure> {
+        let plan = Plan::Single(Patch {
+            path: ".rexy/rules.txt".into(),
+            before: None,
+            after: Some(Image {
+                text: "changed\n".into(),
+                executable: false,
+            }),
+        });
+        let review = Review::new(plan)?;
+        let edits = review.edits()?;
+        assert!(review.decision(&edits, true).is_err_and(
+            |error| error.to_string() == "The sub-agent proposal edits a protected path."
+        ));
+        assert!(!review.workspace.path().join(".rexy").try_exists()?);
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_changed_manifest_even_when_edit_preimages_match() -> Result<(), Failure> {
+        let project = tempfile::tempdir()?;
+        fs::write(project.path().join("source.txt"), "original\n")?;
+        let dependency = project.path().join("dependency.txt");
+        fs::write(&dependency, "first\n")?;
+        let workspace = Workspace::open(project.path())?;
+        let (base, _) = Base::capture(&workspace, &|| false)?;
+
+        fs::write(&dependency, "concurrent\n")?;
+        let plan = proposal();
+        assert!(plan.matches_base(&workspace)?);
+        assert!(base
+            .replay_for_test(&workspace, &plan, &|| false)
+            .is_err_and(|error| error.to_string() == "The staged implementation base changed."));
+        assert_eq!(fs::read_to_string(&dependency)?, "concurrent\n");
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_replaced_directory_even_with_identical_manifest() -> Result<(), Failure> {
+        let root = tempfile::tempdir()?;
+        let project = root.path().join("project");
+        fs::create_dir(&project)?;
+        fs::write(project.join("source.txt"), "original\n")?;
+        let (base, original) = Base::capture(&Workspace::open(&project)?, &|| false)?;
+
+        fs::rename(&project, root.path().join("old"))?;
+        fs::create_dir(&project)?;
+        fs::write(project.join("source.txt"), "original\n")?;
+        let replacement = Workspace::open(&project)?;
+        assert_eq!(replacement.stage(&|| false)?.stamp(), original.stamp());
+        assert!(base
+            .restore(&replacement, &|| false)
+            .is_err_and(|error| error.to_string() == "The implementation directory changed."));
+        Ok(())
+    }
+
+    #[test]
+    fn test_output_does_not_change_the_saved_proposal_or_next_replay() -> Result<(), Failure> {
+        let project = tempfile::tempdir()?;
+        let live = project.path().join("source.txt");
+        fs::write(&live, "original\n")?;
+        let workspace = Workspace::open(project.path())?;
+        let (base, _) = Base::capture(&workspace, &|| false)?;
+        let base: Base = serde_json::from_slice(&serde_json::to_vec(&base)?)?;
+        let review_bytes = serde_json::to_vec(&proposal())?;
+        let plan = serde_json::from_slice(&review_bytes)?;
+
+        let first = base.replay_for_test(&workspace, &plan, &|| false)?;
+        let input = first.path().join("source.txt");
+        assert_eq!(fs::read_to_string(&input)?, "proposed\n");
+        fs::write(&input, "generated by test\n")?;
+        drop(first);
+        assert!(!input.try_exists()?);
+
+        let replay = base.replay_for_test(&workspace, &plan, &|| false)?;
+        assert_eq!(
+            fs::read_to_string(replay.path().join("source.txt"))?,
+            "proposed\n"
+        );
+        assert_eq!(fs::read_to_string(live)?, "original\n");
+        assert_eq!(serde_json::to_vec(&plan)?, review_bytes);
+        Ok(())
+    }
+
+    #[test]
+    fn stopped_restore_never_returns_a_snapshot_for_an_empty_tree() -> Result<(), Failure> {
+        let project = tempfile::tempdir()?;
+        let workspace = Workspace::open(project.path())?;
+        let (base, _) = Base::capture(&workspace, &|| false)?;
+        assert!(base
+            .restore(&workspace, &|| true)
+            .is_err_and(|error| error.kind() == io::ErrorKind::Interrupted));
+        Ok(())
+    }
+}

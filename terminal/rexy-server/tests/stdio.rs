@@ -2420,11 +2420,14 @@ fn sub_agent_proposal_inspection_is_exact_and_read_only() -> Result<()> {
     let reply = br#"{"content":{"finish":"reply","text":"Patch ready"}}"#;
     store.record_model_response(&worker, input, reply, false, 11)?;
     store.finish_model_turn(&worker, input, false, 12)?;
-    let plan = serde_json::to_vec(&json!([{
-        "path": "file.txt",
-        "before": {"text":"base\n", "executable":false},
-        "after": {"text":"changed\u{202e}\\u{202e}\n", "executable":true},
-    }]))?;
+    let plan = serde_json::to_vec(&json!({
+        "base": {"directory": "inspection-fixture", "stamp": "inspection-fixture"},
+        "plan": [{
+            "path": "file.txt",
+            "before": {"text":"base\n", "executable":false},
+            "after": {"text":"changed\u{202e}\\u{202e}\n", "executable":true},
+        }],
+    }))?;
     assert!(store.complete_implementation_reply(&worker, child, &plan, 13)?);
     drop(store);
 
@@ -2461,6 +2464,26 @@ fn sub_agent_proposal_inspection_is_exact_and_read_only() -> Result<()> {
     ] {
         assert!(server.call(&denied).is_err());
     }
+    let decide = |digest: &str, approve| Call::SubAgentProposalDecide {
+        session: link.session.clone(),
+        goal_id: link.goal_id,
+        attempt: link.attempt,
+        child_goal_id: child,
+        child_attempt: 1,
+        digest: digest.to_owned(),
+        approve,
+    };
+    let digest = proposal["digest"]
+        .as_str()
+        .ok_or("missing proposal digest")?;
+    assert!(server.call(&decide(&"0".repeat(64), false)).is_err());
+    assert_eq!(server.call(&call)?["state"], "pending");
+    assert_eq!(server.call(&decide(digest, false))?["state"], "rejected");
+    drop(server);
+    let mut server = Server::start(root.path(), 0)?;
+    assert_eq!(server.call(&call)?["state"], "rejected");
+    assert_eq!(server.call(&decide(digest, false))?["state"], "rejected");
+    assert!(server.call(&decide(digest, true)).is_err());
     assert_eq!(fs::read_to_string(file)?, "base\n");
     Ok(())
 }

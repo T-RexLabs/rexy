@@ -36,6 +36,8 @@ pub(crate) struct Snapshot {
     stamp: String,
     #[cfg(target_os = "macos")]
     workspace: PathBuf,
+    #[cfg(target_os = "macos")]
+    disposable: bool,
 }
 
 impl Snapshot {
@@ -54,6 +56,19 @@ impl Snapshot {
 
     pub(crate) fn stamp(&self) -> &str {
         &self.stamp
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn is_disposable(&self) -> bool {
+        self.disposable
+    }
+
+    /// Do not share writable cache state with other runs of this workspace.
+    #[cfg(target_os = "macos")]
+    #[allow(dead_code, reason = "Implementation dispatch is not enabled yet")]
+    pub(crate) fn into_disposable(mut self) -> Self {
+        self.disposable = true;
+        self
     }
 
     #[cfg(target_os = "macos")]
@@ -134,6 +149,8 @@ impl Workspace {
             root,
             path,
             stamp,
+            #[cfg(target_os = "macos")]
+            disposable: false,
             #[cfg(target_os = "macos")]
             workspace: self.path.clone(),
         };
