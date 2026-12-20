@@ -429,17 +429,17 @@ fn distinct_reads_keep_context_and_unfinished_work_still_requires_review() -> Te
     let mut calls = 0;
     let mut provider = Probe(|request: &Request| {
         calls += 1;
-        assert!(calls <= 20);
+        assert!(calls <= 44);
         match calls {
             1 => update(None, Some(tasks(0..2)), true),
             2 => update(None, Some(review(request, 0..1, false)), false),
-            3..=14 => response(Content::TurnTools {
+            3..=42 => response(Content::TurnTools {
                 calls: vec![TurnProposal {
                     name: READ.name.into(),
                     arguments: json!({"path": format!("module_{calls}.rs")}),
                 }],
             }),
-            15 => {
+            43 => {
                 let work = state(request);
                 let visible = request
                     .messages
@@ -447,16 +447,20 @@ fn distinct_reads_keep_context_and_unfinished_work_still_requires_review() -> Te
                     .filter(|m| m.kind == "tool_result" && m.text.contains("module_"))
                     .count();
                 assert_eq!(work["roadmap"]["tasks"][1]["status"], "pending");
-                assert_eq!(visible, 12);
-                assert_eq!(work["continuation"]["action"], "execute");
+                assert_eq!(visible, 40);
+                assert_eq!(work["continuation"]["task"], 1);
                 report()
             }
             _ => report(),
         }
     });
-    let worker = Worker::new(Limits::default())?.with_continuous_context();
+    let worker = Worker::new(Limits {
+        model_calls: 48,
+        ..Limits::default()
+    })?
+    .with_continuous_context();
     let outcome = worker.run_next(&mut store, &mut provider, &mut gateway, &|| 2)?;
     assert_eq!(outcome, Outcome::Suspended("work_review_required"));
-    assert_eq!(calls, 16);
+    assert_eq!(calls, 44);
     Ok(())
 }

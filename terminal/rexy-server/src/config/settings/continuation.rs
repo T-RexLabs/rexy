@@ -114,7 +114,7 @@ fn suspend(store: &mut Store, gateway: &mut Gateway<'_>, worker: &Worker) -> Res
         {"requirement":0,"status":"done","checked":true,"note":"Saved alpha","evidence":[6]},
         {"requirement":1,"status":"pending","checked":false,"note":"Still need second.txt","evidence":[]}
     ]});
-    // The source is result #10. Only the first resolution gets credit.
+    // The source is result #10.
     let decision = serde_json::from_value(json!({
         "finish":"work", "calls":[],
         "progress":{"objective":"Write both files","next_step":"Write second.txt from the saved specification",
@@ -132,7 +132,7 @@ fn suspend(store: &mut Store, gateway: &mut Gateway<'_>, worker: &Worker) -> Res
     let mut script = Scripted::new(MODEL, responses);
     assert_eq!(
         worker.run_next(store, &mut script, gateway, &crate::now_ms)?,
-        Outcome::Suspended("work_review_required")
+        Outcome::Suspended("repeated_work")
     );
     let plan = session_roadmap(store, SESSION, None)?.ok_or("missing saved plan")?;
     assert_eq!(plan["tasks"][0]["status"], "done");
@@ -150,7 +150,7 @@ fn check_recovery(request: &Request, changed: bool) {
     let work: Value = serde_json::from_str(&states[0].text).unwrap_or_default();
     let focus = &work["continuation"];
     assert_eq!(focus["task"], 1);
-    assert_eq!(focus["action"], "replan");
+    assert!(focus.get("action").is_none());
     let memory = &focus["memory"];
     if changed {
         assert_eq!(memory["stale"], json!([10]));
@@ -158,20 +158,23 @@ fn check_recovery(request: &Request, changed: bool) {
         assert_eq!(memory["decision"], "");
     } else {
         assert_eq!(memory["findings"][0]["sequence"], 10);
-        assert_eq!(memory["phase"], "implement");
+        assert_eq!(
+            memory["decision"],
+            "Use the literal value from the saved source."
+        );
         assert_eq!(memory["findings"][0]["location"]["path"], "spec.txt");
         assert!(request
             .messages
             .iter()
             .any(|m| m.sequence == 10 && m.text.contains("beta")));
     }
-    assert!(
+    assert_eq!(
         request
             .messages
             .iter()
             .filter(|m| m.kind == "tool_result")
-            .count()
-            <= 2
+            .count(),
+        25
     );
 }
 

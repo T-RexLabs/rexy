@@ -2,6 +2,11 @@ use harness_runtime::gateway::{Capability, Outcome, TurnContext, TurnTool};
 use harness_store::{GoalKind, Store, Submission};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::{io, sync::Arc};
+
+use crate::workspace_tools::{
+    ExplorerProfile, ExplorerRequest, ExplorerScope, MAX_DELEGATION_CONTEXT_BYTES,
+};
 
 pub(crate) const PIN: Capability<'static> = Capability {
     name: "subagent.spawn",
@@ -9,9 +14,77 @@ pub(crate) const PIN: Capability<'static> = Capability {
 };
 
 const MAX_QUESTION_BYTES: usize = 2_048;
-const MAX_CONTEXT_BYTES: usize = 16_384;
 
-pub(crate) struct Spawn(pub(crate) Option<Store>);
+pub(crate) const EXPLORE: Capability<'static> = Capability {
+    name: "subagent.explore",
+    version: "1",
+};
+
+pub(crate) const CANCEL: Capability<'static> = Capability {
+    name: "subagent.cancel",
+    version: "1",
+};
+
+pub(crate) const WAIT: Capability<'static> = Capability {
+    name: "subagent.wait",
+    version: "1",
+};
+
+pub(crate) fn explorer_scope(
+    workspace: &Arc<crate::workspace::Workspace>,
+    scope: Option<String>,
+    profile: Option<ExplorerProfile>,
+    hooks: &crate::policy::Hooks,
+    providers: &[crate::config::SubAgentProviders],
+) -> io::Result<Option<Arc<ExplorerScope>>> {
+    let Some(scope) = scope else {
+        if profile.is_some() {
+            return Err(io::Error::other(
+                "--explorer-profile requires --explorer-scope",
+            ));
+        }
+        return Ok(None);
+    };
+    if !hooks.is_empty() {
+        return Err(io::Error::other(
+            "--explorer-scope cannot be used with tool-call hooks",
+        ));
+    }
+    let first = providers
+        .first()
+        .ok_or_else(|| io::Error::other("explorer workers are unavailable"))?;
+    let selection = first
+        .explorer
+        .as_deref()
+        .map(harness_runtime::model::Provider::selection)
+        .ok_or_else(|| io::Error::other("explorer model is unavailable"))?;
+    let generation = first.explorer_generation;
+    if providers.iter().any(|pair| {
+        pair.explorer_generation != generation
+            || pair
+                .explorer
+                .as_deref()
+                .is_none_or(|provider| provider.selection() != selection)
+    }) {
+        return Err(io::Error::other(
+            "explorer workers disagree on model selection",
+        ));
+    }
+    let mut scope =
+        ExplorerScope::open(workspace, scope, selection, generation).map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("cannot bind --explorer-scope: {error}"),
+            )
+        })?;
+    scope.profile = profile;
+    Ok(Some(Arc::new(scope)))
+}
+
+pub(crate) enum Spawn {
+    Advisory(Option<Store>),
+    Explorer(Option<(Store, Arc<ExplorerScope>)>),
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -21,11 +94,11 @@ struct Brief<'a> {
     context: &'a str,
 }
 
-fn brief(arguments: &Value) -> Result<Brief<'_>, &'static str> {
+fn brief(arguments: &Value, context_bytes: usize) -> Result<Brief<'_>, &'static str> {
     let brief = Brief::deserialize(arguments).map_err(|_| "invalid_delegation_brief")?;
     if brief.question.trim().is_empty()
         || brief.question.len() > MAX_QUESTION_BYTES
-        || brief.context.len() > MAX_CONTEXT_BYTES
+        || brief.context.len() > context_bytes
     {
         return Err("invalid_delegation_brief");
     }
@@ -42,15 +115,42 @@ fn receipt(goal_id: i64, parent: &harness_store::ParentLink) -> Outcome {
 
 impl TurnTool for Spawn {
     fn capability(&self) -> Capability<'_> {
-        PIN
+        match self {
+            Self::Advisory(_) => PIN,
+            Self::Explorer(_) => EXPLORE,
+        }
     }
 
     fn available_for(&self, _store: &Store, _session: &str) -> bool {
-        self.0.is_some()
+        match self {
+            Self::Advisory(store) => store.is_some(),
+            Self::Explorer(config) => config.as_ref().is_some_and(|(_, scope)| scope.is_current()),
+        }
     }
 
     fn description(&self) -> &'static str {
-        "Start independent advisory work in an isolated session. The child sees only the question and explicit context, has no tools, and returns its result to this session asynchronously. Do not send secrets."
+        match self {
+            Self::Advisory(_) => {
+                "Start independent advisory work in an isolated session. The sub-agent sees only the question and explicit context, has no tools, and returns its result to this session asynchronously. Do not send secrets."
+            }
+            Self::Explorer(_) => {
+                "Start a read-only sub-agent using the operator-assigned directory and tool policy. It returns findings to this session asynchronously. Do not send secrets."
+            }
+        }
+    }
+
+    fn session_description(&self, _store: &Store, _session: &str) -> Option<String> {
+        let Self::Explorer(Some((_, scope))) = self else {
+            return None;
+        };
+        let policy = scope.profile.as_ref().map_or_else(
+            || format!("Allowed tools: read, list, search. Explicit context is limited to {MAX_DELEGATION_CONTEXT_BYTES} bytes."),
+            ExplorerProfile::description,
+        );
+        Some(format!(
+            "The assigned workspace directory is {:?}. {policy}",
+            scope.path
+        ))
     }
 
     fn argument_schema(&self) -> Value {
@@ -66,14 +166,22 @@ impl TurnTool for Spawn {
     }
 
     fn validate(&self, arguments: &Value) -> Result<(), &'static str> {
-        brief(arguments).map(|_| ())
+        let context_bytes = match self {
+            Self::Explorer(Some((_, scope))) => scope.context_bytes(),
+            _ => MAX_DELEGATION_CONTEXT_BYTES,
+        };
+        brief(arguments, context_bytes).map(|_| ())
     }
 
     fn execute(&mut self, context: &TurnContext<'_>, arguments: &Value) -> Outcome {
-        let Some(store) = self.0.as_mut() else {
-            return Outcome::Failed("delegation_disabled");
+        let (store, source, scope) = match self {
+            Self::Advisory(Some(store)) => (store, PIN.name, None),
+            Self::Explorer(Some((store, scope))) => (store, EXPLORE.name, Some(&**scope)),
+            _ => return Outcome::Failed("delegation_disabled"),
         };
-        let brief = match brief(arguments) {
+        let context_bytes =
+            scope.map_or(MAX_DELEGATION_CONTEXT_BYTES, ExplorerScope::context_bytes);
+        let brief = match brief(arguments, context_bytes) {
             Ok(brief) => brief,
             Err(code) => return Outcome::Failed(code),
         };
@@ -83,20 +191,51 @@ impl TurnTool for Spawn {
         }
 
         let session = session_id(context);
-        let payload = json!({"question": brief.question, "context": brief.context}).to_string();
+        let (kind, contract, payload) = if let Some(scope) = scope {
+            if !scope.is_current() {
+                return Outcome::Failed("explorer_scope_unavailable");
+            }
+            (
+                harness_store::EXPLORER_KIND,
+                harness_store::EXPLORER_CONTRACT,
+                serde_json::to_string(&ExplorerRequest {
+                    question: brief.question,
+                    context: brief.context,
+                    scope: &scope.path,
+                    directory_identity: &scope.identity,
+                    selection: scope.selection.clone(),
+                    generation: scope.generation,
+                    profile: scope.profile.clone(),
+                }),
+            )
+        } else {
+            (
+                harness_store::ADVISORY_KIND,
+                harness_store::ADVISORY_CONTRACT,
+                Ok(json!({"question": brief.question, "context": brief.context}).to_string()),
+            )
+        };
+        let Ok(payload) = payload else {
+            return Outcome::Failed("delegation_unavailable");
+        };
         let request = Submission {
             actor: context.actor,
             session: &session,
-            source: PIN.name,
+            source,
             idempotency_key: &session,
-            kind: GoalKind::new(harness_store::ADVISORY_KIND),
-            contract: harness_store::ADVISORY_CONTRACT,
+            kind: GoalKind::new(kind),
+            contract,
             payload: payload.as_bytes(),
         };
-        let admission = match context.submit_child(store, &request, now) {
+        let admission = if let Some(scope) = scope {
+            context.submit_explorer_with_tools(store, &request, &scope.tool_pins(), now)
+        } else {
+            context.submit_child(store, &request, now)
+        };
+        let admission = match admission {
             Ok(admission) => admission,
             Err(harness_store::Error::ChildCapacity) => {
-                return Outcome::Failed("delegation_capacity")
+                return Outcome::Failed("delegation_capacity");
             }
             Err(_) => return Outcome::Failed("delegation_unavailable"),
         };
@@ -108,7 +247,10 @@ impl TurnTool for Spawn {
 
     fn reconcile(&mut self, context: &TurnContext<'_>) -> Option<Outcome> {
         let session = session_id(context);
-        let store = self.0.as_ref()?;
+        let store = match self {
+            Self::Advisory(store) => store.as_ref()?,
+            Self::Explorer(config) => &config.as_ref()?.0,
+        };
         for goal_id in store.session_goals(&session).ok()? {
             let parent = store.child_parent(goal_id).ok()??;
             if parent.session == context.session {
@@ -116,5 +258,134 @@ impl TurnTool for Spawn {
             }
         }
         None
+    }
+}
+
+pub(crate) struct Cancel(pub(crate) Option<Store>);
+
+pub(crate) struct Wait(pub(crate) Option<Store>);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cancellation {
+    sub_agent_goal_id: i64,
+}
+
+impl Cancellation {
+    fn goal_id(arguments: &Value) -> Result<i64, &'static str> {
+        let request = Self::deserialize(arguments).map_err(|_| "invalid_sub_agent_goal_id")?;
+        if request.sub_agent_goal_id <= 0 {
+            return Err("invalid_sub_agent_goal_id");
+        }
+        Ok(request.sub_agent_goal_id)
+    }
+}
+
+impl TurnTool for Cancel {
+    fn capability(&self) -> Capability<'_> {
+        CANCEL
+    }
+
+    fn available_for(&self, _store: &Store, _session: &str) -> bool {
+        self.0.is_some()
+    }
+
+    fn description(&self) -> &'static str {
+        "Request cancellation of a sub-agent delegated for the current owner message. Use the goal ID from its spawn receipt. Cancellation settles asynchronously."
+    }
+
+    fn argument_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {"sub_agent_goal_id": {"type": "integer", "minimum": 1}},
+            "required": ["sub_agent_goal_id"],
+            "additionalProperties": false
+        })
+    }
+
+    fn validate(&self, arguments: &Value) -> Result<(), &'static str> {
+        Cancellation::goal_id(arguments).map(|_| ())
+    }
+
+    fn execute(&mut self, context: &TurnContext<'_>, arguments: &Value) -> Outcome {
+        let Some(store) = &mut self.0 else {
+            return Outcome::Failed("delegation_disabled");
+        };
+        let goal_id = match Cancellation::goal_id(arguments) {
+            Ok(goal_id) => goal_id,
+            Err(code) => return Outcome::Failed(code),
+        };
+        let now = super::now_ms();
+        if now >= context.deadline_ms || context.pause_requested() {
+            return Outcome::Failed("delegation_interrupted");
+        }
+
+        match context.cancel_child(store, goal_id, now) {
+            Ok(changed) => Outcome::Succeeded(json!({
+                "sub_agent_goal_id": goal_id,
+                "cancellation_requested": true,
+                "already_requested": !changed,
+            })),
+            Err(harness_store::Error::GoalInactive) => {
+                Outcome::Failed("sub_agent_already_finished")
+            }
+            Err(_) => Outcome::Failed("sub_agent_unavailable"),
+        }
+    }
+}
+
+impl TurnTool for Wait {
+    fn capability(&self) -> Capability<'_> {
+        WAIT
+    }
+
+    fn available_for(&self, _store: &Store, _session: &str) -> bool {
+        self.0.is_some()
+    }
+
+    fn description(&self) -> &'static str {
+        "Wait for one sub-agent delegated for the current owner message. Use its spawn receipt goal ID. The next model step resumes when the result arrives or after 30 seconds."
+    }
+
+    fn argument_schema(&self) -> Value {
+        Cancel(None).argument_schema()
+    }
+
+    fn validate(&self, arguments: &Value) -> Result<(), &'static str> {
+        Cancellation::goal_id(arguments).map(|_| ())
+    }
+
+    fn execute(&mut self, context: &TurnContext<'_>, arguments: &Value) -> Outcome {
+        let Some(store) = &mut self.0 else {
+            return Outcome::Failed("delegation_disabled");
+        };
+        let goal_id = match Cancellation::goal_id(arguments) {
+            Ok(goal_id) => goal_id,
+            Err(code) => return Outcome::Failed(code),
+        };
+        let now = super::now_ms();
+        if now >= context.deadline_ms || context.pause_requested() {
+            return Outcome::Failed("delegation_interrupted");
+        }
+        match context.wait_for_child(store, goal_id, now) {
+            Ok(deadline) => Outcome::Succeeded(json!({
+                "sub_agent_goal_id": goal_id,
+                "wait_deadline_ms": deadline,
+            })),
+            Err(_) => Outcome::Failed("sub_agent_wait_unavailable"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explorer_brief_context_limit_counts_utf8_bytes() {
+        let arguments = json!({"question": "Read a report", "context": "é"});
+        assert!(brief(&arguments, 2).is_ok());
+        assert_eq!(brief(&arguments, 1).err(), Some("invalid_delegation_brief"));
+        assert!(brief(&json!({"question": "Read a report"}), 0).is_ok());
     }
 }

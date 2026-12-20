@@ -138,6 +138,9 @@ pub enum Error {
     /// The selected provider cannot be opened by the host.
     #[error("selected model provider unavailable")]
     ProviderUnavailable,
+    /// The host does not currently authorize model execution for the saved session.
+    #[error("saved session is not authorized by the current model execution policy")]
+    SessionPolicyUnavailable,
     /// A configured semantic route cannot be resolved.
     #[error("automatic model routing unavailable")]
     RoutingUnavailable,
@@ -855,6 +858,11 @@ impl Worker {
                 store.hold_worker(&lease, &Suspension::new(reason), clock())?;
                 return Ok(Outcome::Suspended(reason));
             }
+            Err(Error::SessionPolicyUnavailable) => {
+                let reason = "session_policy_unavailable";
+                store.hold_worker(&lease, &Suspension::new(reason), clock())?;
+                return Ok(Outcome::Suspended(reason));
+            }
             Err(error) => {
                 store.suspend_worker(&lease, "provider_unavailable", clock())?;
                 return Err(error);
@@ -901,6 +909,27 @@ impl Worker {
     }
 }
 
+/// Settles one queued explorer cancellation without loading a provider or tool adapter.
+/// A paused explorer remains paused; this activation is only for cancellation and audit.
+/// # Errors
+/// Returns an error if the claim, recovery, or audit write fails.
+pub fn settle_explorer_cancellation(
+    store: &mut Store,
+    clock: &dyn Fn() -> i64,
+) -> Result<Outcome, Error> {
+    let Some(lease) = store.claim_explorer_cancellation(clock(), 5_000)? else {
+        return Ok(Outcome::Idle);
+    };
+
+    let mut gateway = Gateway::new();
+    gateway.recover_turn_tools(store, &lease, clock, clock())?;
+    store.import_inbox(&lease, clock())?;
+    // With no adapters, interrupted goal actions are recorded as unknown, not replayed.
+    gateway.recover_before(store, &lease, clock, None)?;
+    store.finish_run(&lease, RunOutcome::Cancelled, clock())?;
+    Ok(Outcome::Finished)
+}
+
 /// A provider selected by the host before projection and context budgeting.
 pub struct ProviderRoute<'run> {
     /// Model provider pinned for this activation.
@@ -909,7 +938,7 @@ pub struct ProviderRoute<'run> {
     pub source: Option<i64>,
     /// Advisory profile for initial tool exposure.
     pub tools: model::routing::ToolProfile,
-    /// Whether the advisory semantic route requires a plan before edits.
+    /// Whether the advisory semantic route requires a plan and coverage before completion.
     pub requires_plan: bool,
 }
 
@@ -1192,10 +1221,12 @@ impl Run<'_, '_> {
             self.store
                 .finish_cancellations(&self.lease, (self.clock)())?;
             self.store.import_inbox(&self.lease, (self.clock)())?;
-            // An advisory session owns exactly one child request. Import it
+            // These isolated sessions own exactly one child request. Import it
             // for the audit trail, but never start a cancelled model call.
-            if self.claim_scope == harness_store::ClaimScope::Advisory
-                && self.store.runnable_goals(self.lease.session())?.is_empty()
+            if matches!(
+                self.claim_scope,
+                harness_store::ClaimScope::Advisory | harness_store::ClaimScope::Explorer
+            ) && self.store.runnable_goals(self.lease.session())?.is_empty()
             {
                 return self.end_activation();
             }
@@ -1206,12 +1237,8 @@ impl Run<'_, '_> {
                 return self.suspend(PINNED_TOOL_UNAVAILABLE);
             };
             let latest = self.store.latest_model_turn(self.lease.session())?;
-            if self.needs_next_model_route(latest.as_ref())? {
-                // Reroute before choosing the next context window. The delivered
-                // message remains durable across activations.
-                self.store
-                    .defer_worker(&self.lease, "next_model_route", (self.clock)())?;
-                return Ok(Outcome::Suspended("next_model_route"));
+            if let Some(outcome) = self.defer_before_model(latest.as_ref())? {
+                return Ok(outcome);
             }
             if latest.as_ref().is_none_or(|turn| turn.handled) && self.poll_qualification(false)? {
                 continue;
@@ -1277,6 +1304,28 @@ impl Run<'_, '_> {
                 }
             }
         }
+    }
+
+    /// Release the session lease before a wait or a change of provider.
+    /// Both paths persist the next wake-up before returning.
+    fn defer_before_model(&mut self, latest: Option<&ModelTurn>) -> Result<Option<Outcome>, Error> {
+        if let Some(turn) = latest.filter(|turn| turn.handled && turn.followup) {
+            if self.store.suspend_for_turn_child(
+                &self.lease,
+                turn.input_sequence,
+                (self.clock)(),
+            )? {
+                return Ok(Some(Outcome::Suspended("subagent_wait")));
+            }
+        }
+        if self.needs_next_model_route(latest)? {
+            // Reroute before choosing the next context window. The delivered
+            // message remains durable across activations.
+            self.store
+                .defer_worker(&self.lease, "next_model_route", (self.clock)())?;
+            return Ok(Some(Outcome::Suspended("next_model_route")));
+        }
+        Ok(None)
     }
 
     fn needs_next_model_route(&self, latest: Option<&ModelTurn>) -> Result<bool, Error> {
@@ -1913,6 +1962,21 @@ impl Run<'_, '_> {
         self.call_model(sequence, &request)
     }
 
+    /// Protect continuous plain work from repeated tool cycles, including
+    /// work without a roadmap. New deliveries and explicit retries start fresh.
+    fn repeated_work(&self, through: i64) -> Result<bool, Error> {
+        const LIMIT: u32 = 24;
+        if self.finalizer.is_some()
+            || !self.store.repeated_followups(&self.lease, through, LIMIT)?
+        {
+            return Ok(false);
+        }
+        Ok(self
+            .gateway
+            .host_status(self.store, self.lease.session())
+            .is_some_and(|host| host["workspace_mode"] == "work"))
+    }
+
     fn refresh_saved_request(
         &mut self,
         turn: &ModelTurn,
@@ -1921,13 +1985,23 @@ impl Run<'_, '_> {
         if !self.continuous {
             return Ok(false);
         }
-        let missing_state = !request
-            .messages
-            .iter()
-            .any(|item| item.kind == work::WORK_STATE);
-        if missing_state {
+        // A pre-upgrade request can still contain a superseded step and
+        // mandatory phase instructions. Reproject only the derived state.
+        let refresh = model::work_state(request).is_none_or(|state| {
+            state["continuation"]["action"].is_string() || state["planning_required"] == true
+        });
+        if refresh {
             let state = self.work_state(request, turn.source_through)?;
-            request.messages.insert(0, state.message);
+            if let Some(saved) = request
+                .messages
+                .iter_mut()
+                .rev()
+                .find(|m| m.kind == work::WORK_STATE)
+            {
+                *saved = state.message;
+            } else {
+                request.messages.insert(0, state.message);
+            }
         }
         let timed_out = self
             .store
@@ -1938,7 +2012,7 @@ impl Run<'_, '_> {
                 request,
                 self.context_window(),
             )?;
-        Ok(missing_state || reduced)
+        Ok(refresh || reduced)
     }
 
     fn stop_requested(&self) -> Result<Option<&'static str>, Error> {
@@ -2792,9 +2866,6 @@ impl Run<'_, '_> {
     ) -> Result<Screen, Error> {
         let input_sequence = turn.input_sequence;
         let output_sequence = turn.output_sequence.ok_or(Error::Protocol)?;
-        if !self.planning_allows(proposal, output_sequence)? {
-            return Ok(Screen::Refused("work_plan_required"));
-        }
         let TurnCall { grant, call } = selected;
         // Static validation must precede baseline capture and model review.
         if let Err(error) = self.gateway.validate_turn_tool(grant, call) {

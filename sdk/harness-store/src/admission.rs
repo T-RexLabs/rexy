@@ -124,6 +124,32 @@ impl AdmissionAuthority<'_> {
     }
 }
 
+fn require_session_pins(
+    connection: &Connection,
+    session: &str,
+    tools: &[ToolPin<'_>],
+) -> Result<(), Error> {
+    let mut statement =
+        connection.prepare("SELECT name, version FROM session_tools WHERE session_id = ?1")?;
+    let mut rows = statement.query([session])?;
+    let mut count = 0;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(0)?;
+        let version: String = row.get(1)?;
+        if !tools.contains(&ToolPin {
+            name: &name,
+            version: &version,
+        }) {
+            return Err(Error::IdempotencyConflict);
+        }
+        count += 1;
+    }
+    if count != tools.len() {
+        return Err(Error::IdempotencyConflict);
+    }
+    Ok(())
+}
+
 fn validate_submission<'a>(
     request: &Submission<'_>,
     tools: &[ToolPin<'a>],
@@ -277,12 +303,90 @@ impl Store {
         request: &Submission<'_>,
         now_ms: i64,
     ) -> Result<Admission, Error> {
+        self.admit_turn_child(lease, input_sequence, request, &[], now_ms)
+    }
+
+    /// Admits an explorer with exactly the reserved versioned read capabilities.
+    ///
+    /// The caller supplies the approved scope in the immutable request payload.
+    /// The explorer gateway must enforce that scope independently of the model.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid contract, stale lease, missing owner turn,
+    /// conflicting replay, or database failure.
+    pub fn submit_turn_explorer(
+        &mut self,
+        lease: &Lease,
+        input_sequence: i64,
+        request: &Submission<'_>,
+        now_ms: i64,
+    ) -> Result<Admission, Error> {
+        self.submit_turn_explorer_with_tools(
+            lease,
+            input_sequence,
+            request,
+            &crate::EXPLORER_TOOLS,
+            now_ms,
+        )
+    }
+
+    /// Admits an Explorer with an exact subset of the reserved tool versions.
+    ///
+    /// # Errors
+    /// Returns an error for invalid pins or contract, a stale lease, a missing
+    /// owner turn, a conflicting replay, or database failure.
+    pub fn submit_turn_explorer_with_tools(
+        &mut self,
+        lease: &Lease,
+        input_sequence: i64,
+        request: &Submission<'_>,
+        tools: &[ToolPin<'_>],
+        now_ms: i64,
+    ) -> Result<Admission, Error> {
+        if request.kind.as_str() != crate::EXPLORER_KIND
+            || request.contract.id != crate::EXPLORER_CONTRACT.id
+            || request.contract.digest != crate::EXPLORER_CONTRACT.digest
+        {
+            return Err(Error::InvalidInput("explorer contract"));
+        }
+        for (index, tool) in tools.iter().enumerate() {
+            if !crate::EXPLORER_TOOLS.contains(tool) || tools[..index].contains(tool) {
+                return Err(Error::InvalidInput("explorer tool pins"));
+            }
+        }
+        self.admit_turn_child(lease, input_sequence, request, tools, now_ms)
+    }
+
+    fn admit_turn_child(
+        &mut self,
+        lease: &Lease,
+        input_sequence: i64,
+        request: &Submission<'_>,
+        tools: &[ToolPin<'_>],
+        now_ms: i64,
+    ) -> Result<Admission, Error> {
         let transaction = self.write()?;
         require_lease(&transaction, lease, now_ms)?;
         let (goal, attempt) =
             turn_parent(&transaction, lease, input_sequence, request.actor, now_ms)?;
         let authority = AdmissionAuthority::Delegated(goal, attempt);
+        let linked = transaction.query_row(
+            "SELECT EXISTS (SELECT 1 FROM child_sessions WHERE session_id = ?1)",
+            [request.session],
+            |row| row.get::<_, bool>(0),
+        )?;
+        // Delegated read capabilities belong to model turns, not goal actions.
         let admitted = Self::admit_in(&transaction, request, &[], now_ms, authority)?;
+        if linked {
+            require_session_pins(&transaction, request.session, tools)?;
+        } else {
+            for tool in tools {
+                transaction.execute(
+                    "INSERT INTO session_tools (session_id, name, version) VALUES (?1, ?2, ?3)",
+                    params![request.session, tool.name, tool.version],
+                )?;
+            }
+        }
         transaction.commit()?;
         Ok(admitted)
     }
@@ -681,20 +785,7 @@ fn turn_parent(
     now_ms: i64,
 ) -> Result<(i64, i64), Error> {
     let session = lease.session();
-    let source: i64 = transaction
-        .query_row(
-            "SELECT e.sequence FROM model_turns t
-             JOIN sessions s ON s.id = t.session_id AND s.owner = ?3
-             JOIN events e ON e.session_id = t.session_id AND e.sequence = t.owner_source
-             JOIN context_deliveries d ON d.session_id = e.session_id AND d.sequence = e.sequence
-             WHERE t.session_id = ?1 AND t.input_sequence = ?2 AND t.suppressed = 0
-               AND e.kind = 'message' AND e.actor = s.owner AND e.sequence <= t.source_through
-               AND NOT EXISTS (SELECT 1 FROM child_sessions WHERE session_id = s.id)",
-            params![session, input_sequence, actor],
-            |row| row.get(0),
-        )
-        .optional()?
-        .ok_or(Error::GoalUnavailable)?;
+    let source = delegation_owner_source(transaction, session, input_sequence, actor)?;
 
     // The backing request records a parent relationship for human review.
     // It must never enqueue work, hold follow-ups or enter verification.
@@ -718,7 +809,39 @@ fn turn_parent(
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?);
     }
+    delegation_anchor(transaction, session, actor, source)?.ok_or(Error::IdempotencyConflict)
+}
+
+pub(crate) fn delegation_owner_source(
+    transaction: &Transaction<'_>,
+    session: &str,
+    input_sequence: i64,
+    actor: &str,
+) -> Result<i64, Error> {
     transaction
+        .query_row(
+            "SELECT e.sequence FROM model_turns t
+             JOIN sessions s ON s.id = t.session_id AND s.owner = ?3
+             JOIN events e ON e.session_id = t.session_id AND e.sequence = t.owner_source
+             JOIN context_deliveries d ON d.session_id = e.session_id AND d.sequence = e.sequence
+             WHERE t.session_id = ?1 AND t.input_sequence = ?2 AND t.suppressed = 0
+               AND e.kind = 'message' AND e.actor = s.owner AND e.sequence <= t.source_through
+               AND NOT EXISTS (SELECT 1 FROM child_sessions WHERE session_id = s.id)",
+            params![session, input_sequence, actor],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or(Error::GoalUnavailable)
+}
+
+pub(crate) fn delegation_anchor(
+    transaction: &Transaction<'_>,
+    session: &str,
+    actor: &str,
+    source: i64,
+) -> Result<Option<(i64, i64)>, Error> {
+    let key = format!("harness:delegation:{session}:{source}");
+    Ok(transaction
         .query_row(
             "SELECT g.id, g.current_attempt FROM requests r JOIN goals g ON g.request_id = r.id
              WHERE r.session_id = ?1 AND r.actor = ?2 AND r.idempotency_key = ?3
@@ -727,8 +850,7 @@ fn turn_parent(
             params![session, actor, key, source],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .optional()?
-        .ok_or(Error::IdempotencyConflict)
+        .optional()?)
 }
 
 fn require_child_capacity(

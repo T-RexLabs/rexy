@@ -77,6 +77,8 @@ pub enum ClaimScope {
     Child,
     /// Accept only isolated advisory children with the reserved contract.
     Advisory,
+    /// Accept only read-only explorer children with the reserved contract.
+    Explorer,
 }
 
 impl ClaimScope {
@@ -84,7 +86,15 @@ impl ClaimScope {
         match self {
             Self::All => None,
             Self::Root => Some(false),
-            Self::Child | Self::Advisory => Some(true),
+            Self::Child | Self::Advisory | Self::Explorer => Some(true),
+        }
+    }
+
+    fn child_contract(self) -> Option<(&'static str, crate::ContractPin<'static>)> {
+        match self {
+            Self::Advisory => Some((crate::ADVISORY_KIND, crate::ADVISORY_CONTRACT)),
+            Self::Explorer => Some((crate::EXPLORER_KIND, crate::EXPLORER_CONTRACT)),
+            Self::All | Self::Root | Self::Child => None,
         }
     }
 }
@@ -162,31 +172,55 @@ impl Store {
         now_ms: i64,
         duration_ms: i64,
     ) -> Result<Option<Lease>, Error> {
+        self.claim_activation(scope, false, now_ms, duration_ms)
+    }
+
+    /// Claims a cancelling explorer for model-free recovery, even when paused.
+    /// The caller must not run a model or dispatch new tools with this lease.
+    /// # Errors
+    /// Returns an error for an invalid duration or a database failure.
+    pub fn claim_explorer_cancellation(
+        &mut self,
+        now_ms: i64,
+        duration_ms: i64,
+    ) -> Result<Option<Lease>, Error> {
+        self.claim_activation(ClaimScope::Explorer, true, now_ms, duration_ms)
+    }
+
+    fn claim_activation(
+        &mut self,
+        scope: ClaimScope,
+        cancellation_only: bool,
+        now_ms: i64,
+        duration_ms: i64,
+    ) -> Result<Option<Lease>, Error> {
         let expires_at_ms = lease_expiry(now_ms, duration_ms)?;
         let transaction = self.write()?;
+        let contract = scope.child_contract();
         let activation: Option<(i64, String, i64, String)> = transaction
             .query_row(
                 "SELECT a.id, a.session_id, a.ready_at_ms, a.reason FROM activations a
                  WHERE a.status = 'pending' AND a.ready_at_ms <= ?1 AND NOT EXISTS (
                      SELECT 1 FROM runs r WHERE r.session_id = a.session_id
                      AND r.status = 'leased' AND r.expires_at_ms > ?1
-                 ) AND NOT EXISTS (
+                 ) AND (?6 OR NOT EXISTS (
                      SELECT 1 FROM worker_pauses p WHERE p.session_id = a.session_id
-                 )
+                 ))
                  AND (?2 IS NULL OR ?2 = EXISTS (
                      SELECT 1 FROM child_sessions c JOIN goals g ON g.id = c.child_goal
                      WHERE c.session_id = a.session_id AND
-                         (NOT ?3 OR (g.kind = ?4 AND g.contract_id = ?5 AND g.contract_digest = ?6
+                         (?3 IS NULL OR (g.kind = ?3 AND g.contract_id = ?4 AND g.contract_digest = ?5
                                      AND g.current_attempt = 1))
+                         AND (NOT ?6 OR g.status = 'cancelling')
                  ))
                  ORDER BY a.ready_at_ms, a.session_id LIMIT 1",
                 params![
                     now_ms,
                     scope.child_filter(),
-                    scope == ClaimScope::Advisory,
-                    crate::ADVISORY_KIND,
-                    crate::ADVISORY_CONTRACT.id,
-                    crate::ADVISORY_CONTRACT.digest
+                    contract.map(|(kind, _)| kind),
+                    contract.map(|(_, pin)| pin.id),
+                    contract.map(|(_, pin)| pin.digest),
+                    cancellation_only,
                 ],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )

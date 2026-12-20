@@ -5,21 +5,16 @@ use crate::{
     gateway::{TurnTool, SAVED_TOOL_RESULT},
     model::{Finding, TaskFocus},
 };
-use harness_store::{Lease, ReviewActivity};
+use harness_store::ReviewActivity;
 use serde::{Deserialize, Serialize};
 
 #[derive(Default)]
 pub(super) struct Notes {
     selected_at: i64,
-    next: String,
     question: String,
     decision: String,
-    decided_at: Option<i64>,
     decision_sources: Vec<i64>,
     findings: Vec<Finding>,
-    // At most one newly answered question can extend a task's investigation.
-    resolution: Option<(i64, i64)>,
-    asked: Option<i64>,
 }
 
 fn short(text: &str) -> String {
@@ -64,36 +59,20 @@ impl Roadmap {
                     })
                     .collect();
             }
-            self.next_step.clone_from(&notes.next);
+            self.next_step.clear();
             return;
         }
         self.unassigned.clear();
-        notes.next = short(next);
-        self.next_step.clone_from(&notes.next);
+        self.next_step = short(next);
         if let Some(focus) = focus {
-            let question = short(&focus.question);
-            if !question.is_empty() && question != notes.question {
-                notes.asked = Some(sequence);
-            }
-            notes.question = question;
+            notes.question = short(&focus.question);
             if !focus.decision.trim().is_empty() {
                 notes.decision = short(&focus.decision);
-                notes.decided_at = Some(sequence);
                 notes.decision_sources = findings
                     .iter()
                     .take(8)
                     .map(|finding| finding.sequence)
                     .collect();
-                if notes.question.is_empty() && notes.resolution.is_none() {
-                    if let Some(asked) = notes.asked {
-                        if let Some(answer) = findings
-                            .iter()
-                            .find(|f| f.sequence > asked && f.sequence < sequence)
-                        {
-                            notes.resolution = Some((asked, answer.sequence));
-                        }
-                    }
-                }
             }
         }
         for finding in findings.into_iter().take(8) {
@@ -134,7 +113,6 @@ struct Fact {
 
 #[derive(Serialize)]
 pub(super) struct WorkingSet {
-    phase: &'static str,
     question: String,
     decision: String,
     findings: Vec<Fact>,
@@ -142,8 +120,6 @@ pub(super) struct WorkingSet {
     edit: Option<i64>,
     failed: Option<i64>,
     passed: Option<i64>,
-    #[serde(skip)]
-    resolved: Option<i64>,
 }
 
 impl Notes {
@@ -157,7 +133,6 @@ impl Notes {
     ) -> Result<WorkingSet, Error> {
         let mut findings = Vec::new();
         let mut stale = Vec::new();
-        let mut resolved = None;
         let change = store.latest_development_result(session, goal.source)?;
         for finding in self.findings.iter().chain(&goal.unassigned) {
             let sequence = finding.sequence;
@@ -183,13 +158,6 @@ impl Notes {
                 if current.is_none() {
                     stale.push(sequence);
                     continue;
-                }
-                if self
-                    .resolution
-                    .is_some_and(|(asked, answer)| asked > activity.boundary && answer == sequence)
-                    && store.is_new_observation(session, goal.source, sequence)?
-                {
-                    resolved = Some(sequence);
                 }
                 location = current;
             } else if change.is_some_and(|last| last > sequence) {
@@ -218,59 +186,15 @@ impl Notes {
         let failed = activity.failed.filter(current);
         let passed = activity.passed.filter(current);
         let edit = activity.edit.filter(current);
-        let last_action = failed.max(passed).max(edit);
-        let phase = if !self.question.is_empty() && self.asked > last_action {
-            "investigate"
-        } else if failed > passed || (!decision.is_empty() && self.decided_at > last_action) {
-            "implement"
-        } else if passed.is_some() {
-            "review"
-        } else if edit.is_some() {
-            "verify"
-        } else {
-            "decide"
-        };
         Ok(WorkingSet {
-            phase,
             question: self.question.clone(),
             decision,
             findings,
             stale,
-            resolved,
             edit,
             failed,
             passed,
         })
-    }
-}
-
-impl WorkingSet {
-    pub(super) fn idle_calls(
-        &self,
-        store: &Store,
-        lease: &Lease,
-        activity: &ReviewActivity,
-    ) -> Result<u32, Error> {
-        let latest = self
-            .resolved
-            .max(activity.first_failure)
-            .max(activity.first_success);
-        match latest {
-            Some(sequence) => Ok(store.responses_after(lease, sequence)?),
-            None => Ok(activity.calls),
-        }
-    }
-
-    pub(super) fn has_decision(&self) -> bool {
-        self.phase == "implement" && !self.decision.is_empty()
-    }
-
-    pub(super) fn instruction(&self) -> &'static str {
-        if self.stale.is_empty() {
-            "Continue this task using saved results. Take the next useful action directly. Update notes alongside tools only when useful. Verify the outcome before marking it done."
-        } else {
-            "Some saved results changed. Check affected prerequisites before relying on them. Continue with the next useful action."
-        }
     }
 }
 

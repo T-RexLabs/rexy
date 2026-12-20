@@ -514,14 +514,14 @@ fn child_commands_target_the_current_session_and_selected_attempt() -> io::Resul
         )
     };
 
-    enter(&mut app, "/cancel-child 12 3")?;
+    enter(&mut app, "/cancel-sub-agent 12 3")?;
     assert_eq!(
         app.error.as_deref(),
-        Some("Use /cancel-child GOAL ATTEMPT CHILD.")
+        Some("Use /cancel-sub-agent GOAL ATTEMPT SUB_AGENT.")
     );
     assert!(calls.try_recv().is_err());
 
-    enter(&mut app, "/children")?;
+    enter(&mut app, "/sub-agents")?;
     assert!(matches!(
         calls.try_recv(),
         Ok(Call::Children {
@@ -530,13 +530,13 @@ fn child_commands_target_the_current_session_and_selected_attempt() -> io::Resul
             ..
         })
     ));
-    enter(&mut app, "/children 12 3")?;
+    enter(&mut app, "/sub-agents 12 3")?;
     let list = calls.try_recv().map_err(io::Error::other)?;
     assert!(
         matches!(&list, Call::Children { session, goal_id: Some(12), attempt: Some(3) } if session == "parent")
     );
 
-    enter(&mut app, "/cancel-child 12 3 19")?;
+    enter(&mut app, "/cancel-sub-agent 12 3 19")?;
     assert!(matches!(
         calls.try_recv().map_err(io::Error::other)?,
         Call::ChildCancel { session, goal_id: 12, attempt: 3, child_goal_id: 19 } if session == "parent"
@@ -553,8 +553,9 @@ fn child_commands_target_the_current_session_and_selected_attempt() -> io::Resul
     let result = app
         .result
         .as_ref()
-        .ok_or_else(|| io::Error::other("Missing child list"))?;
-    assert!(result.text.contains("/cancel-child 12 3 19"));
+        .ok_or_else(|| io::Error::other("Missing sub-agent list"))?;
+    assert!(result.text.contains("Sub-agent 19"));
+    assert!(result.text.contains("/cancel-sub-agent 12 3 19"));
     assert!(result.text.contains("Advice · Two entries"));
     Ok(())
 }
@@ -854,6 +855,61 @@ fn applied_patch_colors_changed_rows_across_the_diff_area() -> io::Result<()> {
             added.iter().position(|cell| cell.symbol() == "+"),
             continuation.iter().position(|cell| cell.symbol() == "↪"),
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn mixed_edit_preview_shows_both_colors_and_marks_omissions() -> io::Result<()> {
+    use ratatui_core::{backend::TestBackend, buffer::Cell, terminal::Terminal};
+
+    let long = "word ".repeat(110);
+    for patch in [
+        format!("@@ -1 +1 @@\n-old {long}\n+new {long}\n"),
+        format!(
+            "@@ -1,0 +1,10 @@\n{}@@ -20 +30,0 @@\n-old\n",
+            "+new\n".repeat(10)
+        ),
+        format!(
+            "--- a/a\n+++ b/a\n@@ -1 +1,0 @@\n-old {long}\n--- a/b\n+++ b/b\n@@ -0,0 +1 @@\n+new\n"
+        ),
+    ] {
+        let mut app = App::new(None, Ui::default());
+        app.phase = Phase::Ready;
+        app.add_edit_diff(Some(patch), Some(42), 1, 1);
+        let colors = app.ui.theme.markdown.diff;
+        for columns in [42, 96] {
+            let mut terminal =
+                Terminal::new(TestBackend::new(columns, 24)).map_err(io::Error::other)?;
+            terminal
+                .draw(|frame| {
+                    crate::view::draw(frame, &app);
+                })
+                .map_err(io::Error::other)?;
+            let buffer = terminal.backend().buffer();
+            let rows = buffer.content.chunks(usize::from(columns));
+            for (marker, fg, bg) in [
+                ("+ new", colors.added, colors.added_background),
+                ("- old", colors.removed, colors.removed_background),
+            ] {
+                assert!(
+                    rows.clone().any(|cells| {
+                        cells
+                            .iter()
+                            .map(Cell::symbol)
+                            .collect::<String>()
+                            .contains(marker)
+                            && cells.iter().any(|cell| cell.fg == fg && cell.bg == bg)
+                    }),
+                    "missing colored {marker} at width {columns}"
+                );
+            }
+            assert!(rows.clone().any(|cells| cells
+                .iter()
+                .map(Cell::symbol)
+                .collect::<String>()
+                .contains("Alt+D")));
+        }
     }
     Ok(())
 }

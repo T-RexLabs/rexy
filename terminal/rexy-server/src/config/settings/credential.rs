@@ -3,6 +3,7 @@
 use crate::Failure;
 use std::{env, path::PathBuf};
 
+#[derive(Clone)]
 pub(super) enum Source {
     Env(String),
     File(PathBuf),

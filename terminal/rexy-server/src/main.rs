@@ -159,16 +159,28 @@ fn serve_workspace(
     // delegation is disabled or child work is recovered after a restart.
     let worker =
         worker_for(config.run_budget_ms, config.worker)?.with_claim_scope(ClaimScope::Root);
-    let child_worker = config
-        .child_provider
-        .take()
-        .map(|provider| -> Result<_, Failure> {
-            let worker = worker_for(config.run_budget_ms, config.worker)?;
-            let store = Store::open(&config.database)?;
-            Ok(child_worker::ChildWorker::start(worker, store, provider)?)
-        })
-        .transpose()?;
-    let delegation_enabled = child_worker.is_some();
+    let workspace = Arc::new(config.workspace);
+    let explorer_scope = delegation::explorer_scope(
+        &workspace,
+        config.explorer_scope.take(),
+        config.explorer_profile.take(),
+        &config.hooks,
+        &config.sub_agent_providers,
+    )?;
+    let mut sub_agent_workers = Vec::new();
+    for providers in config.sub_agent_providers.drain(..) {
+        let worker = worker_for(config.run_budget_ms, config.worker)?;
+        let explorer = worker_for(config.run_budget_ms, config.worker)?;
+        let store = Store::open(&config.database)?;
+        sub_agent_workers.push(child_worker::ChildWorker::start(
+            worker,
+            explorer,
+            store,
+            providers,
+            explorer_scope.clone(),
+        )?);
+    }
+    let delegation_enabled = !sub_agent_workers.is_empty();
     let task_profile = config.model_profile.clone();
     let models = models::State::new(
         config.provider.as_ref(),
@@ -181,7 +193,6 @@ fn serve_workspace(
     }
     let mut providers = models::Pool::new(models.clone(), config.provider);
     let mut triage = config.triage;
-    let workspace = Arc::new(config.workspace);
     let workspace_files = workspace.clone();
     let knowledge_state = config
         .database
@@ -272,7 +283,28 @@ fn serve_workspace(
                 .transpose()
                 .map_err(|error| error.to_string())?;
             gateway
-                .register_turn_tool(delegation::Spawn(delegation_store))
+                .register_turn_tool(delegation::Spawn::Advisory(delegation_store))
+                .map_err(|error| error.to_string())?;
+            let cancellation_store = delegation_enabled
+                .then(|| Store::open(&config.database))
+                .transpose()
+                .map_err(|error| error.to_string())?;
+            gateway
+                .register_turn_tool(delegation::Cancel(cancellation_store))
+                .map_err(|error| error.to_string())?;
+            let wait_store = delegation_enabled
+                .then(|| Store::open(&config.database))
+                .transpose()
+                .map_err(|error| error.to_string())?;
+            gateway
+                .register_turn_tool(delegation::Wait(wait_store))
+                .map_err(|error| error.to_string())?;
+            let explorer_store = explorer_scope
+                .map(|scope| Store::open(&config.database).map(|store| (store, scope)))
+                .transpose()
+                .map_err(|error| error.to_string())?;
+            gateway
+                .register_turn_tool(delegation::Spawn::Explorer(explorer_store))
                 .map_err(|error| error.to_string())?;
             knowledge::register(&mut gateway, &workspace, &worker_knowledge)
                 .map_err(|error| error.to_string())?;
@@ -317,42 +349,49 @@ fn serve_workspace(
             let routes = std::cell::RefCell::new(routes);
             while !worker_stop.load(Ordering::Relaxed) {
                 let running = worker_activity.start();
-                let outcome = worker.run_next_with_provider_route(
+                let outcome = harness_runtime::worker::settle_explorer_cancellation(
                     &mut worker_store,
-                    |store, lease, deadline| {
-                        route_provider(
-                            &mut providers,
-                            store,
-                            lease,
-                            deadline,
-                            routes.borrow().as_ref(),
-                        )
-                    },
-                    &mut gateway,
                     &now_ms,
-                    RunOptions {
-                        finalizer: tasks
-                            .as_mut()
-                            .map(|tasks| tasks as &mut dyn harness_runtime::worker::Finalizer),
-                        stopping: &|| worker_stop.load(Ordering::Relaxed),
-                        on_draft: Some(&mut |session, input, text| {
-                            worker_drafts.set(session, input, text);
-                            worker_progress.touch(session);
-                        }),
-                    },
-                    ContextOptions {
-                        triage: triage.as_mut(),
-                        memory: Some(MemoryContext {
-                            store: &mut worker_memory,
-                            workspace: &worker_scope,
-                            retrieve: config.memory_policy.retrieve,
-                            capture: config.memory_policy.capture,
-                        }),
-                    },
-                    |session, gateway| {
-                        configure_tools(routes.borrow_mut().as_mut(), session, gateway)
-                    },
-                );
+                )
+                .and_then(|outcome| match outcome {
+                    Outcome::Idle => worker.run_next_with_provider_route(
+                        &mut worker_store,
+                        |store, lease, deadline| {
+                            route_provider(
+                                &mut providers,
+                                store,
+                                lease,
+                                deadline,
+                                routes.borrow().as_ref(),
+                            )
+                        },
+                        &mut gateway,
+                        &now_ms,
+                        RunOptions {
+                            finalizer: tasks
+                                .as_mut()
+                                .map(|tasks| tasks as &mut dyn harness_runtime::worker::Finalizer),
+                            stopping: &|| worker_stop.load(Ordering::Relaxed),
+                            on_draft: Some(&mut |session, input, text| {
+                                worker_drafts.set(session, input, text);
+                                worker_progress.touch(session);
+                            }),
+                        },
+                        ContextOptions {
+                            triage: triage.as_mut(),
+                            memory: Some(MemoryContext {
+                                store: &mut worker_memory,
+                                workspace: &worker_scope,
+                                retrieve: config.memory_policy.retrieve,
+                                capture: config.memory_policy.capture,
+                            }),
+                        },
+                        |session, gateway| {
+                            configure_tools(routes.borrow_mut().as_mut(), session, gateway)
+                        },
+                    ),
+                    _ => Ok(outcome),
+                });
                 if !matches!(outcome, Ok(Outcome::Idle)) {
                     worker_activity.worked();
                 }
@@ -399,7 +438,10 @@ fn serve_workspace(
         Ok(_) => transport.serve(&server, &stop, &watch),
         Err(_) => Ok(()),
     };
-    drop(child_worker);
+    for worker in &sub_agent_workers {
+        worker.stop();
+    }
+    drop(sub_agent_workers);
     let stopped = stop_workers(&stop, command_worker, handle);
     wake_dispatcher.wake();
     dispatcher
@@ -635,7 +677,9 @@ fn worker_for(
         limits.duration_ms = sandbox::DEVELOPMENT_TIMEOUT_MS;
     }
     if settings.tokens.is_some() || settings.tool_calls.is_some() {
-        eprintln!("Rexy ignores the legacy worker.tokens and worker.tool_calls settings in interactive sessions");
+        eprintln!(
+            "Rexy ignores the legacy worker.tokens and worker.tool_calls settings in interactive sessions"
+        );
     }
     let worker = Worker::new(limits)?
         .with_context_token_limit(settings.context_tokens)
@@ -671,6 +715,9 @@ fn workspace_tool_pins(extensions: &extensions::Registry) -> Vec<ToolPin<'_>> {
     pins.push(harness_runtime::gateway::SAVED_TASK_DRAFT);
     // Availability is checked on each turn and again before dispatch.
     pins.push(delegation::PIN);
+    pins.push(delegation::EXPLORE);
+    pins.push(delegation::CANCEL);
+    pins.push(delegation::WAIT);
     pins.push(harness_runtime::gateway::TOOL_SEARCH);
     pins.extend(commands::PINS);
     pins.extend(edits::PINS);

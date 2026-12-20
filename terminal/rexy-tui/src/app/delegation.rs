@@ -49,9 +49,9 @@ impl App {
             },
             _ => {
                 let usage = if matches!(action, Action::Children) {
-                    "/children GOAL ATTEMPT"
+                    "/sub-agents GOAL ATTEMPT"
                 } else {
-                    "/cancel-child GOAL ATTEMPT CHILD"
+                    "/cancel-sub-agent GOAL ATTEMPT SUB_AGENT"
                 };
                 self.error = Some(format!("Use {usage}."));
                 return Ok(false);
@@ -67,12 +67,12 @@ impl App {
                 let children: Vec<Child> = serde_json::from_value(result)?;
                 let mut detail = String::new();
                 if children.is_empty() {
-                    detail.push_str("No delegated children.");
+                    detail.push_str("No sub-agents.");
                 }
                 for child in children {
                     let _ = writeln!(
                         detail,
-                        "Child {} · {} · Parent {} · Attempt {}",
+                        "Sub-agent {} · {} · Parent {} · Attempt {}",
                         child.goal_id, child.status, child.parent_goal, child.parent_attempt
                     );
                     if let Some(reply) = child.reply {
@@ -80,13 +80,13 @@ impl App {
                     } else if matches!(child.status.as_str(), "queued" | "running") {
                         let _ = writeln!(
                             detail,
-                            "/cancel-child {} {} {}",
+                            "/cancel-sub-agent {} {} {}",
                             child.parent_goal, child.parent_attempt, child.goal_id
                         );
                     }
                     detail.push('\n');
                 }
-                self.show_result("Delegated children", detail);
+                self.show_result("Sub-agents", detail);
             }
             Call::ChildCancel {
                 session,
@@ -94,9 +94,9 @@ impl App {
                 ..
             } if self.session.as_ref() == Some(session) => {
                 let message = if result["accepted"] == true {
-                    format!("Cancellation requested for child {child_goal_id}.")
+                    format!("Cancellation requested for sub-agent {child_goal_id}.")
                 } else {
-                    format!("Cancellation already requested for child {child_goal_id}.")
+                    format!("Cancellation already requested for sub-agent {child_goal_id}.")
                 };
                 self.local_notice(message);
             }

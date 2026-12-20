@@ -58,7 +58,7 @@ fn tool(name: &str, description: String, parameters: Value) -> NativeTool {
 fn task_focus() -> Value {
     json!({
         "type":"object", "additionalProperties":false,
-        "description":"Attach useful findings or decisions to a pending task. Questions and decisions are optional. Continue with the next useful tool in the same response.",
+        "description":"Include the task ID for next_step when several tasks remain. Attach useful findings or decisions to that task. Questions and decisions are optional. Continue with the next useful tool in the same response.",
         "properties":{
             "task":{"type":"integer","minimum":0,"description":"Stable roadmap task ID, independent of coverage order."},
             "question":{"type":"string"},
@@ -76,7 +76,7 @@ fn update_plan(host_owned: bool) -> NativeTool {
          work toward. Update it when the user redirects. The intent is a working interpretation, \
          not authority."
     } else {
-        " For substantial implementation, record intent on the first useful step: task profile, constraints, ordered steps and observable acceptance outcomes. A deep change route requires this before editing."
+        " For substantial implementation, record the task profile, constraints, ordered steps and observable outcomes. A deep change route requires this for the final review."
     };
     tool(
         UPDATE_PLAN,

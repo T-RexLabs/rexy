@@ -9,14 +9,14 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::theme::MarkdownColors;
 
-pub(crate) const PREVIEW_LIMIT: usize = 8;
+const PREVIEW_LIMIT: usize = 8;
 const NUMBERED_WIDTH: usize = 56;
 const TRUNCATED: &str = "\n… Open F3 for the full diff.";
 
 pub(crate) struct Preview {
     pub(crate) patch: Diff,
     pub(crate) id: Option<i64>,
-    pub(crate) partial: bool,
+    partial: bool,
 }
 
 impl Preview {
@@ -28,6 +28,22 @@ impl Preview {
             partial: patch.is_some(),
         }
     }
+
+    pub(crate) fn lines(&self, width: usize, colors: MarkdownColors) -> Vec<Line<'static>> {
+        let mut rows = self.patch.lines(width, colors, false);
+        if rows.len() > PREVIEW_LIMIT {
+            rows = self.patch.excerpts(width, colors);
+        } else if !self.partial {
+            return rows;
+        }
+        let hint = if self.id.is_some() {
+            "… Partial diff · Alt+D"
+        } else {
+            "…"
+        };
+        rows.push(Line::styled(hint, Style::new().fg(colors.muted)));
+        rows
+    }
 }
 
 pub(crate) struct Diff {
@@ -36,7 +52,7 @@ pub(crate) struct Diff {
     digits: usize,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     File,
     Hunk,
@@ -99,11 +115,15 @@ impl Diff {
         let mut hunk = Hunk::default();
         let mut path = None;
         let mut files = 0;
+        let mut sample = false;
         let mut max_line = 0;
         let rows = text
             .split_terminator('\n')
             .map(|line| {
-                let (kind, content) = classify(line, &mut hunk);
+                // The server separates individual samples with a bare ellipsis.
+                // A changed line can itself start with a file header marker.
+                let (kind, content) = classify(line, &mut hunk, sample);
+                sample = line == "…";
                 if matches!(kind, Kind::File) {
                     if line.starts_with("--- ") {
                         files += 1;
@@ -130,6 +150,63 @@ impl Diff {
         self.path.as_deref()
     }
 
+    fn number_width(&self, width: usize) -> usize {
+        if width >= NUMBERED_WIDTH && self.digits * 2 + 4 < width {
+            self.digits
+        } else {
+            0
+        }
+    }
+
+    /// Keep a sample of each change in patch order, even across files and
+    /// wrapped lines. Separate the samples so they cannot imply adjacency.
+    fn excerpts(&self, width: usize, colors: MarkdownColors) -> Vec<Line<'static>> {
+        let added = self
+            .rows
+            .iter()
+            .position(|row| matches!(row.kind, Kind::Added));
+        let removed = self
+            .rows
+            .iter()
+            .position(|row| matches!(row.kind, Kind::Removed));
+        let mut changes = [added, removed];
+        changes.sort_unstable();
+        let mixed = added.is_some() && removed.is_some();
+        let limit = if mixed {
+            (PREVIEW_LIMIT - 1) / 2
+        } else {
+            PREVIEW_LIMIT - 1
+        };
+        let digits = self.number_width(width);
+        let mut lines = Vec::new();
+        for start in changes.into_iter().flatten() {
+            if !lines.is_empty() {
+                lines.push(Line::styled("…", Style::new().fg(colors.muted)));
+            }
+            let mut available = limit;
+            let kind = self.rows[start].kind;
+            if self.path.is_none() {
+                let prefix = if kind == Kind::Added { "+++ " } else { "--- " };
+                if let Some(header) = self.rows[..start]
+                    .iter()
+                    .rev()
+                    .find(|row| row.kind == Kind::File && row.text.starts_with(prefix))
+                {
+                    lines.extend(header.lines(width, digits, colors).into_iter().take(1));
+                    available -= 1;
+                }
+            }
+            lines.extend(
+                self.rows[start..]
+                    .iter()
+                    .take_while(|row| row.kind == kind)
+                    .flat_map(|row| row.lines(width, digits, colors))
+                    .take(available),
+            );
+        }
+        lines
+    }
+
     /// When the parent view names the file, omit the unified patch's file headers.
     pub(crate) fn lines(
         &self,
@@ -140,11 +217,7 @@ impl Diff {
         if width == 0 {
             return Vec::new();
         }
-        let digits = if width >= NUMBERED_WIDTH && self.digits * 2 + 4 < width {
-            self.digits
-        } else {
-            0
-        };
+        let digits = self.number_width(width);
         self.rows
             .iter()
             .filter(|row| {
@@ -155,12 +228,12 @@ impl Diff {
     }
 }
 
-fn classify<'a>(line: &'a str, hunk: &mut Hunk) -> (Kind, &'a str) {
+fn classify<'a>(line: &'a str, hunk: &mut Hunk, sample: bool) -> (Kind, &'a str) {
     if line.starts_with("@@ ") {
         *hunk = Hunk::parse(line).unwrap_or_default();
         return (Kind::Hunk, line);
     }
-    if !hunk.has_rows() && (line.starts_with("--- ") || line.starts_with("+++ ")) {
+    if !sample && !hunk.has_rows() && (line.starts_with("--- ") || line.starts_with("+++ ")) {
         return (Kind::File, line);
     }
     match line.as_bytes().first() {
@@ -298,6 +371,43 @@ mod tests {
         );
         assert_eq!(rows[1].style.bg, Some(colors.diff.removed_background));
         assert_eq!(rows[2].style.bg, Some(colors.diff.added_background));
+    }
+
+    #[test]
+    fn clipped_samples_preserve_header_like_changes_and_one_sided_edits() {
+        let colors = MarkdownColors::default();
+        let preview = Preview::parse(
+            &format!("--- a/path\n+++ b/path\n…\n--- old\n…\n+++ new{TRUNCATED}"),
+            Some(3),
+        );
+        assert_eq!(preview.patch.path(), Some("path"));
+        let lines = preview.lines(60, colors);
+        assert!(lines
+            .iter()
+            .any(|row| row.style.fg == Some(colors.diff.removed)));
+        assert!(lines
+            .iter()
+            .any(|row| row.style.fg == Some(colors.diff.added)));
+        for (marker, present, absent) in [
+            (
+                '+',
+                colors.diff.added_background,
+                colors.diff.removed_background,
+            ),
+            (
+                '-',
+                colors.diff.removed_background,
+                colors.diff.added_background,
+            ),
+        ] {
+            let text = format!("{marker}only\n").repeat(20);
+            let preview = Preview::parse(&text, None);
+            let lines = preview.lines(38, colors);
+            assert!(lines.len() <= PREVIEW_LIMIT);
+            assert!(lines.iter().any(|row| row.style.bg == Some(present)));
+            assert!(!lines.iter().any(|row| row.style.bg == Some(absent)));
+            assert!(lines.last().is_some_and(|line| line.to_string() == "…"));
+        }
     }
 
     #[test]

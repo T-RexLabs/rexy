@@ -69,6 +69,50 @@ impl Plan {
     fn diff(&self) -> String {
         self.files().iter().map(diff).collect()
     }
+
+    fn preview(&self) -> String {
+        let files: Vec<_> = self.files().iter().map(diff).collect();
+        if files.iter().map(String::len).sum::<usize>() <= 4096 {
+            return files.concat();
+        }
+
+        // A byte prefix can end inside the first removal. Keep the original file
+        // headers and one sample of each sign, without inventing line numbers.
+        let mut preview = String::new();
+        let mut added = false;
+        let mut removed = false;
+        for file in files {
+            let mut lines = file.split_inclusive('\n');
+            let headers = lines.by_ref().take(2).collect::<String>();
+            let mut named = false;
+            for line in lines {
+                match line.as_bytes().first() {
+                    Some(b'+') if !added => added = true,
+                    Some(b'-') if !removed => removed = true,
+                    _ => continue,
+                }
+                if !named {
+                    preview.push_str(&headers);
+                    named = true;
+                }
+                // At most two pairs of 512-byte paths and two 900-byte samples.
+                let mut end = line.len().min(900);
+                while !line.is_char_boundary(end) {
+                    end -= 1;
+                }
+                preview.push_str("…\n");
+                preview.push_str(&line[..end]);
+                if end < line.len() {
+                    preview.push_str("…\n");
+                }
+            }
+            if added && removed {
+                break;
+            }
+        }
+        preview.push_str("… Open F3 for the full diff.");
+        preview
+    }
 }
 
 pub(crate) enum Revert {
@@ -151,7 +195,7 @@ impl Edits {
             .state)
     }
 
-    pub(crate) fn applied_diff(
+    pub(crate) fn applied_preview(
         &self,
         session: &str,
         action: &str,
@@ -163,7 +207,7 @@ impl Edits {
             .ledger
             .get(session, id)?
             .filter(|edit| edit.state == EditState::Applied)
-            .map(|edit| (id, edit.plan.diff())))
+            .map(|edit| (id, edit.plan.preview())))
     }
 
     pub(crate) fn diff(&self, session: &str, id: i64) -> rusqlite::Result<Option<String>> {

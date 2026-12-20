@@ -169,11 +169,7 @@ impl OpenAi {
         });
         if !catalog.definitions().is_empty() {
             body["tools"] = catalog.definitions().iter().map(chat_tool).collect();
-            body["tool_choice"] = json!(if native::requires_action(request) {
-                "required"
-            } else {
-                "auto"
-            });
+            body["tool_choice"] = json!("auto");
             body["parallel_tool_calls"] = json!(true);
         }
         if let Some(effort) = self

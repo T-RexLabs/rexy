@@ -82,12 +82,7 @@ impl Anthropic {
         });
         if !catalog.definitions().is_empty() {
             body["tools"] = tools(catalog.definitions());
-            let choice = if native::requires_action(request) {
-                "any"
-            } else {
-                "auto"
-            };
-            body["tool_choice"] = json!({"type": choice});
+            body["tool_choice"] = json!({"type": "auto"});
         }
         body
     }

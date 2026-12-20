@@ -45,6 +45,19 @@ Neither trial had a rejected edit. These two observations establish the failure 
 
 The idle first-send test previously showed **Prompt queued** before the first worker claim. It now shows **Starting…** followed by **Working**. One offline run observed acknowledgment, start and first output at 1.35, 20.10 and 38.44 ms cold, and 0.81, 9.15 and 23.00 ms warm. The client observes the start event after the claim. These times exclude live provider latency.
 
+### Continuous work and completion review
+
+At `8a085ef`, a scripted worker stopped with `work_review_required` during 40 distinct successful checks. A second case showed an obsolete next step after an update omitted the task ID. With the execution loop separated from roadmap review, the worker finishes the checks and clears the ambiguous step. A batch that includes one new result breaks a repeated cycle. A loop with no plan still pauses. An early reply with open work still fails review.
+
+On macOS arm64, one Standard ChatGPT run per build used `gpt-6.2-sol`, the same prompt and identical starting files. The model followed 25 links in order, implemented a Python function and added a test. Neither run required intervention or had a rejected edit or command. Both read each link once. An external check confirmed the original files and exact tuple and reran the test under confinement. Independent task verification was off.
+
+| Runtime | Attempts | Input / output tokens | First edit | Elapsed from send |
+|---|---:|---:|---:|---:|
+| `8a085ef` | 35 | 406,176 / 2,194 | 74.488 s | 102.906 s |
+| Advisory execution with reply review | 32 | 359,229 / 2,089 | 73.639 s | 101.133 s |
+
+These runs check a long investigation with one development request. They do not establish a general performance improvement.
+
 ### Delegation and recovery boundaries
 
 A loopback provider holds two requests open and checks the child brief, lack of tools, separate parent reply and single delivery of the advice. A disabled adapter previously blocked an ordinary prompt after restart. The restart test now receives the ordinary reply with delegation off. A queued child cancelled before dispatch previously made one model call. The worker test now records zero.

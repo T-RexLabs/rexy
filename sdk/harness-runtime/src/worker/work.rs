@@ -33,14 +33,14 @@ pub(super) fn reopens_investigation(
     let step = &state["continuation"];
     state["host"]["workspace_mode"] == "work"
         && step["task"] == next.task
-        && step["memory"]["phase"] == "implement"
+        && step["memory"]["decision"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty())
         && step["memory"]["question"] == ""
 }
 
 pub(super) struct WorkState {
     pub(super) message: Message,
-    pub(super) stalled: bool,
-    pub(super) rebuild_from: Option<i64>,
     pub(super) keep: Vec<i64>,
 }
 
@@ -50,7 +50,7 @@ struct State<'a> {
     #[serde(flatten)]
     goals: super::roadmap::Context<'a>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    planning_required: bool,
+    review_required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     task_rules_available: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -83,21 +83,13 @@ struct State<'a> {
 
 impl State<'_> {
     fn project(self, window: u32, current: Option<i64>) -> Result<WorkState, Error> {
-        let stalled = self
-            .goals
-            .continuation
-            .as_ref()
-            .is_some_and(|step| step.stalled);
         let focus = self.goals.continuation.as_ref();
-        let rebuild_from = focus.and_then(|step| step.rebuild_from);
         let keep = focus
             .map(super::roadmap::Continuation::protected_results)
             .unwrap_or_default();
         Ok(WorkState {
-            rebuild_from,
             keep,
             message: note(0, WORK_STATE, &self.encode(window, current)?),
-            stalled,
         })
     }
 
@@ -360,7 +352,7 @@ impl Run<'_, '_> {
         } else {
             None
         };
-        let planning_required = !restricted && !verifying && self.requires_work_plan(current);
+        let review_required = !restricted && !verifying && self.requires_work_review(current);
         let task_intent = if host_owned_verification || !verifying {
             match current {
                 Some(source) => self.saved_work_intent(source)?,
@@ -397,7 +389,7 @@ impl Run<'_, '_> {
                 .is_some_and(|status| status["workspace_mode"] == "work");
         let state = State {
             goal_proposals_available: !restricted && self.proposal_support(),
-            planning_required,
+            review_required,
             task_rules_available: verifying.then_some(task_rules_available),
             host_owned_verification: verifying.then_some(host_owned_verification),
             task_rule_schema: self
@@ -419,10 +411,6 @@ impl Run<'_, '_> {
                 Some((source, message)) => self.roadmap_context(
                     &message,
                     executing.then_some(source),
-                    repeated_results
-                        .iter()
-                        .map(|result| result.prior_result_sequence)
-                        .max(),
                     &request.turn_tools,
                 )?,
                 None => super::roadmap::Context::default(),
@@ -444,47 +432,8 @@ impl Run<'_, '_> {
     }
 
     /// The route is tied to the current user request and does not widen tool authority.
-    fn requires_work_plan(&self, current: Option<i64>) -> bool {
+    fn requires_work_review(&self, current: Option<i64>) -> bool {
         self.route_requires_plan && current.is_some() && current == self.route_source
-    }
-
-    /// Refuse the first edit of substantial plain work until an advisory plan
-    /// is recorded, including one proposed alongside this tool call.
-    pub(super) fn planning_allows(
-        &self,
-        proposal: &crate::model::TurnProposal,
-        output: i64,
-    ) -> Result<bool, Error> {
-        if self.finalizer.is_some()
-            || !matches!(
-                proposal.name.as_str(),
-                "workspace.edit"
-                    | "workspace.apply_patch"
-                    | "workspace.replace"
-                    | "workspace.command"
-            )
-        {
-            return Ok(true);
-        }
-        let current = self
-            .store
-            .latest_user_message(self.lease.session())?
-            .map(|(sequence, _)| sequence);
-        if !self.requires_work_plan(current) {
-            return Ok(true);
-        }
-        let response: Response = self.read_record(output)?;
-        if let Content::Work { progress, .. } = response.content {
-            if let Some(intent) = progress.intent {
-                return Ok(intent.bounded().has_plan());
-            }
-        }
-        Ok(match current {
-            Some(source) => self
-                .saved_work_intent(source)?
-                .is_some_and(|intent| intent.has_plan()),
-            None => false,
-        })
     }
 
     fn qualification_projection(

@@ -146,6 +146,9 @@ impl Run<'_, '_> {
         if delivered == through && !followup {
             return Ok(Ok(None));
         }
+        if delivered == through && self.repeated_work(through)? {
+            return Ok(Err("repeated_work"));
+        }
         let settled = self.store.settled_model_source(session)?;
         let protected = selected
             .records
@@ -186,9 +189,6 @@ impl Run<'_, '_> {
             response_cache: self.provider.response_cache(),
         };
         let work = self.work_state(&request, delivered)?;
-        if work.stalled {
-            return Ok(Err("work_review_required"));
-        }
         let compaction = match self.extend_conversation(
             cursor,
             delivered,
@@ -399,9 +399,6 @@ impl Run<'_, '_> {
                     window,
                     self.limits.context_bytes_per_record,
                 )?;
-                if let Some(from) = work.rebuild_from {
-                    guarded |= rebuild_task_context(&mut request.messages, &protected, from);
-                }
                 let shrunk = match self.shrink_request(request, window, &protected, force)? {
                     Ok(shrunk) => shrunk,
                     Err(reason) => return Ok(Err(reason)),
@@ -465,52 +462,6 @@ fn protect_sources(
         protected.push(item.sequence);
     }
     Ok(())
-}
-
-// Drop complete old model tool batches together. Preserve conversation,
-// operator actions, protected evidence and the newest response with its tools.
-fn rebuild_task_context(messages: &mut Vec<Message>, protected: &[i64], from: i64) -> bool {
-    // The output sequence identifies a native response and every member
-    // of its batch, including when a scripted provider omits native history.
-    let mut preserve = HashSet::new();
-    let mut latest = None;
-    for item in messages.iter() {
-        if let Some(output) = tool_batch(item) {
-            latest = latest.max(Some(output));
-            if protected.contains(&item.sequence) || item.sequence >= from {
-                preserve.insert(output);
-            }
-        }
-    }
-    preserve.extend(latest);
-    let count = messages.len();
-    messages.retain(|item| {
-        if let Some(output) = tool_batch(item) {
-            return preserve.contains(&output);
-        }
-        if item.kind != "model_output"
-            || item.sequence >= from
-            || protected.contains(&item.sequence)
-            || preserve.contains(&item.sequence)
-        {
-            return true;
-        }
-        !serde_json::from_str::<serde_json::Value>(&item.text).is_ok_and(|value| {
-            matches!(
-                value["content"]["finish"].as_str(),
-                Some("turn_tools" | "work")
-            )
-        })
-    });
-    messages.len() != count
-}
-
-fn tool_batch(item: &Message) -> Option<i64> {
-    if !matches!(item.kind.as_str(), "tool_intent" | "tool_result") {
-        return None;
-    }
-    let id = item.action_id.as_deref()?.strip_prefix("model:")?;
-    id.rsplit(':').nth(1)?.parse().ok()
 }
 
 /// Synthetic notes are not durable conversation records. Preserve their last

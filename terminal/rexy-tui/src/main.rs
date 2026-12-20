@@ -99,9 +99,21 @@ struct Args {
     /// Run a private server for this terminal instead of the shared one.
     #[arg(long, conflicts_with = "attach")]
     standalone: bool,
-    /// Allow a separate tool-free advisory worker for this private server.
+    /// Enable experimental sub-agents for this private server.
     #[arg(long, requires = "standalone")]
     sub_agents: bool,
+    /// Maximum number of sub-agents that can run concurrently (default: 1).
+    #[arg(long, requires = "sub_agents", value_parser = clap::value_parser!(u8).range(1..=16))]
+    sub_agent_workers: Option<u8>,
+    /// Allow read-only sub-agents in this one workspace-relative directory.
+    #[arg(long, requires = "sub_agents")]
+    explorer_scope: Option<String>,
+    /// Use this model for Explorers on the configured connection.
+    #[arg(long, requires = "explorer_scope", conflicts_with = "offline")]
+    explorer_model: Option<String>,
+    /// Restrict Explorer context and tools (`NAME:CONTEXT_BYTES:TOOLS`).
+    #[arg(long, requires = "explorer_scope")]
+    explorer_profile: Option<String>,
     #[arg(long, requires = "offline", hide = true)]
     offline_delay_ms: Option<u64>,
 }
@@ -297,6 +309,18 @@ impl Args {
         command.arg("--workspace").arg(workspace);
         if self.sub_agents {
             command.arg("--sub-agents");
+        }
+        if let Some(count) = self.sub_agent_workers {
+            command.arg("--sub-agent-workers").arg(count.to_string());
+        }
+        if let Some(scope) = &self.explorer_scope {
+            command.arg("--explorer-scope").arg(scope);
+        }
+        if let Some(model) = &self.explorer_model {
+            command.arg("--explorer-model").arg(model);
+        }
+        if let Some(profile) = &self.explorer_profile {
+            command.arg("--explorer-profile").arg(profile);
         }
         if !self.offline {
             command.env("REXY_EMBEDDED_SETUP", "1");
@@ -946,6 +970,65 @@ impl PendingWorkspace {
 mod tests {
     use super::*;
     use rexy_protocol::Call;
+
+    #[test]
+    fn explorer_profile_is_forwarded_to_the_private_server(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let args = Args::try_parse_from([
+            "rexy",
+            "--standalone",
+            "--server",
+            "rexy-server",
+            "--sub-agents",
+            "--explorer-scope",
+            "src",
+            "--explorer-profile",
+            "review:2048:read,search",
+        ])?;
+        let command = args.command(Path::new("."), false)?;
+        let forwarded: Vec<_> = command.get_args().collect();
+        assert!(forwarded
+            .windows(2)
+            .any(|pair| pair == ["--explorer-profile", "review:2048:read,search"]));
+        Ok(())
+    }
+
+    #[test]
+    fn explorer_model_is_forwarded_to_the_private_server() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let args = Args::try_parse_from([
+            "rexy",
+            "--standalone",
+            "--server",
+            "rexy-server",
+            "--sub-agents",
+            "--explorer-scope",
+            "src",
+            "--explorer-model",
+            "gpt-4.1",
+        ])?;
+        let command = args.command(Path::new("."), false)?;
+        let forwarded: Vec<_> = command.get_args().collect();
+        assert!(forwarded
+            .windows(2)
+            .any(|pair| pair == ["--explorer-model", "gpt-4.1"]));
+        Ok(())
+    }
+
+    #[test]
+    fn explorer_model_requires_an_operator_scope() {
+        let result = Args::try_parse_from([
+            "rexy",
+            "--standalone",
+            "--sub-agents",
+            "--explorer-model",
+            "gpt-4.1",
+        ]);
+        assert_eq!(
+            result.err().map(|error| error.kind()),
+            Some(clap::error::ErrorKind::MissingRequiredArgument)
+        );
+    }
 
     #[test]
     fn calls_queue_while_the_server_is_slow_to_answer() -> io::Result<()> {

@@ -1402,6 +1402,52 @@ impl Store {
         })
     }
 
+    /// Last first-seen workspace result and confirmed check in this review interval.
+    /// Identical pages and repeat exits for the same command do not advance either
+    /// position. A poll uses the original invocation, never its own arguments.
+    ///
+    /// # Errors
+    /// Returns an error if action history is unavailable.
+    pub fn review_observations(
+        &self,
+        lease: &Lease,
+        boundary: i64,
+    ) -> Result<(Option<i64>, Option<i64>), Error> {
+        self.connection.query_row(
+            "WITH results AS (
+                 SELECT e.sequence, a.tool, a.input_digest, e.payload_digest,
+                        CAST(p.bytes AS TEXT) AS body
+                 FROM events e JOIN actions a ON a.id=e.action_id AND a.session_id=e.session_id
+                 JOIN payloads p ON p.digest=e.payload_digest
+                 WHERE e.session_id=?1 AND e.run_id=?2 AND e.sequence>?3
+                   AND e.kind='tool_result' AND a.state='succeeded' AND a.turn_input_sequence IS NOT NULL
+                   AND a.tool IN ('workspace.read','workspace.list','workspace.search',
+                                  'workspace.command','workspace.command_result')
+                   AND json_valid(CAST(p.bytes AS TEXT))
+             ), pages AS (
+                 SELECT min(sequence) AS first_seen FROM results
+                 WHERE (tool='workspace.read' AND json_extract(body,'$.path') IS NOT NULL
+                         AND length(json_extract(body,'$.text'))>0)
+                    OR (tool IN ('workspace.list','workspace.search') AND json_array_length(body,'$.items')>0)
+                 GROUP BY tool, payload_digest
+             ), commands AS (
+                 SELECT sequence, tool, input_digest, json_extract(body,'$.command_id') AS id,
+                        json_extract(body,'$.state') AS status, json_extract(body,'$.output.exit_code') AS code
+                 FROM results WHERE tool IN ('workspace.command','workspace.command_result')
+             ), checks AS (
+                 SELECT min(c.sequence) AS first_seen FROM commands c
+                 JOIN commands start ON start.tool='workspace.command' AND
+                     (start.sequence=c.sequence OR (c.tool='workspace.command_result'
+                         AND start.sequence<c.sequence AND start.id=c.id AND start.status='running'))
+                 WHERE typeof(c.code)='integer' AND c.status='succeeded' AND c.code=0
+                 GROUP BY start.input_digest
+             )
+             SELECT (SELECT max(first_seen) FROM pages), (SELECT max(first_seen) FROM checks)",
+            params![lease.session(), lease.run_id(), boundary],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).map_err(Into::into)
+    }
+
     /// True if the same result has not already been delivered by this tool.
     /// # Errors
     /// Returns an error if action history is unavailable.
