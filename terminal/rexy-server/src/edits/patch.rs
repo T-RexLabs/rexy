@@ -578,6 +578,49 @@ mod tests {
     }
 
     #[test]
+    fn staged_patch_checks_every_base_before_writing() -> Result<(), crate::Failure> {
+        let root = tempfile::tempdir()?;
+        let project = root.path().join("project");
+        fs::create_dir(&project)?;
+        fs::write(project.join("first.txt"), "first\n")?;
+        fs::write(project.join("second.txt"), "second\n")?;
+        let workspace = Arc::new(Workspace::open(&project)?);
+        let database = root.path().join("session.sqlite3");
+        let edits = Edits::open(&database, workspace.clone())?;
+        let arguments = json!({
+            "patch": "*** Begin Patch\n*** Delete File: first.txt\n*** Delete File: second.txt\n*** End Patch",
+            "preview": true,
+            "revisions": {
+                "first.txt": workspace::text_revision("first\n"),
+                "second.txt": workspace::text_revision("second\n"),
+            },
+        });
+        let plan = Arguments::parse(&arguments)?.plan(&workspace)?;
+        let id = edits
+            .ledger
+            .request_plan("action", "session", &plan)?
+            .ok_or("Missing edit")?;
+
+        fs::write(project.join("second.txt"), "concurrent\n")?;
+        let snapshot = workspace.stage(&|| false)?;
+        let result = super::super::stage_edit(&database, "session", Some(id), &snapshot);
+        assert!(result.is_err_and(
+            |error| error.to_string() == "The proposed edit no longer matches the staged file."
+        ));
+        assert_eq!(
+            fs::read_to_string(snapshot.path().join("first.txt"))?,
+            "first\n"
+        );
+        assert_eq!(fs::read_to_string(project.join("first.txt"))?, "first\n");
+        assert_eq!(
+            fs::read_to_string(project.join("second.txt"))?,
+            "concurrent\n"
+        );
+        assert_eq!(edits.list("session")?[0].state, EditState::Pending);
+        Ok(())
+    }
+
+    #[test]
     fn ambiguous_hunk_identifies_its_index_across_files_without_writing(
     ) -> Result<(), crate::Failure> {
         let project = tempfile::tempdir()?;

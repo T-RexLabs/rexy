@@ -59,6 +59,17 @@ impl Plan {
         }
     }
 
+    fn matches_base(&self, workspace: &Workspace) -> io::Result<bool> {
+        for file in self.files() {
+            let current =
+                workspace.edit_preimage(&file.path, workspace::MAX_REPLACEMENT_FILE_BYTES)?;
+            if current != file.before {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     fn label(&self) -> String {
         match self.files() {
             [file] => file.path.clone(),
@@ -366,14 +377,8 @@ impl Edits {
             return self.workspace.apply(&plan.files()[0], ticket);
         };
         // Check all preimages under the workspace edit lock before touching any file.
-        for file in files {
-            if self
-                .workspace
-                .edit_preimage(&file.path, workspace::MAX_REPLACEMENT_FILE_BYTES)?
-                != file.before
-            {
-                return Ok(Apply::Stale);
-            }
+        if !plan.matches_base(&self.workspace)? {
+            return Ok(Apply::Stale);
         }
         for (index, file) in files.iter().enumerate() {
             let result = self.workspace.apply(file, &format!("{ticket}-{index}"));
@@ -457,6 +462,9 @@ pub(crate) fn stage_edit(
         .filter(|edit| edit.state == rexy_protocol::EditState::Pending)
         .ok_or("The proposed edit is unavailable.")?;
     let staging = Workspace::open(snapshot.path())?;
+    if !edit.plan.matches_base(&staging)? {
+        return Err("The proposed edit no longer matches the staged file.".into());
+    }
     for (index, file) in edit.plan.files().iter().enumerate() {
         if staging.apply(file, &format!("rexy-edit-command-preview-{index}"))? != Apply::Applied {
             return Err("The proposed edit no longer matches the staged file.".into());

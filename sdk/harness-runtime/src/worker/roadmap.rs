@@ -459,8 +459,6 @@ impl Task {
         check: TaskUpdate,
     ) -> Result<(), Error> {
         self.updated_at = sequence;
-        self.status = Disposition::Pending;
-        self.needs_review = false;
         self.review_issues.clear();
         self.evidence.clear();
         self.note = check.note.chars().take(400).collect();
@@ -481,11 +479,12 @@ impl Task {
         }
         // Keep eligible observations for inspection even when another citation
         // is invalid or a command has no confirmed successful exit.
-        if !self.review_issues.is_empty() {
-            self.needs_review = true;
-            return Ok(());
-        }
         self.status = check.status;
+        self.needs_review = !self.review_issues.is_empty();
+        // Bad references cannot close a task or undo work already in progress.
+        if self.needs_review && !self.actionable() {
+            self.status = Disposition::Pending;
+        }
         Ok(())
     }
 }

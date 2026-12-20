@@ -501,7 +501,7 @@ fn task_changes_share_one_state_across_review_compaction_and_restart() -> TestRe
             1 => update(None, Some(tasks(0..3)), true),
             2 => changes(
                 json!([
-                    {"id":2,"status":"in_progress","note":"Testing the restart"},
+                    {"id":2,"status":"in_progress","note":"Testing the restart","evidence":[0]},
                     {"id":0,"status":"done","note":"Observed","evidence":[reference]},
                 ]),
                 true,
@@ -510,6 +510,8 @@ fn task_changes_share_one_state_across_review_compaction_and_restart() -> TestRe
                 assert_eq!(rows[0]["status"], "done");
                 assert_eq!(rows[1]["status"], "pending");
                 assert_eq!(rows[2]["status"], "in_progress");
+                assert_eq!(rows[2]["needs_review"], true);
+                assert!(rows[2].get("evidence").is_none());
                 assert_eq!(work["continuation"]["task"], 2);
                 assert!(work["task_intent"].get("review").is_none());
                 changes(
