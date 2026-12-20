@@ -178,6 +178,117 @@ fn parent_result(store: &mut Store, lease: &Lease) -> TestResult<Value> {
 }
 
 #[test]
+fn accepted_steering_prevents_delivery_of_an_earlier_reply() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("history.sqlite3");
+    let mut store = Store::open(&path)?;
+    let (parent, turn) = owner_turn(&mut store)?;
+    let explorer = store.submit_turn_explorer(&parent, turn, &request(b"scope"), 4)?;
+    let worker = store
+        .claim_next_in(ClaimScope::Explorer, 5, 100)?
+        .ok_or("missing explorer lease")?;
+    save_reply(&mut store, &worker)?;
+
+    let instruction = "Focus on the scheduler";
+    assert!(matches!(
+        store.steer_turn_child(
+            &parent,
+            turn,
+            "another-owner",
+            explorer.goal_id,
+            instruction,
+            10
+        ),
+        Err(Error::GoalUnavailable)
+    ));
+    assert!(store.steer_turn_child(&parent, turn, "owner", explorer.goal_id, instruction, 10)?);
+    drop(store);
+
+    let mut store = Store::open(&path)?;
+    assert!(!store.steer_turn_child(&parent, turn, "owner", explorer.goal_id, instruction, 11)?);
+    assert!(matches!(
+        store.steer_turn_child(&parent, turn, "owner", explorer.goal_id, "different", 11),
+        Err(Error::IdempotencyConflict)
+    ));
+    assert!(!store.complete_child_reply(&worker, 12)?);
+    assert_eq!(store.import_inbox(&worker, 13)?, 1);
+    assert!(!store.complete_child_reply(&worker, 14)?);
+
+    let (source, _) = store
+        .latest_user_message("explorer")?
+        .ok_or("missing steer")?;
+    assert_eq!(
+        store.event_payload("explorer", source)?,
+        instruction.as_bytes()
+    );
+    let input = store.begin_model_turn(&worker, source, b"{}", 15)?;
+    let reply = br#"{"content":{"finish":"reply","text":"Scheduler finding"}}"#;
+    store.record_model_response(&worker, input, reply, false, 16)?;
+    store.finish_model_turn(&worker, input, false, 17)?;
+    assert!(store.complete_child_reply(&worker, 18)?);
+    assert!(!store.complete_child_reply(&worker, 19)?);
+    assert_eq!(
+        parent_result(&mut store, &parent)?["reply"],
+        "Scheduler finding"
+    );
+    Ok(())
+}
+
+#[test]
+fn steering_budget_counts_only_new_instructions() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path().join("history.sqlite3"))?;
+    let (parent, mut input) = owner_turn(&mut store)?;
+    let explorer = store.submit_turn_explorer(&parent, input, &request(b"scope"), 4)?;
+    let (source, _) = store
+        .latest_user_message("parent")?
+        .ok_or("missing brief")?;
+    let oversized = "é".repeat(513);
+    for invalid in [" \t", &oversized] {
+        assert!(matches!(
+            store.steer_turn_child(&parent, input, "owner", explorer.goal_id, invalid, 5),
+            Err(Error::InvalidInput("sub-agent steering instruction"))
+        ));
+    }
+
+    for number in 1..=4 {
+        let instruction = format!("Instruction {number}");
+        assert!(store.steer_turn_child(
+            &parent,
+            input,
+            "owner",
+            explorer.goal_id,
+            &instruction,
+            6
+        )?);
+        assert!(!store.steer_turn_child(
+            &parent,
+            input,
+            "owner",
+            explorer.goal_id,
+            &instruction,
+            6
+        )?);
+        store.record_model_response(&parent, input, b"{}", false, 7)?;
+        store.finish_model_turn(&parent, input, false, 8)?;
+        input = store.begin_model_turn_for_owner_source(&parent, source, Some(source), b"{}", 9)?;
+    }
+    assert!(matches!(
+        store.steer_turn_child(&parent, input, "owner", explorer.goal_id, "Fifth", 10),
+        Err(Error::InvalidInput("sub-agent steering budget exhausted"))
+    ));
+    let worker = store
+        .claim_next_in(ClaimScope::Explorer, 11, 100)?
+        .ok_or("missing worker")?;
+    assert_eq!(
+        store.import_inbox(&worker, 12)?,
+        5,
+        "brief plus four instructions"
+    );
+    Ok(())
+}
+
+#[test]
 fn waiting_parent_releases_its_lease_and_wakes_on_result_after_restart() -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("history.sqlite3");

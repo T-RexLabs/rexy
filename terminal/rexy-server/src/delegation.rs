@@ -25,6 +25,11 @@ pub(crate) const CANCEL: Capability<'static> = Capability {
     version: "1",
 };
 
+pub(crate) const STEER: Capability<'static> = Capability {
+    name: "subagent.steer",
+    version: "1",
+};
+
 pub(crate) const WAIT: Capability<'static> = Capability {
     name: "subagent.wait",
     version: "1",
@@ -373,6 +378,80 @@ impl TurnTool for Wait {
                 "wait_deadline_ms": deadline,
             })),
             Err(_) => Outcome::Failed("sub_agent_wait_unavailable"),
+        }
+    }
+}
+
+pub(crate) struct Steer(pub(crate) Option<Store>);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Steering<'a> {
+    sub_agent_goal_id: i64,
+    instruction: &'a str,
+}
+
+impl<'a> Steering<'a> {
+    fn parse(arguments: &'a Value) -> Result<Self, &'static str> {
+        let steering = Self::deserialize(arguments).map_err(|_| "invalid_sub_agent_steer")?;
+        if steering.sub_agent_goal_id <= 0
+            || steering.instruction.trim().is_empty()
+            || steering.instruction.len() > 1024
+        {
+            return Err("invalid_sub_agent_steer");
+        }
+        Ok(steering)
+    }
+}
+
+impl TurnTool for Steer {
+    fn capability(&self) -> Capability<'_> {
+        STEER
+    }
+
+    fn available_for(&self, _store: &Store, _session: &str) -> bool {
+        self.0.is_some()
+    }
+
+    fn description(&self) -> &'static str {
+        "Send a short instruction to an open sub-agent delegated for the current owner message. Use its spawn receipt goal ID. Steering is queued without changing the sub-agent's permissions."
+    }
+
+    fn argument_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "sub_agent_goal_id": {"type": "integer", "minimum": 1},
+                "instruction": {"type": "string", "minLength": 1, "maxLength": 1024}
+            },
+            "required": ["sub_agent_goal_id", "instruction"],
+            "additionalProperties": false
+        })
+    }
+
+    fn validate(&self, arguments: &Value) -> Result<(), &'static str> {
+        Steering::parse(arguments).map(|_| ())
+    }
+
+    fn execute(&mut self, context: &TurnContext<'_>, arguments: &Value) -> Outcome {
+        let Some(store) = &mut self.0 else {
+            return Outcome::Failed("delegation_disabled");
+        };
+        let steering = match Steering::parse(arguments) {
+            Ok(steering) => steering,
+            Err(code) => return Outcome::Failed(code),
+        };
+        let now = super::now_ms();
+        if now >= context.deadline_ms || context.pause_requested() {
+            return Outcome::Failed("delegation_interrupted");
+        }
+        match context.steer_child(store, steering.sub_agent_goal_id, steering.instruction, now) {
+            Ok(added) => Outcome::Succeeded(json!({
+                "sub_agent_goal_id": steering.sub_agent_goal_id,
+                "steering_queued": true,
+                "already_queued": !added,
+            })),
+            Err(_) => Outcome::Failed("sub_agent_steer_unavailable"),
         }
     }
 }

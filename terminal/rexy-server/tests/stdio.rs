@@ -2164,6 +2164,221 @@ fn assert_cancelled_explorer(
 }
 
 #[test]
+fn sub_agent_thread_shows_steering_and_settled_findings_only() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut store, goal_id) = prepare_explorer_restart(root.path(), "Offline", None)?;
+    let instructions = ["Focus on activation\r", "Explain the scheduler wake-up"];
+    save_stale_explorer_reply(&mut store, goal_id, &instructions)?;
+    let link = store.child_parent(goal_id)?.ok_or("missing child link")?;
+    let inspect = Call::SubAgentThread {
+        session: link.session,
+        goal_id: link.goal_id,
+        attempt: link.attempt,
+        child_goal_id: goal_id,
+    };
+
+    let before = store.event_cursor("explorer")?;
+    let mut server = Server::start(root.path(), 0)?;
+    let queued = server.call(&inspect)?;
+    assert_eq!(queued["reply"], Value::Null);
+    assert_eq!(
+        queued["steering"],
+        serde_json::json!([
+            {"text": "Focus on activation ", "imported": false},
+            {"text": instructions[1], "imported": false},
+        ])
+    );
+    assert_eq!(queued.as_object().map(serde_json::Map::len), Some(3));
+    assert_eq!(store.event_cursor("explorer")?, before);
+    drop(server);
+
+    let mut server =
+        Server::with_options(root.path(), 0, &["--sub-agents", "--explorer-scope", "old"])?;
+    let result = wait_for_explorer_result(&store)?;
+    let settled = server.call(&inspect)?;
+    assert_eq!(settled["status"], "needs_review");
+    assert_eq!(settled["reply"], result["reply"]);
+    assert_eq!(settled["steering"][0]["imported"], true);
+    assert_eq!(settled["steering"][1]["imported"], true);
+    Ok(())
+}
+
+#[test]
+fn sub_agent_thread_requires_the_exact_owned_parent_attempt() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut store, child) = prepare_explorer_restart(root.path(), "Offline", None)?;
+    let parent = store.child_parent(child)?.ok_or("missing child link")?;
+    store.open_session("foreign", "another-owner")?;
+    let mut server = Server::start(root.path(), 0)?;
+    for (session, goal_id, attempt, child_goal_id) in [
+        ("foreign", parent.goal_id, parent.attempt, child),
+        ("explorer", parent.goal_id, parent.attempt, child),
+        (
+            parent.session.as_str(),
+            parent.goal_id,
+            parent.attempt + 1,
+            child,
+        ),
+        (parent.session.as_str(), child, parent.attempt, child),
+        (
+            parent.session.as_str(),
+            parent.goal_id,
+            parent.attempt,
+            parent.goal_id,
+        ),
+    ] {
+        let response = server.reply(&Call::SubAgentThread {
+            session: session.into(),
+            goal_id,
+            attempt,
+            child_goal_id,
+        })?;
+        assert!(matches!(response, ReplyBody::Failure { error } if error.code == -32002));
+    }
+    Ok(())
+}
+
+#[test]
+fn restarted_explorer_projects_ordered_steering_before_publishing() -> Result<()> {
+    use harness_runtime::model::Request;
+    use harness_store::{EventKind, Store};
+
+    let root = tempfile::tempdir()?;
+    let (mut store, goal_id) = prepare_explorer_restart(root.path(), "Offline", None)?;
+    let instructions = ["Focus on activation", "Explain the scheduler wake-up"];
+    let stale_input = save_stale_explorer_reply(&mut store, goal_id, &instructions)?;
+    drop(store);
+
+    let store = Store::open(offline_database(root.path())?)?;
+    let _server =
+        Server::with_options(root.path(), 0, &["--sub-agents", "--explorer-scope", "old"])?;
+    let result = wait_for_explorer_result(&store)?;
+    assert_eq!(result["child_goal"], goal_id);
+    assert_eq!(result["status"], "needs_review");
+    assert_eq!(result["reply"], format!("Received: {}", instructions[1]));
+
+    let explorer = store
+        .latest_model_turn("explorer")?
+        .ok_or("missing refreshed turn")?;
+    assert!(explorer.handled && explorer.input_sequence > stale_input);
+    let request: Request =
+        serde_json::from_slice(&store.event_payload("explorer", explorer.input_sequence)?)?;
+    let projected: Vec<_> = request
+        .messages
+        .iter()
+        .filter(|item| matches!(item.kind.as_str(), "request" | "message"))
+        .collect();
+    assert_eq!(
+        projected.len(),
+        3,
+        "expected the brief and two steering messages"
+    );
+    assert_eq!(projected[0].kind, "request");
+    for (message, instruction) in projected[1..].iter().zip(instructions) {
+        assert_eq!(message.text, instruction);
+        assert!(!message.truncated);
+    }
+    assert_eq!(explorer.source_through, projected[2].sequence);
+
+    let result_sequence = store
+        .events("parent", 0)?
+        .into_iter()
+        .find(|event| event.kind == EventKind::ChildResult)
+        .ok_or("missing result event")?
+        .sequence;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        if let Some(turn) = store.latest_model_turn("parent")? {
+            if turn.handled && turn.source_through >= result_sequence {
+                let request: Request =
+                    serde_json::from_slice(&store.event_payload("parent", turn.input_sequence)?)?;
+                let results = request
+                    .messages
+                    .iter()
+                    .filter(|item| item.kind == "child_result")
+                    .map(|item| serde_json::from_str::<Value>(&item.text))
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                assert_eq!(results, [result]);
+                break;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "parent did not consume the refreshed result"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        store
+            .events("parent", 0)?
+            .iter()
+            .filter(|event| event.kind == EventKind::ChildResult)
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+fn save_stale_explorer_reply(
+    store: &mut harness_store::Store,
+    goal_id: i64,
+    instructions: &[&str],
+) -> Result<i64> {
+    use harness_runtime::model::{Content, Response, Usage};
+    use harness_store::{ClaimScope, RunOutcome};
+
+    let explorer = store
+        .claim_next_in(ClaimScope::Explorer, 10, 100)?
+        .ok_or("missing explorer lease")?;
+    let source = store
+        .events("explorer", 0)?
+        .into_iter()
+        .find(|event| event.kind == harness_store::EventKind::Request)
+        .ok_or("missing Explorer brief")?
+        .sequence;
+    let stale_input = store.begin_model_turn(&explorer, source, b"{}", 11)?;
+    let stale = Response::new(
+        "stale",
+        "offline",
+        Content::Reply {
+            text: "Stale finding".into(),
+        },
+        Usage::default(),
+    );
+    let stale = serde_json::to_vec(&stale)?;
+    store.record_model_response(&explorer, stale_input, &stale, false, 12)?;
+    store.finish_model_turn(&explorer, stale_input, false, 13)?;
+
+    store.enqueue_owned(
+        &harness_store::Message {
+            session: "parent",
+            actor: "rexy-user",
+            id: "resume-parent-fixture",
+            payload: b"Resume the parent fixture",
+        },
+        14,
+    )?;
+    store.activate("parent", 14)?;
+    let parent = store
+        .claim_next_in(ClaimScope::Root, 14, 100)?
+        .ok_or("missing parent lease")?;
+    let (source, _) = store
+        .latest_user_message("parent")?
+        .ok_or("missing parent brief")?;
+    for instruction in instructions {
+        let input =
+            store.begin_model_turn_for_owner_source(&parent, source, Some(source), b"{}", 15)?;
+        assert!(store.steer_turn_child(&parent, input, "rexy-user", goal_id, instruction, 16)?);
+        store.record_model_response(&parent, input, b"{}", false, 17)?;
+        store.finish_model_turn(&parent, input, false, 18)?;
+    }
+    assert!(!store.complete_child_reply(&explorer, 19)?);
+    store.finish_run(&parent, RunOutcome::Succeeded, 20)?;
+    store.defer_worker(&explorer, "fixture_restart", 20)?;
+    Ok(stale_input)
+}
+
+#[test]
 fn saved_parent_model_action_can_cancel_a_deferred_explorer() -> Result<()> {
     use harness_store::EventKind;
 
@@ -2184,6 +2399,53 @@ fn saved_parent_model_action_can_cancel_a_deferred_explorer() -> Result<()> {
     assert!(result.get("reply").is_none());
     assert!(!store
         .events("explorer", 0)?
+        .iter()
+        .any(|event| event.kind == EventKind::ModelInput));
+    Ok(())
+}
+
+#[test]
+fn saved_parent_model_steer_is_queued_without_authorizing_the_explorer() -> Result<()> {
+    use harness_store::{EventKind, Store, EXPLORER_TOOLS};
+
+    let root = tempfile::tempdir()?;
+    drop(Server::start(root.path(), 0)?);
+    let mut store = Store::open(offline_database(root.path())?)?;
+    let goal_id =
+        seed_deferred_explorer(&mut store, b"{}", &EXPLORER_TOOLS, Some("subagent.steer"))?;
+    let mut server = Server::with_options(root.path(), 0, &["--sub-agents"])?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        if store.events("parent", 0)?.iter().any(|event| {
+            store
+                .event_payload("parent", event.sequence)
+                .is_ok_and(|bytes| {
+                    String::from_utf8_lossy(&bytes).contains("\"steering_queued\":true")
+                })
+        }) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "parent did not queue steering");
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    // The Explorer has no authorized scope and must not send a model request.
+    // Cancellation imports the pending input for audit without calling a model.
+    assert_cancelled_explorer(&mut server, &store, goal_id, false)?;
+    let inputs = store.events("explorer", 0)?;
+    let steering = inputs
+        .iter()
+        .filter(|event| event.kind == EventKind::Message)
+        .map(|event| store.event_payload("explorer", event.sequence))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    assert_eq!(
+        steering
+            .iter()
+            .filter(|bytes| *bytes == b"Focus on the scheduler")
+            .count(),
+        1
+    );
+    assert!(!inputs
         .iter()
         .any(|event| event.kind == EventKind::ModelInput));
     Ok(())
@@ -2296,7 +2558,11 @@ fn save_parent_control(
         Content::TurnTools {
             calls: vec![TurnProposal {
                 name: name.into(),
-                arguments: json!({"sub_agent_goal_id": goal_id}),
+                arguments: if name == "subagent.steer" {
+                    json!({"sub_agent_goal_id": goal_id, "instruction": "Focus on the scheduler"})
+                } else {
+                    json!({"sub_agent_goal_id": goal_id})
+                },
             }],
         },
         Usage::default(),

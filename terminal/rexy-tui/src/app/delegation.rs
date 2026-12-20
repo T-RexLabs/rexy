@@ -16,6 +16,19 @@ struct Child {
     status: String,
 }
 
+#[derive(Deserialize)]
+struct SubAgentThread {
+    status: String,
+    steering: Vec<Steering>,
+    reply: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Steering {
+    text: String,
+    imported: bool,
+}
+
 impl App {
     pub(super) fn delegation_command(
         &mut self,
@@ -41,6 +54,14 @@ impl App {
                 goal_id: Some(*goal_id),
                 attempt: Some(*attempt),
             },
+            (Action::InspectSubAgent, Ok([goal_id, attempt, child_goal_id])) => {
+                Call::SubAgentThread {
+                    session,
+                    goal_id: *goal_id,
+                    attempt: *attempt,
+                    child_goal_id: *child_goal_id,
+                }
+            }
             (Action::CancelChild, Ok([goal_id, attempt, child_goal_id])) => Call::ChildCancel {
                 session,
                 goal_id: *goal_id,
@@ -48,10 +69,10 @@ impl App {
                 child_goal_id: *child_goal_id,
             },
             _ => {
-                let usage = if matches!(action, Action::Children) {
-                    "/sub-agents GOAL ATTEMPT"
-                } else {
-                    "/cancel-sub-agent GOAL ATTEMPT SUB_AGENT"
+                let usage = match action {
+                    Action::Children => "/sub-agents GOAL ATTEMPT",
+                    Action::InspectSubAgent => "/inspect-sub-agent GOAL ATTEMPT SUB_AGENT",
+                    _ => "/cancel-sub-agent GOAL ATTEMPT SUB_AGENT",
                 };
                 self.error = Some(format!("Use {usage}."));
                 return Ok(false);
@@ -75,6 +96,11 @@ impl App {
                         "Sub-agent {} · {} · Parent {} · Attempt {}",
                         child.goal_id, child.status, child.parent_goal, child.parent_attempt
                     );
+                    let _ = writeln!(
+                        detail,
+                        "/inspect-sub-agent {} {} {}",
+                        child.parent_goal, child.parent_attempt, child.goal_id
+                    );
                     if let Some(reply) = child.reply {
                         let _ = writeln!(detail, "Advice · {reply}");
                     } else if matches!(child.status.as_str(), "queued" | "running") {
@@ -87,6 +113,14 @@ impl App {
                     detail.push('\n');
                 }
                 self.show_result("Sub-agents", detail);
+            }
+            Call::SubAgentThread {
+                session,
+                child_goal_id,
+                ..
+            } if self.session.as_ref() == Some(session) => {
+                let thread: SubAgentThread = serde_json::from_value(result)?;
+                self.show_result("Sub-agent thread", thread_detail(*child_goal_id, thread));
             }
             Call::ChildCancel {
                 session,
@@ -104,4 +138,20 @@ impl App {
         }
         Ok(())
     }
+}
+
+fn thread_detail(goal_id: i64, thread: SubAgentThread) -> String {
+    let mut detail = format!("Sub-agent {goal_id} · {}\n", thread.status);
+    for instruction in thread.steering {
+        let state = if instruction.imported {
+            "imported"
+        } else {
+            "queued"
+        };
+        let _ = writeln!(detail, "\nSteering ({state})\n{}", instruction.text);
+    }
+    if let Some(reply) = thread.reply {
+        let _ = writeln!(detail, "\nResult\n{reply}");
+    }
+    detail
 }

@@ -452,6 +452,18 @@ pub enum Call {
         /// Child goal ID selected for cancellation.
         child_goal_id: i64,
     },
+    /// Inspect a sub-agent from its owning parent session without opening the sub-agent session.
+    #[serde(rename = "session.sub_agent_thread")]
+    SubAgentThread {
+        /// Owned parent session.
+        session: String,
+        /// Parent goal ID.
+        goal_id: i64,
+        /// Parent attempt shown to the operator.
+        attempt: i64,
+        /// Sub-agent goal ID selected for inspection.
+        child_goal_id: i64,
+    },
     /// List prompts that the worker has not imported.
     #[serde(rename = "session.queue")]
     SessionQueue {

@@ -777,7 +777,11 @@ Add `--explorer-profile review:2048:read,search` to give the server's Explorer a
 
 By default, one sub-agent can run alongside the parent. Add `--sub-agent-workers N` with `--sub-agents` to run up to `N` sub-agents concurrently across the server (1–16). Each parent attempt can have up to four open sub-agents, including advice pending review. Use `/sub-agents` to see recent sub-agents, their status, and returned advice. Use `/sub-agents GOAL ATTEMPT` to filter the list. To cancel pending work, use the `/cancel-sub-agent GOAL ATTEMPT SUB_AGENT` command shown for that sub-agent. A request already sent to the provider may still consume quota.
 
+Use `/inspect-sub-agent GOAL ATTEMPT SUB_AGENT` from the list to see status, queued or imported steering, and a preview of settled findings. Imported means saved in the sub-agent's history, not necessarily seen by a model. Inspection does not switch sessions, expose raw tool or model data, or grant control of the sub-agent.
+
 The parent can wait for one sub-agent from the current user message. Rexy releases the parent worker while it waits. The parent resumes when the result arrives, when you steer the parent, or after 30 seconds. A restart preserves the original deadline. A timeout leaves the sub-agent running.
+
+The parent model can queue short steering instructions for an open sub-agent it delegated for the current user message. A sub-agent can receive up to four instructions of 1,024 UTF-8 bytes each. Steering doesn't interrupt a provider call or change the sub-agent's permissions. If steering is accepted before the result is finalized, the result must come from a turn that includes that instruction.
 
 The parent model can also request cancellation of sub-agents it delegated for the current user message. The request returns without waiting for the worker to stop and does not replace a completed result. To cancel work from an earlier message, use the operator command.
 

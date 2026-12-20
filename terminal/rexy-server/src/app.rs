@@ -302,7 +302,9 @@ impl Server {
             | Call::HistoryRead { .. }
             | Call::HistorySend { .. }) => self.history_call(call),
             Call::List => self.list(),
-            call @ (Call::Children { .. } | Call::ChildCancel { .. }) => self.child_call(call),
+            call @ (Call::Children { .. }
+            | Call::SubAgentThread { .. }
+            | Call::ChildCancel { .. }) => self.child_call(call),
             Call::SessionCatalog => self.session_catalog(),
             Call::SessionTag {
                 session,
@@ -1838,6 +1840,31 @@ impl Server {
                 }
                 encode(children)
             }
+            Call::SubAgentThread {
+                session,
+                goal_id,
+                attempt,
+                child_goal_id,
+            } => {
+                self.require_owner(&session)?;
+                let parent = ParentLink {
+                    session,
+                    goal_id,
+                    attempt,
+                };
+                let mut thread = self
+                    .store
+                    .child_thread(&parent, ACTOR, child_goal_id)
+                    .map_err(|error| store_error(&error))?;
+                for instruction in &mut thread.steering {
+                    instruction.text = thread_preview(&instruction.text);
+                }
+                Ok(json!({
+                    "status": thread.child.status,
+                    "steering": thread.steering,
+                    "reply": thread.child.reply.as_deref().map(thread_preview),
+                }))
+            }
             Call::ChildCancel {
                 session,
                 goal_id,
@@ -2118,6 +2145,19 @@ fn validate_prompt(text: &str) -> Result<(), RemoteError> {
         return Err(rpc_error(-32602, "Enter a message of up to 4 KiB"));
     }
     Ok(())
+}
+
+fn thread_preview(text: &str) -> String {
+    preview_text(text)
+        .chars()
+        .map(|ch| {
+            if ch.is_control() && ch != '\n' {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect()
 }
 
 fn preview_text(text: &str) -> String {
