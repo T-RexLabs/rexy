@@ -70,6 +70,8 @@ In a small context window the excerpt fallback discarded every tool result, so t
 
 On the previous build a single task update with saved evidence and accompanying text failed to reach the roadmap. The same test now records the change without a copy of the plan. A restart test checks that missing evidence holds a task open, a correction survives a summary, and the header and inspector report the same outcome. Duplicate and unknown IDs cannot partly apply a batch.
 
+In a long ChatGPT session the provider reported 6,861 tokens for a 28,678-byte summary. The estimate exceeded the 8,192-token budget. A regression with four bytes per token reproduced the fallback to excerpts. With measured usage the worker kept the summary. Oversized responses still fell back to excerpts.
+
 A loopback provider returned two invalid responses and then a valid one. The previous worker suspended after the second response. The updated interactive worker completed with two recorded retries and one file read. A shorter retry budget stopped at its configured limit. A bounded worker stopped on the first invalid response.
 
 A replay of a stopped session sent an old command state on the first retry. It omitted a new message until the second call. With the new worker an offline replay of the same history included both the new message and the failed command on the first call. The original input remained in history.

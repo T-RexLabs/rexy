@@ -560,6 +560,34 @@ fn repeated_compaction_leaves_headroom_for_work() -> TestResult {
 }
 
 #[test]
+fn a_fitting_summary_uses_measured_tokens_before_byte_estimates() -> TestResult {
+    let mut session = Session::start()?;
+    let read = session.read_call();
+    let mut issued = 0;
+    let mut answer = |request: &Request| {
+        if asks_for_summary(request) {
+            // Four bytes per token exceeds the local estimate of 3.25.
+            let mut result = reply(&"word".repeat(request.max_output_tokens as usize));
+            result.usage.output_tokens = request.max_output_tokens;
+            return Ok(result);
+        }
+        if issued < SUMMARY_CALLS {
+            issued += 1;
+            return Ok(read.clone());
+        }
+        Ok(reply("done"))
+    };
+    assert_eq!(session.run(9_000, 0, &mut answer)?, Outcome::Finished);
+    let saved = checkpoints(&session.store)?;
+    let checkpoint = saved
+        .iter()
+        .find(|it| it["summary_response"].is_object())
+        .ok_or("missing summary")?;
+    assert_eq!(checkpoint["kind"], "summary");
+    Ok(())
+}
+
+#[test]
 fn a_summary_that_ignores_the_output_budget_is_discarded() -> TestResult {
     let mut session = Session::start()?;
     let call = session.read_call();
