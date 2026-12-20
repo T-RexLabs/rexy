@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use similar::TextDiff;
 use std::{
+    fmt::Write as _,
     fs::{File, OpenOptions, TryLockError},
     io,
     path::{Path, PathBuf},
@@ -473,18 +474,45 @@ pub(crate) fn inspect_proposal(bytes: &[u8]) -> Option<(String, String)> {
         return None;
     }
     let digest = format!("{:x}", Sha256::digest(bytes));
-    let diff = plan
-        .diff()
-        .chars()
-        .map(|ch| {
-            if ch != '\n' && ch != '\t' && crate::review_character_is_hidden(ch) {
-                '\u{fffd}'
-            } else {
-                ch
-            }
-        })
-        .collect::<String>();
+    let diff = plan.files().iter().map(proposal_diff).collect::<String>();
     (diff.len() <= MAX_REVIEW_BYTES).then_some((digest, diff))
+}
+
+fn proposal_diff(file: &Patch) -> String {
+    let display = |image: &Image| Image {
+        text: escape_review_text(&image.text),
+        executable: image.executable,
+    };
+    let visible = Patch {
+        path: escape_review_text(&file.path),
+        before: file.before.as_ref().map(display),
+        after: file.after.as_ref().map(display),
+    };
+    let mode = |image: &Image| if image.executable { "100755" } else { "100644" };
+    let modes = match (&file.before, &file.after) {
+        (Some(before), Some(after)) if before.executable != after.executable => {
+            format!("old mode {}\nnew mode {}\n", mode(before), mode(after))
+        }
+        (None, Some(after)) => format!("new file mode {}\n", mode(after)),
+        (Some(before), None) => format!("deleted file mode {}\n", mode(before)),
+        _ => String::new(),
+    };
+    modes + &diff(&visible)
+}
+
+fn escape_review_text(text: &str) -> String {
+    let mut visible = String::new();
+    for ch in text.chars() {
+        match ch {
+            '\\' => visible.push_str("\\\\"),
+            '\n' | '\t' => visible.push(ch),
+            ch if crate::review_character_is_hidden(ch) => {
+                let _ = write!(visible, "\\u{{{:x}}}", u32::from(ch));
+            }
+            ch => visible.push(ch),
+        }
+    }
+    visible
 }
 
 /// Applies a saved proposal only to the private command staging directory.

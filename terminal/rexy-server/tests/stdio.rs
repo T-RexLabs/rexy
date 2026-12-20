@@ -2423,7 +2423,7 @@ fn sub_agent_proposal_inspection_is_exact_and_read_only() -> Result<()> {
     let plan = serde_json::to_vec(&json!([{
         "path": "file.txt",
         "before": {"text":"base\n", "executable":false},
-        "after": {"text":"changed\u{202e}\n", "executable":false},
+        "after": {"text":"changed\u{202e}\\u{202e}\n", "executable":true},
     }]))?;
     assert!(store.complete_implementation_reply(&worker, child, &plan, 13)?);
     drop(store);
@@ -2443,7 +2443,8 @@ fn sub_agent_proposal_inspection_is_exact_and_read_only() -> Result<()> {
     assert_eq!(proposal["child_attempt"], 1);
     assert_eq!(proposal["digest"].as_str().map(str::len), Some(64));
     let diff = proposal["diff"].as_str().ok_or("missing diff")?;
-    assert!(diff.contains("-base\n+changed�\n"));
+    assert!(diff.contains("old mode 100644\nnew mode 100755\n"));
+    assert!(diff.contains("-base\n+changed\\u{202e}\\\\u{202e}\n"));
     assert!(!diff.contains('\u{202e}'));
     assert_eq!(server.call(&call)?, proposal);
     for denied in [
