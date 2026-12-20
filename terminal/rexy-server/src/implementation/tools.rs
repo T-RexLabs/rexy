@@ -3,7 +3,7 @@ use crate::workspace_tools::Kind;
 use harness_runtime::gateway::{Capability, Error, Gateway, Outcome, TurnContext, TurnTool};
 use harness_store::{Store, ToolPin, IMPLEMENTATION_TOOLS};
 use serde_json::{json, Value};
-use std::sync::{atomic::Ordering, Arc};
+use std::sync::Arc;
 
 pub(crate) fn register(gateway: &mut Gateway<'_>, policy: &Arc<Policy>) -> Result<(), Error> {
     for pin in IMPLEMENTATION_TOOLS {
@@ -120,9 +120,10 @@ impl TurnTool for Tool {
             return Outcome::Failed("implementation_assignment_unavailable");
         };
         let stop = || {
-            self.policy.stop.load(Ordering::Relaxed)
-                || crate::now_ms() >= context.deadline_ms
+            let now = crate::now_ms();
+            now >= context.deadline_ms
                 || context.pause_requested()
+                || !matches!(context.implementation_assignment(now), Ok(Some(_)))
                 || !matches!(
                     self.policy.parent_session(context.store(), goal),
                     Ok(Some(_))
@@ -146,12 +147,7 @@ impl TurnTool for Tool {
                 .map_err(|_| "implementation_patch_failed"),
             Operation::Test => self.test(context, goal, &assignment, arguments, &stop),
         };
-        if stop()
-            || !matches!(
-                context.implementation_assignment(crate::now_ms()),
-                Ok(Some(_))
-            )
-        {
+        if stop() {
             return Outcome::Failed("implementation_interrupted");
         }
         match result {

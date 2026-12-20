@@ -186,7 +186,11 @@ impl TurnTool for Spawn {
         let Some((store, policy)) = &mut self.0 else {
             return Outcome::Failed("implementation_unavailable");
         };
-        let stop = || crate::now_ms() >= context.deadline_ms || context.pause_requested();
+        let stop = || {
+            policy.stop.load(Ordering::Relaxed)
+                || crate::now_ms() >= context.deadline_ms
+                || context.pause_requested()
+        };
         let Ok(brief) = brief(arguments) else {
             return Outcome::Failed("invalid_delegation_brief");
         };
@@ -245,22 +249,31 @@ impl Finalizer for Reply {
         deadline_ms: i64,
     ) -> Result<bool, Error> {
         let Some((goal, bytes)) = store.implementation_assignment(lease, clock())? else {
+            // No reply can be settled for a cancelled, stale or already settled assignment.
+            // Closing this activation leaves any pending cancellation for its own worker.
             return Ok(true);
         };
         let assignment = self
             .0
             .assignment(&bytes)
+            .filter(|assignment| assignment.base.same_directory(&self.0.workspace))
             .ok_or(Error::SessionPolicyUnavailable)?;
         let patch = store.implementation_patch(lease, clock())?;
-        if let Some(patch) = patch {
-            Proposal::from_patch_result(&patch, &assignment.base)
+        if let Some(patch) = &patch {
+            Proposal::from_patch_result(patch, &assignment.base)
                 .map_err(|_| Error::SessionPolicyUnavailable)?;
-            if clock() >= deadline_ms {
-                return Ok(false);
-            }
-            store.complete_implementation_reply(lease, goal, &patch, clock())?;
+        }
+        if self.0.parent_session(store, goal)?.is_none() {
+            return Err(Error::SessionPolicyUnavailable);
+        }
+        let now = clock();
+        if now >= deadline_ms {
+            return Ok(false);
+        }
+        if let Some(patch) = patch {
+            store.complete_implementation_reply(lease, goal, &patch, now)?;
         } else {
-            store.complete_implementation_without_patch(lease, goal, clock())?;
+            store.complete_implementation_without_patch(lease, goal, now)?;
         }
         Ok(true)
     }
