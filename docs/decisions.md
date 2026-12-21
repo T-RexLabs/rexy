@@ -479,3 +479,11 @@ A worker recorded four progress notes and changed tasks without updating the tas
 Use one roadmap reconstructed from handled turns. The model creates outcomes once. It reports changes with `update_plan.updates`, using each saved task ID, status, note and supporting result sequences. An update can accompany the next tool call. Omitted tasks retain their state. The terminal, the next model input and the reply check read the same tasks. A successful command can support a reported result. It cannot decide which task is complete. An independent contract still requires its own verdict.
 
 The reader resolves old positional reviews when replaying their original plans. No history rewrite is needed. A retry reuses an unanswered request when its input is unchanged. If a new delivery has arrived, the worker retires the unanswered input under its lease and builds the next request from the event stream. A stored response must still be handled before any new call.
+
+## Separate web discovery from direct page reads
+
+In a research session, three of six page reads failed because the shared search service throttled them. A URL already identifies the site to contact. Sending it through discovery also shares the URL with a third party.
+
+The terminal server now queries a public search index for discovery and reads pages directly. It parses responses locally. The HTTP client filters the socket addresses returned by DNS, checks redirect targets, rejects HTTPS downgrades and uses no proxy or account state. The destination can see the caller's network address. Search can be disabled independently. The command sandbox retains its own network policy.
+
+The built-in version 1 tools retain their public lookup arguments, session permissions and saved result format. Custom endpoint pins do not match these tools. Remove the former endpoint setting before startup. No session pin, saved observation, goal or verifier is rewritten.

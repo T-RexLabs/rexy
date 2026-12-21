@@ -47,6 +47,11 @@ pub(crate) struct Settings {
 }
 
 impl Settings {
+    pub(crate) fn restrict_web(&mut self, user: &Self) {
+        self.web.enabled &= user.web.enabled;
+        self.web.search &= user.web.search;
+    }
+
     pub(crate) fn discover_workspace_skills(&mut self) {
         self.discover_workspace_skills = true;
     }
@@ -184,15 +189,17 @@ impl Registry {
             let directory = configured_dir(&root, &grant.path)?;
             registry.add_lua(&directory, grant)?;
         }
-        registry.web = settings.web.tools(offline)?;
+        registry.web = settings.web.tools(offline);
         if !offline {
             registry.catalog.push(Extension {
                 kind: "builtin".into(),
                 name: "web".into(),
                 detail: if registry.web.is_empty() {
                     "Disabled".into()
+                } else if registry.web.len() == 1 {
+                    "Direct public page reading".into()
                 } else {
-                    "Public search and page reading; connects on demand".into()
+                    "Public search and direct page reading".into()
                 },
             });
         }

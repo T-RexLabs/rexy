@@ -93,3 +93,9 @@ The terminal rejected `--implementation-sub-agents` as an unknown argument. The 
 The first loopback implementation request stayed queued because the gateway lacked the pinned test adapter. With all five tools registered, a sub-agent read the original C source and prepared a patch. In the macOS guest the compiler first rejected a fixture missing the limit definition with exit code 1. With the header present, the configured range check passed on the disposable copy. The tested proposal digest matched the reviewed diff. The live file retained its original contents until approval and then matched the proposed change.
 
 Other review tests refused the wrong owner, attempts and digest. A rejection survived a restart and blocked later approval. Changing the workspace invalidated approval even when the target file still matched. Terminal key tests bound decisions to the displayed proposal and parent session. None of these checks grants a verification verdict for the parent goal.
+
+### Independent public page reads
+
+In one macOS arm64 research session, three of six concurrent page reads failed with HTTP 429. A replay through the native reader used the same six public URLs and character limits with search disabled. All six returned readable text, including a page that moved to another public host. This observation covers one batch. The replay used no model account.
+
+The loopback tests check that a search quota failure leaves direct reads available, a redirect to a private address fails, and repeated excerpts keep the source citation. The public search test initially received a challenge. The HTTP/2-capable client returned search hits and the requested documentation through a scripted model. Run `cargo test --locked -p rexy-server --test providers web_research:: -- --include-ignored` for that public check. Its result depends on the sites and does not establish search availability or model quality.

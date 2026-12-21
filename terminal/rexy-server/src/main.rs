@@ -20,6 +20,7 @@ mod mode;
 mod models;
 mod policy;
 mod progress;
+mod public_net;
 mod sandbox;
 #[cfg(target_os = "macos")]
 mod scratch;
