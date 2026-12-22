@@ -1168,6 +1168,51 @@ fn auto_routing_without_detail_shows_the_general_fallback() -> io::Result<()> {
 }
 
 #[test]
+fn expanded_reasoning_renders_markdown_and_keeps_links_on_screen_rows() -> io::Result<()> {
+    use ratatui_core::style::Modifier;
+
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.activity.ingest_updates(
+        vec![rexy_protocol::ModelUpdate {
+            sequence: 1,
+            summary: concat!(
+                "**Committing reviewed changes**\n",
+                "Reviewing prompts and cancellation before the next step.\n",
+                "Reading `src/lib.rs`."
+            )
+            .into(),
+            commentary: "Checking `src/main.rs`.".into(),
+        }],
+        1,
+    );
+    app.activity.toggle_summary(1);
+    for width in [44, 96] {
+        let mut terminal = Terminal::new(TestBackend::new(width, 24)).map_err(io::Error::other)?;
+        terminal
+            .draw(|frame| app.viewport = draw(frame, &app))
+            .map_err(io::Error::other)?;
+        let display = screen_text(&terminal, width);
+        assert!(!display.contains("**"), "{display}");
+        let (header, _) = app.viewport.summaries[0];
+        let buffer = terminal.backend().buffer();
+        let first = &buffer[(header.x, header.y + 1)];
+        assert_eq!(first.symbol(), "C");
+        assert!(first.modifier.contains(Modifier::BOLD));
+        assert_eq!(
+            buffer[(header.x, header.y + 2)].fg,
+            app.ui.theme.surface.muted
+        );
+        assert_eq!(app.viewport.files.len(), 2);
+        for ((area, target), path) in app.viewport.files.iter().zip(["src/lib.rs", "src/main.rs"]) {
+            assert_eq!(target.as_ref(), path);
+            assert_eq!(buffer[(area.x, area.y)].symbol(), "s", "{display}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn progress_keeps_tool_order_and_separates_summaries_from_replies() -> io::Result<()> {
     use crate::{
         app::Input,

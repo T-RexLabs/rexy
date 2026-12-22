@@ -83,7 +83,7 @@ impl Layout {
     }
 
     /// The paragraph widget can add screen rows to unlinked text before a link.
-    fn locate_rows(&mut self, width: u16) {
+    pub(crate) fn locate_rows(&mut self, width: u16) {
         let mut next = 0;
         let mut screen_row = 0;
         for link in &mut self.links {
@@ -130,23 +130,28 @@ impl Document {
 
     pub(crate) fn layout(&self, width: usize) -> Layout {
         let mut layout = Layout::default();
+        self.append_to(&mut layout, width);
+        layout.locate_rows(u16::try_from(width).unwrap_or(u16::MAX));
+        layout
+    }
+
+    /// Append independent Markdown without resolving link rows until all parts are present.
+    pub(crate) fn append_to(&self, layout: &mut Layout, width: usize) {
         let colors = &self.colors;
         let code = Style::new().fg(colors.code).bg(colors.code_background);
         let marker = Style::new().fg(colors.marker);
         for block in &self.blocks {
             match block {
-                Block::Text(row) => row.wrap(width, marker, &mut layout),
+                Block::Text(row) => row.wrap(width, marker, layout),
                 Block::Code(text) => layout.lines.extend(code_lines(text, width, code)),
                 Block::Diff(diff) => layout.lines.extend(diff.lines(width, *colors, true)),
-                Block::Table(table) => table.render(width, colors, &mut layout),
+                Block::Table(table) => table.render(width, colors, layout),
                 Block::Rule => layout.lines.push(Line::styled(
                     "─".repeat(width.min(36)),
                     Style::new().fg(colors.muted),
                 )),
             }
         }
-        layout.locate_rows(u16::try_from(width).unwrap_or(u16::MAX));
-        layout
     }
 }
 

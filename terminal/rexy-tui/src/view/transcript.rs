@@ -10,6 +10,7 @@ use crate::{
     activity::{Detail, Progress},
     app::{clean, App, ConnectionMode, LineKind, MessageMetadata, Phase},
     diff::Preview,
+    markdown::{Document, Layout},
     theme::SurfaceColors,
     ui::{Ui, UserAlignment},
 };
@@ -277,7 +278,11 @@ impl TranscriptBlock {
     }
 
     fn progress(update: &Progress<'_>, area: Rect, ui: &Ui) -> Self {
-        let mut lines = Vec::new();
+        let width = transcript_width(LineKind::Assistant, area, ui.max_width);
+        let mut layout = Layout::default();
+        let append = |layout: &mut Layout, text: &str| {
+            Document::parse(&clean(text), ui.theme.markdown).append_to(layout, usize::from(width));
+        };
         let mut link = None;
         if !update.summaries.is_empty() {
             let label = if update.expanded {
@@ -289,32 +294,23 @@ impl TranscriptBlock {
                 TranscriptLink::Summary(update.sequence),
                 u16::try_from(label.width()).unwrap_or_default(),
             ));
-            lines.push(Line::styled(label, muted(&ui.theme.surface)));
+            layout.lines.push(Line::raw(label));
             if update.expanded {
                 for summary in &update.summaries {
-                    lines.extend(
-                        text_rows(summary)
-                            .into_iter()
-                            .map(|line| line.style(muted(&ui.theme.surface))),
-                    );
+                    append(&mut layout, summary);
                 }
             }
-        }
-        let mut files = Vec::new();
-        if !update.commentary.is_empty() {
-            let width = transcript_width(LineKind::Assistant, area, ui.max_width);
-            let layout =
-                crate::markdown::Document::parse(&clean(update.commentary), ui.theme.markdown)
-                    .layout(usize::from(width));
-            files = layout.links;
-            for file in &mut files {
-                file.row += lines.len();
+            for line in &mut layout.lines {
+                line.style = muted(&ui.theme.surface).patch(line.style);
             }
-            lines.extend(layout.lines);
         }
-        let mut block = Self::new(lines, LineKind::Assistant, area, ui);
+        if !update.commentary.is_empty() {
+            append(&mut layout, update.commentary);
+        }
+        layout.locate_rows(width);
+        let mut block = Self::new(layout.lines, LineKind::Assistant, area, ui);
         block.link = link;
-        block.files = files;
+        block.files = layout.links;
         block
     }
 
