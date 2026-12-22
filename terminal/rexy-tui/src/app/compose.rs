@@ -376,7 +376,11 @@ impl App {
             self.error = None;
             self.status = None;
             self.activity.edit_notice = None;
-            self.persist_draft();
+            if !self.persist_draft() && !self.composer.images.is_empty() {
+                self.error
+                    .get_or_insert_with(|| "Could not save the image draft.".into());
+                return Ok(());
+            }
             let call = if operator_command {
                 Call::OperatorCommand {
                     session,

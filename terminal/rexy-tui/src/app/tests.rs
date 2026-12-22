@@ -2511,7 +2511,25 @@ fn image_paste_retries_the_snapshot_after_restart_and_supports_removal() -> io::
     assert_eq!(app.composer.text, "[Image #1] ");
     app.input(Input::Paste("Review this.".into()), &connection)?;
     std::fs::remove_file(path)?;
+    let lock_path = std::fs::read_dir(root.join("drafts"))?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "lock"))
+        .ok_or_else(|| io::Error::other("missing draft lock"))?;
+    let lock = std::fs::OpenOptions::new().write(true).open(lock_path)?;
+    lock.try_lock().map_err(io::Error::from)?;
     app.send(&connection)?;
+    assert!(app
+        .error
+        .as_deref()
+        .is_some_and(|error| error.contains("save draft")));
+    assert!(
+        calls.try_recv().is_err(),
+        "sent without saving the retry ID"
+    );
+    lock.unlock()?;
+    app.send(&connection)?;
+    assert!(app.error.is_none(), "{:?}", app.error);
     let first = calls.try_recv().map_err(io::Error::other)?;
     let Call::SendImages {
         images,
@@ -2528,6 +2546,7 @@ fn image_paste_retries_the_snapshot_after_restart_and_supports_removal() -> io::
     assert!(!message_id.is_empty());
     drop(app);
     let mut reopened = open()?;
+    assert!(reopened.retrying_send(), "{:?}", reopened.error);
     reopened.send(&connection)?;
     let retry = calls.try_recv().map_err(io::Error::other)?;
     assert_eq!(serde_json::to_value(first)?, serde_json::to_value(retry)?);

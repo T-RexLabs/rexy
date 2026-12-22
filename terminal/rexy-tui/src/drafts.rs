@@ -109,7 +109,20 @@ impl Store {
             }
             TryLockError::Error(error) => error,
         })?;
-        if read(&path)?.as_ref() != expected {
+        let result = self.save_locked(&path, expected, draft);
+        // A child process can briefly hold a duplicate file descriptor. Release
+        // the advisory lock here so the next keystroke can save immediately.
+        lock.unlock()?;
+        result
+    }
+
+    fn save_locked(
+        &self,
+        path: &Path,
+        expected: Option<&Saved>,
+        draft: Option<&Saved>,
+    ) -> io::Result<()> {
+        if read(path)?.as_ref() != expected {
             return Err(io::Error::other("Another Rexy window changed this draft"));
         }
         // Publish new snapshots before the draft refers to them. Ordinary typing
@@ -128,9 +141,9 @@ impl Store {
             let mut file = tempfile::NamedTempFile::new_in(&self.root)?;
             serde_json::to_writer(&mut file, draft)?;
             file.flush()?;
-            file.persist(&path).map_err(|error| error.error)?;
+            file.persist(path).map_err(|error| error.error)?;
         } else {
-            fs::remove_file(&path)?;
+            fs::remove_file(path)?;
         }
         for image in old {
             if !new.iter().any(|a| a.digest == image.digest) {
