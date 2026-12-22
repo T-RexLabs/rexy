@@ -1156,7 +1156,7 @@ Use `/permissions` to see the host settings and rules. Press F1 to check the san
 
 ## Native sandbox
 
-For isolated execution, Rexy stages workspace files in a private copy and records a digest of the copied paths, contents, and executable modes. Staging uses the workspace path policy and skips build directories such as `target` and `node_modules`. When Rexy can read the workspace's Git metadata, it also skips ignored untracked paths. Tracked files and unignored new files still pass through the normal staging limits.
+For isolated execution, Rexy stages workspace files in a private copy and records a digest of the copied paths, contents, and executable modes. Staging uses the workspace path policy and skips `target`, `node_modules`, `.pnpm-store`, `.venv` and `__pycache__` directories. When Rexy can read the workspace's Git metadata, it also skips ignored untracked paths. The snapshot limits are 16,384 entries, 64 MiB per file and 384 MiB in total. Rexy identifies the limit that stopped staging. If a Git status listing exceeds 48 KiB, Rexy retries with untracked directories grouped under names that end in `/`. Inspect those directories before deciding what to stage.
 
 On Linux, run Rexy as a non-root user. Install Bubblewrap and `prlimit` through the system package manager. The launcher gives the process a private network and process view, clears its environment, mounts system tools read-only, and bounds scratch space, process time, memory, and output. The Workspace panel shows the host's launch result. When the host rejects namespace setup, it shows Bubblewrap's diagnostic.
 

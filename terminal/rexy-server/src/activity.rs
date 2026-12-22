@@ -352,6 +352,11 @@ fn result_activity(
                 "workspace_file_too_large" => "File exceeds the read limit".into(),
                 "workspace_file_not_text" => "File is not supported text".into(),
                 "workspace_read_interrupted" => "Read interrupted".into(),
+                "workspace_staging_exceeds_16384_entries" => {
+                    "Snapshot exceeds 16,384 entries".into()
+                }
+                "workspace_staging_file_exceeds_64_mib" => "Snapshot file exceeds 64 MiB".into(),
+                "workspace_staging_total_exceeds_384_mib" => "Snapshot exceeds 384 MiB".into(),
                 "workspace_staging_limit" => "Workspace exceeds snapshot limits".into(),
                 "workspace_staging_interrupted" => "Workspace staging interrupted".into(),
                 "workspace_staging_storage_full" => "Temporary storage is full".into(),

@@ -23,7 +23,7 @@ pub(crate) use edit::{
     valid_text, Apply, Image, Patch, MAX_EDIT_BYTES, MAX_REPLACEMENT_FILE_BYTES,
 };
 pub(crate) use pattern::PathPattern;
-pub(crate) use stage::{FileDigests, Snapshot};
+pub(crate) use stage::{staging_failure, FileDigests, Snapshot};
 
 const MAX_DEPTH: usize = 24;
 const MAX_PATH_BYTES: usize = 512;

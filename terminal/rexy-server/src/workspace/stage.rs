@@ -16,6 +16,51 @@ const MAX_ENTRIES: usize = 16_384;
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 384 * 1024 * 1024;
 
+#[derive(Debug)]
+enum Limit {
+    Entries,
+    File,
+    Total,
+}
+
+impl Limit {
+    fn error(self) -> io::Error {
+        io::Error::new(io::ErrorKind::FileTooLarge, self)
+    }
+
+    fn code(&self) -> &'static str {
+        match self {
+            Self::Entries => "workspace_staging_exceeds_16384_entries",
+            Self::File => "workspace_staging_file_exceeds_64_mib",
+            Self::Total => "workspace_staging_total_exceeds_384_mib",
+        }
+    }
+}
+
+impl std::fmt::Display for Limit {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(match self {
+            Self::Entries => "Workspace snapshot exceeds 16,384 entries",
+            Self::File => "A snapshot file exceeds 64 MiB",
+            Self::Total => "Workspace snapshot exceeds 384 MiB",
+        })
+    }
+}
+
+impl std::error::Error for Limit {}
+
+pub(crate) fn staging_failure(error: &io::Error) -> &'static str {
+    match error.kind() {
+        io::ErrorKind::FileTooLarge => error
+            .get_ref()
+            .and_then(|cause| cause.downcast_ref::<Limit>())
+            .map_or("workspace_staging_limit", Limit::code),
+        io::ErrorKind::Interrupted => "workspace_staging_interrupted",
+        io::ErrorKind::StorageFull => "workspace_staging_storage_full",
+        _ => "workspace_staging_failed",
+    }
+}
+
 /// Byte hashes from the same filtered copy that produced the snapshot stamp.
 #[derive(serde::Serialize)]
 pub(crate) struct FileDigests {
@@ -211,10 +256,7 @@ impl<F: Fn() -> bool> Staging<'_, F> {
             ));
         }
         if self.entries == MAX_ENTRIES {
-            return Err(io::Error::new(
-                io::ErrorKind::FileTooLarge,
-                "Workspace staging reached its entry limit",
-            ));
+            return Err(Limit::Entries.error());
         }
         self.entries += 1;
         Ok(())
@@ -222,15 +264,16 @@ impl<F: Fn() -> bool> Staging<'_, F> {
 
     fn file(&mut self, parent: &Dir, name: &str, destination: &Path) -> io::Result<String> {
         let (mut source, metadata) = open_regular(parent, name).map_err(stage_error)?;
-        let limit = MAX_TOTAL_BYTES
-            .saturating_sub(self.bytes)
-            .min(MAX_FILE_BYTES);
-        if metadata.len() > limit {
-            return Err(io::Error::new(
-                io::ErrorKind::FileTooLarge,
-                "Workspace staging reached its byte limit",
-            ));
-        }
+        let check_size = |size| {
+            if size > MAX_FILE_BYTES {
+                Err(Limit::File.error())
+            } else if size > MAX_TOTAL_BYTES.saturating_sub(self.bytes) {
+                Err(Limit::Total.error())
+            } else {
+                Ok(())
+            }
+        };
+        check_size(metadata.len())?;
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -250,12 +293,7 @@ impl<F: Fn() -> bool> Staging<'_, F> {
                 break;
             }
             size += count as u64;
-            if size > limit {
-                return Err(io::Error::new(
-                    io::ErrorKind::FileTooLarge,
-                    "Workspace staging reached its byte limit",
-                ));
-            }
+            check_size(size)?;
             digest.update(&buffer[..count]);
             file.write_all(&buffer[..count])?;
         }
@@ -308,7 +346,10 @@ impl<F: Fn() -> bool> Staging<'_, F> {
 }
 
 pub(super) fn build_output(name: &str) -> bool {
-    matches!(name, "target" | "node_modules" | ".venv" | "__pycache__")
+    matches!(
+        name,
+        "target" | "node_modules" | ".pnpm-store" | ".venv" | "__pycache__"
+    )
 }
 
 fn stage_error(error: super::Error) -> io::Error {
@@ -358,6 +399,36 @@ mod tests {
         assert_eq!(
             fs::read(snapshot.path().join("new-source.rs"))?,
             b"unignored working file"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn skips_pnpm_store_and_reports_oversized_source() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        fs::create_dir(root.path().join(".pnpm-store"))?;
+        let large = root.path().join(".pnpm-store/blob");
+        fs::File::create(&large)?.set_len(MAX_FILE_BYTES + 1)?;
+        let workspace = Workspace::open(root.path())?;
+        let snapshot = workspace.stage(&|| false)?;
+        assert!(!snapshot.path().join(".pnpm-store").exists());
+        fs::rename(large, root.path().join("input.bin"))?;
+        let error = workspace
+            .stage(&|| false)
+            .err()
+            .ok_or_else(|| io::Error::other("expected file limit"))?;
+        assert!(error.to_string().contains("64 MiB"), "{error}");
+        assert_eq!(
+            staging_failure(&error),
+            "workspace_staging_file_exceeds_64_mib"
+        );
+        assert_eq!(
+            staging_failure(&Limit::Entries.error()),
+            "workspace_staging_exceeds_16384_entries"
+        );
+        assert_eq!(
+            staging_failure(&Limit::Total.error()),
+            "workspace_staging_total_exceeds_384_mib"
         );
         Ok(())
     }

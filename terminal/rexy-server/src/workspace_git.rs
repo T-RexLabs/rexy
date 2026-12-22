@@ -90,7 +90,7 @@ impl TurnTool for Git {
     }
 
     fn description(&self) -> &'static str {
-        "Inspect local Git repositories in the workspace. Use log for recent work and commits, status for working tree and index changes, diff for changes, show for a specific commit, or branches and tags for refs. A file selects one patch for diff or show. All inspection operations are read-only. For authorized changes use direct git argv through workspace.command when host execution is available. Output is limited to 48 KiB; truncated=true means more exists, so narrow with file, revision, count, or skip."
+        "Inspect local Git repositories in the workspace. Use log for recent work and commits, status for working tree and index changes, diff for changes, show for a specific commit, or branches and tags for refs. A file selects one patch for diff or show. All inspection operations are read-only. For authorized changes use direct git argv through workspace.command when host execution is available. Large status results group untracked directories under a trailing slash. Output is limited to 48 KiB; truncated=true means more exists, so narrow with file, revision, count, or skip."
     }
 
     fn argument_schema(&self) -> Value {
@@ -207,16 +207,7 @@ impl Request {
         let revision = format!("{}^{{commit}}", self.revision.as_deref().unwrap_or("HEAD"));
         match self.operation {
             Operation::Status => {
-                command.args([
-                    "status",
-                    "--porcelain=v1",
-                    "-z",
-                    "--branch",
-                    "--no-renames",
-                    "--untracked-files=all",
-                    "--ignore-submodules=all",
-                    "--",
-                ]);
+                status_command(command, "--untracked-files=all");
             }
             Operation::Log => {
                 command
@@ -300,6 +291,19 @@ impl Request {
     }
 }
 
+fn status_command(command: &mut Command, untracked: &str) {
+    command.args([
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--branch",
+        "--no-renames",
+        untracked,
+        "--ignore-submodules=all",
+        "--",
+    ]);
+}
+
 fn valid_revision(revision: &str) -> bool {
     revision.len() <= 160
         && revision
@@ -328,7 +332,13 @@ fn inspect(
     repo.check_config(reads_worktree, &stop)?;
     let mut command = repo.command();
     request.command(&mut command);
-    let captured = capture(command, &stop)?;
+    let mut captured = capture(command, &stop)?;
+    if request.operation == Operation::Status && captured.limited {
+        // Keep tracked changes and other untracked roots visible within the same deadline.
+        let mut grouped = repo.command();
+        status_command(&mut grouped, "--untracked-files=normal");
+        captured = capture(grouped, &stop)?;
+    }
     if !captured.success && !captured.limited {
         return Err(FAILED);
     }
@@ -348,7 +358,10 @@ fn render_output(request: &Request, captured: &Capture) -> (String, bool) {
     let text = &captured.text;
     let filtered = match request.operation {
         Operation::Status => records(text, |row| {
-            row.starts_with("## ") || row.get(3..).is_some_and(workspace::valid_path)
+            row.starts_with("## ")
+                || row.get(3..).is_some_and(|path| {
+                    workspace::valid_path(path.strip_suffix('/').unwrap_or(path))
+                })
         }),
         Operation::Diff if request.file.is_none() => records(text, |row| {
             row.splitn(3, '\t')
@@ -418,6 +431,28 @@ mod tests {
 
     fn query(workspace: &workspace::Workspace, args: &Value) -> Result<Value, &'static str> {
         inspect(workspace, &Request::parse(args)?, &|| false)
+    }
+
+    #[test]
+    fn oversized_status_keeps_other_untracked_sources_visible() -> Result<(), crate::Failure> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        git(&root, &["init", "-qb", "main"])?;
+        fs::create_dir(root.join(".pnpm-store"))?;
+        fs::write(root.join("source.rs"), "")?;
+        for index in 0..400 {
+            fs::write(
+                root.join(format!(".pnpm-store/{index}-{}", "x".repeat(160))),
+                "",
+            )?;
+        }
+        let workspace = workspace::Workspace::open(&root)?;
+        let status = query(&workspace, &json!({"operation":"status"}))?;
+        let output = status["output"].as_str().ok_or("missing status")?;
+        assert!(output.lines().any(|line| line == "?? source.rs"));
+        assert!(output.lines().any(|line| line == "?? .pnpm-store/"));
+        assert_eq!(status["truncated"], false);
+        Ok(())
     }
 
     #[test]
