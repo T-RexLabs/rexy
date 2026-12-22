@@ -112,15 +112,26 @@ impl App {
             && before.chars().next_back().is_none_or(char::is_whitespace)
         {
             if let Some(info) = &self.info {
-                if let Some(references) =
-                    crate::paste::references(std::path::Path::new(&info.workspace), text)
+                if let Some(paste) =
+                    crate::paste::files(std::path::Path::new(&info.workspace), text)
                 {
-                    self.insert(&references);
+                    self.insert_paste(paste);
                     return;
                 }
             }
         }
         self.insert(text);
+    }
+
+    fn insert_paste(&mut self, paste: io::Result<crate::images::Paste>) {
+        match paste.and_then(|paste| self.composer.paste(paste).map_err(io::Error::other)) {
+            Ok(()) => {
+                self.pending_send = None;
+                self.error = None;
+                self.refresh_slash();
+            }
+            Err(error) => self.error = Some(format!("Could not paste: {error}")),
+        }
     }
 
     pub(super) fn key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<bool> {
@@ -440,6 +451,13 @@ impl App {
             return Ok(());
         }
         match key {
+            KeyCode::Char('v')
+                if !self.has_surface()
+                    && !self.sending_prompt()
+                    && !self.composer.text.trim_start().starts_with(['!', '/']) =>
+            {
+                self.insert_paste(crate::images::clipboard());
+            }
             KeyCode::Char('p') => self.open_command_palette(),
             KeyCode::Char('l') => self.show_models(connection)?,
             KeyCode::Char('f') => {

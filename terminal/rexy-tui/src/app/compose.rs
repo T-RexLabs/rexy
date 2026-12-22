@@ -232,6 +232,14 @@ impl App {
             return Ok(());
         }
         let input = self.composer.text.trim();
+        if !self.composer.images.is_empty()
+            && input.starts_with(['!', '/'])
+            && !input.starts_with("/queue-next ")
+            && !input.starts_with("/steer ")
+        {
+            self.error = Some("Remove the images before running a command.".into());
+            return Ok(());
+        }
         if let Some(command) = self.composer.text.strip_prefix('!') {
             return self.submit_text(command.trim().to_owned(), false, true, connection);
         }
@@ -290,7 +298,13 @@ impl App {
                 let text = clean(&text);
                 let draft =
                     command.map_or_else(|| text.clone(), |command| format!("{command} {text}"));
-                self.composer = Composer::at_end(draft);
+                if !self.composer.images.is_empty() && self.composer.text != draft {
+                    self.error = Some("A submit hook cannot rewrite an image prompt.".into());
+                    return None;
+                }
+                if self.composer.images.is_empty() {
+                    self.composer = Composer::at_end(draft);
+                }
                 Some(text)
             }
             Submit::Block => {
@@ -368,6 +382,19 @@ impl App {
                     session,
                     message_id: id,
                     command: text,
+                }
+            } else if !self.composer.images.is_empty() {
+                Call::SendImages {
+                    session,
+                    message_id: id,
+                    text,
+                    images: self
+                        .composer
+                        .images
+                        .iter()
+                        .map(|image| (*image.url).clone())
+                        .collect(),
+                    after_current,
                 }
             } else if after_current {
                 Call::SendAfter {

@@ -2485,3 +2485,102 @@ fn pasting_files_creates_one_undoable_reference_edit() -> io::Result<()> {
     assert!(calls.try_recv().is_err());
     Ok(())
 }
+
+#[test]
+fn image_paste_retries_the_snapshot_after_restart_and_supports_removal() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let path = root.join("first image.png");
+    image::RgbImage::new(4, 3)
+        .save(&path)
+        .map_err(io::Error::other)?;
+    let open = || -> io::Result<App> {
+        let mut app = App::new(None, Ui::default());
+        app.phase = Phase::Ready;
+        app.session = Some("session".into());
+        app.info = Some(serde_json::from_value(serde_json::json!({
+            "version": VERSION, "workspace": root, "model": "fixture", "sandbox":{"backend":"fixture"}
+        }))?);
+        app.draft_store = Some(drafts::Store::new(Some(&root), &root, "stdio")?);
+        app.recover_draft("session");
+        Ok(app)
+    };
+    let (connection, calls) = Connection::test_requests();
+    let mut app = open()?;
+    app.input(Input::Paste(path.display().to_string()), &connection)?;
+    assert_eq!(app.composer.text, "[Image #1] ");
+    app.input(Input::Paste("Review this.".into()), &connection)?;
+    std::fs::remove_file(path)?;
+    app.send(&connection)?;
+    let first = calls.try_recv().map_err(io::Error::other)?;
+    let Call::SendImages {
+        images,
+        message_id,
+        text,
+        ..
+    } = &first
+    else {
+        return Err(io::Error::other("missing image message"));
+    };
+    assert_eq!(text, "[Image #1] Review this.");
+    assert_eq!(images.len(), 1);
+    assert!(images[0].starts_with("data:image/png;base64,"));
+    assert!(!message_id.is_empty());
+    drop(app);
+    let mut reopened = open()?;
+    reopened.send(&connection)?;
+    let retry = calls.try_recv().map_err(io::Error::other)?;
+    assert_eq!(serde_json::to_value(first)?, serde_json::to_value(retry)?);
+
+    let mut app = open()?;
+    app.composer.home();
+    app.composer.right();
+    app.composer.backspace();
+    assert_eq!(app.composer.text, " Review this.");
+    assert!(app.composer.images.is_empty());
+    app.composer.undo();
+    assert_eq!(app.composer.images.len(), 1);
+    app.composer.backspace();
+    app.persist_draft();
+    assert!(open()?.composer.images.is_empty());
+    assert_eq!(std::fs::read_dir(root.join("drafts"))?.count(), 2);
+    Ok(())
+}
+
+#[test]
+fn mixed_file_pastes_number_images_in_order_and_reject_invalid_images() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let workspace = root.join("project");
+    std::fs::create_dir(&workspace)?;
+    std::fs::write(workspace.join("notes.md"), "fixture")?;
+    image::RgbImage::new(4, 3)
+        .save(root.join("outside.png"))
+        .map_err(io::Error::other)?;
+    image::RgbImage::new(3, 2)
+        .save(workspace.join("one.jpg"))
+        .map_err(io::Error::other)?;
+    let paths = format!("one.jpg notes.md '{}'", root.join("outside.png").display());
+    let paste = crate::paste::files(&workspace, &paths)
+        .ok_or_else(|| io::Error::other("expected file paste"))??;
+    let mut composer = Composer::at_end("Å ".into());
+    composer.paste(paste).map_err(io::Error::other)?;
+    assert_eq!(composer.text, "Å [Image #1] @notes.md [Image #2] ");
+    assert!(composer.images[0].url.starts_with("data:image/jpeg;"));
+    assert!(composer.images[1].url.starts_with("data:image/png;"));
+    composer.home();
+    composer.right();
+    composer.right();
+    composer.delete();
+    assert_eq!(composer.text, "Å  @notes.md [Image #1] ");
+    assert!(composer.images[0].url.starts_with("data:image/png;"));
+    composer.undo();
+    assert_eq!(composer.images.len(), 2);
+    std::fs::write(workspace.join("broken.png"), "plain text")?;
+    assert!(matches!(
+        crate::paste::files(&workspace, "notes.md broken.png"),
+        Some(Err(_))
+    ));
+    assert!(crate::paste::files(&workspace, "explain one.jpg").is_none());
+    Ok(())
+}

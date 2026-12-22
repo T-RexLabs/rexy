@@ -487,3 +487,11 @@ In a research session, three of six page reads failed because the shared search 
 The terminal server now queries a public search index for discovery and reads pages directly. It parses responses locally. The HTTP client filters the socket addresses returned by DNS, checks redirect targets, rejects HTTPS downgrades and uses no proxy or account state. The destination can see the caller's network address. Search can be disabled independently. The command sandbox retains its own network policy.
 
 The built-in version 1 tools retain their public lookup arguments, session permissions and saved result format. Custom endpoint pins do not match these tools. Remove the former endpoint setting before startup. No session pin, saved observation, goal or verifier is rewritten.
+
+## Keep image snapshots with the original prompt
+
+A pasted image path can change or disappear before a retry. The client takes a snapshot when the user pastes the image. Only the composer can attach local images. Typing a path, replaying model output or recalling text cannot cause a file read.
+
+Schema 45 binds the ordered image set to the inbox entry in the same transaction as the text. Reusing the message ID with different image data fails. Text-only history and saved model checkpoints keep their existing format. On dispatch, the worker loads images for the selected user events, keeping the newest complete sets within 16 MiB of encoded data. It marks omitted older sets in the provider input. The read ends before the network call. No goal contract or evidence identity changes.
+
+The terminal uses a distinct protocol 7 method, `session.send_images`. An older server can reject it without silently accepting the prompt as text. Upgrade the server and client together. Older servers cannot open the upgraded database.

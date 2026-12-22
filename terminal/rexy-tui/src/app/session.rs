@@ -172,6 +172,7 @@ impl App {
         match store.load(&info.workspace, session) {
             Ok(Some(saved)) => {
                 self.composer = Composer::from_draft(saved.text.clone(), saved.cursor);
+                self.composer.images.clone_from(&saved.images);
                 self.pending_send = saved.pending_id.clone().map(|id| (id, saved.text.clone()));
                 self.saved_composer = Some(saved);
             }

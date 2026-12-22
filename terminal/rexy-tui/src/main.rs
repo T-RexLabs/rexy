@@ -15,6 +15,7 @@ mod editor;
 mod edits;
 mod follow;
 mod history;
+mod images;
 mod improvements;
 mod keys;
 mod lua_dialog;

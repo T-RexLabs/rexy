@@ -425,3 +425,71 @@ fn pausing_an_active_stream_discards_the_draft_and_preserves_the_request() -> Re
     wait_for_reply(&mut call, "Finished once.")?;
     Ok(())
 }
+
+#[test]
+fn image_prompt_is_replayed_after_restart_without_exposing_bytes_in_history() -> Result<(), Failure>
+{
+    let root = tempfile::tempdir()?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let port = listener.local_addr()?.port();
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        format!(
+            r#"return {{
+        conversation = {{ provider = "openai", model = "vision-fixture",
+            endpoint = "http://127.0.0.1:{port}/v1/responses", credential_env = "REXY_TEST_PROVIDER_KEY" }},
+        permissions = {{ host = false }}
+    }}"#
+        ),
+    )?;
+    let url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let provider = thread::spawn(move || -> Result<(), Failure> {
+        for answer in ["First image reply", "Second image reply"] {
+            let (connection, _, body) = read_provider_request(&listener)?;
+            let images = body["input"]
+                .as_array()
+                .ok_or("missing input")?
+                .iter()
+                .flat_map(|item| item["content"].as_array().into_iter().flatten())
+                .filter(|part| part["type"] == "input_image")
+                .collect::<Vec<_>>();
+            assert_eq!(images.len(), 1);
+            assert_eq!(images[0]["image_url"], url);
+            send_response(
+                connection,
+                "vision-fixture",
+                &json!([
+                    {"type":"message","role":"assistant","content":[{"type":"output_text","text":answer}]}
+                ]),
+            )?;
+        }
+        Ok(())
+    });
+    let prompt = json!({"session":"pictures","message_id":"one","text":"Describe [Image #1]","images":[url],"after_current":false});
+    for (number, answer) in ["First image reply", "Second image reply"]
+        .into_iter()
+        .enumerate()
+    {
+        let (_server, mut call) =
+            connect_configured(root.path(), root.path(), &config, false, |_| {})?;
+        call("initialize", json!({"version":VERSION}))?;
+        call("session.open", json!({"session":"pictures"}))?;
+        let mut invalid = prompt.clone();
+        invalid["images"] = json!(["https://example.com/image.png"]);
+        assert!(call("session.send_images", invalid).is_err());
+        let reply = call("session.send_images", prompt.clone())?;
+        assert_eq!(reply["added"], number == 0);
+        if number == 1 {
+            call(
+                "session.send",
+                json!({"session":"pictures","message_id":"two","text":"Check the image again."}),
+            )?;
+        }
+        let page = wait_for_session_message(&mut call, "pictures", answer)?;
+        assert!(!page.to_string().contains("base64"));
+    }
+    provider.join().map_err(|_| "image provider stopped")??;
+    Ok(())
+}

@@ -2,12 +2,15 @@
 
 use std::io::{self, Write};
 
-pub(crate) fn copy(text: &str) -> io::Result<&'static str> {
-    #[cfg(target_os = "macos")]
-    if !["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
+pub(crate) fn remote() -> bool {
+    ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
         .iter()
         .any(|name| std::env::var_os(name).is_some())
-    {
+}
+
+pub(crate) fn copy(text: &str) -> io::Result<&'static str> {
+    #[cfg(target_os = "macos")]
+    if !remote() {
         let mut command = std::process::Command::new("/usr/bin/pbcopy");
         command.env("LC_ALL", "en_US.UTF-8");
         write_clipboard(&mut command, text)?;
