@@ -89,7 +89,7 @@ fn upgrade_v1_preserves_the_event_log_and_delivery_positions(
 
     let direct = Connection::open(&path)?;
     let version = direct.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
-    assert_eq!(version, 44);
+    assert_eq!(version, 45);
     let runs = upgraded.run_timings("s")?;
     assert_eq!(runs[0].ready_at_ms, None);
     assert_eq!(runs[1].ready_at_ms, Some(25));
@@ -108,7 +108,7 @@ fn upgrades_existing_tags_when_the_previous_build_recorded_version_16(
     drop(metadata);
 
     let upgraded = Store::open(&path)?;
-    assert_eq!(upgraded.schema_version()?, 44);
+    assert_eq!(upgraded.schema_version()?, 45);
     assert_eq!(upgraded.session_tags("owner")?["session"], ["review"]);
     assert!(upgraded.session_tags("another-owner")?.is_empty());
     Ok(())
@@ -393,7 +393,7 @@ fn schema_thirty_pending_prompts_remain_immediately_deliverable(
     )?;
     drop(previous);
     let mut store = Store::open(&path)?;
-    assert_eq!(store.schema_version()?, 44);
+    assert_eq!(store.schema_version()?, 45);
     assert!(!store.queued_messages("session", "owner", 32)?[0].deferred);
     assert!(store.user_message_pending("session")?);
     store.activate("session", 2)?;
@@ -528,7 +528,7 @@ fn both_schema_40_layouts_resume_owner_delivery() -> Result<(), Box<dyn std::err
         for _ in 0..2 {
             let store = Store::open(&path)?;
             assert_eq!(store.model_delivery_owner_source("session", 0, 1)?, None);
-            assert_eq!(store.schema_version()?, 44);
+            assert_eq!(store.schema_version()?, 45);
         }
 
         let direct = Connection::open(&path)?;
@@ -559,7 +559,7 @@ fn schema_41_adds_no_wait_to_an_existing_turn() -> Result<(), Box<dyn std::error
     drop(previous);
 
     let upgraded = Store::open(&path)?;
-    assert_eq!(upgraded.schema_version()?, 44);
+    assert_eq!(upgraded.schema_version()?, 45);
     let turn = upgraded.latest_model_turn("session")?.ok_or("lost turn")?;
     assert_eq!(turn.input_sequence, 1);
     assert_eq!(turn.output_sequence, None);
@@ -567,5 +567,70 @@ fn schema_41_adds_no_wait_to_an_existing_turn() -> Result<(), Box<dyn std::error
     let db = Connection::open(path)?;
     let waits: i64 = db.query_row("SELECT count(*) FROM child_waits", [], |row| row.get(0))?;
     assert_eq!(waits, 0);
+    Ok(())
+}
+
+#[test]
+fn message_images_survive_upgrade_retry_and_reopen() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("previous.db");
+    drop(previous_schema(&path, 44)?);
+    let mut store = Store::open(&path)?;
+    let message = harness_store::Message {
+        session: "session",
+        id: "m",
+        actor: "owner",
+        payload: b"Review [Image #1]",
+    };
+    let images = ["data:image/png;base64,AAAA".to_owned()];
+    assert!(matches!(
+        store.enqueue_owned_with_images(
+            &message,
+            1,
+            false,
+            &["https://example.com/image.png".into()]
+        ),
+        Err(harness_store::Error::InvalidInput(_))
+    ));
+    assert!(store.enqueue_owned_with_images(&message, 1, false, &images)?);
+    let queued = store.queued_messages("session", "owner", 1)?;
+    let prompt = queued.first().ok_or("missing image prompt")?;
+    assert!(matches!(
+        store.revise_queued_message(
+            "session",
+            "owner",
+            prompt.ordinal,
+            prompt.revision,
+            Some(b"no images"),
+            1
+        ),
+        Err(harness_store::Error::InvalidInput(_))
+    ));
+    assert!(!store.enqueue_owned_with_images(&message, 2, false, &images)?);
+    assert!(matches!(
+        store.enqueue_owned(&message, 3),
+        Err(harness_store::Error::IdempotencyConflict)
+    ));
+    assert!(matches!(
+        store.enqueue_owned_with_images(&message, 4, false, &["data:image/png;base64,BBBB".into()]),
+        Err(harness_store::Error::IdempotencyConflict)
+    ));
+    store.activate("session", 5)?;
+    let lease = store.claim_next(6, 100)?.ok_or("missing claim")?;
+    store.import_inbox(&lease, 7)?;
+    let sequence = store
+        .events("session", 0)?
+        .into_iter()
+        .find(|e| e.message_id.as_deref() == Some("m"))
+        .ok_or("missing event")?
+        .sequence;
+    drop(store);
+    let store = Store::open(&path)?;
+    assert_eq!(
+        store.message_images("session", &[sequence], images[0].len())?[&sequence],
+        images
+    );
+    assert!(store.message_images("session", &[sequence], 1)?[&sequence].is_empty());
+    assert!(store.message_images("other", &[sequence], 1024)?.is_empty());
     Ok(())
 }

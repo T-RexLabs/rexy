@@ -646,7 +646,7 @@ impl Store {
     /// Returns an error for invalid identifiers, an unknown session, conflicting
     /// content under an existing ID or a database failure.
     pub fn enqueue(&mut self, message: &Message<'_>, now_ms: i64) -> Result<bool, Error> {
-        self.enqueue_message(message, now_ms, false, false)
+        self.enqueue_message(message, now_ms, false, false, None)
     }
 
     /// Saves a message only when the actor owns the session.
@@ -655,7 +655,7 @@ impl Store {
     ///
     /// Returns an error for an unauthorized actor, invalid message, or database failure.
     pub fn enqueue_owned(&mut self, message: &Message<'_>, now_ms: i64) -> Result<bool, Error> {
-        self.enqueue_message(message, now_ms, true, false)
+        self.enqueue_message(message, now_ms, true, false, None)
     }
 
     /// Admits a prompt without interrupting the current work. If no work is
@@ -667,7 +667,35 @@ impl Store {
         message: &Message<'_>,
         now_ms: i64,
     ) -> Result<bool, Error> {
-        self.enqueue_message(message, now_ms, true, true)
+        self.enqueue_message(message, now_ms, true, true, None)
+    }
+
+    /// Admit the text and ordered image data URLs together under one retry identity.
+    ///
+    /// # Errors
+    /// Returns an error on an invalid set, ownership failure, conflict or storage failure.
+    pub fn enqueue_owned_with_images(
+        &mut self,
+        message: &Message<'_>,
+        now_ms: i64,
+        after_current: bool,
+        images: &[String],
+    ) -> Result<bool, Error> {
+        if images.is_empty()
+            || images.len() > 8
+            || images.iter().map(String::len).sum::<usize>() > 4 * 1024 * 1024
+            || images.iter().any(|url| {
+                !matches!(
+                    url.split_once(";base64,"),
+                    Some(("data:image/png" | "data:image/jpeg" | "data:image/webp", data)) if !data.is_empty()
+                )
+            })
+        {
+            return Err(Error::InvalidInput("message images"));
+        }
+        let bytes =
+            serde_json::to_vec(images).map_err(|_| Error::InvalidInput("message images"))?;
+        self.enqueue_message(message, now_ms, true, after_current, Some(&bytes))
     }
 
     fn enqueue_message(
@@ -676,6 +704,7 @@ impl Store {
         now_ms: i64,
         require_owner: bool,
         after_current: bool,
+        images: Option<&[u8]>,
     ) -> Result<bool, Error> {
         require_value(message.session, "session ID")?;
         require_value(message.actor, "actor ID")?;
@@ -706,6 +735,18 @@ impl Store {
              ON CONFLICT (session_id, kind, message_id) DO NOTHING",
             params![message.session, message.id, message.actor, digest, now_ms],
         )?;
+        let image_digest = images
+            .map(|bytes| save_payload(&transaction, bytes))
+            .transpose()?;
+        if added == 1 {
+            if let Some(digest) = &image_digest {
+                transaction.execute(
+                    "INSERT INTO message_images (inbox_ordinal, payload_digest)
+                     SELECT ordinal, ?3 FROM inbox WHERE session_id = ?1 AND kind = 'message' AND message_id = ?2",
+                    params![message.session, message.id, digest],
+                )?;
+            }
+        }
         if added == 1 && after_current {
             transaction.execute(
                 "INSERT INTO deferred_messages (inbox_ordinal, released)
@@ -716,9 +757,10 @@ impl Store {
         if added == 0 {
             let matches = transaction.query_row(
                 "SELECT actor = ?3 AND payload_digest = ?4
+                 AND (SELECT payload_digest FROM message_images WHERE inbox_ordinal = inbox.ordinal) IS ?6
                  AND EXISTS (SELECT 1 FROM deferred_messages d WHERE d.inbox_ordinal = inbox.ordinal) = ?5 FROM inbox
                  WHERE session_id = ?1 AND kind = 'message' AND message_id = ?2",
-                params![message.session, message.id, message.actor, digest, after_current],
+                params![message.session, message.id, message.actor, digest, after_current, image_digest],
                 |row| row.get::<_, bool>(0),
             )?;
             if !matches {

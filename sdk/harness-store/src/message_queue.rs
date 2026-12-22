@@ -1,5 +1,6 @@
 use crate::{admission::session_owner, history::save_payload, Error, Store};
 use rusqlite::{params, OptionalExtension};
+use std::collections::BTreeMap;
 
 /// An owned message that the worker can still import.
 pub struct QueuedMessage {
@@ -14,6 +15,49 @@ pub struct QueuedMessage {
 }
 
 impl Store {
+    /// Look up the selected user events, including inherited history, in one query.
+    /// Keep the newest complete sets within the byte limit. An empty set marks
+    /// an older attachment that did not fit. Text-only events have no entry.
+    ///
+    /// # Errors
+    /// Returns an error on unreadable storage or malformed image records.
+    pub fn message_images(
+        &self,
+        session: &str,
+        sequences: &[i64],
+        mut remaining: usize,
+    ) -> Result<BTreeMap<i64, Vec<String>>, Error> {
+        let mut sets = BTreeMap::new();
+        if sequences.is_empty() {
+            return Ok(sets);
+        }
+        let mut query = self.connection.prepare_cached(
+            "SELECT e.sequence, i.payload_digest FROM json_each(?2) s
+             JOIN events e ON e.sequence = s.value AND e.session_id = COALESCE(
+                (SELECT origin_session FROM conversation_prefix WHERE session_id = ?1 AND sequence = s.value), ?1)
+             JOIN message_images i ON i.inbox_ordinal = e.inbox_ordinal
+             WHERE e.kind = 'message' ORDER BY e.sequence DESC",
+        )?;
+        let ids = serde_json::to_string(sequences).map_err(|_| Error::InvalidInput("sequences"))?;
+        let mut rows = query.query(params![session, ids])?;
+        while let Some(row) = rows.next()? {
+            let sequence = row.get(0)?;
+            if remaining > 0 {
+                let bytes = self.payload(&row.get::<_, String>(1)?)?;
+                let images: Vec<String> = serde_json::from_slice(&bytes)
+                    .map_err(|_| Error::InvalidInput("message images"))?;
+                if let Some(left) = remaining.checked_sub(images.iter().map(String::len).sum()) {
+                    remaining = left;
+                    sets.insert(sequence, images);
+                    continue;
+                }
+                remaining = 0;
+            }
+            sets.insert(sequence, Vec::new());
+        }
+        Ok(sets)
+    }
+
     /// Lists the actor's unimported messages in delivery order.
     ///
     /// # Errors
@@ -74,6 +118,18 @@ impl Store {
             .optional()?;
         if current != Some(revision) {
             return Ok(false);
+        }
+
+        if payload.is_some()
+            && transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM message_images WHERE inbox_ordinal = ?1)",
+                [ordinal],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            return Err(Error::InvalidInput(
+                "withdraw the image prompt and send a new one",
+            ));
         }
 
         // Keep the admission payload for idempotent retries. Import reads the
