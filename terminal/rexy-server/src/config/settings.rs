@@ -451,6 +451,7 @@ impl Settings {
         }
         // Keep the user's restrictions when a workspace replaces the rest of the catalog.
         if let Some(user) = self.extensions.take() {
+            project.restrict_web(&user);
             project.code_mode_limits = user.code_mode_limits;
             if user.code_mode == Some(false) {
                 project.code_mode = Some(false);
