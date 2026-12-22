@@ -746,6 +746,10 @@ fn discovering_an_edit_tool_adds_development_guidance_and_preserves_reply_style(
     let development = prompt::system(prompt::BASE, &asked);
     assert!(development.contains("Code with Intent"));
     assert!(development.contains(reply_style));
+    assert!(development.contains("failed edits"));
+    assert!(development.contains("fixture"));
+    assert!(development.contains("change of approach"));
+    assert!(!inspection.contains("failed edits"));
 }
 
 #[test]

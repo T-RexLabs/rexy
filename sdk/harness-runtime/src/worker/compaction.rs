@@ -51,7 +51,7 @@ const SUMMARY_OUTPUT_TOKENS: u32 = 8_192;
 /// Most file paths carried in a summary.
 const FILE_LIMIT: usize = 40;
 
-const INSTRUCTION: &str = "Your next reply is not a work step. Do not call tools. Write a summary of the conversation so far that you can continue from after the earlier records are removed. Cover: the user's goals and constraints, including each unfinished task from any earlier plan the user asked to continue; decisions and why; findings with file paths and the sequence numbers of the records that hold them; what is done and the current state; unresolved problems; next steps. Keep original result numbers and command outcomes, including exit codes and blocked checks. Use session.tool_result only for missing details. The most recent records stay in context verbatim, so spend your words on what came before them. Reply with the summary text only.";
+const INSTRUCTION: &str = "Your next reply is not a work step. Do not call tools. Write a summary of the conversation so far that you can continue from after the earlier records are removed. Cover: the user's goals and constraints, including each unfinished task from any earlier plan the user asked to continue; decisions and why; findings with file paths and the sequence numbers of the records that hold them; what is done and the current state; unresolved problems; next steps. Keep original result numbers and command outcomes, including exit codes, empty test runs and blocked checks. A successful command alone does not establish test coverage. Use session.tool_result only for missing details. The most recent records stay in context verbatim, so spend your words on what came before them. Reply with the summary text only.";
 
 /// The strongest way a request was shrunk, ordered by how much it replaced.
 #[derive(
@@ -158,7 +158,57 @@ struct SavedPage {
     historical: bool,
 }
 
-/// Only retain structured process status. A successful tool call can report a failed process.
+/// Retain only counts and fixed labels from reported output. Command text is
+/// untrusted and cannot establish a verification verdict.
+fn check_summary(output: &serde_json::Value) -> String {
+    if output["truncated"] == true || output.get("stream").is_some() {
+        return " Partial output. Check the original before reporting results.".into();
+    }
+    let lines = ["stdout", "stderr"]
+        .into_iter()
+        .filter_map(|key| output[key].as_str())
+        .flat_map(str::lines);
+    let mut totals = None;
+    let mut empty_package = false;
+    let mut build = false;
+    for line in lines {
+        if let Some((passed, failed, ignored)) = rust_counts(line) {
+            let counts = totals.get_or_insert((0_u64, 0_u64, 0_u64));
+            counts.0 += u64::from(passed);
+            counts.1 += u64::from(failed);
+            counts.2 += u64::from(ignored);
+        }
+        empty_package |= line.ends_with("[no tests to run]") || line.ends_with("[no test files]");
+        build |= line.trim_start().starts_with("Finished `") && line.contains(" profile ");
+    }
+    let mut summary = match totals {
+        Some((passed, failed, ignored)) => {
+            format!(" Rust reports {passed} passed, {failed} failed, {ignored} ignored.")
+        }
+        None if build => " Cargo reported a finished build. Test execution unconfirmed.".into(),
+        None => String::new(),
+    };
+    if empty_package {
+        summary.push_str(" At least one package reported no tests to run.");
+    }
+    summary
+}
+
+fn rust_counts(line: &str) -> Option<(u32, u32, u32)> {
+    let counts = line
+        .strip_prefix("test result: ok. ")
+        .or_else(|| line.strip_prefix("test result: FAILED. "))?;
+    let (passed, rest) = counts.split_once(" passed; ")?;
+    let (failed, rest) = rest.split_once(" failed; ")?;
+    let (ignored, _) = rest.split_once(" ignored;")?;
+    Some((
+        passed.parse().ok()?,
+        failed.parse().ok()?,
+        ignored.parse().ok()?,
+    ))
+}
+
+/// A successful tool call can report a failed process.
 fn command_status(tool: &str, body: &str) -> Option<String> {
     if !matches!(
         tool,
@@ -174,10 +224,15 @@ fn command_status(tool: &str, body: &str) -> Option<String> {
     ) {
         return None;
     }
-    Some(match result["output"]["exit_code"].as_i64() {
+    let output = &result["output"];
+    let mut status = match output["exit_code"].as_i64() {
         Some(code) => format!(" Command {state}, exit code {code}."),
         None => format!(" Command {state}, no exit code recorded."),
-    })
+    };
+    if matches!(state, "succeeded" | "failed") {
+        status.push_str(&check_summary(output));
+    }
+    Some(status)
 }
 
 fn stub(message: &Message, tool: Option<&String>) -> String {
@@ -605,6 +660,49 @@ fn summary_budget(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn clearing_keeps_observed_test_counts_separate_from_exit_status() {
+        let rust = "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s";
+        let other = "test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s";
+        for (text, expected) in [
+            (rust.to_owned(), "0 passed, 0 failed, 0 ignored"),
+            (format!("{rust}\n{other}"), "3 passed, 0 failed, 1 ignored"),
+            (
+                "ok  \tapp/pkg\t0.3s [no tests to run]".into(),
+                "no tests to run",
+            ),
+            (
+                "    Finished `dev` profile [unoptimized] target(s) in 0.2s".into(),
+                "build",
+            ),
+        ] {
+            let body = json!({"state":"succeeded","output":{"exit_code":0,"stdout":text,"stderr":"private".repeat(90)}}).to_string();
+            let saved = json!({"historical":true,"tool":"workspace.command_result","sequence":2,"offset":0,"text":body});
+            let result = note(2, "tool_result", &body);
+            let page = note(4, "tool_result", &saved.to_string());
+            for text in [
+                stub(&result, Some(&"workspace.command_result".into())),
+                stub(&page, Some(&"session.tool_result".into())),
+            ] {
+                assert!(text.contains("result #2"));
+                assert!(text.contains(expected), "{text}");
+                assert!(!text.contains("private"));
+            }
+        }
+    }
+
+    #[test]
+    fn partial_or_malformed_output_cannot_supply_test_totals() {
+        let line = "test result: FAILED. 1 passed; 2 failed; 3 ignored; 0 measured";
+        let mut output = json!({"stderr":line});
+        assert!(check_summary(&output).contains("2 failed"));
+        output["truncated"] = true.into();
+        assert!(!check_summary(&output).contains("passed"));
+        assert!(
+            check_summary(&json!({"stdout":line.replace("1 passed", "private passed")})).is_empty()
+        );
+    }
 
     #[test]
     fn clearing_retains_process_failure_and_the_original_reference() {
