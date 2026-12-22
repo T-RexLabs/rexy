@@ -559,6 +559,10 @@ fn configured_program_budgets_reach_the_worker_and_child() -> Result<(), Failure
         assert_eq!(observed[1]["code"], "program_memory_limit");
         assert_eq!(observed[2]["code"], "program_call_limit");
         assert_eq!(observed[3]["code"], "program_output_limit");
+        assert_eq!(observed[3]["max_result_bytes"], 32);
+        assert!(observed[3]["hint"]
+            .as_str()
+            .is_some_and(|s| s.contains("rexy.json.encode")));
         assert_eq!(observed[4]["result"], json!(["123"]));
         Ok(connection)
     })
