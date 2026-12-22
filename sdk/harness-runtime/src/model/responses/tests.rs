@@ -57,6 +57,7 @@ fn request(provider: &Responses, messages: Vec<Message>) -> Request {
         }],
         memory: Vec::new(),
         max_output_tokens: 48,
+        images: std::collections::BTreeMap::new(),
         response_cache: provider.response_cache(),
     }
 }
@@ -1181,5 +1182,43 @@ fn interrupted_stream_reports_kinds_of_progress_without_partial_content() -> Tes
     assert!(detail.contains("Events received 3"));
     assert!(detail.contains("1 text, 1 summary, 0 tool arguments"));
     assert!(!detail.contains("private"));
+    Ok(())
+}
+
+#[test]
+fn images_stay_with_their_user_event_on_plan_and_api() -> TestResult {
+    let plan = Responses::configured("gpt-6.2-sol".into(), "fixture", "", |_| {
+        Ok("synthetic".into())
+    })?;
+    for provider in [api_provider()?, plan] {
+        let mut input = request(
+            &provider,
+            vec![
+                message(1, "message", "First"),
+                message(2, "message", "Compare [Image #1] [Image #2]"),
+            ],
+        );
+        assert!(input.selection.supports_images());
+        let images = vec![
+            "data:image/png;base64,AAAA".to_owned(),
+            "data:image/jpeg;base64,BBBB".to_owned(),
+        ];
+        input.images.insert(2, images.clone());
+        let body = body_of(&provider, &input);
+        let users: Vec<_> = body["input"]
+            .as_array()
+            .ok_or("no input")?
+            .iter()
+            .filter(|v| v["role"] == "user")
+            .collect();
+        assert_eq!(users[0]["content"].as_array().ok_or("no text")?.len(), 1);
+        for (index, image) in images.iter().enumerate() {
+            assert_eq!(
+                users[1]["content"][index + 1],
+                json!({"type":"input_image", "image_url":image})
+            );
+        }
+        assert!(!serde_json::to_string(&input)?.contains("base64"));
+    }
     Ok(())
 }

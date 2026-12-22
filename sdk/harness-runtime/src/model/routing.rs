@@ -235,6 +235,7 @@ impl Input {
             turn_tools: Vec::new(),
             memory: Vec::new(),
             max_output_tokens: self.max_output_tokens,
+            images: std::collections::BTreeMap::new(),
             response_cache: None,
         }
     }

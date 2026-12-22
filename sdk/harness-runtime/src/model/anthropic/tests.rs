@@ -57,6 +57,7 @@ fn request(provider: &Anthropic, messages: Vec<Message>) -> Request {
         }],
         memory: Vec::new(),
         max_output_tokens: 64,
+        images: std::collections::BTreeMap::new(),
         response_cache: None,
     }
 }

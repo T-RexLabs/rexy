@@ -575,6 +575,7 @@ mod tests {
             turn_tools: vec![],
             memory: vec![],
             max_output_tokens: 512,
+            images: std::collections::BTreeMap::new(),
             response_cache: None,
         };
         let estimate = provider.estimate_input_tokens(&request);
@@ -630,6 +631,7 @@ mod tests {
             turn_tools: vec![],
             memory: vec![],
             max_output_tokens: 512,
+            images: std::collections::BTreeMap::new(),
             response_cache: None,
         };
 

@@ -207,6 +207,7 @@ fn structured_request(input: &Input, provider: &dyn Provider) -> Request {
         turn_tools: Vec::new(),
         memory: Vec::new(),
         max_output_tokens: input.max_output_tokens,
+        images: std::collections::BTreeMap::new(),
         response_cache: None,
     }
 }

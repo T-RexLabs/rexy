@@ -48,6 +48,8 @@ pub(super) enum NativeMessage {
     /// Text from the user or the host. Consecutive user messages are not merged here;
     /// a provider that requires alternating roles merges them when it serializes.
     User(String),
+    /// A user event carrying explicitly attached images in display order.
+    Illustrated { text: String, images: Vec<String> },
     /// An earlier assistant reply, or the tool calls it made.
     Assistant {
         /// Reply text, when the assistant wrote any.

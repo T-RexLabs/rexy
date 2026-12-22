@@ -78,6 +78,7 @@ fn websocket_delta_and_evicted_response_full_replay() -> TestResult {
         turn_tools: Vec::new(),
         memory: Vec::new(),
         max_output_tokens: 50,
+        images: std::collections::BTreeMap::new(),
         response_cache: Some(ResponseCache::AppendOnly),
     });
     let mut budget = StreamDeadline::fixed(remaining(deadline)?);

@@ -2102,6 +2102,7 @@ fn save_explorer_read_call(
         }],
         memory: Vec::new(),
         max_output_tokens: 256,
+        images: std::collections::BTreeMap::new(),
         response_cache: None,
     };
     let input = store.begin_model_turn(&lease, source, &serde_json::to_vec(&request)?, 11)?;
@@ -2981,6 +2982,7 @@ fn save_parent_control(
         }],
         memory: Vec::new(),
         max_output_tokens: 256,
+        images: std::collections::BTreeMap::new(),
         response_cache: None,
     };
     let input = store.begin_model_turn_for_owner_source(

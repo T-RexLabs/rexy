@@ -94,6 +94,9 @@ impl Anthropic {
         timeout: Duration,
         stream: bool,
     ) -> Result<wire::HttpResponse, Error> {
+        if !request.images.is_empty() {
+            return Err(Error::new("image_input_unsupported"));
+        }
         if request.schema != SCHEMA || request.selection != self.selection {
             return Err(Error::new("provider_request_mismatch"));
         }
@@ -190,7 +193,9 @@ fn text_block(text: &str) -> Vec<Value> {
 
 fn blocks(message: &NativeMessage) -> (&'static str, Vec<Value>) {
     match message {
-        NativeMessage::User(text) => ("user", text_block(text)),
+        NativeMessage::User(text) | NativeMessage::Illustrated { text, .. } => {
+            ("user", text_block(text))
+        }
         NativeMessage::Assistant { text, calls, .. } => {
             let mut content = text_block(text.as_deref().unwrap_or_default());
             content.extend(calls.iter().map(tool_use));

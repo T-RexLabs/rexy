@@ -178,6 +178,7 @@ impl Run<'_, '_> {
             turn_tools,
             memory: Vec::new(),
             max_output_tokens: output_limit,
+            images: std::collections::BTreeMap::new(),
             response_cache: self.provider.response_cache(),
         };
         let work = self.work_state(&request, delivered)?;
@@ -891,6 +892,7 @@ mod tests {
             turn_tools: Vec::new(),
             memory: Vec::new(),
             max_output_tokens: 100,
+            images: std::collections::BTreeMap::new(),
             response_cache: Some(ResponseCache::AppendOnly),
         }
     }

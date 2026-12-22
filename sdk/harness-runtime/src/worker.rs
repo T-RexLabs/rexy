@@ -1693,6 +1693,7 @@ impl Run<'_, '_> {
             turn_tools,
             memory: Vec::new(),
             max_output_tokens: self.tokens_left.min(self.window.reply_limit(self.provider)),
+            images: std::collections::BTreeMap::new(),
             response_cache: self.provider.response_cache(),
         };
         Ok(Some(TurnRequest {
@@ -1807,7 +1808,7 @@ impl Run<'_, '_> {
             &payload,
             (self.clock)(),
         )?;
-        self.call_model(sequence, &request)
+        self.call_model(sequence, request)
     }
 
     fn classify_message(
@@ -1984,7 +1985,7 @@ impl Run<'_, '_> {
                 &payload,
                 (self.clock)(),
             )?;
-            return self.call_model(sequence, &request);
+            return self.call_model(sequence, request);
         }
         if !self.continuous {
             if let Err(reason) = self.budget().check_replay(self.provider, &request) {
@@ -1993,7 +1994,7 @@ impl Run<'_, '_> {
         }
         self.store
             .record_model_retry(&self.lease, turn.input_sequence, (self.clock)())?;
-        self.call_model(turn.input_sequence, &request)
+        self.call_model(turn.input_sequence, request)
     }
 
     fn retry_with_selected_model(
@@ -2037,7 +2038,7 @@ impl Run<'_, '_> {
         else {
             return Ok(Step::Stop("provider_selection_changed"));
         };
-        self.call_model(sequence, &request)
+        self.call_model(sequence, request)
     }
 
     /// Protect continuous plain work from repeated tool cycles, including
@@ -2126,8 +2127,37 @@ impl Run<'_, '_> {
         }
     }
 
-    fn call_model(&mut self, input: i64, request: &Request) -> Result<Step, Error> {
-        let result = self.complete_model(input, request);
+    fn call_model(&mut self, input: i64, mut request: Request) -> Result<Step, Error> {
+        // Only delivered user events can supply images. Never interpret text, paths
+        // or model output as authority to read a local file.
+        let sequences: Vec<_> = request
+            .messages
+            .iter()
+            .filter(|m| m.kind == "message")
+            .map(|m| m.sequence)
+            .collect();
+        request.images =
+            self.store
+                .message_images(self.lease.session(), &sequences, 16 * 1024 * 1024)?;
+        if !request.images.is_empty() {
+            if !request.selection.supports_images() {
+                return Ok(Step::Stop("image_input_unsupported"));
+            }
+            for message in &mut request.messages {
+                if message.kind == "message"
+                    && request
+                        .images
+                        .get(&message.sequence)
+                        .is_some_and(Vec::is_empty)
+                {
+                    message
+                        .text
+                        .push_str("\n[Earlier images omitted due to size]");
+                    request.images.remove(&message.sequence);
+                }
+            }
+        }
+        let result = self.complete_model(input, &request);
         if let Some(observer) = &mut self.on_draft {
             observer(self.lease.session(), input, None);
         }

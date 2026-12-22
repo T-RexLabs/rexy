@@ -18,6 +18,8 @@ Use `Selection::new`, `Response::new` and `Usage::new` to implement a provider. 
 
 Run `python3 scripts/check-sdk.py` from a committed checkout to exercise the [external host](../sdk/harness-runtime/tests/host_workload.rs). It registers a tool, reopens a certificate and detects a false completion after an incorrect write.
 
+For image prompts, validate the source and image format in the host, then pass ordered PNG, JPEG or WebP data URLs to `Store::enqueue_owned_with_images`. The worker restores the images from the original message before each provider call. If you construct `model::Request` directly, initialize `images` with `Default::default()` for text-only requests. The field uses event sequence numbers as keys and is excluded from serialized checkpoints.
+
 ## Add the framework
 
 A separate application can use the same reviewed revision as the first standalone Platform build.

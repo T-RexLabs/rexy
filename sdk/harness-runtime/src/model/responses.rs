@@ -19,8 +19,8 @@ use deadline::StreamDeadline;
 mod websocket;
 
 const ENDPOINT: &str = "https://api.openai.com/v1/responses";
-const PLAN_PROVIDER: &str = "chatgpt-responses-v2";
-const API_PROVIDER: &str = "openai-responses-v2";
+pub(super) const PLAN_PROVIDER: &str = "chatgpt-responses-v2";
+pub(super) const API_PROVIDER: &str = "openai-responses-v2";
 const MAX_TEXT_BYTES: usize = 262_144;
 /// Retaining opaque response history must not turn an otherwise valid response
 /// into an oversized durable model record.
@@ -503,6 +503,15 @@ fn explicit_boundaries(input: &mut [Value], append_only: bool) {
 fn items(message: &NativeMessage) -> Vec<Value> {
     match message {
         NativeMessage::User(text) => vec![user_item(text)],
+        NativeMessage::Illustrated { text, images } => {
+            let mut content = vec![json!({"type": "input_text", "text": text})];
+            content.extend(
+                images
+                    .iter()
+                    .map(|url| json!({"type":"input_image", "image_url":url})),
+            );
+            vec![json!({"type":"message", "role":"user", "content":content})]
+        }
         NativeMessage::Assistant {
             response_items: Some(items),
             ..

@@ -12,7 +12,7 @@ use std::time::Duration;
 mod stream;
 
 const ENDPOINT: &str = "https://api.openai.com/v1/chat/completions";
-const PROVIDER: &str = "openai-chat-v4";
+pub(super) const PROVIDER: &str = "openai-chat-v4";
 /// An authenticated adapter for `OpenAI` Chat Completions with native tool calling.
 pub struct OpenAi {
     model: String,
@@ -236,6 +236,15 @@ fn chat_tool(tool: &NativeTool) -> Value {
 fn chat_message(message: &NativeMessage) -> Value {
     match message {
         NativeMessage::User(text) => json!({"role": "user", "content": text}),
+        NativeMessage::Illustrated { text, images } => {
+            let mut content = vec![json!({"type": "text", "text": text})];
+            content.extend(
+                images
+                    .iter()
+                    .map(|url| json!({"type":"image_url", "image_url":{"url":url}})),
+            );
+            json!({"role":"user", "content":content})
+        }
         NativeMessage::Assistant { text, calls, .. } if calls.is_empty() => {
             json!({"role": "assistant", "content": text})
         }
@@ -681,6 +690,21 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn chat_completions_encodes_user_images() -> TestResult {
+        let provider = OpenAi::new("configured-model", "fixture-key")?;
+        let mut request = tool_request(&provider);
+        assert!(request.selection.supports_images());
+        let url = "data:image/png;base64,AAAA";
+        request.images.insert(1, vec![url.into()]);
+        let body = provider.body(&request, &Catalog::of(&request), false);
+        assert_eq!(
+            body["messages"][1]["content"][1],
+            json!({"type":"image_url","image_url":{"url":url}})
+        );
+        Ok(())
+    }
+
     fn fixture_request(provider: &OpenAi) -> Request {
         Request {
             schema: SCHEMA,
@@ -691,6 +715,7 @@ mod tests {
             turn_tools: Vec::new(),
             memory: Vec::new(),
             max_output_tokens: 17,
+            images: std::collections::BTreeMap::new(),
             response_cache: None,
         }
     }
@@ -789,6 +814,7 @@ mod tests {
             turn_tools: Vec::new(),
             memory: Vec::new(),
             max_output_tokens: 1,
+            images: std::collections::BTreeMap::new(),
             response_cache: None,
         })
     }

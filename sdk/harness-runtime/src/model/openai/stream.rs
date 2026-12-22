@@ -253,6 +253,7 @@ mod tests {
             }],
             memory: Vec::new(),
             max_output_tokens: 1,
+            images: std::collections::BTreeMap::new(),
             response_cache: None,
         }
     }
