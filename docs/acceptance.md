@@ -94,6 +94,14 @@ The first loopback implementation request stayed queued because the gateway lack
 
 Other review tests refused the wrong owner, attempts and digest. A rejection survived a restart and blocked later approval. Changing the workspace invalidated approval even when the target file still matched. Terminal key tests bound decisions to the displayed proposal and parent session. None of these checks grants a verification verdict for the parent goal.
 
+### Command evidence and workspace limits
+
+A successful Cargo command ran zero tests. Clearing its output previously kept only the successful exit. After a real Cargo run in a temporary project, the loopback provider received `0 passed, 0 failed, 0 ignored` in the cleared result with its original event number. The regression also checks a saved lookup. A second case combines an empty suite with three passing tests and one ignored test. Partial output does not supply totals. These observations describe command output and do not change the verifier's decision.
+
+In a temporary Git repository, a large untracked package store hid a new source file from the status result. The bounded retry showed the directory and the source file. Staging skipped the package store, then reported the 64 MiB file limit when the same oversized file moved into the source tree.
+
+On macOS, a loopback provider invoked the confined host tools in a temporary workspace. Cargo used a local Git dependency, Go extracted a module from a local file proxy and pnpm reported its temporary store path. The extracted module was absent after the command. These checks used local inputs and did not test a public registry.
+
 ### Independent public page reads
 
 In one macOS arm64 research session, three of six concurrent page reads failed with HTTP 429. A replay through the native reader used the same six public URLs and character limits with search disabled. All six returned readable text, including a page that moved to another public host. This observation covers one batch. The replay used no model account.
