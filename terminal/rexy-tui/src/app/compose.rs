@@ -113,9 +113,9 @@ impl App {
             self.error = Some("No saved assistant reply to copy.".into());
             return false;
         };
-        match crate::selection::copy(&reply.text) {
-            Ok(()) => {
-                self.status = Some("Sent the latest saved reply to the terminal clipboard.".into());
+        match crate::clipboard::copy(&reply.text) {
+            Ok(message) => {
+                self.status = Some(message.into());
                 true
             }
             Err(error) => {

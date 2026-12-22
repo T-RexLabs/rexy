@@ -38,11 +38,23 @@ def offline_check(fixture):
     fixture.key("Escape")
     fixture.wait_closed("Session usage")
     fixture.tm("set-option", "-s", "set-clipboard", "on")
-    fixture.submit("/copy-reply")
-    def copied_reply():
+
+    def copied(text):
         names = fixture.tm("list-buffers", "-F", "#{buffer_name}").splitlines()
-        return any(f"Received: {prompt}" in fixture.tm("show-buffer", "-b", name) for name in names)
-    fixture.wait(copied_reply, "copied assistant reply in tmux")
+        return any(fixture.tm("show-buffer", "-b", name).rstrip("\n") == text for name in names)
+
+    # Select a substring of the saved reply using SGR mouse coordinates.
+    reply = f"Received: {prompt}"
+    screen = fixture.screen(reply)
+    row, line = next((y, line) for y, line in enumerate(screen.splitlines(), 1) if reply in line)
+    start = line.index("exact") + 1
+    end = start + len("exact") - 1
+    fixture.tm("send-keys", "-l", "--",
+               f"\x1b[<0;{start};{row}M\x1b[<32;{end};{row}M\x1b[<0;{end};{row}m")
+    fixture.key("C-c")
+    fixture.wait(lambda: copied("exact"), "copied transcript selection in tmux")
+    fixture.submit("/copy-reply")
+    fixture.wait(lambda: copied(reply), "copied assistant reply in tmux")
     fixture.submit("/recall-prompt")
     fixture.wait(lambda: any(prompt in row for row in fixture.capture().splitlines()[-7:]), "recalled composer")
     assert fixture.user_count(prompt) == 1
@@ -270,6 +282,9 @@ def main():
             root = Path(directory)
             fixture = TERMINAL.Fixture(root, args.client.resolve(), args.server.resolve(), attached=False)
             try:
+                if check is offline_check:
+                    # Check OSC 52 in tmux without changing the operator's Mac clipboard.
+                    fixture.env["SSH_TTY"] = "/dev/fixture"
                 if check not in (trust_check, cli_grant_check):
                     fixture.client = [str(fixture.program), "--server", str(fixture.server), "--offline",
                                       "--standalone", "--workspace", str(fixture.project), "--state-dir",

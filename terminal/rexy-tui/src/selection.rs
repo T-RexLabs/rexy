@@ -1,7 +1,5 @@
 //! Mouse selection of text from Rexy's rendered transcript.
 
-use std::io::{self, Write};
-
 use ratatui_core::{
     layout::{Position, Rect},
     style::Modifier,
@@ -210,40 +208,11 @@ impl Region {
     }
 }
 
-/// OSC 52 writes to a supporting terminal's clipboard, including over SSH.
-pub(crate) fn copy(text: &str) -> io::Result<()> {
-    let mut out = io::stdout().lock();
-    write!(out, "\x1b]52;c;{}\x07", base64(text.as_bytes()))?;
-    out.flush()
-}
-
-fn base64(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut encoded = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let a = chunk[0];
-        let b = chunk.get(1).copied().unwrap_or(0);
-        let c = chunk.get(2).copied().unwrap_or(0);
-        encoded.push(char::from(DIGITS[usize::from(a >> 2)]));
-        encoded.push(char::from(DIGITS[usize::from((a & 3) << 4 | b >> 4)]));
-        encoded.push(if chunk.len() > 1 {
-            char::from(DIGITS[usize::from((b & 15) << 2 | c >> 6)])
-        } else {
-            '='
-        });
-        encoded.push(if chunk.len() > 2 {
-            char::from(DIGITS[usize::from(c & 63)])
-        } else {
-            '='
-        });
-    }
-    encoded
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use ratatui_core::{backend::TestBackend, terminal::Terminal};
+    use std::io;
 
     #[test]
     fn reverse_drag_copies_visible_rows_and_wide_glyphs() -> io::Result<()> {
@@ -286,12 +255,5 @@ mod tests {
         assert!(!selection.up(point));
         selection.down(point);
         assert!(selection.up(point));
-    }
-
-    #[test]
-    fn clipboard_payload_encoding() {
-        assert_eq!(base64(b"a"), "YQ==");
-        assert_eq!(base64(b"ab"), "YWI=");
-        assert_eq!(base64("界".as_bytes()), "55WM");
     }
 }

@@ -3,6 +3,7 @@
 mod actions;
 mod activity;
 mod app;
+mod clipboard;
 mod command_view;
 mod commands;
 mod composer;
@@ -880,8 +881,11 @@ fn terminal_input(
                     && key.modifiers == event::KeyModifiers::CONTROL
                 {
                     if let Some(text) = selection.text() {
-                        if let Err(error) = selection::copy(&text) {
-                            app.error = Some(format!("Could not copy selection: {error}"));
+                        match clipboard::copy(&text) {
+                            Ok(message) => app.status = Some(message.into()),
+                            Err(error) => {
+                                app.error = Some(format!("Could not copy selection: {error}"));
+                            }
                         }
                         return Ok(false);
                     }

@@ -148,6 +148,8 @@ def main():
         provider.errors = []
         threading.Thread(target=provider.serve_forever, daemon=True).start()
         fixture = TERMINAL.Fixture(root, args.client.resolve(), args.server.resolve(), attached=False)
+        # Exercise OSC 52 without changing the operator's Mac clipboard.
+        fixture.env["SSH_TTY"] = "/dev/fixture"
         fixture.env.update(REXY_TEST_PROVIDER_KEY="local-fixture", REXY_TASK_VERIFICATION="off",
                            REXY_IMPROVEMENT_AUTOMATION="off", REXY_MACOS_SANDBOX_DIR=str(root / "absent"),
                            REXY_WINDOWS_SANDBOX_DIR=str(root / "absent"))

@@ -360,7 +360,7 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 | Ctrl+_ | Undo the last edit in the composer or queued-prompt editor. |
 | Ctrl+Z | Suspend Rexy on Unix. Run `fg` in the shell to resume. |
 | Page Up, Page Down, or mouse wheel | Scroll the transcript. Ctrl+End returns to the latest reply. |
-| Left-drag, then Ctrl+C | Select and copy visible transcript text without changing modes. Mouse-wheel scrolling stays enabled. Clipboard copying requires a terminal that allows OSC 52. |
+| Left-drag, then Ctrl+C | Copy selected transcript text. Mouse-wheel scrolling stays enabled. On macOS, use Ctrl+C for a Rexy selection. Cmd+C uses the terminal's own selection. |
 | Alt+Up or Alt+Down | Jump to the previous or next user prompt. |
 | Ctrl+End | Return to the latest turn. |
 | `/` | Show command suggestions in the message field. Type to filter, use the arrow keys to move, and press Enter to select. Commands that need arguments are filled in for editing. |
@@ -445,11 +445,13 @@ Press Ctrl+T or run `/activity` to inspect turns in the current session. Select 
 
 Use `/rename TITLE` to name the active session. Run `/rename` or select **Rename session** in the command palette to open the title editor. The session ID stays the same. Before you save a title, Rexy uses a short label from the first few delivered prompts. It skips greetings and marked code blocks. The picker shows a short prompt excerpt below the title.
 
-Run `/recall-prompt` to put the latest sent prompt back in the composer for editing. Rexy does not send it until you press Enter. It does not replace another unsent draft. Run `/copy-reply` to send the full text of the latest saved assistant reply to the terminal clipboard, including Markdown and text outside the visible area. The terminal must support OSC 52 and can set its own clipboard size limit.
+Run `/recall-prompt` to put the latest sent prompt back in the composer for editing. Rexy does not send it until you press Enter. It does not replace another unsent draft. Run `/copy-reply` to copy the full text of the latest saved assistant reply, including Markdown and text outside the visible area.
+
+On a local Mac, Rexy uses `/usr/bin/pbcopy` for selections and copy commands, including inside tmux. In an SSH session or on other platforms, Rexy sends an OSC 52 request. The terminal and any multiplexer must allow it and may limit the size. Rexy cannot confirm delivery through OSC 52.
 
 Run `/revert-edit ID` in Work mode to prepare a new reverse edit for an applied edit in this session. Review the new diff in F3 before applying it. If a file no longer matches the original edit's result, Rexy refuses the reverse edit or marks it stale at approval. The original edit record remains unchanged. Reversing file creation does not remove its parent directories.
 
-Run `/copy-session-info` or select **Copy session info** in the command palette to copy diagnostic details for the active session. The summary includes the session ID, workspace name, model, mode, status, and last event number. It omits the transcript, full workspace path, and account label. Copying requires a terminal that supports OSC 52.
+Run `/copy-session-info` or select **Copy session info** in the command palette to copy diagnostic details for the active session. The summary includes the session ID, workspace name, model, mode, status, and last event number. It omits the transcript, full workspace path, and account label.
 
 Use `/tag NAME` and `/untag NAME` to label the active session. To edit tags on any session in the picker, select it and press Ctrl+T. Type a tag name, or use the arrow keys and Tab to complete a tag from the workspace. Enter adds the tag or removes it if already assigned. Search with `tag:ux scroll` to find sessions tagged `ux` that also match `scroll`. Each workspace stores its own tags.
 

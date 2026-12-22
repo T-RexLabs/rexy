@@ -9,8 +9,8 @@ impl App {
             self.error = Some("Open a session before copying its information.".into());
             return false;
         };
-        match crate::selection::copy(&summary) {
-            Ok(()) => self.status = Some("Sent session info to the terminal clipboard.".into()),
+        match crate::clipboard::copy(&summary) {
+            Ok(message) => self.status = Some(message.into()),
             Err(error) => {
                 self.error = Some(format!("Could not copy session info: {error}"));
                 return false;
