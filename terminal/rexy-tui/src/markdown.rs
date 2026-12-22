@@ -778,6 +778,6 @@ mod tests {
             rows[2].style.bg,
             Some(document.colors.diff.added_background)
         );
-        assert!(rows[2].to_string().contains("+ \\tnew"));
+        assert!(rows[2].to_string().contains("+     new"));
     }
 }

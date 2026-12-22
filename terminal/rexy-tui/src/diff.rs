@@ -96,7 +96,10 @@ impl Hunk {
             .flatten();
         Row {
             kind,
-            text: display(text),
+            text: match kind {
+                Kind::Added | Kind::Removed | Kind::Context => display_code(text),
+                _ => display(text),
+            },
             old,
             new,
         }
@@ -326,8 +329,29 @@ fn wrap(text: &str, width: usize) -> Vec<&str> {
     rows
 }
 
+fn display_code(text: &str) -> String {
+    // Measure from the start of the source, before adding gutters or wrapping.
+    const TAB_WIDTH: usize = 4;
+    let mut output = String::new();
+    let mut rest = text;
+    while let Some((segment, tail)) = rest.split_once('\t') {
+        let start = output.len();
+        push_display(&mut output, segment);
+        let spaces = TAB_WIDTH - output[start..].width() % TAB_WIDTH;
+        output.extend(std::iter::repeat_n(' ', spaces));
+        rest = tail;
+    }
+    push_display(&mut output, rest);
+    output
+}
+
 fn display(text: &str) -> String {
     let mut output = String::new();
+    push_display(&mut output, text);
+    output
+}
+
+fn push_display(output: &mut String, text: &str) {
     for ch in text.chars() {
         if ch.is_control()
             || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
@@ -337,7 +361,6 @@ fn display(text: &str) -> String {
             output.push(ch);
         }
     }
-    output
 }
 
 #[cfg(test)]
@@ -362,7 +385,7 @@ mod tests {
                 "          @@ -98,2 +100,3 @@",
                 " 98     - -- old",
                 "    100 + ++ new",
-                " 99 101 │ \\tkeep",
+                " 99 101 │     keep",
                 "    102 +",
                 "          @@ -200 +203 @@",
                 "200     - old",
@@ -371,6 +394,23 @@ mod tests {
         );
         assert_eq!(rows[1].style.bg, Some(colors.diff.removed_background));
         assert_eq!(rows[2].style.bg, Some(colors.diff.added_background));
+    }
+
+    #[test]
+    fn code_tabs_align_from_the_source_column_in_previews_and_full_diffs() {
+        let preview = Preview::parse(
+            "@@ -1,2 +1,2 @@\n \tcontext\n-\t\told\n+\t表\tnew\\t\x1b\n",
+            Some(1),
+        );
+        let colors = MarkdownColors::default();
+        for rows in [
+            preview.lines(44, colors),
+            preview.patch.lines(80, colors, true),
+        ] {
+            assert!(rows[1].to_string().contains("│     context"));
+            assert!(rows[2].to_string().contains("-         old"));
+            assert!(rows[3].to_string().contains("+     表  new\\t\\u{1b}"));
+        }
     }
 
     #[test]
