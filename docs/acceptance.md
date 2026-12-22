@@ -32,6 +32,12 @@ Record the build revision, host, provider, verifier revision, elapsed time, mode
 
 For changes to the ordinary work loop, include at least one actual development request in the pilot. Compare the same user prompt, initial workspace, provider/model and permissions. Record time to the first meaningful accepted action (first applied edit for an implementation task), total elapsed time, rejected proposals and their causes, model usage, verifier availability and actual outcome. Inspect the final artifact independently. A scripted provider demonstrates control-flow and contract behavior; it does not show how quickly a live model generates a useful action or how well it implements the request. Do not claim a live latency or quality improvement without a matched authorized live trial. Keep failed, unverified, and unfinished runs in the report.
 
+### Prompt attachments and diff display
+
+In an isolated macOS tmux session, pasting a workspace path with spaces produced a quoted reference. Pasting an external PNG and pressing Ctrl+V with a second image produced two markers. The loopback provider received both images in order only after Enter, even after the first file was deleted. An offline send kept the draft and showed an error. The ChatGPT and OpenAI loopback checks replayed the same image across tool calls and a restart. These checks cover message delivery and replay. They do not measure live model behavior.
+
+Before the diff fix, a tab in a context line appeared as the two characters `\t`. The preview test failed on that line. With four-column tab stops, the preview and full diff tests passed for context, removed and added lines, including a tab after a wide character. In a separate tmux edit review, two leading tabs occupied eight columns on both changed lines. The applied Go file retained the two tab bytes.
+
 ### Long investigation and first send
 
 On macOS arm64, a Standard session used ChatGPT `gpt-6.2-sol` to follow 15 linked files in order, implement a Python function and add and run tests. Both trials started with the same files and prompt. The model had to read one file per response and leave the source files intact. Independent task verification was off. An external check compared the traversal, original files and exact tuple against the seeded data and reran the tests under confinement.

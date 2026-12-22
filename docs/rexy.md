@@ -358,6 +358,7 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 | Up or Down | Move between visible rows in the composer or queued-prompt editor. |
 | Ctrl+W | Delete the previous word in the active text field. |
 | Ctrl+_ | Undo the last edit in the composer or queued-prompt editor. |
+| Ctrl+V | Attach an image from the local clipboard to a prompt. Use the terminal's paste shortcut for text and file paths. |
 | Ctrl+Z | Suspend Rexy on Unix. Run `fg` in the shell to resume. |
 | Page Up, Page Down, or mouse wheel | Scroll the transcript. Ctrl+End returns to the latest reply. |
 | Left-drag, then Ctrl+C | Copy selected transcript text. Mouse-wheel scrolling stays enabled. On macOS, use Ctrl+C for a Rexy selection. Cmd+C uses the terminal's own selection. |
@@ -371,7 +372,7 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 | Ctrl+T | Open activity for the current session. |
 | Alt+T | Expand or collapse the last visible tool group in the transcript. |
 | Alt+I | Expand or collapse the last visible reasoning summary. |
-| Alt+D | Open the full diff for the last visible edit. You can also click an applied edit header. |
+| Alt+D | Open the full diff for the last visible edit. You can also click an applied edit header. Diff views show tabs at four-column stops. The file keeps its original tabs. |
 | Ctrl+F | Search messages in the current conversation. |
 | Ctrl+G | Open queued prompts from the composer. |
 | Ctrl+N | Start a new session from the composer. In the session picker, use F5. |
@@ -819,9 +820,19 @@ Use the spelling returned by the file listing. Rexy excludes private paths such 
 
 Type `@` and the start of a relative path, then press Tab. If several paths match, select one with the arrow keys and press Enter. Press Tab again after a directory to complete a path inside it. The composer adds a file reference that Rexy can read through its workspace tools. In offline mode, try `:read @sample.txt`.
 
-You can also paste or drop workspace file paths into a prompt. Rexy converts existing files to relative references, for example `@"release notes.md"`. Quoted names, escaped spaces and lists of paths are supported. Mixed prose and paths outside the workspace stay as text. Pasting a reference does not send the prompt or give the model additional file access.
+You can also paste or drop workspace file paths into a prompt. Rexy converts existing files to relative references, for example `@"release notes.md"`. It accepts quoted names, escaped spaces and lists of paths. Mixed prose and paths stay as text. A reference does not grant additional file access.
 
 The offline provider also accepts `:list`, `:read src/main.rs`, and `:search some text` to exercise the same read-only tools without an API call. Native sandbox availability gates command execution.
+
+### Attach images
+
+Press Ctrl+V with an image on the local clipboard, or paste a PNG, JPEG or WebP path. Over SSH, paste a path on the remote host. Rexy also accepts absolute paths to images outside the workspace. Other external paths stay as text.
+
+Each attachment appears as `[Image #1]`, `[Image #2]` and so on. Use Backspace immediately after a marker to remove the image. Ctrl+_ undoes the edit. Typing a marker by hand does not attach a file. Press Enter to send the prompt to an image-capable ChatGPT or OpenAI model. To change a queued image prompt, withdraw it and send a new one.
+
+Rexy saves a copy with the local draft. After submission, the session stores the copy for retries and later turns, even if the source file changes. The model receives the image data. The transcript shows the marker. Small files can retain embedded metadata.
+
+Attach up to eight images per prompt, with a combined limit of 3.75 MiB after base64 encoding. Source files can be up to 24 MiB. Images can have up to 24 million pixels. Rexy can resize larger images to fit within 2048 × 2048 pixels and convert them to JPEG.
 
 ## Code Mode
 
