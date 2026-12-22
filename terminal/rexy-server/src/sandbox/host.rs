@@ -328,7 +328,33 @@ fn configured_process(
         .env("MISE_AUTO_INSTALL", "false")
         .env("MISE_NOT_FOUND_SYSTEM_FALLBACK", "false")
         .env("GOTOOLCHAIN", "local");
+    // An empty download cache would hide dependencies from offline builds.
+    if command.network
+        && !command
+            .argv
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "--offline" | "--frozen"))
+    {
+        dependency_caches(&mut process, state);
+    }
     Ok(process)
+}
+
+fn dependency_caches(process: &mut Command, state: &Path) {
+    // Go normally makes extracted module directories read-only, which prevents
+    // TempDir from removing their contents when the command ends.
+    let mut flags = std::env::var_os("GOFLAGS").unwrap_or_default();
+    if !flags.is_empty() {
+        flags.push(" ");
+    }
+    flags.push("-modcacherw");
+    let store = state.join("pnpm-store");
+    process
+        .env("CARGO_HOME", state.join("cargo"))
+        .env("GOMODCACHE", state.join("go-mod"))
+        .env("GOFLAGS", flags)
+        .env("PNPM_CONFIG_STORE_DIR", &store)
+        .env("npm_config_store_dir", store);
 }
 
 pub(crate) fn toolchain_inventory(workspace: &Path) -> serde_json::Value {
@@ -701,6 +727,32 @@ mod tests {
         for name in ["PATH", "HOME", "CARGO_HOME", "LANG"] {
             assert!(!secret(name), "{name}");
         }
+    }
+
+    #[test]
+    fn dependency_caches_are_private_to_each_download() -> io::Result<()> {
+        if !confinement() {
+            return Ok(());
+        }
+        let run = Run::new()?;
+        let output = run.shell(
+            r#"set -eu
+            test "$PNPM_CONFIG_STORE_DIR" = "$npm_config_store_dir"
+            for dir in "$CARGO_HOME" "$GOMODCACHE" "$PNPM_CONFIG_STORE_DIR"; do
+                test "$(dirname "$dir")" = "$(dirname "$MISE_STATE_DIR")"
+                mkdir -p "$dir"
+                touch "$dir/cache-entry"
+                printf '%s\n' "$dir"
+            done"#,
+            true,
+        )?;
+        assert!(output.is_success(), "{output:?}");
+        let directories: std::collections::BTreeSet<_> = output.stdout.lines().collect();
+        assert_eq!(directories.len(), 3);
+        for directory in directories {
+            assert!(!Path::new(directory).exists(), "dependency cache survived");
+        }
+        Ok(())
     }
 
     #[test]

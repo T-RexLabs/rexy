@@ -393,6 +393,9 @@ fn command_activity(result: &Value) -> (ToolOutcome, Option<String>) {
                 (Some(code), Some(crate::sandbox::COMMAND_EXIT_ERROR) | None) if code != 0 => {
                     let reason = match output["recovery"]["kind"].as_str() {
                         Some("cargo_offline_cache") => "Cargo dependency unavailable offline",
+                        Some("missing_tool") => "Tool unavailable",
+                        Some("dependency_cache") => "Dependency cache is read-only",
+                        Some("sandbox_start") => "Sandbox startup denied",
                         Some("terminal_unavailable") => "Terminal creation denied",
                         Some("lua_confinement") => "Lua sandbox check failed",
                         _ => return (ToolOutcome::Failed, Some(format!("Exit code {code}"))),

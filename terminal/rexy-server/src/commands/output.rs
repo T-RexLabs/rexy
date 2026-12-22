@@ -80,7 +80,8 @@ fn recovery(output: &CommandOutput) -> Option<(&'static str, &'static str)> {
     if output.exit_code == Some(0) {
         return None;
     }
-    let text = format!("{} {}", output.detail, output.stderr).to_ascii_lowercase();
+    let text =
+        format!("{}\n{}\n{}", output.detail, output.stderr, output.stdout).to_ascii_lowercase();
     if text.contains("remote outcome unknown") {
         Some((
             "unknown_outcome",
@@ -88,8 +89,10 @@ fn recovery(output: &CommandOutput) -> Option<(&'static str, &'static str)> {
         ))
     } else if text.contains("exceeded its output limit") {
         Some(("output_limit", "Use the tool’s quiet mode. Keep the original exit status. Check for partial effects before retrying."))
-    } else if text.contains("no matching package named")
-        && text.contains("offline mode (--offline)")
+    } else if text.contains("offline mode (--offline)")
+        && (text.contains("no matching package named")
+            || text.contains("can't checkout from")
+            || text.contains("failed to download"))
     {
         Some((
             "cargo_offline_cache",
@@ -111,12 +114,19 @@ fn recovery(output: &CommandOutput) -> Option<(&'static str, &'static str)> {
             "lua_confinement",
             "The Lua sandbox check failed. A confined host may prevent nested sandbox startup. Preserve the failure and run native acceptance from an independent terminal.",
         ))
+    } else if text.contains("sandbox_apply: operation not permitted")
+        || text.contains("bwrap: creating new namespace failed")
+    {
+        Some(("sandbox_start", "The sandbox could not start. Nested confinement may be unavailable. Report this check as blocked and inspect other failures separately."))
     } else if output.exit_code == Some(127)
         || text.contains("command not found")
         || text.contains("host_go_")
         || text.contains("no version is set for shim")
+        || (text.contains("mise error")
+            && (text.contains("is not a valid shim")
+                || text.contains("is not provided by the active")))
     {
-        Some(("missing_tool", "Check tools in the selected environment. A host check cannot replace independent verification."))
+        Some(("missing_tool", "Check the selected version and installed components. A shim on PATH does not establish tool availability. A host check cannot replace independent verification."))
     } else if text.contains("authentication")
         || text.contains("http 401")
         || text.contains("http 403")
@@ -139,6 +149,13 @@ fn recovery(output: &CommandOutput) -> Option<(&'static str, &'static str)> {
         || text.contains("permission denied")
         || text.contains("operation not permitted")
     {
+        if text.contains("writing go.mod cache")
+            || text.contains("/pkg/mod/cache/")
+            || text.contains("/.cargo/registry/")
+            || text.contains("/.cargo/git/")
+        {
+            return Some(("dependency_cache", "The dependency cache is read-only. Check the command's cache settings and use private writable state. Do not change permissions on shared caches."));
+        }
         Some((
             "access",
             "Check the path and policy. Prefer private tool state or a scoped input grant.",
@@ -177,6 +194,43 @@ fn failure_hints_are_advisory() {
     assert_eq!(summary(&output)["recovery"]["kind"], "lua_confinement");
     output.exit_code = Some(0);
     assert!(summary(&output).get("recovery").is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn recognizes_build_prerequisites_and_nested_sandbox_errors() {
+    let mut output = super::detail("Command exited with an error.");
+    output.exit_code = Some(1);
+    for (diagnostic, kind) in [
+        (
+            "can't checkout from 'https://example.test': you are in the offline mode (--offline)",
+            "cargo_offline_cache",
+        ),
+        (
+            "mise ERROR corepack is not provided by the active node@26",
+            "missing_tool",
+        ),
+        ("mise ERROR cargo-fmt is not a valid shim", "missing_tool"),
+        (
+            "go: writing go.mod cache: open /cache: operation not permitted",
+            "dependency_cache",
+        ),
+        (
+            "failed to write cache, path: /home/u/.cargo/registry/index: Permission denied",
+            "dependency_cache",
+        ),
+        (
+            "sandbox-exec: sandbox_apply: Operation not permitted",
+            "sandbox_start",
+        ),
+    ] {
+        output.stdout = format!("{}{}\n{}", "x".repeat(9000), diagnostic, "y".repeat(9000));
+        assert_eq!(summary(&output)["recovery"]["kind"], kind, "{diagnostic}");
+        output.stdout.clear();
+        output.stderr = diagnostic.into();
+        assert_eq!(summary(&output)["recovery"]["kind"], kind, "{diagnostic}");
+        output.stderr.clear();
+    }
 }
 
 /// The start and end of a stream, with the position where the omitted middle begins.
