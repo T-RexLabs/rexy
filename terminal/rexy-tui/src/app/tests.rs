@@ -2441,3 +2441,47 @@ fn a_large_draft_chunk_appears_in_steps_and_the_reply_replaces_it_whole() -> io:
     assert_eq!(app.pace_due(now), None);
     Ok(())
 }
+
+#[test]
+fn pasting_files_creates_one_undoable_reference_edit() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    for name in ["one.rs", "two words.md", ".env"] {
+        std::fs::write(root.join(name), "private contents")?;
+    }
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.info = Some(serde_json::from_value(serde_json::json!({
+        "version": VERSION, "workspace": root, "model": "offline", "sandbox":{"backend":"fixture"}
+    }))?);
+    let absolute = root.join("two words.md").display().to_string();
+    for paste in [
+        format!("one.rs '{absolute}'"),
+        format!("one.rs {}", absolute.replace(' ', "\\ ")),
+        "one.rs\ntwo words.md".into(),
+    ] {
+        app.composer = Composer::at_end("Compare ".into());
+        app.input(Input::Paste(paste), &connection)?;
+        assert_eq!(app.composer.text, "Compare @one.rs @\"two words.md\" ");
+        app.composer.undo();
+        assert_eq!(app.composer.text, "Compare ");
+    }
+    for text in [
+        "read one.rs",
+        "one.rs # comment",
+        "missing.rs",
+        ".env",
+        "../one.rs",
+        "one.rs\nother text",
+    ] {
+        app.composer = Composer::default();
+        app.input(Input::Paste(text.into()), &connection)?;
+        assert_eq!(app.composer.text, text);
+    }
+    app.composer = Composer::at_end("!cat ".into());
+    app.input(Input::Paste(absolute.clone()), &connection)?;
+    assert_eq!(app.composer.text, format!("!cat {absolute}"));
+    assert!(calls.try_recv().is_err());
+    Ok(())
+}

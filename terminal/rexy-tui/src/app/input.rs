@@ -98,11 +98,29 @@ impl App {
                     && !self.edits.visible
                     && !self.sending_prompt() =>
             {
-                self.insert(&text.replace("\r\n", "\n").replace('\r', "\n"));
+                let text = text.replace("\r\n", "\n").replace('\r', "\n");
+                self.paste_prompt(&text);
                 Ok(false)
             }
             _ => Ok(false),
         }
+    }
+
+    fn paste_prompt(&mut self, text: &str) {
+        let before = &self.composer.text[..self.composer.cursor];
+        if !self.composer.text.trim_start().starts_with(['!', '/'])
+            && before.chars().next_back().is_none_or(char::is_whitespace)
+        {
+            if let Some(info) = &self.info {
+                if let Some(references) =
+                    crate::paste::references(std::path::Path::new(&info.workspace), text)
+                {
+                    self.insert(&references);
+                    return;
+                }
+            }
+        }
+        self.insert(text);
     }
 
     pub(super) fn key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<bool> {

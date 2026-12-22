@@ -21,6 +21,7 @@ mod lua_dialog;
 mod markdown;
 mod models;
 mod pacing;
+mod paste;
 mod permissions;
 mod queue;
 mod recent_workspaces;

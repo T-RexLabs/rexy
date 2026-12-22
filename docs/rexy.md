@@ -819,6 +819,8 @@ Use the spelling returned by the file listing. Rexy excludes private paths such 
 
 Type `@` and the start of a relative path, then press Tab. If several paths match, select one with the arrow keys and press Enter. Press Tab again after a directory to complete a path inside it. The composer adds a file reference that Rexy can read through its workspace tools. In offline mode, try `:read @sample.txt`.
 
+You can also paste or drop workspace file paths into a prompt. Rexy converts existing files to relative references, for example `@"release notes.md"`. Quoted names, escaped spaces and lists of paths are supported. Mixed prose and paths outside the workspace stay as text. Pasting a reference does not send the prompt or give the model additional file access.
+
 The offline provider also accepts `:list`, `:read src/main.rs`, and `:search some text` to exercise the same read-only tools without an API call. Native sandbox availability gates command execution.
 
 ## Code Mode
