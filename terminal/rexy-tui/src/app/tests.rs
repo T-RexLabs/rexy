@@ -1035,13 +1035,13 @@ fn mixed_edit_preview_shows_both_colors_and_marks_omissions() -> io::Result<()> 
 
     let long = "word ".repeat(110);
     for patch in [
-        format!("@@ -1 +1 @@\n-old {long}\n+new {long}\n"),
+        format!("@@ -1 +1 @@\n-\t\told {long}\n+\tnew {long}\n"),
         format!(
-            "@@ -1,0 +1,10 @@\n{}@@ -20 +30,0 @@\n-old\n",
-            "+new\n".repeat(10)
+            "@@ -1,0 +1,10 @@\n{}@@ -20 +30,0 @@\n-\t\told\n",
+            "+\tnew\n".repeat(10)
         ),
         format!(
-            "--- a/a\n+++ b/a\n@@ -1 +1,0 @@\n-old {long}\n--- a/b\n+++ b/b\n@@ -0,0 +1 @@\n+new\n"
+            "--- a/a\n+++ b/a\n@@ -1 +1,0 @@\n-\t\told {long}\n--- a/b\n+++ b/b\n@@ -0,0 +1 @@\n+\tnew\n"
         ),
     ] {
         let mut app = App::new(None, Ui::default());
@@ -1059,8 +1059,8 @@ fn mixed_edit_preview_shows_both_colors_and_marks_omissions() -> io::Result<()> 
             let buffer = terminal.backend().buffer();
             let rows = buffer.content.chunks(usize::from(columns));
             for (marker, fg, bg) in [
-                ("+ new", colors.added, colors.added_background),
-                ("- old", colors.removed, colors.removed_background),
+                ("+     new", colors.added, colors.added_background),
+                ("-         old", colors.removed, colors.removed_background),
             ] {
                 assert!(
                     rows.clone().any(|cells| {
