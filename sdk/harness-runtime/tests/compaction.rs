@@ -44,31 +44,45 @@ impl Tool for Numbered {
     }
 }
 
-struct Probe<F>(F, u32, Option<u32>, Selection);
+struct Probe<F> {
+    answer: F,
+    overhead: u32,
+    reported: Option<u32>,
+    selection: Selection,
+    plan: bool,
+}
 
 impl<F: FnMut(&Request) -> Result<Response, model::Error>> Provider for Probe<F> {
     fn selection(&self) -> Selection {
-        self.3.clone()
+        self.selection.clone()
+    }
+
+    fn response_cache(&self) -> Option<model::ResponseCache> {
+        self.plan.then_some(model::ResponseCache::AppendOnly)
+    }
+
+    fn enforces_output_limit(&self) -> bool {
+        !self.plan
     }
 
     fn context_window(&self) -> Option<u32> {
-        self.2
+        self.reported
     }
 
     fn estimate_input_tokens(&self, request: &Request) -> Option<u32> {
-        if self.1 == 0 {
+        if self.overhead == 0 {
             return None;
         }
         let bytes = serde_json::to_vec(request).ok()?;
         Some(
             u32::try_from(bytes.len().saturating_mul(4).div_ceil(13))
                 .ok()?
-                .saturating_add(self.1),
+                .saturating_add(self.overhead),
         )
     }
 
     fn complete(&mut self, request: &Request, _: Duration) -> Result<Response, model::Error> {
-        (self.0)(request)
+        (self.answer)(request)
     }
 }
 
@@ -108,6 +122,7 @@ struct Session {
     store: Store,
     goal: i64,
     selection: Selection,
+    plan: bool,
 }
 
 impl Session {
@@ -137,6 +152,7 @@ impl Session {
             summaries: std::sync::Arc::default(),
             store,
             goal: admitted.goal_id,
+            plan: false,
             selection: Selection {
                 provider: "scripted".into(),
                 model: "fixture-model".into(),
@@ -204,7 +220,13 @@ impl Session {
             .with_context_token_limit(cap)
             .run_next(
                 &mut self.store,
-                &mut Probe(answer, overhead, reported, self.selection.clone()),
+                &mut Probe {
+                    answer,
+                    overhead,
+                    reported,
+                    selection: self.selection.clone(),
+                    plan: self.plan,
+                },
                 &mut gateway,
                 &|| self.now_ms,
             )?)
@@ -905,6 +927,86 @@ fn progress_earns_a_retry_but_does_not_remove_the_delivery_cap() -> TestResult {
     Ok(())
 }
 
+/// Encrypted reasoning can exceed the ordinary record budget before the
+/// provider window fills. A restart must still replay the exact saved items.
+#[test]
+fn append_only_replays_opaque_history_until_the_window_needs_a_summary() -> TestResult {
+    let mut session = Session::start()?;
+    session.plan = true;
+    let mut call = session.read_call();
+    let mut reads = 0;
+    let mut answer = |request: &Request| {
+        assert!(
+            !asks_for_summary(request),
+            "opaque bytes forced an early summary"
+        );
+        if reads == 34 {
+            return Ok(reply("pause"));
+        }
+        reads += 1;
+        call.native_output = Some(model::NativeOutput {
+            selection: Some(request.selection.clone()),
+            items: vec![
+                json!({"type":"reasoning","encrypted_content":format!("{reads}{}", "x".repeat(30_000))}),
+            ],
+        });
+        Ok(call.clone())
+    };
+    assert_eq!(session.run(500_000, 0, &mut answer)?, Outcome::Finished);
+    assert!(checkpoints(&session.store)?.is_empty());
+    session.store = Store::open(session.dir.path().join("harness.db"))?;
+    session.follow_up("second")?;
+    let mut summaries = 0;
+    let mut answer = |request: &Request| {
+        assert!(request.messages.iter().any(|m| m.text == "one more thing"));
+        if asks_for_summary(request) {
+            summaries += 1;
+            assert_eq!(request.max_output_tokens, 8_192);
+            assert!(request.messages.last().is_some_and(|message| {
+                message.text.contains("under 1500 tokens")
+                    && message.text.contains("latest user request")
+            }));
+            // The plan endpoint can exceed the requested length. Keep a
+            // useful answer that still meets the safety and reduction limits.
+            let mut summary = reply(SUMMARY_TEXT);
+            summary.usage.output_tokens = 2_500;
+            return Ok(summary);
+        }
+        if reads == 34 {
+            assert!(serde_json::to_vec(request).is_ok_and(|bytes| bytes.len() > 1_048_576));
+            let replay: Vec<_> = request
+                .messages
+                .iter()
+                .filter(|m| m.kind == "model_output")
+                .filter_map(|m| {
+                    serde_json::from_str::<Response>(&m.text)
+                        .ok()?
+                        .native_output
+                })
+                .collect();
+            assert_eq!(replay.len(), 34);
+            for (index, output) in replay.iter().enumerate() {
+                assert_eq!(
+                    output.items[0]["encrypted_content"],
+                    format!("{}{}", index + 1, "x".repeat(30_000))
+                );
+            }
+        }
+        if reads == 50 {
+            assert!(request
+                .messages
+                .iter()
+                .any(|m| m.text.contains(SUMMARY_TEXT)));
+            return Ok(reply("done"));
+        }
+        reads += 1;
+        Ok(call.clone())
+    };
+    assert_eq!(session.run(500_000, 34, &mut answer)?, Outcome::Finished);
+    assert_eq!(summaries, 1);
+    Ok(())
+}
+
 /// Opaque output stays in the saved request even when old tool results are cleared.
 #[test]
 fn byte_limit_compacts_native_history_before_the_token_window_fills() -> TestResult {
@@ -915,6 +1017,7 @@ fn byte_limit_compacts_native_history_before_the_token_window_fills() -> TestRes
     let mut answer = |request: &Request| {
         if asks_for_summary(request) {
             summaries += 1;
+            assert_eq!(request.max_output_tokens, 2_048);
             return Ok(reply(SUMMARY_TEXT));
         }
         if reads == 36 {

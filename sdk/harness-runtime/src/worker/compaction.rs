@@ -25,6 +25,9 @@ const FILES_LABEL: &str = "Files touched: ";
 
 /// Share of the usable window at which old tool results are cleared.
 const CLEAR_START_PERCENT: u32 = 60;
+/// The full token estimate includes opaque replay bytes. Leave the cached
+/// prefix intact longer when that estimate includes encrypted reasoning.
+const REPLAY_CLEAR_PERCENT: u32 = 80;
 /// Share of the usable window that clearing aims for.
 const CLEAR_TARGET_PERCENT: u32 = 40;
 /// Share of the usable window at which the model summarizes the conversation.
@@ -46,12 +49,15 @@ const KEEP_MINIMUM_RESULTS: usize = 2;
 const RECENT_RESULTS_PERCENT: u32 = 25;
 /// Tokens of the most recent records that stay verbatim after a summary.
 const RECENT_TOKENS: u32 = 20_000;
-/// Largest summary the model is asked to write.
-const SUMMARY_OUTPUT_TOKENS: u32 = 8_192;
+const SUMMARY_TARGET_TOKENS: u32 = 1_500;
+const SUMMARY_OUTPUT_TOKENS: u32 = 2_048;
+/// A provider without a hard output cap may exceed the requested length.
+/// Keep a useful answer if it still fits the original safety budget.
+const SUMMARY_ACCEPT_TOKENS: u32 = 8_192;
 /// Most file paths carried in a summary.
 const FILE_LIMIT: usize = 40;
 
-const INSTRUCTION: &str = "Your next reply is not a work step. Do not call tools. Write a summary of the conversation so far that you can continue from after the earlier records are removed. Cover: the user's goals and constraints, including each unfinished task from any earlier plan the user asked to continue; decisions and why; findings with file paths and the sequence numbers of the records that hold them; what is done and the current state; unresolved problems; next steps. Keep original result numbers and command outcomes, including exit codes, empty test runs and blocked checks. A successful command alone does not establish test coverage. Use session.tool_result only for missing details. The most recent records stay in context verbatim, so spend your words on what came before them. Reply with the summary text only.";
+const INSTRUCTION: &str = "Your next reply is not a work step. Do not call tools. Write a short handoff for continuing the work. Follow the latest user request if an earlier plan or objective conflicts. Preserve unresolved user requests, constraints, decisions and their reasons, blockers and the next step. Add only facts missing from the work notes and recent records, which stay available. Cite original result numbers and relevant paths. Keep command outcomes, exit codes, empty test runs and blocked checks. A successful command alone does not establish test coverage. Use session.tool_result only for missing details. Compress earlier summaries. Omit completed task lists, implementation inventories and tool output. Reply with the summary text only.";
 
 /// The strongest way a request was shrunk, ordered by how much it replaced.
 #[derive(
@@ -476,26 +482,30 @@ impl Run<'_, '_> {
         force: bool,
     ) -> Result<Result<Option<Compaction>, &'static str>, Error> {
         let usable = usable(window, request);
-        let initial = compaction_load(self.provider, request, window);
+        let mut pressure = compaction_pressure(self.provider, request, window);
+        let start = percent(
+            usable,
+            if pressure.opaque {
+                REPLAY_CLEAR_PERCENT
+            } else {
+                CLEAR_START_PERCENT
+            },
+        );
         let mut done = None;
-        if force || initial > percent(usable, CLEAR_START_PERCENT) {
+        if force || pressure.load > start {
             let target = percent(usable, CLEAR_TARGET_PERCENT);
-            let free = initial.saturating_sub(target);
+            let free = pressure.load.saturating_sub(target);
             let recent_budget = percent(usable, RECENT_RESULTS_PERCENT);
             if clear_old_results(&mut request.messages, protected, free, recent_budget) {
                 Compaction::record(&mut done, CheckpointKind::Clearing);
+                pressure = compaction_pressure(self.provider, request, window);
             }
         }
-        let (current, record) = if done.is_some() {
-            compaction_pressure(self.provider, request, window)
-        } else {
-            (initial, 0)
-        };
-        // Native model history can fill the durable record even with a large
-        // token window. If clearing cannot get below its own trigger, avoid
-        // rewriting the cached prefix on every subsequent tool result.
-        let clearing_stalled = record > percent(usable, CLEAR_START_PERCENT);
-        if !force && !clearing_stalled && current <= percent(usable, SUMMARY_PERCENT) {
+        // Neither the record nor the token estimate can shed encrypted
+        // history by clearing tools. Avoid rewriting the prefix every turn.
+        let stalled = done.is_some()
+            && (pressure.record > start || (pressure.opaque && pressure.load > start));
+        if !force && !stalled && pressure.load <= percent(usable, SUMMARY_PERCENT) {
             return Ok(Ok(done));
         }
         let mut summarized = false;
@@ -567,9 +577,8 @@ impl Run<'_, '_> {
             .map(|message| message.sequence)
             .max()
             .unwrap_or_default();
-        let instruction = format!(
-            "{INSTRUCTION} Keep the summary under {output_budget} tokens. Compress any earlier summary; do not repeat the recent records or copy full tool output."
-        );
+        let length = call.max_output_tokens.min(SUMMARY_TARGET_TOKENS);
+        let instruction = format!("{INSTRUCTION} Keep the summary under {length} tokens.");
         call.messages
             .push(note(latest, SUMMARY_REQUEST, &instruction));
         if !fits_window(self.provider, &call, window) {
@@ -651,7 +660,11 @@ fn summary_budget(
     let budget = target
         .saturating_sub(retained)
         .min(usable / SUMMARY_OUTPUT_DIVISOR)
-        .min(SUMMARY_OUTPUT_TOKENS)
+        .min(if provider.enforces_output_limit() {
+            SUMMARY_OUTPUT_TOKENS
+        } else {
+            SUMMARY_ACCEPT_TOKENS
+        })
         .min(request.max_output_tokens);
     (target, budget)
 }

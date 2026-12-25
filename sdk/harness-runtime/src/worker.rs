@@ -24,7 +24,6 @@ pub use projection::WindowPolicy;
 use projection::{
     add_progress, cap_history, tool_history, Budget, HISTORY_INDEX_BYTES, PROGRESS_BYTES,
 };
-use serde::{de::DeserializeOwned, Serialize};
 use serde_json::json;
 use std::{
     num::NonZeroU32,
@@ -1940,12 +1939,12 @@ impl Run<'_, '_> {
     }
 
     fn resume_turn(&mut self, turn: &ModelTurn) -> Result<Step, Error> {
-        let mut request: Request = self.read_record(turn.input_sequence)?;
+        let mut request: Request = self.read_request(turn.input_sequence)?;
         if request.schema != model::SCHEMA || request.session != self.lease.session() {
             return Err(Error::Protocol);
         }
         if let Some(output_sequence) = turn.output_sequence {
-            let response: Response = self.read_record(output_sequence)?;
+            let response: Response = self.read_response(output_sequence)?;
             if response.schema != model::SCHEMA {
                 return Err(Error::Protocol);
             }
@@ -2211,9 +2210,10 @@ impl Run<'_, '_> {
         {
             return Ok(Step::Stop("invalid_provider_response"));
         }
-        let Some(payload) = encode(&response)? else {
+        let payload = serde_json::to_vec(&response)?;
+        if payload.len() > MAX_RECORD_BYTES {
             return Ok(Step::Stop("response_size_limit"));
-        };
+        }
         let used = u64::from(response.usage.input_tokens) + u64::from(response.usage.output_tokens);
         let exceeded_output = self.provider.enforces_output_limit()
             && response.usage.output_tokens > request.max_output_tokens;
@@ -2409,7 +2409,7 @@ impl Run<'_, '_> {
                 let previous = self
                     .store
                     .preceding_handled_output(self.lease.session(), turn)?
-                    .map(|sequence| self.read_record::<model::Response>(sequence))
+                    .map(|sequence| self.read_response(sequence))
                     .transpose()?;
                 if previous.is_some_and(|response| matches!(response.content, Content::Commentary))
                 {
@@ -3048,7 +3048,7 @@ impl Run<'_, '_> {
         Ok(())
     }
 
-    fn read_record<T: DeserializeOwned>(&self, sequence: i64) -> Result<T, Error> {
+    fn read_response(&self, sequence: i64) -> Result<Response, Error> {
         let bytes = self.store.event_payload(self.lease.session(), sequence)?;
         if bytes.len() > MAX_RECORD_BYTES {
             return Err(Error::Protocol);
@@ -3147,9 +3147,4 @@ fn refusal_code(error: gateway::Error) -> Result<&'static str, Error> {
         ) => "goal_unavailable",
         other => return Err(other.into()),
     })
-}
-
-fn encode(payload: &impl Serialize) -> Result<Option<Vec<u8>>, Error> {
-    let bytes = serde_json::to_vec(payload)?;
-    Ok((bytes.len() <= MAX_RECORD_BYTES).then_some(bytes))
 }
