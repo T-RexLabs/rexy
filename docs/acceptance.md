@@ -104,6 +104,10 @@ Other review tests refused the wrong owner, attempts and digest. A rejection sur
 
 ### Command evidence and workspace limits
 
+The command parser accepted 1,600 UTF-8 bytes across the program and arguments. At 1,601 bytes it returned the generic `invalid_command_arguments` error. The revised parser kept the same boundary and reported the limit and how to shorten the command. A loopback provider received the new guidance and the specific rejection for a 1,930-byte Python command. The rejected command created no approval request or command record.
+
+In an offline Trusted session on macOS, a shell check using `$(gofmt -l ...)` waited for approval. Direct `gofmt -l` with the same filename containing spaces succeeded under host confinement. This checks the two invocation forms. It does not measure how often a live model will choose each one.
+
 A successful Cargo command ran zero tests. Clearing its output previously kept only the successful exit. After a real Cargo run in a temporary project, the loopback provider received `0 passed, 0 failed, 0 ignored` in the cleared result with its original event number. The regression also checks a saved lookup. A second case combines an empty suite with three passing tests and one ignored test. Partial output does not supply totals. These observations describe command output and do not change the verifier's decision.
 
 In a temporary Git repository, a large untracked package store hid a new source file from the status result. The bounded retry showed the directory and the source file. Staging skipped the package store, then reported the 64 MiB file limit when the same oversized file moved into the source tree.

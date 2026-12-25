@@ -656,11 +656,13 @@ impl Arguments {
         {
             return Err(access_error);
         }
+        if args.argv.iter().map(String::len).sum::<usize>() > MAX_ARG_BYTES {
+            return Err("command_argv_exceeds_1600_bytes_shorten_or_run_script_by_path");
+        }
         if args.argv.is_empty()
             || args.argv[0].trim().is_empty()
             || args.argv[0].contains('\n')
             || args.argv.len() > 24
-            || args.argv.iter().map(String::len).sum::<usize>() > MAX_ARG_BYTES
             || args.argv.iter().any(|arg| {
                 arg.chars()
                     .any(|ch| ch != '\n' && crate::review_character_is_hidden(ch))
@@ -1042,6 +1044,21 @@ mod tests {
         assert!(!command.user_config && command.access.is_none());
         assert_eq!(command.argv, ["example", "--network"]);
         Ok(())
+    }
+
+    #[test]
+    fn command_limit_counts_utf8_bytes_across_all_arguments() {
+        // Include a multibyte character so a character count would accept both calls.
+        let script = format!(
+            "{}é",
+            "x".repeat(MAX_ARG_BYTES - "python3".len() - "-c".len() - "é".len())
+        );
+        let command = |text: &str| json!({"argv":["python3","-c",text],"preview":false});
+        assert!(Arguments::parse(&command(&script)).is_ok());
+        assert_eq!(
+            Arguments::parse(&command(&format!("{script}x"))).err(),
+            Some("command_argv_exceeds_1600_bytes_shorten_or_run_script_by_path")
+        );
     }
 
     #[test]

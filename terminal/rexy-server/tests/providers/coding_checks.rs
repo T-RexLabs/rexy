@@ -352,15 +352,21 @@ fn independent_command_review_allows_refuses_and_escalates_without_overriding_ru
 fn drive_command_reviews(listener: &TcpListener) -> Result<(), Failure> {
     let (connection, _, body) = read_provider_request(listener)?;
     let projection = model_projection(&body)?;
-    let guide = projection["turn_tools"]
+    let command = projection["turn_tools"]
         .as_array()
         .and_then(|tools| {
             tools
                 .iter()
                 .find(|tool| tool["name"] == "workspace.command")
         })
-        .and_then(|tool| tool["description"].as_str())
+        .ok_or("Missing command tool")?;
+    let guide = command["description"]
+        .as_str()
         .ok_or("Missing command guidance")?;
+    assert!(guide.contains("$(...)"));
+    assert!(command["arguments"]["properties"]["argv"]["description"]
+        .as_str()
+        .is_some_and(|text| text.contains("1600 UTF-8 bytes")));
     assert!(guide.contains("verification=true and preview=false"));
     assert!(guide.contains("leave CARGO_HOME and CARGO_TARGET_DIR as provisioned"));
     assert!(!guide.contains("put guest build output in /tmp"));
@@ -368,6 +374,9 @@ fn drive_command_reviews(listener: &TcpListener) -> Result<(), Failure> {
         .into_iter().map(|file| json!({"name":"workspace.command","arguments":{"argv":["touch",file],"preview":false}})).collect();
     calls.push(
         json!({"name":"workspace.command","arguments":{"argv":["cat",".env"],"preview":false}}),
+    );
+    calls.push(
+        json!({"name":"workspace.command","arguments":{"argv":["python3","-c","x".repeat(1921)],"preview":false}}),
     );
     send_tools(connection, &json!(calls))?;
     for (file, answer) in [
@@ -411,6 +420,9 @@ fn drive_command_reviews(listener: &TcpListener) -> Result<(), Failure> {
     let projection = model_projection(&body)?;
     assert!(projection.to_string().contains("Outside the request"));
     assert!(projection.to_string().contains("operator_command_denied"));
+    assert!(projection["messages"]
+        .to_string()
+        .contains("command_argv_exceeds_1600_bytes_shorten_or_run_script_by_path"));
     send_reply(connection, "Command review finished.")
 }
 
