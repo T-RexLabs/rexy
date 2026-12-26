@@ -23,11 +23,12 @@ fn progress(frame: &mut Frame, app: &App, work: &mut Rect, padding: u16) -> Opti
     let goal = app.work_goal.as_ref()?;
     let surface = &app.ui.theme.surface;
     let counts = if goal.proposed {
-        format!("Proposed · {} tasks", goal.total)
+        format!("F8 Tasks · {} proposed", goal.total)
     } else if goal.total == 0 {
-        "On hold".to_owned()
+        "F8 Tasks · On hold".to_owned()
     } else {
-        format!("{}/{} done", goal.done, goal.total)
+        // The goal can span many requests. Keep cumulative completions in the list.
+        format!("F8 Tasks · {} open", goal.total.saturating_sub(goal.done))
     };
     let stacked = padding > 0 && work.width < 60;
     let reserve = if padding > 0 && !stacked { 38 } else { 0 };

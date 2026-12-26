@@ -34,7 +34,9 @@ For changes to the ordinary work loop, include at least one actual development r
 
 ### Task progress above the prompt
 
-The original client showed task counts only in the second header row. The placement test failed when it looked for the counts near the prompt. In an isolated offline session with a scripted goal, the candidate showed `14/16 done · 2 blocked` beside the provider at 100 × 24 and directly above it at 48 × 24. The counts remained visible after the reply. Rendering tests check that the title and goal stay at the top, F6 remains visible beside a suggestion, and clicking the counts requests the roadmap without sending the draft.
+The original client showed task counts only in the second header row. Moving them beside the provider made earlier completions look like progress on the latest request. In one session the client showed `14/18 done · 3 blocked` even though all 14 completions preceded that request. The regression test also found that F8 sent no inspection request.
+
+In an isolated tmux session with a loopback provider, the client showed `F8 Tasks · 4 open · 3 blocked` beside the provider at 100 × 24 and directly above it at 48 × 24. During a model call, F8 showed the task in progress, the three blocked tasks and then the earlier completions with observations. Esc returned to the unsent draft. Inspection made no extra model call. Rendering tests also check that the title and goal stay at the top, F6 remains visible beside a suggestion, and clicking the counts requests the same list.
 
 ### Transcript selection on macOS
 

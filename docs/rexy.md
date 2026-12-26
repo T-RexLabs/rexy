@@ -177,7 +177,9 @@ Describe the outcome in your own words. For example, ask “Let's plan how to ma
 | “Continue.” | Resume the current unfinished goal. |
 | “Go back to draft recovery.” | Select the goal named Draft recovery. |
 
-On terminals with room for a second header row, Rexy shows the goal and, when space permits, the next pending task. The counts appear beside the current activity above the prompt. In narrow windows they move just above that activity. Click the goal or the counts to inspect the tasks and saved observations. Deferred tasks have their own count. Removed tasks remain in the details. Neither counts as done.
+On terminals with room for a second header row, Rexy shows the goal and, when space permits, the next pending task. The open count covers the current goal across requests. For example, `F8 Tasks · 4 open · 3 blocked` means that three of the four unfinished tasks are blocked. Deferred and removed tasks are outside the open count. The counts appear beside the current activity above the prompt. In narrow windows they move just above that activity.
+
+Press **F8** or click the goal or counts to see the full list and saved observations. Tasks in progress appear first, followed by other open tasks, completed tasks, then deferred and removed tasks. Press **Esc** to return to your draft.
 
 Rexy recognizes short continuations and exact goal names directly. The model interprets other wording, including changes to the task list. If a name is ambiguous, specify which goal you mean. You can also use `/roadmap` for the latest goal, `/roadmap 42` to inspect goal 42, or `Continue roadmap #42` to resume it. Inspection does not call the model.
 
@@ -385,6 +387,7 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 | F1 | Show the workspace, model, and sandbox status. Use Up/Down or Page Up/Page Down to scroll, and Esc or F1 to close. |
 | F2 | Open command requests and their results. |
 | F3 | Open proposed edits and review their diffs. |
+| F8 | View tasks for the current goal. Press Esc to return to the composer. |
 | Ctrl+C | Request a pause at the next safe boundary. A model call already in progress can return before the pause takes effect. |
 | Ctrl+R | Resume a paused or stopped session. If the connection closed, reopen the workspace server or reconnect to the attached server. |
 | Ctrl+Q | Quit. |

@@ -149,6 +149,9 @@ impl App {
                     self.request_improvement(ImprovementCall::ReviewSuggestion { id }, connection)?;
                 }
             }
+            KeyCode::F(8) if self.session.is_some() => {
+                self.roadmap_command("", connection)?;
+            }
             KeyCode::Up | KeyCode::Down if key.modifiers == KeyModifiers::ALT => {
                 if key.code == KeyCode::Up && self.older.through > 0 {
                     self.defer_history(super::older::Pending::PreviousTurn, connection)?;

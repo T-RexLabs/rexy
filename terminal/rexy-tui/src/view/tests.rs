@@ -2644,9 +2644,9 @@ fn task_counts_share_the_suggestion_row_without_covering_the_review_key() -> io:
     app.work_goal = Some(rexy_protocol::WorkGoal {
         objective: "Try Rexy as an opt-in planning backend".into(),
         next: None,
-        total: 16,
+        total: 18,
         done: 14,
-        blocked: 2,
+        blocked: 3,
         decisions: 0,
         deferred: 0,
         needs_review: 0,
@@ -2658,7 +2658,8 @@ fn task_counts_share_the_suggestion_row_without_covering_the_review_key() -> io:
         .find(|line| line.contains("Improvement suggested"))
         .ok_or_else(|| io::Error::other("missing suggestion"))?;
     assert!(
-        row.trim_start().starts_with("14/16 done · 2 blocked"),
+        row.trim_start()
+            .starts_with("F8 Tasks · 4 open · 3 blocked"),
         "{display}"
     );
     assert!(row.trim_end().ends_with("F6 Review"), "{display}");
@@ -2699,8 +2700,8 @@ fn work_goal_counts_follow_the_activity_and_open_without_a_prompt() -> io::Resul
         .contains("Terminal improvements"));
     let goal = header.next().unwrap_or_default();
     assert!(goal.contains("Daily development") && goal.contains("Recover drafts"));
-    assert!(!goal.contains("7/12 done"), "{display}");
-    let counts = "7/12 done · 1 blocked · 2 deferred · 2 to review";
+    assert!(!display.contains("7/12 done"), "{display}");
+    let counts = "F8 Tasks · 5 open · 1 blocked · 2 deferred · 2 to review";
     assert!(
         display
             .lines()
@@ -2709,8 +2710,8 @@ fn work_goal_counts_follow_the_activity_and_open_without_a_prompt() -> io::Resul
             .any(|line| line.contains(counts)),
         "{display}"
     );
-    assert!(screen(&app, 32, 18)?.contains("7/12 done"));
-    assert!(!screen(&app, 32, 10)?.contains("7/12 done"));
+    assert!(screen(&app, 32, 18)?.contains("F8 Tasks · 5 open"));
+    assert!(!screen(&app, 32, 10)?.contains("F8 Tasks"));
     app.phase = Phase::Running;
     app.current_provider = Some("ChatGPT".into());
     app.activity.ingest(
@@ -2736,7 +2737,7 @@ fn work_goal_counts_follow_the_activity_and_open_without_a_prompt() -> io::Resul
     );
     let small = screen_at(&app, 32, 18, 3500)?;
     assert!(
-        small.contains("7/12 done") && small.contains("Ctrl+C"),
+        small.contains("F8 Tasks · 5 open") && small.contains("Ctrl+C"),
         "{small}"
     );
     let mut terminal = Terminal::new(TestBackend::new(110, 24)).map_err(io::Error::other)?;
@@ -2753,6 +2754,56 @@ fn work_goal_counts_follow_the_activity_and_open_without_a_prompt() -> io::Resul
     assert!(
         matches!(calls.try_recv(),Ok(Call::SessionRoadmap{session,source:None}) if session=="fixture")
     );
+    assert_eq!(app.composer.text, "Keep this draft");
+    assert!(calls.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn f8_opens_unfinished_tasks_first_while_work_continues() -> io::Result<()> {
+    use crate::app::Input;
+    use crate::connection::{Connection, Notice};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use rexy_protocol::Call;
+    use serde_json::json;
+
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("fixture".into());
+    app.phase = Phase::Running;
+    app.composer = Composer::at_end("Keep this draft".into());
+    let key = |code| Input::Key(KeyEvent::new(code, KeyModifiers::NONE));
+    app.input(key(KeyCode::F(8)), &connection)?;
+    let request = calls.try_recv().map_err(io::Error::other)?;
+    assert!(
+        matches!(&request, Call::SessionRoadmap { session, source: None } if session == "fixture")
+    );
+    let reply = json!({"roadmap":{
+        "source":98, "objective":"Try the server", "priority":[0,1],
+        "tasks":[
+            {"id":0,"status":"done","outcome":"Build pilot","note":"Saved","evidence":[12]},
+            {"id":1,"status":"blocked","outcome":"Test login"},
+            {"id":2,"status":"in_progress","outcome":"Trace protocol"},
+            {"id":3,"status":"pending","outcome":"Check tools"},
+            {"id":4,"scope":"deferred","outcome":"Publish"}
+        ]
+    }});
+    app.notice(Notice::Reply(request, reply), &connection)?;
+    let display = screen(&app, 100, 24)?;
+    let mut rows = display.lines();
+    for label in [
+        "Reported done 1/4",
+        "Trace protocol",
+        "Test login",
+        "Check tools",
+        "Build pilot",
+        "#12",
+        "Publish",
+    ] {
+        assert!(rows.any(|row| row.contains(label)), "{display}");
+    }
+    app.input(key(KeyCode::Esc), &connection)?;
+    assert!(app.result.is_none());
     assert_eq!(app.composer.text, "Keep this draft");
     assert!(calls.try_recv().is_err());
     Ok(())
