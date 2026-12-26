@@ -36,6 +36,12 @@ For changes to the ordinary work loop, include at least one actual development r
 
 The original client showed task counts only in the second header row. The placement test failed when it looked for the counts near the prompt. In an isolated offline session with a scripted goal, the candidate showed `14/16 done · 2 blocked` beside the provider at 100 × 24 and directly above it at 48 × 24. The counts remained visible after the reply. Rendering tests check that the title and goal stay at the top, F6 remains visible beside a suggestion, and clicking the counts requests the roadmap without sending the draft.
 
+### Transcript selection on macOS
+
+The original client highlighted a drag but waited for a copy key. A terminal can consume Cmd+C before Rexy receives it. In an isolated 80 × 24 Rex session, the offline client displayed a sample reply. Simulated mouse events selected `rexy-drag-42` on row 8, columns 22–33. The highlighted cells matched that text. After release, the client reported a copy and the Mac clipboard matched the 12 bytes exactly, without a key press.
+
+The separate `make tui-daily` fixture uses an isolated tmux buffer and the SSH copy path. Ctrl+C delivered the selected substring and `/copy-reply` delivered the full reply. This does not establish how a physical keyboard shortcut reached the original session.
+
 ### Prompt attachments and diff display
 
 In an isolated macOS tmux session, pasting a workspace path with spaces produced a quoted reference. Pasting an external PNG and pressing Ctrl+V with a second image produced two markers. The loopback provider received both images in order only after Enter, even after the first file was deleted. An offline send kept the draft and showed an error. The ChatGPT and OpenAI loopback checks replayed the same image across tool calls and a restart. These checks cover message delivery and replay. They do not measure live model behavior.

@@ -365,7 +365,7 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 | Ctrl+V | Attach an image from the local clipboard to a prompt. Use the terminal's paste shortcut for text and file paths. |
 | Ctrl+Z | Suspend Rexy on Unix. Run `fg` in the shell to resume. |
 | Page Up, Page Down, or mouse wheel | Scroll the transcript. Ctrl+End returns to the latest reply. |
-| Left-drag, then Ctrl+C | Copy selected transcript text. Mouse-wheel scrolling stays enabled. On macOS, use Ctrl+C for a Rexy selection. Cmd+C uses the terminal's own selection. |
+| Left-drag in the transcript | On a local Mac, release the mouse to copy. Press Ctrl+C to copy the selection again. On other platforms and over SSH, press Ctrl+C to copy. |
 | Alt+Up or Alt+Down | Jump to the previous or next user prompt. |
 | Ctrl+End | Return to the latest turn. |
 | `/` | Show command suggestions in the message field. Type to filter, use the arrow keys to move, and press Enter to select. Commands that need arguments are filled in for editing. |
@@ -452,7 +452,7 @@ Use `/rename TITLE` to name the active session. Run `/rename` or select **Rename
 
 Run `/recall-prompt` to put the latest sent prompt back in the composer for editing. Rexy does not send it until you press Enter. It does not replace another unsent draft. Run `/copy-reply` to copy the full text of the latest saved assistant reply, including Markdown and text outside the visible area.
 
-On a local Mac, Rexy uses `/usr/bin/pbcopy` for selections and copy commands, including inside tmux. In an SSH session or on other platforms, Rexy sends an OSC 52 request. The terminal and any multiplexer must allow it and may limit the size. Rexy cannot confirm delivery through OSC 52.
+On a local Mac, Rexy uses `/usr/bin/pbcopy` for selections and copy commands, including inside tmux. A drag replaces the clipboard when you release the mouse. A click or a selection containing only whitespace leaves the clipboard unchanged. The terminal may handle Cmd+C itself. In an SSH session or on other platforms, Rexy sends an OSC 52 request. The terminal and any multiplexer must allow it and may limit the size. Rexy cannot confirm delivery through OSC 52.
 
 Run `/revert-edit ID` in Work mode to prepare a new reverse edit for an applied edit in this session. Review the new diff in F3 before applying it. If a file no longer matches the original edit's result, Rexy refuses the reverse edit or marks it stale at approval. The original edit record remains unchanged. Reversing file creation does not remove its parent directories.
 

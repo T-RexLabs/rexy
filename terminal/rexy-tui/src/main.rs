@@ -855,6 +855,13 @@ fn draw_frame(
     Ok(())
 }
 
+fn copy_selection(app: &mut App, text: &str) {
+    match clipboard::copy(text) {
+        Ok(message) => app.status = Some(message.into()),
+        Err(error) => app.error = Some(format!("Could not copy selection: {error}")),
+    }
+}
+
 fn terminal_input(
     event: Event,
     app: &mut App,
@@ -879,16 +886,16 @@ fn terminal_input(
         }
         Event::Key(key) => {
             if key.kind != event::KeyEventKind::Release {
-                if key.code == event::KeyCode::Char('c')
-                    && key.modifiers == event::KeyModifiers::CONTROL
+                if matches!(key.code, event::KeyCode::Modifier(_)) {
+                    return Ok(false);
+                }
+                if matches!(key.code, event::KeyCode::Char('c' | 'C'))
+                    && key
+                        .modifiers
+                        .intersects(event::KeyModifiers::CONTROL | event::KeyModifiers::SUPER)
                 {
                     if let Some(text) = selection.text() {
-                        match clipboard::copy(&text) {
-                            Ok(message) => app.status = Some(message.into()),
-                            Err(error) => {
-                                app.error = Some(format!("Could not copy selection: {error}"));
-                            }
-                        }
+                        copy_selection(app, &text);
                         return Ok(false);
                     }
                 }
@@ -909,11 +916,18 @@ fn terminal_input(
                 }
                 MouseEventKind::Down(event::MouseButton::Left) => selection.down(point),
                 MouseEventKind::Drag(event::MouseButton::Left) => selection.drag(point),
-                MouseEventKind::Up(event::MouseButton::Left) => {
-                    if selection.up(point) {
+                MouseEventKind::Up(event::MouseButton::Left) => match selection.up(point) {
+                    selection::Release::Click => {
                         app.click_transcript(mouse.column, mouse.row, connection)?;
                     }
-                }
+                    selection::Release::Selected if clipboard::copy_on_release() => {
+                        if let Some(text) = selection.text().filter(|text| !text.trim().is_empty())
+                        {
+                            copy_selection(app, &text);
+                        }
+                    }
+                    _ => {}
+                },
                 _ => {}
             }
             Ok(false)

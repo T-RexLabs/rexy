@@ -32,6 +32,13 @@ struct Range {
     end: Position,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Release {
+    Click,
+    Selected,
+    Ignore,
+}
+
 impl Range {
     fn columns(&self, row: u16) -> Option<(u16, u16)> {
         let (a, b) = (self.anchor, self.end);
@@ -135,13 +142,20 @@ impl Selection {
     }
 
     /// A release is a click only if the pointer never left its starting cell.
-    pub(crate) fn up(&mut self, point: Position) -> bool {
-        self.drag(point);
-        let click = self.press.take().is_some() && !self.dragged;
-        if click {
-            self.range = None;
+    pub(crate) fn up(&mut self, point: Position) -> Release {
+        if self.press.is_none() {
+            return Release::Ignore;
         }
-        click
+        self.drag(point);
+        self.press = None;
+        if !self.dragged {
+            self.range = None;
+            Release::Click
+        } else if self.selected_region().is_some() {
+            Release::Selected
+        } else {
+            Release::Ignore
+        }
     }
 
     pub(crate) fn clear(&mut self) {
@@ -240,10 +254,19 @@ mod tests {
         };
         render(&mut terminal, &mut selection).map_err(io::Error::other)?;
         selection.down(Position::new(1, 1));
-        assert!(!selection.up(Position::new(2, 0)));
+        assert_eq!(selection.up(Position::new(2, 0)), Release::Selected);
+        assert_eq!(selection.up(Position::new(2, 0)), Release::Ignore);
         render(&mut terminal, &mut selection).map_err(io::Error::other)?;
         assert_eq!(selection.text().as_deref(), Some("界\nxy"));
         Ok(())
+    }
+
+    #[test]
+    fn a_drag_outside_the_transcript_does_not_copy_or_click() {
+        let mut selection = Selection::default();
+        selection.down(Position::new(1, 0));
+        assert_eq!(selection.up(Position::new(3, 0)), Release::Ignore);
+        assert!(selection.text().is_none());
     }
 
     #[test]
@@ -252,8 +275,8 @@ mod tests {
         let point = Position::new(0, 0);
         selection.down(point);
         selection.drag(Position::new(1, 0));
-        assert!(!selection.up(point));
+        assert_eq!(selection.up(point), Release::Ignore);
         selection.down(point);
-        assert!(selection.up(point));
+        assert_eq!(selection.up(point), Release::Click);
     }
 }

@@ -1701,7 +1701,10 @@ fn wrapped_table_links_match_the_selectable_terminal_cells() -> io::Result<()> {
             assert_eq!(viewport.file_at(area.right() - 1, area.y), Some(path));
             assert_eq!(viewport.file_at(area.x - 1, area.y), None);
             selection.down(Position::new(area.x, area.y));
-            assert!(!selection.up(Position::new(area.right() - 1, area.y)));
+            assert_eq!(
+                selection.up(Position::new(area.right() - 1, area.y)),
+                crate::selection::Release::Selected
+            );
             copied.push_str(
                 &selection
                     .text()
