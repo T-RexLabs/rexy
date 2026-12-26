@@ -442,6 +442,12 @@ The server checks ownership and Work mode before authorization. The policy sees 
 
 Embedding Cedar adds a dependency and increases binary size. It keeps authorization local and lets the same rules govern interactive and agent requests. The Lua settings, protocol version, saved decisions, session grants and verification contracts keep their existing formats. A blocking approval now ends the current activation before the next provider call. The existing durable completion message wakes the session. Older tool results retain their previous reply handling.
 
+## Inspect shell commands in Trusted sessions
+
+A version check waited for approval because the shell stored the result of `command -v` in a variable. Repeated formatting checks hit the same limit. The ordinary scanner still handles simple commands. For supported shell substitutions and control flow, the server uses the Tree-sitter Bash grammar and checks each branch, including nested commands. It inspects computed values as data and limits executable lookups to direct inventory queries. A literal `xargs gofmt` target with known options can also receive this classification. The runner receives the original arguments.
+
+The extra parser adds a native dependency. It lets the server distinguish a recognized command from unsupported syntax without running a shell to inspect it. Cedar only permits automatic execution of this class under Trusted with the default reviewer and host confinement. An operator ask or deny pattern disables that automatic path because computed arguments can change a match. Fixed risks and explicit previews retain review. The classification cannot authorize an escalation or a saved grant. Standard and Restricted retain review. No protocol or storage migration is needed.
+
 ## Keep work goals across owner requests
 
 A nine-outcome review lost its last outcome in the next model input. A later note without a plan could also hide unfinished work. The worker now derives session roadmaps from the original handled work records. This keeps the complete task list available after compaction and restart without adding a second writable copy or migrating goal contracts.

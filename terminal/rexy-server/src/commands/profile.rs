@@ -119,6 +119,7 @@ pub(super) fn plan(
     let inspection = match verdict.decision {
         Decision::Deny => "denied",
         Decision::Allow => "allowed",
+        Decision::Ask if verdict.trusted_only && !args.verification => "trusted_shell",
         Decision::Ask if verdict.confined_only => "confined",
         Decision::Ask if verdict.review_eligible => "unknown",
         Decision::Ask => "manual",
@@ -279,6 +280,81 @@ mod tests {
             invalid[key] = value;
             assert!(Arguments::parse(&invalid).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn only_trusted_can_run_inspected_shell_work_under_confinement() -> Result<(), crate::Failure> {
+        for script in [
+            r#"p=$(command -v rexy) && ls -l "$p" && "$p" --help && "$p" --version"#,
+            r#"git diff --check && test -z "$(gofmt -l file.go)" && go test ./..."#,
+            "gofmt -w $(git diff --name-only -- '*.go')",
+            "git ls-files -z -- '*.go' | xargs -0 gofmt -w",
+            r#"files=$(git ls-files | while IFS= read -r f; do [ ! -f "$f" ] || gofmt -l "$f"; done) && if [ -n "$files" ]; then printf '%s\n' "$files"; exit 1; fi"#,
+            r#"for f in *.go; do gofmt -l "$f"; done"#,
+        ] {
+            let request = json!({"argv":["bash","-c",script],"preview":false});
+            for profile in [Restricted, Standard] {
+                assert_eq!(
+                    evaluate(profile, &request, true)?.route,
+                    Route::Ask,
+                    "{script}"
+                );
+            }
+            let plan = evaluate(Trusted, &request, true)?;
+            assert_eq!(plan.route, Route::Confined, "{script}");
+            assert!(plan.network && !plan.tool && !plan.session);
+            assert!(!evaluate(Trusted, &request, false)?.network);
+            for reviewer in [
+                Reviewer::Manual,
+                Reviewer::Automatic,
+                Reviewer::AutomaticWithEscalation,
+            ] {
+                assert_eq!(
+                    evaluate_with(Trusted, &request, true, reviewer)?.route,
+                    Route::Ask
+                );
+            }
+            let mut preview = request.clone();
+            preview["preview"] = json!(true);
+            assert_eq!(evaluate(Trusted, &preview, true)?.route, Route::Ask);
+            let mut outside = request;
+            outside["sandbox_permissions"] = json!("require_escalated");
+            outside["justification"] = json!("Test scope");
+            assert_eq!(evaluate(Trusted, &outside, true)?.route, Route::Ask);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn trusted_shell_checks_nested_risks_and_ambiguous_targets() -> Result<(), crate::Failure> {
+        for script in [
+            "echo $(curl url)",
+            "echo $(rm -rf dir)",
+            "if true; then git push; fi",
+            "test -z \"$(echo $(sudo tool))\"",
+            "if true; then echo hi > /etc/config; fi",
+            r#"log=$(mktemp /tmp/output.XXXXXX) || exit; echo hi > "$log""#,
+            "if true; then git add -- '*.go'; fi",
+            "if true; then mise exec -- git push; fi",
+            "if true; then echo $(echo $(rm -rf fixture)); fi",
+            "p=$(cat tool); \"$p\" --help",
+            "p=$(command -v rexy) && p=rm && \"$p\" --help",
+            "git $(echo push)",
+            "echo $(cat ~/.ssh/config)",
+            "git ls-files | xargs -0 rm",
+            "git ls-files | xargs sh -c 'echo ok'",
+            "git ls-files | xargs -I{} gofmt {}",
+            "if true; then eval echo; fi",
+            "echo $(git status",
+        ] {
+            let request = json!({"argv":["bash","-c",script]});
+            assert_eq!(
+                evaluate(Trusted, &request, true)?.route,
+                Route::Ask,
+                "{script}"
+            );
+        }
+        Ok(())
     }
 
     #[test]

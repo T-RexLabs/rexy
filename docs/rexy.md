@@ -1289,7 +1289,7 @@ Open `/permissions` and use ↑ or ↓ to select a profile. Press Enter to apply
 | --- | --- |
 | `/permissions restricted` | Run ordinary commands offline. Review unclassified commands. Disable extra access requests, named services and session or tool grants. |
 | `/permissions standard` | Run eligible commands offline under host confinement. Request approval for network access. New sessions use this profile. |
-| `/permissions trusted` | Run eligible commands with the configured network setting. Use explicitly trusted CLI configurations on request. |
+| `/permissions trusted` | Run eligible commands, including inspected shell scripts, with the configured network setting. Use explicitly trusted CLI configurations on request. |
 
 You can change profiles while commands wait for approval. A switch leaves each pending request in place with its original scope. It cannot run, reject or expand the request. Restricted blocks earlier requests for host network access, account access and session grants. Use F2 to review pending requests and X to withdraw one. Press F2 again to return. Finish or pause an active turn and let approved or running commands settle before switching. A session saved before profiles existed opens in Restricted. A fork starts without session grants and drops Trusted to Standard. A more permissive profile cannot enable commands in Plan or Read-only, undo a deny rule or enable a disabled host backend.
 
@@ -1422,13 +1422,23 @@ Rexy applies these checks before it runs a host command.
 
 1. A deny rule that matches any part of the command refuses it.
 2. An ask rule that matches any part makes it wait for approval.
-3. High-risk commands wait for approval even when an allow rule matches: `sudo`, `rm -r`, `git push`, Git commands that discard work, a download piped into a shell, `dd`, `eval`, `xargs`, `find -exec`, redirects outside the workspace, and other credential access. Direct protected file arguments are refused before review.
+3. High-risk commands wait for approval even when an allow rule matches. Examples include `sudo`, `rm -r`, `git push`, Git commands that discard work, a download piped into a shell, `dd`, `eval`, unrecognized `xargs` targets, `find -exec`, redirects outside the workspace, and other credential access. Direct protected file arguments are refused before review.
 4. Read-only commands such as `ls`, `cat`, `rg`, `git status`, and `git diff` run without a rule. The exact inventory queries `mise --version`, `dotnet --list-sdks`, `dotnet --list-runtimes`, and `go version` also run without a rule. The profile and permission rules apply to other invocations of mise and dotnet.
 5. An allow rule covers matching ordinary commands. Inline code, local configuration flags and update dry runs depend on the profile. They cannot acquire a reusable grant. Allow rules alone cannot grant access to the network or a saved login.
 6. An exact session grant can authorize a matching foreground host command offline. Explicit previews still ask. For other eligible commands, the profile and reviewer setting determine whether Rexy runs the command or requests review.
 7. When the policy selects independent review, Rexy uses the session's configured connection. The reviewer receives the exact command, working directory and bounded conversation context; it cannot run tools. A positive decision authorizes one invocation. Network access stays disabled except for [explicit escalation](#one-command-outside-the-sandbox). A refusal does not run the command. An uncertain, unavailable, or invalid review falls back to human approval. Explicit ask and deny rules, fixed risks, protected path restrictions and explicit previews never become automatically approved by the reviewer.
 
-Rexy splits `bash -c` scripts at `&&`, `||`, `;`, and `|`, and looks through `env`, `timeout`, `nice`, and `nohup`. It checks both mise and an explicitly forwarded command in `mise exec -- COMMAND`. Standard and Trusted can run a single read printed by `echo`, such as `echo $(pwd)`, when the command has literal arguments and there are no ask or deny patterns. Other command substitutions, backticks, subshells, `if`, loops and here-documents wait for approval. Deny and ask rules also match a program written with a path, so `curl *` matches `/usr/bin/curl`, and Git rules ignore options such as `-C dir`. Allow rules match only the program as written, so `cargo *` does not match `./cargo`.
+Rexy splits `bash -c` scripts at `&&`, `||`, `;`, and `|`, and looks through `env`, `timeout`, `nice`, and `nohup`. It checks both mise and an explicitly forwarded command in `mise exec -- COMMAND`. Standard and Trusted can run a single read printed by `echo`, such as `echo $(pwd)`, when the command has literal arguments and there are no ask or deny patterns.
+
+With the default reviewer and no ask or deny patterns, Trusted can run additional commands under host confinement.
+
+- A single-line `bash -c` or `sh -c` script with substitutions, conditions or loops when Rexy can inspect all branches. For example, `test -z "$(gofmt -l file.go)" && go test ./...` checks formatting before testing.
+- A successful `command -v` lookup followed by a file listing or help and version checks of the same program, such as `p=$(command -v git) && "$p" --version`.
+- A file list passed to `xargs gofmt` or `xargs -0 gofmt` with optional `-l`, `-w`, `-s` or `-d` flags.
+
+These commands run with the configured network setting. They cannot acquire a reusable grant. Standard and Restricted still request review. A computed output path, a dynamically selected program that Rexy cannot identify, unsupported syntax or a risky command in any branch still requires review. Use direct arguments where possible. To stage files, list the specific paths after `git add --`. Wildcard staging still requires approval.
+
+Deny and ask rules also match a program written with a path, so `curl *` matches `/usr/bin/curl`, and Git rules ignore options such as `-C dir`. Allow rules match only the program as written, so `cargo *` does not match `./cargo`.
 
 Configure host commands in `init.lua`:
 

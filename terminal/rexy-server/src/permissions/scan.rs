@@ -240,7 +240,7 @@ enum Token {
     },
 }
 
-fn script_pipelines(script: &str) -> Result<Vec<Vec<Simple>>, &'static str> {
+pub(super) fn script_pipelines(script: &str) -> Result<Vec<Vec<Simple>>, &'static str> {
     let mut pipelines = Vec::new();
     let mut pipeline = Vec::new();
     let mut words = Vec::new();

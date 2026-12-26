@@ -4176,13 +4176,19 @@ echo ran >> log
         let second = exec(&mut server, "trusted", &["./new-tool", "check"])?;
         assert_eq!(second[0].state, CommandState::Succeeded);
         assert!(second[0].policy.contains("network on"));
+        let date = exec(&mut server, "date", &["bash", "-c", "echo $(date)"])?;
+        assert_eq!(date[0].state, CommandState::Succeeded);
+        assert!(date[0].policy.contains("confined"));
         for (id, request) in [
             (
                 "preview",
                 r#":exec {"argv":["./new-tool","check"],"preview":true}"#,
             ),
             ("delete", r#":exec {"argv":["rm","log"]}"#),
-            ("opaque", r#":exec {"argv":["bash","-c","echo $(date)"]}"#),
+            (
+                "opaque",
+                r#":exec {"argv":["bash","-c","$(cat tool) --version"]}"#,
+            ),
             (
                 "remote",
                 r#":exec {"argv":["example","publish"],"access":"network"}"#,
@@ -4192,6 +4198,54 @@ echo ran >> log
             decide(&mut server, &cmd, CommandDecision::Withdraw)?;
         }
         assert_eq!(fs::read_to_string(project.join("log"))?, "ran\nran\n");
+        Ok(())
+    }
+
+    #[test]
+    fn trusted_shell_inventory_stays_confined_and_checks_each_branch() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut server = Server::start(root.path(), 0)?;
+        server.open(SESSION)?;
+        if server.call(&Call::Permissions)?["host"] != true {
+            assert!(std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_none());
+            return Ok(());
+        }
+
+        let script = r#"p=$(command -v git) && ls -l "$p" && "$p" --version"#;
+        let argv = ["bash", "-c", script];
+        let standard = exec(&mut server, "standard", &argv)?;
+        assert_eq!(standard[0].state, CommandState::Pending);
+        decide(&mut server, &standard[0], CommandDecision::Withdraw)?;
+        server.call(&Call::SessionPermissions {
+            session: SESSION.into(),
+            profile: Some(rexy_protocol::PermissionProfile::Trusted),
+            clear: false,
+        })?;
+
+        let commands = exec(&mut server, "trusted", &argv)?;
+        let query = &commands[0];
+        assert_eq!(query.state, CommandState::Succeeded, "{query:?}");
+        assert_eq!(query.argv, argv);
+        assert!(query.policy.contains("confined"));
+        let result = output(&mut server, query.id)?.ok_or("missing inventory output")?;
+        assert!(result.stdout.contains("git version"), "{result:?}");
+
+        let project = root.path().join("project");
+        std::fs::create_dir_all(project.join(".git"))?;
+        let write = exec(
+            &mut server,
+            "confined",
+            &["bash", "-c", "if true; then touch .git/probe; fi"],
+        )?;
+        assert_eq!(write[0].state, CommandState::Failed, "{write:?}");
+        assert!(!project.join(".git/probe").exists());
+        let risk = exec(
+            &mut server,
+            "branch",
+            &["bash", "-c", "if false; then rm -rf fixture; fi"],
+        )?;
+        assert_eq!(risk[0].state, CommandState::Pending);
+        decide(&mut server, &risk[0], CommandDecision::Withdraw)?;
         Ok(())
     }
 

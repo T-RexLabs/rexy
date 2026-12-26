@@ -366,7 +366,13 @@ fn write_concern(simple: &Simple, place: Place<'_>, moved: bool) -> Option<Strin
     targets
         .into_iter()
         .find(|target| !writable(target, place, moved))
-        .map(|target| format!("it writes {target}, outside the workspace"))
+        .map(|target| {
+            if target.contains(['$', '~', '*', '?', '`']) {
+                "The shell computes the output path at run time".to_owned()
+            } else {
+                format!("it writes {target}, outside the workspace")
+            }
+        })
 }
 
 /// True when confinement lets a command write the target.

@@ -33,6 +33,8 @@ yaml_serde = "=0.10.7"
 
 tempfile = "=3.22.0"
 tokio = { workspace = true, features = ["rt"] }
+tree-sitter = "=0.25.10"
+tree-sitter-bash = "=0.25.1"
 scraper = { version = "=0.24.0", default-features = false }
 ego-tree = "=0.10.0"
 reqwest = { version = "=0.12.28", default-features = false, features = ["blocking", "rustls-tls-webpki-roots", "http2", "gzip"] }

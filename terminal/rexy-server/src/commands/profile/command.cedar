@@ -29,7 +29,7 @@ when {
 permit (principal, action == Action::"RequestApproval", resource)
 when {
     ["restricted", "standard", "trusted"].contains(context.profile) &&
-    ["allowed", "unknown", "confined", "manual"].contains(context.inspection)
+    ["allowed", "unknown", "confined", "trusted_shell", "manual"].contains(context.inspection)
 };
 
 // An installed tool needs a separate, verified configuration binding.
@@ -39,8 +39,9 @@ when {
     (!(context.network || context.loopback) || context.profile == "trusted") &&
     (context.inspection == "allowed" ||
         (context.reviewer == "profile" &&
-         ["standard", "trusted"].contains(context.profile) &&
-         ["unknown", "confined"].contains(context.inspection)))
+         ((["standard", "trusted"].contains(context.profile) &&
+           ["unknown", "confined"].contains(context.inspection)) ||
+          (context.profile == "trusted" && context.inspection == "trusted_shell"))))
 };
 
 permit (principal, action == Action::"DelegateReview", resource)

@@ -134,6 +134,12 @@ In one macOS arm64 research session, three of six concurrent page reads failed w
 
 The loopback tests check that a search quota failure leaves direct reads available, a redirect to a private address fails, and repeated excerpts keep the source citation. The public search test initially received a challenge. The HTTP/2-capable client returned search hits and the requested documentation through a scripted model. Run `cargo test --locked -p rexy-server --test providers web_research:: -- --include-ignored` for that public check. Its result depends on the sites and does not establish search availability or model quality.
 
+### Trusted shell commands
+
+At `f0ff5d9`, a lookup followed by help and version queries returned `Ask` in Trusted. A read-only replay of 31 recorded requests through argument parsing, inspection and Cedar with the default reviewer and network enabled gave 23 confined decisions in Trusted and none in Standard. These 23 included four requests the operator had approved and 19 that the model had withdrawn. The remaining requests included wildcard staging, a computed output path and four explicit escalations. The replay did not execute any recorded command.
+
+On macOS arm64, `TMPDIR=/private/tmp REXY_TEST_HOST_CONFINEMENT=1 mise exec -- cargo test --locked -p rexy-server --test stdio trusted_shell` exercised a fresh workspace. Standard saved a pending request. In Trusted the same command returned the Git version with the original arguments under confinement. A write to `.git/probe` failed and left no file. A deletion in an unselected branch still waited for approval.
+
 ### One command outside confinement
 
 On macOS arm64, the original server rejected the new request before it could save an approval. With the candidate server, the same isolated Kingdom `TestSeatbeltNativeLaunch` executable failed under approved loopback access with `sandbox_apply: Operation not permitted` (probe exit 71). It passed after one explicit approval outside Seatbelt. The executable's SHA-256 was unchanged.

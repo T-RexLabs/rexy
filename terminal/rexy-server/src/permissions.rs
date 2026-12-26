@@ -9,6 +9,7 @@ pub mod git;
 pub mod risk;
 pub mod rules;
 pub mod scan;
+mod shell;
 
 use risk::Place;
 use rules::Rules;
@@ -49,6 +50,8 @@ pub struct Verdict {
     pub review_eligible: bool,
     /// Profile-only execution cannot receive a reusable grant.
     pub confined_only: bool,
+    /// Only Trusted may run this inspected shell command under confinement.
+    pub trusted_only: bool,
 }
 
 impl Verdict {
@@ -59,6 +62,7 @@ impl Verdict {
             suggestions: Vec::new(),
             review_eligible: false,
             confined_only: false,
+            trusted_only: false,
         }
     }
 }
@@ -70,26 +74,45 @@ const MAX_SUGGESTIONS: usize = 5;
 #[must_use]
 pub fn check(argv: &[String], rules: &Rules, place: Place<'_>) -> Verdict {
     let mut substitution = false;
+    let mut shell_reason = None;
     let mut commands = match scan::scan(argv) {
-        Scan::Opaque("command substitution") if rules.deny.is_empty() && rules.ask.is_empty() => {
-            let Some(inner) = scan::printed_read(argv) else {
-                return Verdict::new(Decision::Ask, "Rexy cannot analyze command substitution");
-            };
-            substitution = true;
-            vec![vec![inner]]
-        }
         Scan::Opaque(construct) => {
-            return Verdict::new(Decision::Ask, format!("Rexy cannot analyze {construct}"))
+            let reason = format!("Rexy cannot analyze {construct}");
+            if let Some(inner) =
+                scan::printed_read(argv).filter(|_| rules.deny.is_empty() && rules.ask.is_empty())
+            {
+                substitution = true;
+                vec![vec![inner]]
+            } else if let Some(parts) = shell::inspect(argv, construct) {
+                shell_reason = Some(format!("The script uses {construct}"));
+                vec![parts]
+            } else {
+                return Verdict::new(Decision::Ask, reason);
+            }
         }
         Scan::Pipelines(pipelines) => pipelines,
     };
     if commands.is_empty() {
         return Verdict::new(Decision::Ask, "the command is empty");
     }
+    let mut wrappers = Vec::new();
+    for simple in commands.iter_mut().flatten() {
+        if let Some(target) = shell::format_target(&simple.argv) {
+            shell_reason = Some("xargs supplies file names at run time".to_owned());
+            wrappers.push(simple.clone());
+            simple.argv = target.to_vec();
+        }
+    }
+    if shell_reason.is_some() {
+        wrappers.push(Simple {
+            argv: argv.to_vec(),
+            redirects: Vec::new(),
+        });
+    }
     // Keep the wrapper itself for operator rules, and include the forwarded
     // command when its boundary is explicit.
     let expansion = expand_mise(&mut commands);
-    let simples: Vec<&Simple> = commands.iter().flatten().collect();
+    let simples: Vec<&Simple> = commands.iter().flatten().chain(&wrappers).collect();
     if let Some((simple, rule)) = first(&simples, |simple| rules.denied(simple)) {
         return Verdict::new(
             Decision::Deny,
@@ -117,6 +140,15 @@ pub fn check(argv: &[String], rules: &Rules, place: Place<'_>) -> Verdict {
     if git::write(argv).is_some_and(|access| access != git::Write::Local) {
         return Verdict::new(Decision::Ask, "This Git operation needs operator approval");
     }
+    if let Some(reason) = shell_reason {
+        if let Some(risk) = commands.iter().flatten().find_map(shell::additional_risk) {
+            return Verdict::new(Decision::Ask, format!("{reason}. {risk}"));
+        }
+        let mut verdict = Verdict::new(Decision::Ask, reason);
+        // Computed arguments cannot be proved to miss a configured pattern.
+        verdict.trusted_only = rules.ask.is_empty() && rules.deny.is_empty();
+        return verdict;
+    }
     let confined = if substitution {
         Some("A command substitution supplies the displayed value".to_owned())
     } else {
@@ -127,6 +159,11 @@ pub fn check(argv: &[String], rules: &Rules, place: Place<'_>) -> Verdict {
         verdict.confined_only = true;
         return verdict;
     }
+    ordinary_commands(simples, rules)
+}
+
+/// Only ordinary commands can receive reusable permission suggestions.
+fn ordinary_commands(simples: Vec<&Simple>, rules: &Rules) -> Verdict {
     let unruled: Vec<&Simple> = simples
         .into_iter()
         .filter(|simple| rules.allowed(simple).is_none() && !risk::read_only(simple))
@@ -149,6 +186,7 @@ pub fn check(argv: &[String], rules: &Rules, place: Place<'_>) -> Verdict {
         suggestions,
         review_eligible: true,
         confined_only: false,
+        trusted_only: false,
     }
 }
 
@@ -539,6 +577,26 @@ mod tests {
         ] {
             assert_eq!(decide(words, &rules).decision, Decision::Ask, "{words:?}");
         }
+    }
+
+    #[test]
+    fn shell_inspection_preserves_operator_rules_and_protected_paths() {
+        for (script, pattern) in [
+            ("if true; then git status; fi", "git status"),
+            ("test -z \"$(gofmt -l file.go)\"", "gofmt *"),
+            ("git ls-files | xargs gofmt -l", "gofmt *"),
+            ("git ls-files | xargs gofmt -l", "xargs *"),
+            ("echo $(git status)", "bash *"),
+        ] {
+            let args = ["bash", "-c", script];
+            let deny = decide(&args, &rules(&["bash *"], &[], &[pattern]));
+            assert_eq!(deny.decision, Decision::Deny, "{script}");
+            let ask = decide(&args, &rules(&["bash *"], &[pattern], &[]));
+            assert_eq!(ask.decision, Decision::Ask);
+            assert!(!ask.trusted_only && !ask.review_eligible && !ask.confined_only);
+        }
+        let protected = decide(&["bash", "-c", "echo $(cat .env)"], &Rules::default());
+        assert_eq!(protected.decision, Decision::Deny);
     }
 
     #[test]
