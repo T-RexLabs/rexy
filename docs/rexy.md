@@ -164,7 +164,7 @@ Offline mode uses a deterministic provider and separate session storage. To use 
 
 ### Track a work goal
 
-Describe the outcome in your own words. For example, ask “Let's plan how to make Rexy ready for daily development.” When Rexy records the proposal, the header shows the goal and task count. Ask for changes while you discuss the plan. To start, select Work mode and tell Rexy to go ahead. A proposal grants no permission to edit files or run commands.
+Describe the outcome in your own words. For example, ask “Let's plan how to make Rexy ready for daily development.” When Rexy records the proposal, the goal appears below the session title. The task count appears above the prompt. Ask for changes while you discuss the plan. To start, select Work mode and tell Rexy to go ahead. A proposal grants no permission to edit files or run commands.
 
 | You can say | Expected behavior |
 | --- | --- |
@@ -177,11 +177,11 @@ Describe the outcome in your own words. For example, ask “Let's plan how to ma
 | “Continue.” | Resume the current unfinished goal. |
 | “Go back to draft recovery.” | Select the goal named Draft recovery. |
 
-On terminals with room for a second header row, Rexy shows reported progress and the next pending task. Click the row to inspect the tasks and saved observations. Deferred tasks have their own count. Removed tasks remain in the details. Neither counts as done.
+On terminals with room for a second header row, Rexy shows the goal and, when space permits, the next pending task. The counts appear beside the current activity above the prompt. In narrow windows they move just above that activity. Click the goal or the counts to inspect the tasks and saved observations. Deferred tasks have their own count. Removed tasks remain in the details. Neither counts as done.
 
 Rexy recognizes short continuations and exact goal names directly. The model interprets other wording, including changes to the task list. If a name is ambiguous, specify which goal you mean. You can also use `/roadmap` for the latest goal, `/roadmap 42` to inspect goal 42, or `Continue roadmap #42` to resume it. Inspection does not call the model.
 
-Rexy keeps the task list when the conversation is summarized or the session reopens. A later plan can add tasks. The model updates individual tasks by ID. Omitted tasks keep their previous state. **In progress** identifies work that has started. **Done** means the model reported completion with a saved observation. **Pending** means work remains. **Needs review** identifies an older check without a completion decision or a task with invalid references. Open the progress row to inspect the reason. Commands can support completion only after a successful exit with code zero. **Blocked** and **Needs decision** include a reason. Independent task verification and `/goals` file checks have separate results.
+Rexy keeps the task list when the conversation is summarized or the session reopens. A later plan can add tasks. The model updates individual tasks by ID. Omitted tasks keep their previous state. **In progress** identifies work that has started. **Done** means the model reported completion with a saved observation. **Pending** means work remains. **Needs review** identifies an older check without a completion decision or a task with invalid references. Click the counts to inspect the reason. Commands can support completion only after a successful exit with code zero. **Blocked** and **Needs decision** include a reason. Independent task verification and `/goals` file checks have separate results.
 
 In Work mode the model chooses the next authorized action. A roadmap records outcomes, priorities and supporting observations. The model can attach a question, a decision and findings to a task by ID. Rexy checks the revision of each cited file before it reuses a finding. If a new step could apply to several tasks, Rexy clears the previous step and leaves the new one unassigned. A status question does not resume a task.
 

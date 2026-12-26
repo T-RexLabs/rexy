@@ -32,6 +32,10 @@ Record the build revision, host, provider, verifier revision, elapsed time, mode
 
 For changes to the ordinary work loop, include at least one actual development request in the pilot. Compare the same user prompt, initial workspace, provider/model and permissions. Record time to the first meaningful accepted action (first applied edit for an implementation task), total elapsed time, rejected proposals and their causes, model usage, verifier availability and actual outcome. Inspect the final artifact independently. A scripted provider demonstrates control-flow and contract behavior; it does not show how quickly a live model generates a useful action or how well it implements the request. Do not claim a live latency or quality improvement without a matched authorized live trial. Keep failed, unverified, and unfinished runs in the report.
 
+### Task progress above the prompt
+
+The original client showed task counts only in the second header row. The placement test failed when it looked for the counts near the prompt. In an isolated offline session with a scripted goal, the candidate showed `14/16 done · 2 blocked` beside the provider at 100 × 24 and directly above it at 48 × 24. The counts remained visible after the reply. Rendering tests check that the title and goal stay at the top, F6 remains visible beside a suggestion, and clicking the counts requests the roadmap without sending the draft.
+
 ### Prompt attachments and diff display
 
 In an isolated macOS tmux session, pasting a workspace path with spaces produced a quoted reference. Pasting an external PNG and pressing Ctrl+V with a second image produced two markers. The loopback provider received both images in order only after Enter, even after the first file was deleted. An offline send kept the draft and showed an error. The ChatGPT and OpenAI loopback checks replayed the same image across tool calls and a restart. These checks cover message delivery and replay. They do not measure live model behavior.

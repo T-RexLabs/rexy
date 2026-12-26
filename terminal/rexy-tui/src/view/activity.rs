@@ -3,35 +3,82 @@
 use super::layout::{inset_row, single_line};
 use super::menu::{list_hint, menu_entries, trim_menu_text, Menu};
 use super::status::WorkStatus;
-use super::style::{accent, activity_style, muted};
+use super::style::{accent, activity_style, muted, phase_style};
 use crate::{
     activity::Detail,
     app::App,
-    theme::{ActivityColors, PanelStyle, SurfaceColors},
+    theme::{ActivityColors, PanelStyle},
 };
 use ratatui_core::{
     layout::Rect,
-    style::{Modifier, Style},
+    style::Modifier,
     terminal::Frame,
     text::{Line, Span},
 };
 use ratatui_widgets::paragraph::Paragraph;
-use std::time::Duration;
 use unicode_width::UnicodeWidthStr;
 
-/// Returns the spinner delay and the shortcut already shown above the composer.
+/// Put counts before the live status. On narrow screens use the spare row above it.
+fn progress(frame: &mut Frame, app: &App, work: &mut Rect, padding: u16) -> Option<Rect> {
+    let goal = app.work_goal.as_ref()?;
+    let surface = &app.ui.theme.surface;
+    let counts = if goal.proposed {
+        format!("Proposed · {} tasks", goal.total)
+    } else if goal.total == 0 {
+        "On hold".to_owned()
+    } else {
+        format!("{}/{} done", goal.done, goal.total)
+    };
+    let stacked = padding > 0 && work.width < 60;
+    let reserve = if padding > 0 && !stacked { 38 } else { 0 };
+    let limit = usize::from(work.width.saturating_sub(reserve));
+    let mut line = Line::from(Span::styled(
+        trim_menu_text(&counts, limit),
+        accent(surface),
+    ));
+    for (count, label) in [
+        (goal.blocked, "blocked"),
+        (goal.decisions, "need input"),
+        (goal.deferred, "deferred"),
+        (goal.needs_review, "to review"),
+    ] {
+        if count > 0 {
+            let item = format!(" · {count} {label}");
+            if line.width() + item.width() <= limit {
+                line.push_span(Span::styled(item, muted(surface)));
+            }
+        }
+    }
+    let width = u16::try_from(line.width()).ok()?;
+    let y = if stacked { work.y } else { work.y + padding };
+    let area = Rect::new(work.x, y, width, 1);
+    frame.render_widget(line, area);
+    if !stacked {
+        let offset = (width + 3).min(work.width);
+        work.x += offset;
+        work.width -= offset;
+    }
+    Some(area)
+}
+
+/// Record the clickable counts and spinner delay, and return the visible shortcut.
 pub(super) fn render_activity(
     frame: &mut Frame,
+    app: &App,
     status: &WorkStatus<'_>,
-    style: Style,
     area: Rect,
-    padding: u16,
-    surface: &SurfaceColors,
-) -> (Option<Duration>, &'static str) {
-    let area = inset_row(area);
-    if status.label.is_empty() || area.is_empty() {
-        return (None, "");
+    viewport: &mut super::Viewport,
+) -> &'static str {
+    let mut area = inset_row(area);
+    let padding = area.height / 2;
+    if viewport.goal.is_some() && !area.is_empty() {
+        viewport.progress = progress(frame, app, &mut area, padding);
     }
+    if status.label.is_empty() || area.is_empty() {
+        return "";
+    }
+    let surface = &app.ui.theme.surface;
+    let style = phase_style(&app.phase, &app.ui.theme.activity);
     let width = usize::from(area.width);
     let action = if status.label.width() + status.action.width() + 3 <= width {
         status.action
@@ -87,8 +134,12 @@ pub(super) fn render_activity(
             ..area
         },
     );
-    let delay = status.spinner.as_ref().map(|spinner| spinner.redraw_after);
-    (delay, if show_action { status.shortcut } else { "" })
+    viewport.redraw_after = status.spinner.as_ref().map(|spinner| spinner.redraw_after);
+    if show_action {
+        status.shortcut
+    } else {
+        ""
+    }
 }
 
 pub(super) fn activity_view(frame: &mut Frame, app: &App, position: usize, menu: Menu) {

@@ -2634,7 +2634,36 @@ fn unfinished_work_explains_the_stop_and_shows_how_to_inspect_it() -> io::Result
 }
 
 #[test]
-fn work_goal_uses_the_second_header_row_and_opens_without_a_prompt() -> io::Result<()> {
+fn task_counts_share_the_suggestion_row_without_covering_the_review_key() -> io::Result<()> {
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.improvement_suggestion = Some(1);
+    app.work_goal = Some(rexy_protocol::WorkGoal {
+        objective: "Try Rexy as an opt-in planning backend".into(),
+        next: None,
+        total: 16,
+        done: 14,
+        blocked: 2,
+        decisions: 0,
+        deferred: 0,
+        needs_review: 0,
+        proposed: false,
+    });
+    let display = screen(&app, 100, 24)?;
+    let row = display
+        .lines()
+        .find(|line| line.contains("Improvement suggested"))
+        .ok_or_else(|| io::Error::other("missing suggestion"))?;
+    assert!(
+        row.trim_start().starts_with("14/16 done · 2 blocked"),
+        "{display}"
+    );
+    assert!(row.trim_end().ends_with("F6 Review"), "{display}");
+    Ok(())
+}
+
+#[test]
+fn work_goal_counts_follow_the_activity_and_open_without_a_prompt() -> io::Result<()> {
     use crate::connection::{Connection, Notice};
     use rexy_protocol::Call;
     use serde_json::json;
@@ -2658,28 +2687,65 @@ fn work_goal_uses_the_second_header_row_and_opens_without_a_prompt() -> io::Resu
         ),
         &connection,
     )?;
+    app.title = Some("Terminal improvements".into());
     let display = screen(&app, 110, 24)?;
-    let row = display.lines().nth(1).unwrap_or_default();
-    for text in [
-        "7/12 done",
-        "1 blocked",
-        "2 deferred",
-        "2 to review",
-        "Daily development",
-        "Recover drafts",
-    ] {
-        assert!(row.contains(text), "{display}");
-    }
+    let mut header = display.lines();
+    assert!(header
+        .next()
+        .unwrap_or_default()
+        .contains("Terminal improvements"));
+    let goal = header.next().unwrap_or_default();
+    assert!(goal.contains("Daily development") && goal.contains("Recover drafts"));
+    assert!(!goal.contains("7/12 done"), "{display}");
+    let counts = "7/12 done · 1 blocked · 2 deferred · 2 to review";
+    assert!(
+        display
+            .lines()
+            .rev()
+            .take(7)
+            .any(|line| line.contains(counts)),
+        "{display}"
+    );
     assert!(screen(&app, 32, 18)?.contains("7/12 done"));
     assert!(!screen(&app, 32, 10)?.contains("7/12 done"));
+    app.phase = Phase::Running;
+    app.current_provider = Some("ChatGPT".into());
+    app.activity.ingest(
+        rexy_protocol::ActivityPage {
+            work: Some(rexy_protocol::WorkStep::WaitingForModel),
+            work_started_at_ms: Some(1000),
+            task_stage: None,
+            summarizing: false,
+            records: Vec::new(),
+            tool_calls: Vec::new(),
+        },
+        0,
+        0,
+    );
+    let display = screen_at(&app, 110, 24, 3500)?;
+    let row = display
+        .lines()
+        .find(|line| line.contains(counts))
+        .unwrap_or_default();
+    assert!(
+        row.contains("Waiting for ChatGPT · 2s") && row.contains("Ctrl+C Pause"),
+        "{display}"
+    );
+    let small = screen_at(&app, 32, 18, 3500)?;
+    assert!(
+        small.contains("7/12 done") && small.contains("Ctrl+C"),
+        "{small}"
+    );
     let mut terminal = Terminal::new(TestBackend::new(110, 24)).map_err(io::Error::other)?;
     terminal
         .draw(|frame| app.viewport = draw(frame, &app))
         .map_err(io::Error::other)?;
     let area = app
         .viewport
-        .goal
-        .ok_or_else(|| io::Error::other("no goal"))?;
+        .progress
+        .ok_or_else(|| io::Error::other("no progress"))?;
+    assert_eq!(usize::from(area.width), counts.width());
+    assert!(area.y > 16);
     app.click_transcript(area.x, area.y, &connection)?;
     assert!(
         matches!(calls.try_recv(),Ok(Call::SessionRoadmap{session,source:None}) if session=="fixture")

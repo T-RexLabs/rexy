@@ -134,7 +134,9 @@ impl App {
         if self
             .viewport
             .goal
-            .is_some_and(|area| area.contains((column, row).into()))
+            .into_iter()
+            .chain(self.viewport.progress)
+            .any(|area| area.contains((column, row).into()))
         {
             self.roadmap_command("", connection)?;
         } else if let Some(id) = self.viewport.edit_at(column, row) {
