@@ -1102,16 +1102,7 @@ mod tests {
         let args = super::super::Arguments {
             argv: vec!["printf".into(), "two words".into()],
             directory: ".".into(),
-            edit_id: None,
-            preview: None,
-            verification: false,
-            outputs: Vec::new(),
-            external_input: None,
-            https_origin: None,
-            resume: None,
-            background: false,
-            user_config: false,
-            access: None,
+            ..super::super::Arguments::default()
         };
         let snap = "a".repeat(64);
         let id = ledger
@@ -1232,16 +1223,7 @@ mod tests {
         let command = super::super::Arguments {
             argv: vec!["make".into(), "check".into()],
             directory: ".".into(),
-            edit_id: None,
-            preview: None,
-            verification: false,
-            outputs: Vec::new(),
-            external_input: None,
-            https_origin: None,
-            resume: None,
-            background: false,
-            user_config: false,
-            access: None,
+            ..super::super::Arguments::default()
         };
         let snapshot = "a".repeat(64);
         let mut ids = Vec::new();
@@ -1360,16 +1342,7 @@ mod tests {
         let args = super::super::Arguments {
             argv: vec![executable.into(), "test".into()],
             directory: ".".into(),
-            edit_id: None,
-            preview: None,
-            verification: false,
-            outputs: Vec::new(),
-            external_input: None,
-            https_origin: None,
-            resume: None,
-            background: false,
-            user_config: false,
-            access: None,
+            ..super::super::Arguments::default()
         };
         let snap = "a".repeat(64);
         let id = ledger

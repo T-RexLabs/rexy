@@ -344,6 +344,83 @@ fn rejected_workspace_calls_explain_the_correction_before_dispatch() -> Result<(
 }
 
 #[test]
+fn escalation_review_gets_the_actual_boundary_and_can_only_approve_once() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let project = root.path().join("project");
+    fs::create_dir(&project)?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()).replace(
+            "host = false",
+            r#"host = true, reviewer = "automatic_with_escalation""#,
+        ),
+    )?;
+    let (_server, mut call) = connect(root.path(), &project, &config, true)?;
+    call("initialize", json!({"version": VERSION}))?;
+    if call("permissions.list", Value::Null)?["host"] != true {
+        assert!(std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_none());
+        return Ok(());
+    }
+    call("session.open", json!({"session":"shared"}))?;
+    call(
+        "permissions.session",
+        json!({"session":"shared","profile":"trusted","clear":false}),
+    )?;
+    let fixture = thread::spawn(move || -> Result<(), Failure> {
+        let (mut connection, _, body) = read_provider_request(&listener)?;
+        let projection = model_projection(&body)?;
+        assert!(projection["turn_tools"]
+            .to_string()
+            .contains("require_escalated"));
+        let command = json!({"name":"workspace.command","arguments":{
+            "argv":["/usr/bin/printf","native"],"preview":false,
+            "sandbox_permissions":"require_escalated","justification":"Test native launch"
+        }});
+        for answer in ["allow", "deny"] {
+            send_tools(connection, &json!([command]))?;
+            let (review, _, body) = read_provider_request(&listener)?;
+            assert!(body["messages"][0]["content"]
+                .as_str()
+                .is_some_and(|s| s.contains("outside the sandbox")));
+            let projection = model_projection(&body)?;
+            let input: Value = serde_json::from_str(
+                projection["messages"][0]["text"]
+                    .as_str()
+                    .ok_or("missing input")?,
+            )?;
+            assert_eq!(input["network"], true);
+            assert_eq!(input["justification"], "Test native launch");
+            send_review(
+                review,
+                &json!({"decision":answer,"reason":"fixture decision"}).to_string(),
+            )?;
+            let (next, _, _) = read_provider_request(&listener)?;
+            connection = next;
+        }
+        send_reply(connection, "Reviewed twice.")
+    });
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"test","text":"Test native launch."}),
+    )?;
+    let page = wait_for_reply(&mut call, "Reviewed twice.")?;
+    fixture.join().map_err(|_| "Review fixture failed")??;
+    let rows = page["commands"].as_array().ok_or("missing rows")?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["state"], "succeeded");
+    assert!(rows[0]["policy"]
+        .as_str()
+        .is_some_and(|s| s.contains("outside sandbox")));
+    assert!(rows[0]["permission"]["reason"]
+        .as_str()
+        .is_some_and(|s| s.contains("Test native launch")));
+    Ok(())
+}
+
+#[test]
 fn independent_command_review_allows_refuses_and_escalates_without_overriding_rules(
 ) -> Result<(), Failure> {
     let root = tempfile::tempdir()?;

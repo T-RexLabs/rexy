@@ -121,3 +121,11 @@ On macOS, a loopback provider invoked the confined host tools in a temporary wor
 In one macOS arm64 research session, three of six concurrent page reads failed with HTTP 429. A replay through the native reader used the same six public URLs and character limits with search disabled. All six returned readable text, including a page that moved to another public host. This observation covers one batch. The replay used no model account.
 
 The loopback tests check that a search quota failure leaves direct reads available, a redirect to a private address fails, and repeated excerpts keep the source citation. The public search test initially received a challenge. The HTTP/2-capable client returned search hits and the requested documentation through a scripted model. Run `cargo test --locked -p rexy-server --test providers web_research:: -- --include-ignored` for that public check. Its result depends on the sites and does not establish search availability or model quality.
+
+### One command outside confinement
+
+On macOS arm64, the original server rejected the new request before it could save an approval. With the candidate server, the same isolated Kingdom `TestSeatbeltNativeLaunch` executable failed under approved loopback access with `sandbox_apply: Operation not permitted` (probe exit 71). It passed after one explicit approval outside Seatbelt. The executable's SHA-256 was unchanged.
+
+Run `REXY_TEST_HOST_CONFINEMENT=1 mise exec -- cargo test --locked -p rexy-server escalation` on a supported host. In a disposable workspace, ordinary approval left the fixture's Git metadata protected. The escalated invocation wrote once, omitted the fixture token and SSH agent socket, and returned its output to the session. A second request needed a new decision. Disabling network access across restart blocked approval. After restoring access, the running command accepted cancellation. A loopback reviewer received the full scope and reason, approved one invocation and denied the next. This tests review routing with scripted responses.
+
+In an isolated 110 × 35 tmux terminal, F2 and Enter showed the directory, JSON arguments, outside-sandbox policy, credential warning and justification. The only decisions were approve, reject and withdraw. Pressing R recorded a rejection without execution.

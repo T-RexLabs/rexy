@@ -124,7 +124,11 @@ pub(super) fn run_on_host(
             "The session profile allows this command under host confinement"
         }
         Admission::Reviewed(reason) => {
-            policy.push_str(" · independent review");
+            if args.escalated() {
+                super::REVIEWED_ESCALATION.clone_into(&mut policy);
+            } else {
+                policy.push_str(" · independent review");
+            }
             reason.as_str()
         }
         Admission::Offline(reason) => {

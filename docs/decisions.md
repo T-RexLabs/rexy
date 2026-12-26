@@ -495,3 +495,9 @@ A pasted image path can change or disappear before a retry. The client takes a s
 Schema 45 binds the ordered image set to the inbox entry in the same transaction as the text. Reusing the message ID with different image data fails. Text-only history and saved model checkpoints keep their existing format. On dispatch, the worker loads images for the selected user events, keeping the newest complete sets within 16 MiB of encoded data. It marks omitted older sets in the provider input. The read ends before the network call. No goal contract or evidence identity changes.
 
 The terminal uses a distinct protocol 7 method, `session.send_images`. An older server can reject it without silently accepting the prompt as text. Upgrade the server and client together. Older servers cannot open the upgraded database.
+
+## Review one command outside host confinement
+
+A native test that starts Seatbelt can fail under a second Seatbelt policy. Granting loopback access does not solve this. Rexy accepts an explicit request and a reason through `workspace.command`. The server records the scope on the immutable command row. The existing worker selects the launcher from that scope. Environment filtering, process group cleanup, time limits, output capture and resumption use the same path.
+
+The embedded Cedar policy keeps ordinary approvals and reusable grants confined. It blocks escalation in Restricted and when the host cannot grant unrestricted network access. Existing automatic review assumes offline execution. Only the operator can opt into independent review of eligible escalations in Trusted. The reviewer receives the actual file and network scope. A decision covers one invocation in the live workspace. It does not bind the contents of scripts or dependencies. The independent verifier and its evidence rules are unchanged.

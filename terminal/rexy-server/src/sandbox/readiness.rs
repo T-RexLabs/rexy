@@ -145,7 +145,7 @@ impl Readiness {
                     "Bubblewrap"
                 };
                 status["confinement"] = format!(
-                    "Host commands run inside {backend}. If a nested sandbox cannot start, report the exact check blocked inside Rexy. Verify it independently before diagnosing the host."
+                    "Host commands normally run inside {backend}. For a nested sandbox that cannot start, request a separate escalation if available and authorized. Report any blocked check before diagnosing the host."
                 ).into();
                 status["credentials"] = format!(
                     "Ordinary host commands filter environment names containing {}. An absent value here cannot establish the operator's settings. Only use user_config for an eligible direct CLI with an approved grant. Never request a secret in chat.",

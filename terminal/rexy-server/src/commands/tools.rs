@@ -227,6 +227,7 @@ impl Propose {
             return Err("workspace_command_requires_work");
         }
         if (args.access.is_some()
+            || args.escalated()
             || super::is_service(&args.argv)
             || args.user_config
             || args.multiline())
@@ -364,7 +365,12 @@ impl Propose {
                 }
                 match reviewed.decision {
                     review::Decision::Allow => {
-                        reason = Some(super::automatic::Admission::Reviewed(reviewed.reason));
+                        let approval = if let Some(why) = &args.justification {
+                            format!("{} · Requested reason: {why}", reviewed.reason)
+                        } else {
+                            reviewed.reason
+                        };
+                        reason = Some(automatic::Admission::Reviewed(approval));
                     }
                     review::Decision::Deny => {
                         return Ok(Outcome::Succeeded(json!({
@@ -375,16 +381,14 @@ impl Propose {
                     review::Decision::Ask => {
                         verdict.reason = reviewed.reason;
                         verdict.suggestions.clear();
+                        verdict.review_eligible = false;
+                        verdict.decision = Decision::Ask;
                     }
                 }
             }
         }
         if reason.is_some() || route == Route::Rule {
-            if matches!(
-                reason,
-                Some(automatic::Admission::Offline(_) | automatic::Admission::Reviewed(_))
-            ) || !plan.network
-            {
+            if matches!(reason, Some(automatic::Admission::Offline(_))) || !plan.network {
                 run.network = false;
             }
             return automatic::run_on_host(
@@ -397,6 +401,9 @@ impl Propose {
                 reason.as_ref(),
             )
             .map_err(|_| "host_command_unavailable");
+        }
+        if args.escalated() {
+            return self.request_resources(context, args, host, run, verdict, &plan);
         }
         // An exact session offer covers offline commands only, including the
         // first invocation in a Trusted session with manual review enabled.
@@ -461,7 +468,10 @@ impl Propose {
             .then(|| verdict.reason.clone());
         verdict.suggestions.clear();
         let mut offer = SessionOffer::None;
-        let policy = if args.user_config {
+        let policy = if let Some(reason) = &args.justification {
+            verdict.reason = format!("Outside the sandbox, this command and its children can read credentials, change files anywhere your account can and use the network. Output is saved and shared with the model. Requested reason: {reason}");
+            super::ESCALATED_POLICY.to_owned()
+        } else if args.user_config {
             let grant = crate::sandbox::user_config::Grant::resolve(
                 &args.argv,
                 &args.directory,
@@ -626,7 +636,7 @@ impl TurnTool for Propose {
 
     fn description(&self) -> &'static str {
         if self.settings.host.is_some() {
-            "Run a command on the operator's machine in the workspace, with their installed tools. Prefer direct argv. Shell command substitution $(...) usually requires approval even in Trusted mode. When a command needs a file list, get the list first and pass the relevant paths as separate arguments. Use [\"bash\", \"-c\", \"...\"] for pipes and && when needed. Commands can write only the workspace and temporary files. For requested Git changes in the workspace root use direct argv, e.g. [\"git\",\"add\",\"--\",\"path\"] then [\"git\",\"commit\",\"-m\",\"message\"]. Inspect unstaged changes before adding a file and staged changes before committing. Staging is whole-file only. If a file includes unrelated edits, leave it unstaged and report the overlap. Do not create temporary patches for git apply --cached. Use git restore --staged, branch or switch for local operations. Git writes run with hooks disabled. Local Git writes have network off. Pull, merge, rebase, push and destructive operations require operator approval. Shell scripts and wrappers cannot write .git. Request one command at a time and check its result. Use preview=false for normal execution. Standard runs eligible commands offline under host confinement. Restricted requires review of unclassified commands. Trusted can use the configured network. Operator rules and review settings still apply. Outside Restricted request access=network when needed, or access=loopback for local TCP on macOS. Only retry after checking for partial effects. Never request credentials in arguments. For a direct installed CLI that needs a saved login, request user_config=true and, only if needed, access=network together. Network alone does not grant saved logins. The operator can configure paths, a temporary writable copy or a token for the program. Request user_config for these too. Session grants cover exact commands or approved prefixes. Trusted can also use explicitly trusted tools in this workspace or user configuration. Never assume a different operation is covered. Never print tokens or export credentials. Use the detected host toolchain inventory and disposable tool state where provided. Network-enabled host commands use fresh dependency caches for Cargo, Go and pnpm. Run dependent steps together if they need those downloads. If workspace staging exceeds a limit, inspect generated files with workspace.git status. Do not remove or move user files to fit a snapshot. This does not grant installation or project-trust permission. Host confinement can prevent tmux from allocating terminals and nested sandboxes from starting. Report blocked checks separately. Set verification=true and preview=false for checks in the independent verifier sandbox. On macOS, for authorized private TCP tests use verification=true and preview=false with the provisioned development guest: its loopback is private to the VM, not the host or external network. Use its detected tools and leave CARGO_HOME and CARGO_TARGET_DIR as provisioned; /tmp is small scratch space, not a build target. Commands that need approval report approval_required and the reason. Withdraw superseded pending requests with workspace.command_stop. Check the returned state before starting a replacement to avoid duplicate work. Omit resume for ordinary commands so an approval delivers the saved outcome. Set resume=false only when the user explicitly wants no continuation. A command_completion finding supersedes the earlier approval request for that id. Its state is the actual outcome: succeeded means the command ran successfully, rejected means it did not run. Use workspace.command_result only for more detail. Never repeat a completed command to check its status. Some commands are refused by operator rules. Set background=true with preview=false to start a long-running command (a dev server, a watcher, a slow test run) and return at once with its command_id and state running; read its output so far with workspace.command_result, stop it with workspace.command_stop, and the session is woken with a command_completion finding when it settles. A background command follows the same permission, review and sandbox rules; one that needs approval reports approval_required and starts after approval. Background commands run on the host only, keep the 10 minute host time limit, and are marked interrupted, never succeeded, if the server stops. Set preview=true to ask for approval even when a rule allows the command. To check a pending edit in an isolated copy, pass preview=true and edit_id."
+            "Run a command on the operator's machine in the workspace, with their installed tools. Prefer direct argv. Shell command substitution $(...) usually requires approval even in Trusted mode. When a command needs a file list, get the list first and pass the relevant paths as separate arguments. Use [\"bash\", \"-c\", \"...\"] for pipes and && when needed. Confined commands can write only the workspace and temporary files. For requested Git changes in the workspace root use direct argv, e.g. [\"git\",\"add\",\"--\",\"path\"] then [\"git\",\"commit\",\"-m\",\"message\"]. Inspect unstaged changes before adding a file and staged changes before committing. Staging is whole-file only. If a file includes unrelated edits, leave it unstaged and report the overlap. Do not create temporary patches for git apply --cached. Use git restore --staged, branch or switch for local operations. Git writes run with hooks disabled. Local Git writes have network off. Pull, merge, rebase, push and destructive operations require operator approval. Shell scripts and wrappers cannot write .git. Request one command at a time and check its result. Use preview=false for normal execution. Standard runs eligible commands offline under host confinement. Restricted requires review of unclassified commands. Trusted can use the configured network. Operator rules and review settings still apply. Outside Restricted request access=network when needed, or access=loopback for local TCP on macOS. Only retry after checking for partial effects. Never request credentials in arguments. For a direct installed CLI that needs a saved login, request user_config=true and, only if needed, access=network together. Network alone does not grant saved logins. The operator can configure paths, a temporary writable copy or a token for the program. Request user_config for these too. Session grants cover exact commands or approved prefixes. Trusted can also use explicitly trusted tools in this workspace or user configuration. Never assume a different operation is covered. Never print tokens or export credentials. Use the detected host toolchain inventory and disposable tool state where provided. Network-enabled host commands use fresh dependency caches for Cargo, Go and pnpm. Run dependent steps together if they need those downloads. If workspace staging exceeds a limit, inspect generated files with workspace.git status. Do not remove or move user files to fit a snapshot. This does not grant installation or project-trust permission. Host confinement can block tmux and nested sandboxes. If a necessary command needs to run outside confinement, request sandbox_permissions=require_escalated with a short justification when available. Check for partial effects before retrying. Never use escalation to override a refusal or obtain credentials. Report blocked checks separately. Set verification=true and preview=false for checks in the independent verifier sandbox. On macOS, for authorized private TCP tests use verification=true and preview=false with the provisioned development guest: its loopback is private to the VM, not the host or external network. Use its detected tools and leave CARGO_HOME and CARGO_TARGET_DIR as provisioned; /tmp is small scratch space, not a build target. Commands that need approval report approval_required and the reason. Withdraw superseded pending requests with workspace.command_stop. Check the returned state before starting a replacement to avoid duplicate work. Omit resume for ordinary commands so an approval delivers the saved outcome. Set resume=false only when the user explicitly wants no continuation. A command_completion finding supersedes the earlier approval request for that id. Its state is the actual outcome: succeeded means the command ran successfully, rejected means it did not run. Use workspace.command_result only for more detail. Never repeat a completed command to check its status. Some commands are refused by operator rules. Set background=true with preview=false to start a long-running command (a dev server, a watcher, a slow test run) and return at once with its command_id and state running; read its output so far with workspace.command_result, stop it with workspace.command_stop, and the session is woken with a command_completion finding when it settles. A background command follows the same permission, review and sandbox rules; one that needs approval reports approval_required and starts after approval. Background commands run on the host only, keep the 10 minute host time limit, and are marked interrupted, never succeeded, if the server stops. Set preview=true to ask for approval even when a rule allows the command. To check a pending edit in an isolated copy, pass preview=true and edit_id."
         } else if self.readiness.can_offer_development() {
             "Run a command in the configured Linux development guest with no host or external network access. Provisioned guests can run private loopback tests. For Rexy checks use mise exec -- cargo test --locked -p rexy-tui. Pass argv and preview=false to use the provisioned tools, Cargo cache and build target. Leave CARGO_HOME and CARGO_TARGET_DIR unchanged; do not redirect builds to /tmp. Use workspace.read and workspace.search for source inspection. Explicit reviews run in the standard guest. To review a command against a pending edit, pass preview=true and the edit_id."
         } else {
@@ -653,6 +663,8 @@ impl TurnTool for Propose {
             schema["properties"]["user_config"] = json!({"type":"boolean","description":"Request the installed program’s configured resources or read-only ~/.config/PROGRAM or ~/.PROGRAM. Requires a matching grant or operator approval in Standard or Trusted. No shells, wrappers, staged inputs, background commands or Git writes. Combine with access=network for a signed-in remote operation."});
         }
         if self.settings.host.as_ref().is_some_and(|host| host.network) {
+            schema["properties"]["sandbox_permissions"] = json!({"enum":["use_default","require_escalated"],"description":"Default commands are confined. Outside Restricted, request require_escalated only if the task needs one command outside confinement, such as a native Seatbelt test. Requires justification and separate review. Full user and network access. No background, access, user_config, Git writes, checks or staged inputs."});
+            schema["properties"]["justification"] = json!({"type":"string","description":"Only with require_escalated. Explain why this command needs to run outside the sandbox. One line, up to 512 UTF-8 bytes. No secrets."});
             let scopes = if cfg!(target_os = "macos") {
                 vec!["network", "loopback"]
             } else {

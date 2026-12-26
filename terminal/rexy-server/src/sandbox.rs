@@ -298,8 +298,18 @@ pub(crate) fn run_on_host_with_progress(
             argv: &command.argv,
             network: grant.as_ref().map_or(network, |grant| grant.network),
         };
+        let boundary = match command.policy.as_str() {
+            crate::commands::ESCALATED_POLICY | crate::commands::REVIEWED_ESCALATION => {
+                if !network || access.is_some() || grant.is_some() {
+                    return Err(io::Error::other("Invalid escalation scope"));
+                }
+                host::Boundary::Escalated
+            }
+            _ => host::Boundary::Confined,
+        };
         Ok(settle(host::execute_with_progress(
             &host,
+            boundary,
             host::MAX_RUNTIME,
             stopping,
             progress,
