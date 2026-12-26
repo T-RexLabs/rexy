@@ -1168,6 +1168,51 @@ fn auto_routing_without_detail_shows_the_general_fallback() -> io::Result<()> {
 }
 
 #[test]
+fn expanded_reasoning_renders_markdown_and_keeps_links_on_screen_rows() -> io::Result<()> {
+    use ratatui_core::style::Modifier;
+
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.activity.ingest_updates(
+        vec![rexy_protocol::ModelUpdate {
+            sequence: 1,
+            summary: concat!(
+                "**Committing reviewed changes**\n",
+                "Reviewing prompts and cancellation before the next step.\n",
+                "Reading `src/lib.rs`."
+            )
+            .into(),
+            commentary: "Checking `src/main.rs`.".into(),
+        }],
+        1,
+    );
+    app.activity.toggle_summary(1);
+    for width in [44, 96] {
+        let mut terminal = Terminal::new(TestBackend::new(width, 24)).map_err(io::Error::other)?;
+        terminal
+            .draw(|frame| app.viewport = draw(frame, &app))
+            .map_err(io::Error::other)?;
+        let display = screen_text(&terminal, width);
+        assert!(!display.contains("**"), "{display}");
+        let (header, _) = app.viewport.summaries[0];
+        let buffer = terminal.backend().buffer();
+        let first = &buffer[(header.x, header.y + 1)];
+        assert_eq!(first.symbol(), "C");
+        assert!(first.modifier.contains(Modifier::BOLD));
+        assert_eq!(
+            buffer[(header.x, header.y + 2)].fg,
+            app.ui.theme.surface.muted
+        );
+        assert_eq!(app.viewport.files.len(), 2);
+        for ((area, target), path) in app.viewport.files.iter().zip(["src/lib.rs", "src/main.rs"]) {
+            assert_eq!(target.as_ref(), path);
+            assert_eq!(buffer[(area.x, area.y)].symbol(), "s", "{display}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn progress_keeps_tool_order_and_separates_summaries_from_replies() -> io::Result<()> {
     use crate::{
         app::Input,
@@ -1656,7 +1701,10 @@ fn wrapped_table_links_match_the_selectable_terminal_cells() -> io::Result<()> {
             assert_eq!(viewport.file_at(area.right() - 1, area.y), Some(path));
             assert_eq!(viewport.file_at(area.x - 1, area.y), None);
             selection.down(Position::new(area.x, area.y));
-            assert!(!selection.up(Position::new(area.right() - 1, area.y)));
+            assert_eq!(
+                selection.up(Position::new(area.right() - 1, area.y)),
+                crate::selection::Release::Selected
+            );
             copied.push_str(
                 &selection
                     .text()
@@ -2589,7 +2637,37 @@ fn unfinished_work_explains_the_stop_and_shows_how_to_inspect_it() -> io::Result
 }
 
 #[test]
-fn work_goal_uses_the_second_header_row_and_opens_without_a_prompt() -> io::Result<()> {
+fn task_counts_share_the_suggestion_row_without_covering_the_review_key() -> io::Result<()> {
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.improvement_suggestion = Some(1);
+    app.work_goal = Some(rexy_protocol::WorkGoal {
+        objective: "Try Rexy as an opt-in planning backend".into(),
+        next: None,
+        total: 18,
+        done: 14,
+        blocked: 3,
+        decisions: 0,
+        deferred: 0,
+        needs_review: 0,
+        proposed: false,
+    });
+    let display = screen(&app, 100, 24)?;
+    let row = display
+        .lines()
+        .find(|line| line.contains("Improvement suggested"))
+        .ok_or_else(|| io::Error::other("missing suggestion"))?;
+    assert!(
+        row.trim_start()
+            .starts_with("F8 Tasks · 4 open · 3 blocked"),
+        "{display}"
+    );
+    assert!(row.trim_end().ends_with("F6 Review"), "{display}");
+    Ok(())
+}
+
+#[test]
+fn work_goal_counts_follow_the_activity_and_open_without_a_prompt() -> io::Result<()> {
     use crate::connection::{Connection, Notice};
     use rexy_protocol::Call;
     use serde_json::json;
@@ -2613,32 +2691,119 @@ fn work_goal_uses_the_second_header_row_and_opens_without_a_prompt() -> io::Resu
         ),
         &connection,
     )?;
+    app.title = Some("Terminal improvements".into());
     let display = screen(&app, 110, 24)?;
-    let row = display.lines().nth(1).unwrap_or_default();
-    for text in [
-        "7/12 done",
-        "1 blocked",
-        "2 deferred",
-        "2 to review",
-        "Daily development",
-        "Recover drafts",
-    ] {
-        assert!(row.contains(text), "{display}");
-    }
-    assert!(screen(&app, 32, 18)?.contains("7/12 done"));
-    assert!(!screen(&app, 32, 10)?.contains("7/12 done"));
+    let mut header = display.lines();
+    assert!(header
+        .next()
+        .unwrap_or_default()
+        .contains("Terminal improvements"));
+    let goal = header.next().unwrap_or_default();
+    assert!(goal.contains("Daily development") && goal.contains("Recover drafts"));
+    assert!(!display.contains("7/12 done"), "{display}");
+    let counts = "F8 Tasks · 5 open · 1 blocked · 2 deferred · 2 to review";
+    assert!(
+        display
+            .lines()
+            .rev()
+            .take(7)
+            .any(|line| line.contains(counts)),
+        "{display}"
+    );
+    assert!(screen(&app, 32, 18)?.contains("F8 Tasks · 5 open"));
+    assert!(!screen(&app, 32, 10)?.contains("F8 Tasks"));
+    app.phase = Phase::Running;
+    app.current_provider = Some("ChatGPT".into());
+    app.activity.ingest(
+        rexy_protocol::ActivityPage {
+            work: Some(rexy_protocol::WorkStep::WaitingForModel),
+            work_started_at_ms: Some(1000),
+            task_stage: None,
+            summarizing: false,
+            records: Vec::new(),
+            tool_calls: Vec::new(),
+        },
+        0,
+        0,
+    );
+    let display = screen_at(&app, 110, 24, 3500)?;
+    let row = display
+        .lines()
+        .find(|line| line.contains(counts))
+        .unwrap_or_default();
+    assert!(
+        row.contains("Waiting for ChatGPT · 2s") && row.contains("Ctrl+C Pause"),
+        "{display}"
+    );
+    let small = screen_at(&app, 32, 18, 3500)?;
+    assert!(
+        small.contains("F8 Tasks · 5 open") && small.contains("Ctrl+C"),
+        "{small}"
+    );
     let mut terminal = Terminal::new(TestBackend::new(110, 24)).map_err(io::Error::other)?;
     terminal
         .draw(|frame| app.viewport = draw(frame, &app))
         .map_err(io::Error::other)?;
     let area = app
         .viewport
-        .goal
-        .ok_or_else(|| io::Error::other("no goal"))?;
+        .progress
+        .ok_or_else(|| io::Error::other("no progress"))?;
+    assert_eq!(usize::from(area.width), counts.width());
+    assert!(area.y > 16);
     app.click_transcript(area.x, area.y, &connection)?;
     assert!(
         matches!(calls.try_recv(),Ok(Call::SessionRoadmap{session,source:None}) if session=="fixture")
     );
+    assert_eq!(app.composer.text, "Keep this draft");
+    assert!(calls.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn f8_opens_unfinished_tasks_first_while_work_continues() -> io::Result<()> {
+    use crate::app::Input;
+    use crate::connection::{Connection, Notice};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use rexy_protocol::Call;
+    use serde_json::json;
+
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("fixture".into());
+    app.phase = Phase::Running;
+    app.composer = Composer::at_end("Keep this draft".into());
+    let key = |code| Input::Key(KeyEvent::new(code, KeyModifiers::NONE));
+    app.input(key(KeyCode::F(8)), &connection)?;
+    let request = calls.try_recv().map_err(io::Error::other)?;
+    assert!(
+        matches!(&request, Call::SessionRoadmap { session, source: None } if session == "fixture")
+    );
+    let reply = json!({"roadmap":{
+        "source":98, "objective":"Try the server", "priority":[0,1],
+        "tasks":[
+            {"id":0,"status":"done","outcome":"Build pilot","note":"Saved","evidence":[12]},
+            {"id":1,"status":"blocked","outcome":"Test login"},
+            {"id":2,"status":"in_progress","outcome":"Trace protocol"},
+            {"id":3,"status":"pending","outcome":"Check tools"},
+            {"id":4,"scope":"deferred","outcome":"Publish"}
+        ]
+    }});
+    app.notice(Notice::Reply(request, reply), &connection)?;
+    let display = screen(&app, 100, 24)?;
+    let mut rows = display.lines();
+    for label in [
+        "Reported done 1/4",
+        "Trace protocol",
+        "Test login",
+        "Check tools",
+        "Build pilot",
+        "#12",
+        "Publish",
+    ] {
+        assert!(rows.any(|row| row.contains(label)), "{display}");
+    }
+    app.input(key(KeyCode::Esc), &connection)?;
+    assert!(app.result.is_none());
     assert_eq!(app.composer.text, "Keep this draft");
     assert!(calls.try_recv().is_err());
     Ok(())

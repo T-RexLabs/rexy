@@ -116,16 +116,20 @@ fn serve(listener: &TcpListener) -> std::io::Result<Vec<WireTurn>> {
     Ok(turns)
 }
 
+const IMAGE: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
 fn enqueue(store: &mut Store, id: &str) -> TestResult {
-    store.enqueue_owned(
-        &Delivery {
-            session: SESSION,
-            actor: OWNER,
-            id,
-            payload: b"Read the project files",
-        },
-        1,
-    )?;
+    let delivery = Delivery {
+        session: SESSION,
+        actor: OWNER,
+        id,
+        payload: b"Read the project files",
+    };
+    if id == "first" {
+        store.enqueue_owned_with_images(&delivery, 1, false, &[IMAGE.into()])?;
+    } else {
+        store.enqueue_owned(&delivery, 1)?;
+    }
     store.activate(SESSION, 1)?;
     Ok(())
 }
@@ -240,6 +244,15 @@ fn compare(api_key: bool) -> TestResult {
     assert_eq!(count.get(), 3);
     let turns = fixture.join().map_err(|_| "wire fixture panicked")??;
     for turn in &turns {
+        let images = turn.body["input"]
+            .as_array()
+            .ok_or("missing input")?
+            .iter()
+            .flat_map(|item| item["content"].as_array().into_iter().flatten())
+            .filter(|part| part["type"] == "input_image")
+            .collect::<Vec<_>>();
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0]["image_url"], IMAGE);
         assert_eq!(turn.body["include"], json!(["reasoning.encrypted_content"]));
         if api_key {
             assert!(turn.body["max_output_tokens"].is_number());

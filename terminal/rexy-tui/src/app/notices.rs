@@ -151,7 +151,10 @@ impl App {
             Call::EditDiff { session, id } if self.session.as_deref() == Some(&session) => {
                 self.edits.save_diff(id, None);
             }
-            Call::Send { .. } | Call::SendAfter { .. } | Call::OperatorCommand { .. } => {
+            Call::Send { .. }
+            | Call::SendImages { .. }
+            | Call::SendAfter { .. }
+            | Call::OperatorCommand { .. } => {
                 self.submission = Submission::Idle;
             }
             Call::ModelCatalog { .. } => {
@@ -269,7 +272,10 @@ impl App {
             | Call::ModelSelect { .. }) => {
                 self.session_policy_reply(call, result, connection)?;
             }
-            Call::Send { .. } | Call::SendAfter { .. } | Call::OperatorCommand { .. } => {
+            Call::Send { .. }
+            | Call::SendImages { .. }
+            | Call::SendAfter { .. }
+            | Call::OperatorCommand { .. } => {
                 self.send_reply(&result, connection)?;
             }
             call @ (Call::SessionQueue { .. } | Call::QueueRevise { .. }) => {

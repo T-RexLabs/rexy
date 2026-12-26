@@ -247,7 +247,7 @@ pub(crate) const BUILTINS: &[Builtin] = &[
     Builtin {
         action: Action::Roadmap,
         name: "roadmap",
-        description: "Inspect the current work goal or /roadmap ID",
+        description: "View tasks for the current goal or /roadmap ID",
         arguments: None,
     },
     Builtin {
@@ -475,7 +475,7 @@ impl From<&Builtin> for Entry {
             Action::OpenFinding => ("Open history result", "Workspace", None),
             Action::SendFinding => ("Send finding to this session", "Workspace", None),
             Action::Context => ("Inspect model context", "Session", None),
-            Action::Roadmap => ("Inspect work roadmap", "Session", None),
+            Action::Roadmap => ("View tasks", "Session", Some("F8")),
             Action::Usage => ("Inspect session usage", "Session", None),
             Action::Queue => ("Manage queued prompts", "Session", Some("Ctrl+G")),
             Action::Steer => ("Steer current work", "Session", None),

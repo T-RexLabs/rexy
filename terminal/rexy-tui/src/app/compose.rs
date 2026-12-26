@@ -113,9 +113,9 @@ impl App {
             self.error = Some("No saved assistant reply to copy.".into());
             return false;
         };
-        match crate::selection::copy(&reply.text) {
-            Ok(()) => {
-                self.status = Some("Sent the latest saved reply to the terminal clipboard.".into());
+        match crate::clipboard::copy(&reply.text) {
+            Ok(message) => {
+                self.status = Some(message.into());
                 true
             }
             Err(error) => {
@@ -148,6 +148,9 @@ impl App {
                 if let Some(id) = self.improvement_suggestion {
                     self.request_improvement(ImprovementCall::ReviewSuggestion { id }, connection)?;
                 }
+            }
+            KeyCode::F(8) if self.session.is_some() => {
+                self.roadmap_command("", connection)?;
             }
             KeyCode::Up | KeyCode::Down if key.modifiers == KeyModifiers::ALT => {
                 if key.code == KeyCode::Up && self.older.through > 0 {
@@ -232,6 +235,14 @@ impl App {
             return Ok(());
         }
         let input = self.composer.text.trim();
+        if !self.composer.images.is_empty()
+            && input.starts_with(['!', '/'])
+            && !input.starts_with("/queue-next ")
+            && !input.starts_with("/steer ")
+        {
+            self.error = Some("Remove the images before running a command.".into());
+            return Ok(());
+        }
         if let Some(command) = self.composer.text.strip_prefix('!') {
             return self.submit_text(command.trim().to_owned(), false, true, connection);
         }
@@ -290,7 +301,13 @@ impl App {
                 let text = clean(&text);
                 let draft =
                     command.map_or_else(|| text.clone(), |command| format!("{command} {text}"));
-                self.composer = Composer::at_end(draft);
+                if !self.composer.images.is_empty() && self.composer.text != draft {
+                    self.error = Some("A submit hook cannot rewrite an image prompt.".into());
+                    return None;
+                }
+                if self.composer.images.is_empty() {
+                    self.composer = Composer::at_end(draft);
+                }
                 Some(text)
             }
             Submit::Block => {
@@ -362,12 +379,29 @@ impl App {
             self.error = None;
             self.status = None;
             self.activity.edit_notice = None;
-            self.persist_draft();
+            if !self.persist_draft() && !self.composer.images.is_empty() {
+                self.error
+                    .get_or_insert_with(|| "Could not save the image draft.".into());
+                return Ok(());
+            }
             let call = if operator_command {
                 Call::OperatorCommand {
                     session,
                     message_id: id,
                     command: text,
+                }
+            } else if !self.composer.images.is_empty() {
+                Call::SendImages {
+                    session,
+                    message_id: id,
+                    text,
+                    images: self
+                        .composer
+                        .images
+                        .iter()
+                        .map(|image| (*image.url).clone())
+                        .collect(),
+                    after_current,
                 }
             } else if after_current {
                 Call::SendAfter {

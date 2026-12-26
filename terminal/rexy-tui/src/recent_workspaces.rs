@@ -61,7 +61,8 @@ impl Store {
         serde_json::to_writer(&mut file, &paths)?;
         file.flush()?;
         file.persist(self.path()).map_err(|error| error.error)?;
-        Ok(())
+        // Release immediately even if a spawned process still has a duplicate.
+        lock.unlock()
     }
 
     fn read(&self) -> Vec<String> {

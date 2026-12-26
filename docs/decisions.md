@@ -442,13 +442,19 @@ The server checks ownership and Work mode before authorization. The policy sees 
 
 Embedding Cedar adds a dependency and increases binary size. It keeps authorization local and lets the same rules govern interactive and agent requests. The Lua settings, protocol version, saved decisions, session grants and verification contracts keep their existing formats. A blocking approval now ends the current activation before the next provider call. The existing durable completion message wakes the session. Older tool results retain their previous reply handling.
 
+## Inspect shell commands in Trusted sessions
+
+A version check waited for approval because the shell stored the result of `command -v` in a variable. Repeated formatting checks hit the same limit. The ordinary scanner still handles simple commands. For supported shell substitutions and control flow, the server uses the Tree-sitter Bash grammar and checks each branch, including nested commands. It inspects computed values as data and limits executable lookups to direct inventory queries. A literal `xargs gofmt` target with known options can also receive this classification. The runner receives the original arguments.
+
+The extra parser adds a native dependency. It lets the server distinguish a recognized command from unsupported syntax without running a shell to inspect it. Cedar only permits automatic execution of this class under Trusted with the default reviewer and host confinement. An operator ask or deny pattern disables that automatic path because computed arguments can change a match. Fixed risks and explicit previews retain review. The classification cannot authorize an escalation or a saved grant. Standard and Restricted retain review. No protocol or storage migration is needed.
+
 ## Keep work goals across owner requests
 
 A nine-outcome review lost its last outcome in the next model input. A later note without a plan could also hide unfinished work. The worker now derives session roadmaps from the original handled work records. This keeps the complete task list available after compaction and restart without adding a second writable copy or migrating goal contracts.
 
 Keep the roadmap advisory. The owner can inspect it without starting work and select a specific goal for continuation. A new request retains its own tool and verification limits. Offer direct goal admission only when the host implements it.
 
-A plan can be saved for discussion before work begins. Short continuations and exact goal names select saved work without a separate classifier call. The model handles other wording and identifies the user instruction for task changes. Keep deferred and removed tasks visible in the history. Use the existing event stream and second header row for progress so ordinary work needs no separate command or polling loop.
+A plan can be saved for discussion before work begins. Short continuations and exact goal names select saved work without a separate classifier call. The model handles other wording and identifies the user instruction for task changes. Keep deferred and removed tasks visible in the history. Use the existing event stream for the goal below the session title and the task counts beside the current activity. Both open the same roadmap without an additional polling loop.
 
 ## Preserve both schema 40 layouts
 
@@ -487,3 +493,17 @@ In a research session, three of six page reads failed because the shared search 
 The terminal server now queries a public search index for discovery and reads pages directly. It parses responses locally. The HTTP client filters the socket addresses returned by DNS, checks redirect targets, rejects HTTPS downgrades and uses no proxy or account state. The destination can see the caller's network address. Search can be disabled independently. The command sandbox retains its own network policy.
 
 The built-in version 1 tools retain their public lookup arguments, session permissions and saved result format. Custom endpoint pins do not match these tools. Remove the former endpoint setting before startup. No session pin, saved observation, goal or verifier is rewritten.
+
+## Keep image snapshots with the original prompt
+
+A pasted image path can change or disappear before a retry. The client takes a snapshot when the user pastes the image. Only the composer can attach local images. Typing a path, replaying model output or recalling text cannot cause a file read.
+
+Schema 45 binds the ordered image set to the inbox entry in the same transaction as the text. Reusing the message ID with different image data fails. Text-only history and saved model checkpoints keep their existing format. On dispatch, the worker loads images for the selected user events, keeping the newest complete sets within 16 MiB of encoded data. It marks omitted older sets in the provider input. The read ends before the network call. No goal contract or evidence identity changes.
+
+The terminal uses a distinct protocol 7 method, `session.send_images`. An older server can reject it without silently accepting the prompt as text. Upgrade the server and client together. Older servers cannot open the upgraded database.
+
+## Review one command outside host confinement
+
+A native test that starts Seatbelt can fail under a second Seatbelt policy. Granting loopback access does not solve this. Rexy accepts an explicit request and a reason through `workspace.command`. The server records the scope on the immutable command row. The existing worker selects the launcher from that scope. Environment filtering, process group cleanup, time limits, output capture and resumption use the same path.
+
+The embedded Cedar policy keeps ordinary approvals and reusable grants confined. It blocks escalation in Restricted and when the host cannot grant unrestricted network access. Existing automatic review assumes offline execution. Only the operator can opt into independent review of eligible escalations in Trusted. The reviewer receives the actual file and network scope. A decision covers one invocation in the live workspace. It does not bind the contents of scripts or dependencies. The independent verifier and its evidence rules are unchanged.

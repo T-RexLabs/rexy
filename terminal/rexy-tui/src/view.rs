@@ -8,7 +8,6 @@ use self::palette::Suggestions;
 use self::panels::panels_view;
 use self::results::result_view;
 use self::status::activity_status;
-use self::style::phase_style;
 use self::workspace::{header_view, workspace_view};
 use crate::app::{App, Phase};
 #[cfg(test)]
@@ -56,6 +55,7 @@ pub(crate) struct Viewport {
     pub(crate) height: Option<u16>,
     pub(crate) transcript: Option<Rect>,
     pub(crate) goal: Option<Rect>,
+    pub(crate) progress: Option<Rect>,
     pub(crate) rendered_scroll: Option<usize>,
     pub(crate) rendered_command_scroll: Option<u16>,
     pub(crate) workspace: Option<WorkspaceViewport>,
@@ -177,8 +177,11 @@ pub(crate) fn draw_in(
         .saturating_sub(header_rows + composer_rows + status_rows);
     let show_activity = composer_rows > 0 && !activity.label.is_empty();
     let activity_padding = u16::from(show_activity && available >= 6);
+    let show_goal =
+        composer_rows > 0 && header_rows > 1 && app.work_goal.is_some() && !app.has_surface();
     let activity_rows =
-        u16::from(show_activity || (composer_rows > 0 && area.height >= 18)) + 2 * activity_padding;
+        u16::from(show_activity || show_goal || (composer_rows > 0 && area.height >= 18))
+            + 2 * activity_padding;
     let spare = available.saturating_sub(activity_rows);
     let inline_rows = suggestions
         .as_ref()
@@ -213,14 +216,7 @@ pub(crate) fn draw_in(
     } else {
         viewport = panels_view(frame, app, body);
         viewport.goal = workspace::goal_row(frame, app, inset_row(header));
-        (viewport.redraw_after, visible_shortcut) = render_activity(
-            frame,
-            &activity,
-            phase_style(&app.phase, &app.ui.theme.activity),
-            activity_area,
-            activity_padding,
-            surface,
-        );
+        visible_shortcut = render_activity(frame, app, &activity, activity_area, &mut viewport);
         let focused = chat_focus
             && dialog_rows == 0
             && app.access_review.is_none()

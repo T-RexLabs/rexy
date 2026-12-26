@@ -287,6 +287,140 @@ fn host_approval_provider(listener: &TcpListener) -> Result<(), Failure> {
 }
 
 #[test]
+fn rejected_workspace_calls_explain_the_correction_before_dispatch() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let project = root.path().join("project");
+    fs::create_dir(&project)?;
+    fs::write(project.join("notes.md"), "old")?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()),
+    )?;
+    let fixture = thread::spawn(move || -> Result<Value, Failure> {
+        let (connection, _, initial) = read_provider_request(&listener)?;
+        let host = &work_state(&model_projection(&initial)?)?["host"];
+        assert!(host["command"].get("confinement").is_none());
+        send_tools(
+            connection,
+            &json!([
+                {"name":"workspace.search_history","arguments":{"query":"test","kind":"command","limit":5}},
+                {"name":"workspace.search","arguments":{"path":".","regex":true,"query":"func (.*requireActive"}},
+                {"name":"workspace.replace","arguments":{"path":"notes.md","revision":"a".repeat(64),"preview":false,
+                    "edits":[{"expected_text":"old","replacement":"new"},{"expected_text":"new","replacement_text":"changed","replacement":"other"}]}}
+            ]),
+        )?;
+        let (connection, _, body) = read_provider_request(&listener)?;
+        send_reply(connection, "reply from openai")?;
+        model_projection(&body)
+    });
+    run_session(root.path(), &project, &config, "openai", true)?;
+    let projection = fixture.join().map_err(|_| "Tool fixture failed")??;
+    assert_eq!(fs::read_to_string(project.join("notes.md"))?, "old");
+    let rejections = projection["messages"]
+        .as_array()
+        .ok_or("Missing messages")?
+        .iter()
+        .filter(|m| m["kind"] == "tool_rejected")
+        .map(|m| serde_json::from_str::<Value>(m["text"].as_str().unwrap_or_default()))
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(rejections.len(), 3);
+    for (rejection, (code, correction)) in rejections.iter().zip([
+        ("invalid_history_query", "Remove limit"),
+        ("invalid_workspace_regex", "unclosed group"),
+        (
+            "invalid_replace_arguments",
+            "edits[1]. Remove replacement_text",
+        ),
+    ]) {
+        assert_eq!(rejection["code"], code);
+        let hint = rejection["hint"].as_str().ok_or("Missing correction")?;
+        assert!(hint.contains(correction), "{hint}");
+        assert!(!hint.contains("requireActive"));
+    }
+    Ok(())
+}
+
+#[test]
+fn escalation_review_gets_the_actual_boundary_and_can_only_approve_once() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let project = root.path().join("project");
+    fs::create_dir(&project)?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()).replace(
+            "host = false",
+            r#"host = true, reviewer = "automatic_with_escalation""#,
+        ),
+    )?;
+    let (_server, mut call) = connect(root.path(), &project, &config, true)?;
+    call("initialize", json!({"version": VERSION}))?;
+    if call("permissions.list", Value::Null)?["host"] != true {
+        assert!(std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_none());
+        return Ok(());
+    }
+    call("session.open", json!({"session":"shared"}))?;
+    call(
+        "permissions.session",
+        json!({"session":"shared","profile":"trusted","clear":false}),
+    )?;
+    let fixture = thread::spawn(move || -> Result<(), Failure> {
+        let (mut connection, _, body) = read_provider_request(&listener)?;
+        let projection = model_projection(&body)?;
+        assert!(projection["turn_tools"]
+            .to_string()
+            .contains("require_escalated"));
+        let command = json!({"name":"workspace.command","arguments":{
+            "argv":["/usr/bin/printf","native"],"preview":false,
+            "sandbox_permissions":"require_escalated","justification":"Test native launch"
+        }});
+        for answer in ["allow", "deny"] {
+            send_tools(connection, &json!([command]))?;
+            let (review, _, body) = read_provider_request(&listener)?;
+            assert!(body["messages"][0]["content"]
+                .as_str()
+                .is_some_and(|s| s.contains("outside the sandbox")));
+            let projection = model_projection(&body)?;
+            let input: Value = serde_json::from_str(
+                projection["messages"][0]["text"]
+                    .as_str()
+                    .ok_or("missing input")?,
+            )?;
+            assert_eq!(input["network"], true);
+            assert_eq!(input["justification"], "Test native launch");
+            send_review(
+                review,
+                &json!({"decision":answer,"reason":"fixture decision"}).to_string(),
+            )?;
+            let (next, _, _) = read_provider_request(&listener)?;
+            connection = next;
+        }
+        send_reply(connection, "Reviewed twice.")
+    });
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"test","text":"Test native launch."}),
+    )?;
+    let page = wait_for_reply(&mut call, "Reviewed twice.")?;
+    fixture.join().map_err(|_| "Review fixture failed")??;
+    let rows = page["commands"].as_array().ok_or("missing rows")?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["state"], "succeeded");
+    assert!(rows[0]["policy"]
+        .as_str()
+        .is_some_and(|s| s.contains("outside sandbox")));
+    assert!(rows[0]["permission"]["reason"]
+        .as_str()
+        .is_some_and(|s| s.contains("Test native launch")));
+    Ok(())
+}
+
+#[test]
 fn independent_command_review_allows_refuses_and_escalates_without_overriding_rules(
 ) -> Result<(), Failure> {
     let root = tempfile::tempdir()?;
@@ -352,15 +486,29 @@ fn independent_command_review_allows_refuses_and_escalates_without_overriding_ru
 fn drive_command_reviews(listener: &TcpListener) -> Result<(), Failure> {
     let (connection, _, body) = read_provider_request(listener)?;
     let projection = model_projection(&body)?;
-    let guide = projection["turn_tools"]
+    let host = &work_state(&projection)?["host"];
+    assert!(host["command"]["confinement"]
+        .as_str()
+        .is_some_and(|text| text.contains("nested sandbox")));
+    assert!(host["command"]["credentials"]
+        .as_str()
+        .is_some_and(|text| text.contains("KEY") && text.contains("user_config")));
+    assert!(host["verification"].get("credentials").is_none());
+    let command = projection["turn_tools"]
         .as_array()
         .and_then(|tools| {
             tools
                 .iter()
                 .find(|tool| tool["name"] == "workspace.command")
         })
-        .and_then(|tool| tool["description"].as_str())
+        .ok_or("Missing command tool")?;
+    let guide = command["description"]
+        .as_str()
         .ok_or("Missing command guidance")?;
+    assert!(guide.contains("$(...)"));
+    assert!(command["arguments"]["properties"]["argv"]["description"]
+        .as_str()
+        .is_some_and(|text| text.contains("1600 UTF-8 bytes")));
     assert!(guide.contains("verification=true and preview=false"));
     assert!(guide.contains("leave CARGO_HOME and CARGO_TARGET_DIR as provisioned"));
     assert!(!guide.contains("put guest build output in /tmp"));
@@ -368,6 +516,9 @@ fn drive_command_reviews(listener: &TcpListener) -> Result<(), Failure> {
         .into_iter().map(|file| json!({"name":"workspace.command","arguments":{"argv":["touch",file],"preview":false}})).collect();
     calls.push(
         json!({"name":"workspace.command","arguments":{"argv":["cat",".env"],"preview":false}}),
+    );
+    calls.push(
+        json!({"name":"workspace.command","arguments":{"argv":["python3","-c","x".repeat(1921)],"preview":false}}),
     );
     send_tools(connection, &json!(calls))?;
     for (file, answer) in [
@@ -411,6 +562,9 @@ fn drive_command_reviews(listener: &TcpListener) -> Result<(), Failure> {
     let projection = model_projection(&body)?;
     assert!(projection.to_string().contains("Outside the request"));
     assert!(projection.to_string().contains("operator_command_denied"));
+    assert!(projection["messages"]
+        .to_string()
+        .contains("command_argv_exceeds_1600_bytes_shorten_or_run_script_by_path"));
     send_reply(connection, "Command review finished.")
 }
 

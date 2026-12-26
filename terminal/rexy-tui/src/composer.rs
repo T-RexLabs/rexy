@@ -1,3 +1,4 @@
+use crate::images::{Attachment, Paste, MARKER_LEN};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use rexy_protocol::MAX_MESSAGE_BYTES;
 use std::{
@@ -12,7 +13,8 @@ use unicode_width::UnicodeWidthStr;
 pub(crate) struct Composer {
     pub(crate) text: String,
     pub(crate) cursor: usize,
-    undo: VecDeque<(String, usize)>,
+    pub(crate) images: Vec<Attachment>,
+    undo: VecDeque<(String, usize, Vec<Attachment>)>,
     preferred_column: Option<usize>,
     last_typing: Option<Instant>,
 }
@@ -28,6 +30,38 @@ impl Composer {
             text,
             cursor,
             ..Self::default()
+        }
+    }
+
+    pub(crate) fn paste(&mut self, mut paste: Paste) -> Result<(), &'static str> {
+        let total = self
+            .images
+            .iter()
+            .chain(&paste.images)
+            .map(|a| a.url.len())
+            .sum::<usize>();
+        if total > rexy_protocol::MAX_IMAGE_BYTES
+            || self.images.len() + paste.images.len() > rexy_protocol::MAX_IMAGES
+        {
+            return Err("Too many images or too much image data. Send fewer images.");
+        }
+        let start = self.cursor;
+        if !self.insert(&paste.text) {
+            return Err("Message limit is 4 KiB");
+        }
+        for image in &mut paste.images {
+            image.start += start;
+        }
+        self.images.extend(paste.images);
+        self.images.sort_by_key(|image| image.start);
+        self.number_images();
+        Ok(())
+    }
+
+    fn number_images(&mut self) {
+        for (index, image) in self.images.iter().enumerate() {
+            self.text
+                .replace_range(image.start..image.end(), &format!("[Image #{}]", index + 1));
         }
     }
 
@@ -51,7 +85,14 @@ impl Composer {
         self.edit(range, text, false)
     }
 
-    fn edit(&mut self, range: Range<usize>, text: &str, merge: bool) -> bool {
+    fn edit(&mut self, mut range: Range<usize>, text: &str, merge: bool) -> bool {
+        // A deletion touching part of a placeholder removes the whole attachment.
+        for image in &self.images {
+            if range.start < image.end() && range.end > image.start {
+                range.start = range.start.min(image.start);
+                range.end = range.end.max(image.end());
+            }
+        }
         if self.text.len() - range.len() + text.len() > MAX_MESSAGE_BYTES {
             return false;
         }
@@ -61,9 +102,19 @@ impl Composer {
                 if self.undo.len() == 64 {
                     self.undo.pop_front();
                 }
-                self.undo.push_back((self.text.clone(), self.cursor));
+                self.undo
+                    .push_back((self.text.clone(), self.cursor, self.images.clone()));
             }
+            self.images.retain_mut(|image| {
+                if image.start >= range.end {
+                    image.start = image.start - range.len() + text.len();
+                    true
+                } else {
+                    image.end() <= range.start
+                }
+            });
             self.text.replace_range(range, text);
+            self.number_images();
         }
         self.cursor = end;
         self.preferred_column = None;
@@ -73,7 +124,8 @@ impl Composer {
 
     pub(crate) fn undo(&mut self) {
         self.last_typing = None;
-        if let Some((text, cursor)) = self.undo.pop_back() {
+        if let Some((text, cursor, images)) = self.undo.pop_back() {
+            self.images = images;
             self.text = text;
             self.cursor = cursor;
             self.preferred_column = None;
@@ -148,10 +200,17 @@ impl Composer {
             }
             cursor = end;
         }
-        self.cursor = cursor;
+        self.cursor = self
+            .images
+            .iter()
+            .find(|image| image.start < cursor && image.end() > cursor)
+            .map_or(cursor, |image| image.start);
     }
 
     fn previous(&self) -> usize {
+        if self.images.iter().any(|a| a.end() == self.cursor) {
+            return self.cursor - MARKER_LEN;
+        }
         self.text[..self.cursor]
             .grapheme_indices(true)
             .next_back()
@@ -159,6 +218,9 @@ impl Composer {
     }
 
     fn next(&self) -> usize {
+        if self.images.iter().any(|a| a.start == self.cursor) {
+            return self.cursor + MARKER_LEN;
+        }
         self.text[self.cursor..]
             .graphemes(true)
             .next()

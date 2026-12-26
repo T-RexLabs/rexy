@@ -2102,6 +2102,7 @@ fn save_explorer_read_call(
         }],
         memory: Vec::new(),
         max_output_tokens: 256,
+        images: std::collections::BTreeMap::new(),
         response_cache: None,
     };
     let input = store.begin_model_turn(&lease, source, &serde_json::to_vec(&request)?, 11)?;
@@ -2981,6 +2982,7 @@ fn save_parent_control(
         }],
         memory: Vec::new(),
         max_output_tokens: 256,
+        images: std::collections::BTreeMap::new(),
         response_cache: None,
     };
     let input = store.begin_model_turn_for_owner_source(
@@ -3829,6 +3831,145 @@ mod native_commands {
     }
 
     #[test]
+    fn escalation_only_runs_the_reviewed_invocation() -> Result<()> {
+        use rexy_protocol::PermissionProfile::{Restricted, Trusted};
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let root = tempfile::tempdir()?;
+        let config = root.path().join("host.lua");
+        fs::write(
+            &config,
+            r#"return { permissions = { commands = {
+            allow = { "./probe *" }, deny = { "./probe blocked" } } } }"#,
+        )?;
+        let mut server = Server::start_configured(
+            root.path(),
+            "project",
+            0,
+            &["--config", config.to_str().ok_or("config")?],
+            |child| {
+                child
+                    .env("REXY_FIXTURE_TOKEN", "filtered")
+                    .env("SSH_AUTH_SOCK", "filtered");
+            },
+        )?;
+        server.open(SESSION)?;
+        if server.call(&Call::Permissions)?["host"] != true {
+            assert!(std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_none());
+            return Ok(());
+        }
+        let project = root.path().join("project");
+        fs::create_dir_all(project.join(".git"))?;
+        let marker = project.join(".git/probe");
+        let tool = project.join("probe");
+        fs::write(
+            &tool,
+            r#"#!/bin/sh
+set -eu
+test -z "${REXY_FIXTURE_TOKEN-}${SSH_AUTH_SOCK-}"
+echo "$1" >> .git/probe
+echo done
+"#,
+        )?;
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755))?;
+        let change = |profile| Call::SessionPermissions {
+            session: SESSION.into(),
+            profile: Some(profile),
+            clear: false,
+        };
+        server.call(&change(Trusted))?;
+        let normal = propose(
+            &mut server,
+            "preview",
+            r#":exec {"argv":["./probe","once"],"preview":true}"#,
+        )?;
+        decide(&mut server, &normal, CommandDecision::Approve)?;
+        wait_state(&mut server, normal.id, CommandState::Failed)?;
+        assert!(!marker.exists());
+        let request = r#":exec {"argv":["./probe","once"],"sandbox_permissions":"require_escalated","justification":"Test the native launcher"}"#;
+        let row = propose(&mut server, "escalate", request)?;
+        assert!(row.policy.contains("outside sandbox"));
+        let permission = row.permission.as_ref().ok_or("missing warning")?;
+        assert!(permission.reason.contains("Test the native launcher"));
+        assert!(permission.suggested_rules.is_empty() && !permission.session_allowed);
+        for decision in [
+            CommandDecision::SessionApprove,
+            CommandDecision::AlwaysApprove,
+            CommandDecision::ToolWorkspaceApprove,
+            CommandDecision::PrefixSessionApprove,
+        ] {
+            assert!(decide(&mut server, &row, decision).is_err());
+        }
+        server.call(&change(Restricted))?;
+        assert!(decide(&mut server, &row, CommandDecision::Approve).is_err());
+        assert!(!marker.exists());
+        server.call(&change(Trusted))?;
+        let cursor = latest(&mut server)?;
+        decide(&mut server, &row, CommandDecision::Approve)?;
+        let reply = format!("Command #{} · Succeeded\ndone\n", row.id);
+        server.until(SESSION, cursor, |_, events| {
+            ended(events)
+                && events.iter().any(|event| {
+                    matches!(&event.item,
+                EventItem::Assistant { text } if text == &reply)
+                })
+        })?;
+        assert_eq!(
+            output(&mut server, row.id)?.ok_or("output")?.stdout,
+            "done\n"
+        );
+        let again = propose(&mut server, "again", request)?;
+        let cursor = latest(&mut server)?;
+        decide(&mut server, &again, CommandDecision::Reject)?;
+        server.until(SESSION, cursor, |_, events| ended(events))?;
+        let cursor = latest(&mut server)?;
+        server.send(SESSION, "deny", &request.replace("once", "blocked"))?;
+        server.until(SESSION, cursor, |_, events| ended(events))?;
+        assert_eq!(server.history(SESSION, 0)?.commands.len(), 3);
+        assert_eq!(fs::read_to_string(marker)?, "once\n");
+        Ok(())
+    }
+
+    #[test]
+    fn pending_escalation_rechecks_network_and_supports_cancellation() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let config = root.path().join("host.lua");
+        let start = |network: bool| -> Result<Server> {
+            std::fs::write(
+                &config,
+                format!("return {{ permissions = {{ network = {network} }} }}"),
+            )?;
+            let mut server = Server::with_options(
+                root.path(),
+                0,
+                &["--config", config.to_str().ok_or("config")?],
+            )?;
+            server.open(SESSION)?;
+            Ok(server)
+        };
+        let mut server = start(true)?;
+        if server.call(&Call::Permissions)?["host"] != true {
+            assert!(std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_none());
+            return Ok(());
+        }
+        let row = propose(
+            &mut server,
+            "wait",
+            r#":exec {"argv":["/bin/sleep","30"],"resume":false,"sandbox_permissions":"require_escalated","justification":"Check cancellation"}"#,
+        )?;
+        drop(server);
+        let mut offline = start(false)?;
+        assert!(decide(&mut offline, &row, CommandDecision::Approve).is_err());
+        assert_eq!(get(&mut offline, row.id)?.state, CommandState::Pending);
+        drop(offline);
+        let mut server = start(true)?;
+        decide(&mut server, &row, CommandDecision::Approve)?;
+        wait_state(&mut server, row.id, CommandState::Running)?;
+        decide(&mut server, &row, CommandDecision::Cancel)?;
+        wait_state(&mut server, row.id, CommandState::Cancelled)?;
+        Ok(())
+    }
+
+    #[test]
     fn host_commands_follow_the_operators_permissions() -> Result<()> {
         let root = tempfile::tempdir()?;
         let config = root.path().join("host.lua");
@@ -4035,13 +4176,19 @@ echo ran >> log
         let second = exec(&mut server, "trusted", &["./new-tool", "check"])?;
         assert_eq!(second[0].state, CommandState::Succeeded);
         assert!(second[0].policy.contains("network on"));
+        let date = exec(&mut server, "date", &["bash", "-c", "echo $(date)"])?;
+        assert_eq!(date[0].state, CommandState::Succeeded);
+        assert!(date[0].policy.contains("confined"));
         for (id, request) in [
             (
                 "preview",
                 r#":exec {"argv":["./new-tool","check"],"preview":true}"#,
             ),
             ("delete", r#":exec {"argv":["rm","log"]}"#),
-            ("opaque", r#":exec {"argv":["bash","-c","echo $(date)"]}"#),
+            (
+                "opaque",
+                r#":exec {"argv":["bash","-c","$(cat tool) --version"]}"#,
+            ),
             (
                 "remote",
                 r#":exec {"argv":["example","publish"],"access":"network"}"#,
@@ -4051,6 +4198,54 @@ echo ran >> log
             decide(&mut server, &cmd, CommandDecision::Withdraw)?;
         }
         assert_eq!(fs::read_to_string(project.join("log"))?, "ran\nran\n");
+        Ok(())
+    }
+
+    #[test]
+    fn trusted_shell_inventory_stays_confined_and_checks_each_branch() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut server = Server::start(root.path(), 0)?;
+        server.open(SESSION)?;
+        if server.call(&Call::Permissions)?["host"] != true {
+            assert!(std::env::var_os("REXY_TEST_HOST_CONFINEMENT").is_none());
+            return Ok(());
+        }
+
+        let script = r#"p=$(command -v git) && ls -l "$p" && "$p" --version"#;
+        let argv = ["bash", "-c", script];
+        let standard = exec(&mut server, "standard", &argv)?;
+        assert_eq!(standard[0].state, CommandState::Pending);
+        decide(&mut server, &standard[0], CommandDecision::Withdraw)?;
+        server.call(&Call::SessionPermissions {
+            session: SESSION.into(),
+            profile: Some(rexy_protocol::PermissionProfile::Trusted),
+            clear: false,
+        })?;
+
+        let commands = exec(&mut server, "trusted", &argv)?;
+        let query = &commands[0];
+        assert_eq!(query.state, CommandState::Succeeded, "{query:?}");
+        assert_eq!(query.argv, argv);
+        assert!(query.policy.contains("confined"));
+        let result = output(&mut server, query.id)?.ok_or("missing inventory output")?;
+        assert!(result.stdout.contains("git version"), "{result:?}");
+
+        let project = root.path().join("project");
+        std::fs::create_dir_all(project.join(".git"))?;
+        let write = exec(
+            &mut server,
+            "confined",
+            &["bash", "-c", "if true; then touch .git/probe; fi"],
+        )?;
+        assert_eq!(write[0].state, CommandState::Failed, "{write:?}");
+        assert!(!project.join(".git/probe").exists());
+        let risk = exec(
+            &mut server,
+            "branch",
+            &["bash", "-c", "if false; then rm -rf fixture; fi"],
+        )?;
+        assert_eq!(risk[0].state, CommandState::Pending);
+        decide(&mut server, &risk[0], CommandDecision::Withdraw)?;
         Ok(())
     }
 

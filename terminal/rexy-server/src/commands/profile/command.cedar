@@ -2,11 +2,19 @@
 forbid (principal, action, resource)
 when {
     context.inspection == "denied" ||
+    (context.escalated && (!context.networkEnabled || context.profile == "restricted")) ||
     (context.service && !context.servicesEnabled) ||
     ((context.network || context.loopback) && !context.networkEnabled) ||
     (context.loopback && !context.loopbackSupported) ||
     (context.profile == "restricted" &&
         (context.network || context.loopback || context.configuration || context.service))
+};
+
+// Existing rules and reusable grants only cover confined execution.
+forbid (principal, action, resource)
+when {
+    context.escalated &&
+    action != Action::"RequestApproval" && action != Action::"DelegateReview"
 };
 
 // An explicit review, preview or fixed risk cannot use a saved grant.
@@ -21,7 +29,7 @@ when {
 permit (principal, action == Action::"RequestApproval", resource)
 when {
     ["restricted", "standard", "trusted"].contains(context.profile) &&
-    ["allowed", "unknown", "confined", "manual"].contains(context.inspection)
+    ["allowed", "unknown", "confined", "trusted_shell", "manual"].contains(context.inspection)
 };
 
 // An installed tool needs a separate, verified configuration binding.
@@ -31,16 +39,24 @@ when {
     (!(context.network || context.loopback) || context.profile == "trusted") &&
     (context.inspection == "allowed" ||
         (context.reviewer == "profile" &&
-         ["standard", "trusted"].contains(context.profile) &&
-         ["unknown", "confined"].contains(context.inspection)))
+         ((["standard", "trusted"].contains(context.profile) &&
+           ["unknown", "confined"].contains(context.inspection)) ||
+          (context.profile == "trusted" && context.inspection == "trusted_shell"))))
 };
 
 permit (principal, action == Action::"DelegateReview", resource)
 when {
-    context.inspection == "unknown" &&
+    !context.escalated && context.inspection == "unknown" &&
     !context.configuration && !context.network && !context.loopback &&
-    (context.reviewer == "automatic" ||
+    (["automatic", "automatic_with_escalation"].contains(context.reviewer) ||
         (context.profile == "restricted" && context.reviewer == "profile"))
+};
+
+permit (principal, action == Action::"DelegateReview", resource)
+when {
+    context.escalated && context.profile == "trusted" &&
+    context.reviewer == "automatic_with_escalation" &&
+    ["unknown", "allowed"].contains(context.inspection)
 };
 
 // The ledger must additionally match the exact scope of the requested grant.

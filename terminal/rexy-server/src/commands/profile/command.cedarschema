@@ -6,6 +6,7 @@ type Facts = {
     reviewer: String,
     inspection: String,
     preview: Bool,
+    escalated: Bool,
     configuration: Bool,
     multiline: Bool,
     service: Bool,

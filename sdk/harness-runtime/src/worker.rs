@@ -24,7 +24,6 @@ pub use projection::WindowPolicy;
 use projection::{
     add_progress, cap_history, tool_history, Budget, HISTORY_INDEX_BYTES, PROGRESS_BYTES,
 };
-use serde::{de::DeserializeOwned, Serialize};
 use serde_json::json;
 use std::{
     num::NonZeroU32,
@@ -1693,6 +1692,7 @@ impl Run<'_, '_> {
             turn_tools,
             memory: Vec::new(),
             max_output_tokens: self.tokens_left.min(self.window.reply_limit(self.provider)),
+            images: std::collections::BTreeMap::new(),
             response_cache: self.provider.response_cache(),
         };
         Ok(Some(TurnRequest {
@@ -1807,7 +1807,7 @@ impl Run<'_, '_> {
             &payload,
             (self.clock)(),
         )?;
-        self.call_model(sequence, &request)
+        self.call_model(sequence, request)
     }
 
     fn classify_message(
@@ -1939,12 +1939,12 @@ impl Run<'_, '_> {
     }
 
     fn resume_turn(&mut self, turn: &ModelTurn) -> Result<Step, Error> {
-        let mut request: Request = self.read_record(turn.input_sequence)?;
+        let mut request: Request = self.read_request(turn.input_sequence)?;
         if request.schema != model::SCHEMA || request.session != self.lease.session() {
             return Err(Error::Protocol);
         }
         if let Some(output_sequence) = turn.output_sequence {
-            let response: Response = self.read_record(output_sequence)?;
+            let response: Response = self.read_response(output_sequence)?;
             if response.schema != model::SCHEMA {
                 return Err(Error::Protocol);
             }
@@ -1984,7 +1984,7 @@ impl Run<'_, '_> {
                 &payload,
                 (self.clock)(),
             )?;
-            return self.call_model(sequence, &request);
+            return self.call_model(sequence, request);
         }
         if !self.continuous {
             if let Err(reason) = self.budget().check_replay(self.provider, &request) {
@@ -1993,7 +1993,7 @@ impl Run<'_, '_> {
         }
         self.store
             .record_model_retry(&self.lease, turn.input_sequence, (self.clock)())?;
-        self.call_model(turn.input_sequence, &request)
+        self.call_model(turn.input_sequence, request)
     }
 
     fn retry_with_selected_model(
@@ -2037,7 +2037,7 @@ impl Run<'_, '_> {
         else {
             return Ok(Step::Stop("provider_selection_changed"));
         };
-        self.call_model(sequence, &request)
+        self.call_model(sequence, request)
     }
 
     /// Protect continuous plain work from repeated tool cycles, including
@@ -2126,8 +2126,37 @@ impl Run<'_, '_> {
         }
     }
 
-    fn call_model(&mut self, input: i64, request: &Request) -> Result<Step, Error> {
-        let result = self.complete_model(input, request);
+    fn call_model(&mut self, input: i64, mut request: Request) -> Result<Step, Error> {
+        // Only delivered user events can supply images. Never interpret text, paths
+        // or model output as authority to read a local file.
+        let sequences: Vec<_> = request
+            .messages
+            .iter()
+            .filter(|m| m.kind == "message")
+            .map(|m| m.sequence)
+            .collect();
+        request.images =
+            self.store
+                .message_images(self.lease.session(), &sequences, 16 * 1024 * 1024)?;
+        if !request.images.is_empty() {
+            if !request.selection.supports_images() {
+                return Ok(Step::Stop("image_input_unsupported"));
+            }
+            for message in &mut request.messages {
+                if message.kind == "message"
+                    && request
+                        .images
+                        .get(&message.sequence)
+                        .is_some_and(Vec::is_empty)
+                {
+                    message
+                        .text
+                        .push_str("\n[Earlier images omitted due to size]");
+                    request.images.remove(&message.sequence);
+                }
+            }
+        }
+        let result = self.complete_model(input, &request);
         if let Some(observer) = &mut self.on_draft {
             observer(self.lease.session(), input, None);
         }
@@ -2181,9 +2210,10 @@ impl Run<'_, '_> {
         {
             return Ok(Step::Stop("invalid_provider_response"));
         }
-        let Some(payload) = encode(&response)? else {
+        let payload = serde_json::to_vec(&response)?;
+        if payload.len() > MAX_RECORD_BYTES {
             return Ok(Step::Stop("response_size_limit"));
-        };
+        }
         let used = u64::from(response.usage.input_tokens) + u64::from(response.usage.output_tokens);
         let exceeded_output = self.provider.enforces_output_limit()
             && response.usage.output_tokens > request.max_output_tokens;
@@ -2379,7 +2409,7 @@ impl Run<'_, '_> {
                 let previous = self
                     .store
                     .preceding_handled_output(self.lease.session(), turn)?
-                    .map(|sequence| self.read_record::<model::Response>(sequence))
+                    .map(|sequence| self.read_response(sequence))
                     .transpose()?;
                 if previous.is_some_and(|response| matches!(response.content, Content::Commentary))
                 {
@@ -2750,11 +2780,11 @@ impl Run<'_, '_> {
             if let Some(tool) = concurrent {
                 match self.screen_turn_proposal(&id, request, turn, proposal)? {
                     Screen::Ready => staged.push(StagedRead { id, tool, proposal }),
-                    Screen::Refused(code) => {
+                    Screen::Refused(code, hint) => {
                         if self.run_staged_reads(turn, &mut staged)? {
                             return Ok(Some("unknown_action"));
                         }
-                        self.reject(&id, code)?;
+                        self.reject(&id, code, hint)?;
                     }
                 }
                 continue;
@@ -2818,14 +2848,14 @@ impl Run<'_, '_> {
             .iter()
             .find(|tool| tool.goal_id == proposal.goal_id && tool.name == proposal.name)
         else {
-            self.reject(id, "tool_not_advertised")?;
+            self.reject(id, "tool_not_advertised", None)?;
             return Ok(false);
         };
         let Some(goal) = self.store.goal(proposal.goal_id)?.filter(|goal| {
             goal.session == self.lease.session()
                 && matches!(goal.status, GoalStatus::Queued | GoalStatus::Running)
         }) else {
-            self.reject(id, "goal_unavailable")?;
+            self.reject(id, "goal_unavailable", None)?;
             return Ok(false);
         };
         let capability = Capability {
@@ -2861,8 +2891,8 @@ impl Run<'_, '_> {
         proposal: &TurnProposal,
     ) -> Result<bool, Error> {
         match self.screen_turn_proposal(id, request, turn, proposal)? {
-            Screen::Refused(code) => {
-                self.reject(id, code)?;
+            Screen::Refused(code, hint) => {
+                self.reject(id, code, hint)?;
                 Ok(false)
             }
             Screen::Ready => {
@@ -2909,7 +2939,7 @@ impl Run<'_, '_> {
         proposal: &TurnProposal,
     ) -> Result<Screen, Error> {
         let Some(tool) = advertised_turn_tool(request, proposal) else {
-            return Ok(Screen::Refused(unoffered_code(request, proposal)));
+            return Ok(Screen::Refused(unoffered_code(request, proposal), None));
         };
         let call = turn_call(
             id,
@@ -2934,7 +2964,14 @@ impl Run<'_, '_> {
         let TurnCall { grant, call } = selected;
         // Static validation must precede baseline capture and model review.
         if let Err(error) = self.gateway.validate_turn_tool(grant, call) {
-            return Ok(Screen::Refused(refusal_code(error)?));
+            let hint = if let gateway::Error::InvalidArguments(code) = &error {
+                self.gateway
+                    .approved_turn_adapter(grant.capability)
+                    .and_then(|tool| tool.validation_hint(&call.arguments, code))
+            } else {
+                None
+            };
+            return Ok(Screen::Refused(refusal_code(error)?, hint));
         }
         if let Some(host) = self.finalizer.as_deref_mut() {
             if let Some(decision) = host.start_work_qualification(
@@ -2984,7 +3021,7 @@ impl Run<'_, '_> {
         }
         if let Some(host) = self.finalizer.as_deref() {
             if !host.allow_turn_tool(self.store, self.lease.session(), proposal)? {
-                return Ok(Screen::Refused("qualified_task_required"));
+                return Ok(Screen::Refused("qualified_task_required", None));
             }
         }
         Ok(Screen::Ready)
@@ -2998,16 +3035,18 @@ impl Run<'_, '_> {
         match result {
             Ok(state) => Ok(state == ActionState::Unknown),
             Err(error) => {
-                self.reject(id, refusal_code(error)?)?;
+                self.reject(id, refusal_code(error)?, None)?;
                 Ok(false)
             }
         }
     }
 
-    fn reject(&mut self, id: &str, code: &str) -> Result<(), Error> {
+    fn reject(&mut self, id: &str, code: &str, hint: Option<String>) -> Result<(), Error> {
         let mut payload = json!({"action_id": id, "code": code});
         if code == tools::NOT_LOADED {
             payload["hint"] = tools::NOT_LOADED_HINT.into();
+        } else if let Some(hint) = hint {
+            payload["hint"] = hint.into();
         }
         self.store.record_tool_rejection(
             &self.lease,
@@ -3018,7 +3057,7 @@ impl Run<'_, '_> {
         Ok(())
     }
 
-    fn read_record<T: DeserializeOwned>(&self, sequence: i64) -> Result<T, Error> {
+    fn read_response(&self, sequence: i64) -> Result<Response, Error> {
         let bytes = self.store.event_payload(self.lease.session(), sequence)?;
         if bytes.len() > MAX_RECORD_BYTES {
             return Err(Error::Protocol);
@@ -3044,7 +3083,7 @@ enum Screen {
     /// The call may dispatch.
     Ready,
     /// The call is refused with this credential-free code.
-    Refused(&'static str),
+    Refused(&'static str, Option<String>),
 }
 
 /// A screened concurrent read waiting for its run to close.
@@ -3117,9 +3156,4 @@ fn refusal_code(error: gateway::Error) -> Result<&'static str, Error> {
         ) => "goal_unavailable",
         other => return Err(other.into()),
     })
-}
-
-fn encode(payload: &impl Serialize) -> Result<Option<Vec<u8>>, Error> {
-    let bytes = serde_json::to_vec(payload)?;
-    Ok((bytes.len() <= MAX_RECORD_BYTES).then_some(bytes))
 }

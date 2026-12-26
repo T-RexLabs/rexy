@@ -9,6 +9,8 @@ const SIZE_LIMIT: &str = "patch_exceeds_16384_bytes_split_into_smaller_patches";
 const FILE_LIMIT: &str = "patch_exceeds_8_files_split_into_smaller_patches";
 const MAX_FILES: usize = 8;
 const MAX_PATCH_BYTES: usize = 16 * 1024;
+const MISSING_ANCHOR: [&str; 32] = indexed_codes!("patch_anchor_must_match_a_full_line_hunk_");
+const AMBIGUOUS_ANCHOR: [&str; 32] = indexed_codes!("patch_anchor_not_unique_hunk_");
 const AMBIGUOUS: [&str; 32] = indexed_codes!("edit_text_ambiguous_hunk_");
 const NOT_FOUND: [&str; 32] = indexed_codes!("edit_text_not_found_hunk_");
 const CONTEXT_ONLY: [&str; 32] = indexed_codes!("patch_needs_addition_or_removal_in_hunk_");
@@ -18,7 +20,7 @@ const BEGIN: &str = "*** Begin Patch";
 const END: &str = "*** End Patch";
 const EOF: &str = "*** End of File";
 
-pub(super) const DESCRIPTION: &str = "Apply a small coherent workspace patch. Maximum 16,384 UTF-8 bytes total and eight files; split larger work into separately applicable patches, preferably one file or a small related group. Do not generate an entire application in one patch. Use *** Begin Patch and *** End Patch, *** Update File: PATH with @@ hunks (use space for context, - to remove, + to add), *** Add File: PATH with + lines, or *** Delete File: PATH. Each hunk must change at least one line and match exactly once. Use @@ followed by a space and a unique anchor on the same line instead of a separate context-only hunk. For an insertion in a nonempty file, include a space-prefixed neighboring line in the hunk body or append with *** End of File. An anchor only narrows the search. For ambiguous or missing matches, hunk indexes start at zero and count @@ headers across all files. Pass current revisions from workspace.read or workspace.search with context for every existing target. Every target is checked before any write. Set preview=true to review the full patch first or preview=false to apply it in Work mode. Paths are workspace-relative. Rename by adding and deleting files; missing parent directories are created when new files are applied.";
+pub(super) const DESCRIPTION: &str = "Apply a small coherent workspace patch. Maximum 16,384 UTF-8 bytes total and eight files; split larger work into separately applicable patches, preferably one file or a small related group. Do not generate an entire application in one patch. Use *** Begin Patch and *** End Patch, *** Update File: PATH with @@ hunks (use space for context, - to remove, + to add), *** Add File: PATH with + lines, or *** Delete File: PATH. Each hunk must change at least one line and match exactly once. Use @@ followed by a space and a unique anchor on the same line instead of a separate context-only hunk. For an insertion in a nonempty file, include a space-prefixed neighboring line in the hunk body or append with *** End of File. An anchor must match one complete line after trimming whitespace. It only narrows the search. If it fails, reread the target and use exact context with a bare @@. For ambiguous or missing matches, hunk indexes start at zero and count @@ headers across all files. Pass current revisions from workspace.read or workspace.search with context for every existing target. Every target is checked before any write. Set preview=true to review the full patch first or preview=false to apply it in Work mode. Paths are workspace-relative. Rename by adding and deleting files; missing parent directories are created when new files are applied.";
 
 pub(super) fn schema() -> Value {
     json!({
@@ -242,6 +244,8 @@ fn update(original: &str, body: &[&str], first_hunk: usize) -> Result<String, &'
         let start = marks.locate(&lines, cursor, anchor, eof).map_err(|code| {
             let position = first_hunk + index;
             match code {
+                "patch_anchor_missing" => MISSING_ANCHOR.get(position).copied().unwrap_or(code),
+                "patch_anchor_ambiguous" => AMBIGUOUS_ANCHOR.get(position).copied().unwrap_or(code),
                 "edit_text_ambiguous" => AMBIGUOUS.get(position).copied().unwrap_or(code),
                 "edit_text_not_found" => NOT_FOUND.get(position).copied().unwrap_or(code),
                 _ => code,
@@ -303,9 +307,9 @@ impl<'a> Hunk<'a> {
         } else {
             let mut hits =
                 (cursor..lines.len()).filter(|&i| plain_line(lines[i]).trim() == anchor.trim());
-            let found = hits.next().ok_or("edit_text_not_found")?;
+            let found = hits.next().ok_or("patch_anchor_missing")?;
             if hits.next().is_some() {
-                return Err("edit_text_ambiguous");
+                return Err("patch_anchor_ambiguous");
             }
             found
         };
@@ -387,6 +391,23 @@ mod tests {
         assert_eq!(
             update("first\nlast", &["@@ first", "-last", "+end"], 0).as_deref(),
             Ok("first\nend")
+        );
+    }
+
+    #[test]
+    fn patch_anchor_errors_identify_the_exact_hunk() {
+        let original = "first line\nlast\nlast\n";
+        assert_eq!(
+            update(original, &["@@ first", "-last", "+end"], 1),
+            Err(MISSING_ANCHOR[1])
+        );
+        assert_eq!(
+            update(original, &["@@ last", "-last", "+end"], 1),
+            Err(AMBIGUOUS_ANCHOR[1])
+        );
+        assert_eq!(
+            update(original, &["@@ first line", "-missing", "+end"], 1),
+            Err(NOT_FOUND[1])
         );
     }
 

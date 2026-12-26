@@ -221,6 +221,7 @@ impl Host {
         if command.snapshot == HOST_SNAPSHOT
             && self.network
             && (command.policy == OFFLINE_POLICY
+                || command.policy == ESCALATED_POLICY
                 || (cfg!(target_os = "macos") && command.policy == LOOPBACK_POLICY))
         {
             return command.policy.clone();
@@ -568,6 +569,10 @@ pub(crate) fn register_worker(
 }
 
 const OFFLINE_POLICY: &str = "Host v1 · workspace write · network off · local request";
+pub(crate) const ESCALATED_POLICY: &str =
+    "Host v1 · outside sandbox · full user and network access · once";
+pub(crate) const REVIEWED_ESCALATION: &str =
+    "Host v1 · allowed by rule · outside sandbox · full user and network access · independent review";
 pub(crate) const AUTOMATIC_LOOPBACK: &str =
     "Host v1 · allowed by rule · workspace write · TCP loopback only";
 pub(crate) const LOOPBACK_POLICY: &str = "Host v1 · workspace write · TCP loopback only";
@@ -584,9 +589,20 @@ enum AccessRequest {
     Loopback,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SandboxPermissions {
+    #[default]
+    UseDefault,
+    RequireEscalated,
+}
+
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Arguments {
+    #[serde(default)]
+    sandbox_permissions: SandboxPermissions,
+    justification: Option<String>,
     access: Option<AccessRequest>,
     #[serde(default)]
     user_config: bool,
@@ -611,6 +627,10 @@ fn root() -> String {
 }
 
 impl Arguments {
+    fn escalated(&self) -> bool {
+        self.sandbox_permissions == SandboxPermissions::RequireEscalated
+    }
+
     fn resumes(&self, policy: &str) -> bool {
         self.background
             || (!crate::sandbox::automatic(policy)
@@ -628,6 +648,24 @@ impl Arguments {
         let args: Self =
             serde_json::from_value(value.clone()).map_err(|_| "invalid_command_arguments")?;
         let multiline = args.multiline();
+        if args.escalated() {
+            if args.justification.as_deref().is_none_or(|reason| {
+                reason.trim().is_empty()
+                    || reason.len() > 512
+                    || reason.chars().any(crate::review_character_is_hidden)
+            }) {
+                return Err("command_escalation_requires_justification");
+            }
+            if args.user_config
+                || args.access.is_some()
+                || args.background
+                || is_service(&args.argv)
+            {
+                return Err("invalid_command_access");
+            }
+        } else if args.justification.is_some() {
+            return Err("invalid_command_access");
+        }
         let access_error = if multiline {
             "multiline_command_use_single_line_or_script"
         } else {
@@ -645,7 +683,7 @@ impl Arguments {
             return Err(access_error);
         }
         let service = is_service(&args.argv);
-        if (service || args.user_config || multiline || args.access.is_some())
+        if (service || args.user_config || multiline || args.access.is_some() || args.escalated())
             && (args.edit_id.is_some()
                 || args.verification
                 || !args.outputs.is_empty()
@@ -656,11 +694,13 @@ impl Arguments {
         {
             return Err(access_error);
         }
+        if args.argv.iter().map(String::len).sum::<usize>() > MAX_ARG_BYTES {
+            return Err("command_argv_exceeds_1600_bytes_shorten_or_run_script_by_path");
+        }
         if args.argv.is_empty()
             || args.argv[0].trim().is_empty()
             || args.argv[0].contains('\n')
             || args.argv.len() > 24
-            || args.argv.iter().map(String::len).sum::<usize>() > MAX_ARG_BYTES
             || args.argv.iter().any(|arg| {
                 arg.chars()
                     .any(|ch| ch != '\n' && crate::review_character_is_hidden(ch))
@@ -1042,6 +1082,21 @@ mod tests {
         assert!(!command.user_config && command.access.is_none());
         assert_eq!(command.argv, ["example", "--network"]);
         Ok(())
+    }
+
+    #[test]
+    fn command_limit_counts_utf8_bytes_across_all_arguments() {
+        // Include a multibyte character so a character count would accept both calls.
+        let script = format!(
+            "{}é",
+            "x".repeat(MAX_ARG_BYTES - "python3".len() - "-c".len() - "é".len())
+        );
+        let command = |text: &str| json!({"argv":["python3","-c",text],"preview":false});
+        assert!(Arguments::parse(&command(&script)).is_ok());
+        assert_eq!(
+            Arguments::parse(&command(&format!("{script}x"))).err(),
+            Some("command_argv_exceeds_1600_bytes_shorten_or_run_script_by_path")
+        );
     }
 
     #[test]

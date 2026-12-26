@@ -86,6 +86,9 @@ impl Run<'_, '_> {
         };
         if let Outcome::Failed(code) = outcome {
             details["code"] = json!(code);
+            if matches!(code, "program_output_limit" | "lua_output_limit") {
+                details["max_result_bytes"] = json!(limits.max_result_bytes);
+            }
             if let Some(hint) = recovery_hint(code) {
                 details["hint"] = json!(hint);
             }
@@ -114,7 +117,7 @@ fn recovery_hint(code: &str) -> Option<&'static str> {
         "program_invalid_escape" => r"Use Lua long strings for regex escapes, e.g. [=[a\.b]=], or use a direct search.",
         "program_lua_syntax" => "Check delimiters and quotes. Split the Lua body into lines or use a direct tool.",
         "lua_script_failed" => "Check missing fields and types. workspace.search and workspace.list return .items. Use a direct call to inspect the shape.",
-        "program_output_limit" | "lua_output_limit" => "Return fewer fields, counts or a small excerpt. Retrieve saved reads by sequence.",
+        "program_output_limit" | "lua_output_limit" => "Use session.tool_result with the saved read sequences. Return selected fields or counts instead of a full batch. Check #rexy.json.encode(result) against max_result_bytes.",
         "program_instruction_limit" | "program_memory_limit" | "lua_deadline" => "Reduce the number of lines processed. Search first and read only matching ranges.",
         "lua_call_limit" | "program_call_limit" | "program_read_byte_limit" => "Split the scan. Count each page and batch member as a read. Continue from saved pages.",
         "program_tool_denied" | "program_tool_not_offered" => "Check rexy.tools.describe for allowed reads. Use a direct tool outside Lua only if offered and authorized.",
@@ -282,7 +285,7 @@ impl Reads<'_, '_, '_> {
             if !concurrent && calls.len() > 1 {
                 return Ok(self.fail("program_requires_sequential_reads"));
             }
-            if let Screen::Refused(code) =
+            if let Screen::Refused(code, _) =
                 self.run
                     .screen_selected_call(self.request, self.turn, proposal, &call)?
             {

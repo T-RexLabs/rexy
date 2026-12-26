@@ -352,6 +352,11 @@ fn result_activity(
                 "workspace_file_too_large" => "File exceeds the read limit".into(),
                 "workspace_file_not_text" => "File is not supported text".into(),
                 "workspace_read_interrupted" => "Read interrupted".into(),
+                "workspace_staging_exceeds_16384_entries" => {
+                    "Snapshot exceeds 16,384 entries".into()
+                }
+                "workspace_staging_file_exceeds_64_mib" => "Snapshot file exceeds 64 MiB".into(),
+                "workspace_staging_total_exceeds_384_mib" => "Snapshot exceeds 384 MiB".into(),
                 "workspace_staging_limit" => "Workspace exceeds snapshot limits".into(),
                 "workspace_staging_interrupted" => "Workspace staging interrupted".into(),
                 "workspace_staging_storage_full" => "Temporary storage is full".into(),
@@ -393,6 +398,9 @@ fn command_activity(result: &Value) -> (ToolOutcome, Option<String>) {
                 (Some(code), Some(crate::sandbox::COMMAND_EXIT_ERROR) | None) if code != 0 => {
                     let reason = match output["recovery"]["kind"].as_str() {
                         Some("cargo_offline_cache") => "Cargo dependency unavailable offline",
+                        Some("missing_tool") => "Tool unavailable",
+                        Some("dependency_cache") => "Dependency cache is read-only",
+                        Some("sandbox_start") => "Sandbox startup denied",
                         Some("terminal_unavailable") => "Terminal creation denied",
                         Some("lua_confinement") => "Lua sandbox check failed",
                         _ => return (ToolOutcome::Failed, Some(format!("Exit code {code}"))),

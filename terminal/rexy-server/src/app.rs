@@ -403,12 +403,22 @@ impl Server {
                 session,
                 message_id,
                 text,
-            } => self.send(&session, &message_id, &text, false),
+            } => self.send(&session, &message_id, &text, false, &[]),
             Call::SendAfter {
                 session,
                 message_id,
                 text,
-            } => self.send(&session, &message_id, &text, true),
+            } => self.send(&session, &message_id, &text, true, &[]),
+            Call::SendImages {
+                session,
+                message_id,
+                text,
+                images,
+                after_current,
+            } => {
+                validate_images(&images)?;
+                self.send(&session, &message_id, &text, after_current, &images)
+            }
             Call::SessionQueue { session } => self.queue(&session),
             Call::QueueRevise {
                 session,
@@ -1457,6 +1467,7 @@ impl Server {
         message_id: &str,
         text: &str,
         after_current: bool,
+        images: &[String],
     ) -> Result<Value, RemoteError> {
         require_id(session)?;
         require_id(message_id)?;
@@ -1468,7 +1479,22 @@ impl Server {
             payload: text.as_bytes(),
         };
         let now = super::now_ms();
-        let added = if after_current {
+        let added = if !images.is_empty() {
+            self.require_owner(session)?;
+            let selection = self
+                .workspace
+                .models
+                .inherited_selection(&self.store, session)
+                .map_err(|error| store_error(&error))?;
+            if !selection.is_some_and(|model| model.supports_images()) {
+                return Err(rpc_error(
+                    -32602,
+                    "Choose an image-capable ChatGPT or OpenAI model before sending.",
+                ));
+            }
+            self.store
+                .enqueue_owned_with_images(&message, now, after_current, images)
+        } else if after_current {
             self.store.enqueue_owned_after_current(&message, now)
         } else {
             self.store.enqueue_owned(&message, now)
@@ -2288,6 +2314,37 @@ fn excerpt(bytes: &[u8]) -> String {
         .join(" ")
 }
 
+fn validate_images(images: &[String]) -> Result<(), RemoteError> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+
+    if images.is_empty()
+        || images.len() > rexy_protocol::MAX_IMAGES
+        || images.iter().map(String::len).sum::<usize>() > rexy_protocol::MAX_IMAGE_BYTES
+    {
+        return Err(rpc_error(
+            -32602,
+            "Invalid image count or total image size.",
+        ));
+    }
+    for image in images {
+        let invalid = || rpc_error(-32602, "Invalid attached image.");
+        let (kind, data) = image.split_once(";base64,").ok_or_else(invalid)?;
+        let bytes = STANDARD.decode(data).map_err(|_| invalid())?;
+        let valid = match kind {
+            "data:image/png" => {
+                bytes.starts_with(b"\x89PNG\r\n\x1a\n") && bytes.get(12..16) == Some(b"IHDR")
+            }
+            "data:image/jpeg" => bytes.starts_with(b"\xff\xd8\xff") && bytes.ends_with(b"\xff\xd9"),
+            "data:image/webp" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
+            _ => false,
+        };
+        if !valid {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
 fn validate_prompt(text: &str) -> Result<(), RemoteError> {
     if text.trim().is_empty() || text.len() > MAX_MESSAGE_BYTES {
         return Err(rpc_error(-32602, "Enter a message of up to 4 KiB"));
@@ -2387,6 +2444,9 @@ pub(crate) fn rpc_error(code: i32, message: &str) -> RemoteError {
 pub(crate) fn store_error(error: &Error) -> RemoteError {
     match error {
         Error::GoalUnavailable => rpc_error(-32002, "Session is unavailable"),
+        Error::InvalidInput("withdraw the image prompt and send a new one") => {
+            rpc_error(-32602, "Withdraw the image prompt and send a new one.")
+        }
         Error::IdempotencyConflict => rpc_error(-32003, "Message ID already has different content"),
         _ => {
             eprintln!("Session storage: {error}");

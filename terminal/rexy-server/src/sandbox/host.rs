@@ -1,5 +1,5 @@
-//! Runs commands on the host with the operator's tools, confined so they can
-//! write only the workspace and temporary files.
+//! Runs commands with the operator's tools. Only an explicit escalation
+//! removes filesystem and network restrictions for one invocation.
 //!
 //! macOS uses Seatbelt through `sandbox-exec`; Linux uses Bubblewrap. Both
 //! protect Git metadata except during reviewed Git writes, hide credentials, remove
@@ -28,7 +28,7 @@ const OUTPUT_BYTES: usize = 256 * 1024;
 /// Longest a host command may run.
 pub(crate) const MAX_RUNTIME: Duration = Duration::from_secs(600);
 /// Environment variable names that hold secrets contain one of these.
-const SECRET_NAMES: [&str; 4] = ["KEY", "SECRET", "TOKEN", "PASSWORD"];
+pub(super) const SECRET_NAMES: [&str; 4] = ["KEY", "SECRET", "TOKEN", "PASSWORD"];
 /// Home paths that hold credentials, hidden from host commands.
 const CREDENTIAL_PATHS: &[&str] = &[
     ".ssh",
@@ -58,7 +58,7 @@ const BWRAP: &str = "/usr/bin/bwrap";
 /// A command to run on the host.
 #[derive(Clone, Copy)]
 pub(crate) struct HostCommand<'a> {
-    /// Canonical workspace root; the only tree the command may write.
+    /// Canonical workspace root.
     pub(crate) workspace: &'a Path,
     /// Workspace-relative directory to start in.
     pub(crate) directory: &'a str,
@@ -115,12 +115,19 @@ pub(super) fn execute(
     timeout: Duration,
     stopping: &impl Fn() -> bool,
 ) -> io::Result<RunOutput> {
-    execute_with_progress(command, timeout, stopping, &|_, _| ())
+    execute_with_progress(command, Boundary::Confined, timeout, stopping, &|_, _| ())
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Boundary {
+    Confined,
+    Escalated,
 }
 
 /// Runs the command and reports the output kept so far while it runs.
 pub(super) fn execute_with_progress(
     command: &HostCommand<'_>,
+    boundary: Boundary,
     timeout: Duration,
     stopping: &impl Fn() -> bool,
     progress: &impl Fn(&str, &str),
@@ -138,8 +145,7 @@ pub(super) fn execute_with_progress(
         workspace: &workspace,
         ..*command
     };
-    // Keep tool state out of the operator's home. The installed toolchains
-    // remain readable, but a command cannot change their installation.
+    // Keep disposable tool state alive through process and stream cleanup.
     let tool_state = ToolState::new(&directory)?;
     let resolved = if command.user_config.is_some() {
         None
@@ -169,7 +175,15 @@ pub(super) fn execute_with_progress(
     } else {
         command
     };
-    let mut process = configured_process(&command, &directory, &tool_state)?;
+    let mut process = match boundary {
+        Boundary::Confined => configured_process(&command, &directory, &tool_state)?,
+        Boundary::Escalated => {
+            let mut process = Command::new(&command.argv[0]);
+            process.args(&command.argv[1..]);
+            configure_environment(&mut process, &command, &directory, &tool_state);
+            process
+        }
+    };
     if let Some(bin) = resolved {
         // Use an actual validated project installation, not a mise shim that
         // silently falls through to another system version.
@@ -308,6 +322,16 @@ fn configured_process(
         return Ok(process);
     }
     process.args(command.argv);
+    configure_environment(&mut process, command, directory, state);
+    Ok(process)
+}
+
+fn configure_environment(
+    process: &mut Command,
+    command: &HostCommand<'_>,
+    directory: &Path,
+    state: &ToolState,
+) {
     let state = state.private.path();
     process
         .current_dir(directory)
@@ -328,7 +352,32 @@ fn configured_process(
         .env("MISE_AUTO_INSTALL", "false")
         .env("MISE_NOT_FOUND_SYSTEM_FALLBACK", "false")
         .env("GOTOOLCHAIN", "local");
-    Ok(process)
+    // An empty download cache would hide dependencies from offline builds.
+    if command.network
+        && !command
+            .argv
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "--offline" | "--frozen"))
+    {
+        dependency_caches(process, state);
+    }
+}
+
+fn dependency_caches(process: &mut Command, state: &Path) {
+    // Go normally makes extracted module directories read-only, which prevents
+    // TempDir from removing their contents when the command ends.
+    let mut flags = std::env::var_os("GOFLAGS").unwrap_or_default();
+    if !flags.is_empty() {
+        flags.push(" ");
+    }
+    flags.push("-modcacherw");
+    let store = state.join("pnpm-store");
+    process
+        .env("CARGO_HOME", state.join("cargo"))
+        .env("GOMODCACHE", state.join("go-mod"))
+        .env("GOFLAGS", flags)
+        .env("PNPM_CONFIG_STORE_DIR", &store)
+        .env("npm_config_store_dir", store);
 }
 
 pub(crate) fn toolchain_inventory(workspace: &Path) -> serde_json::Value {
@@ -701,6 +750,32 @@ mod tests {
         for name in ["PATH", "HOME", "CARGO_HOME", "LANG"] {
             assert!(!secret(name), "{name}");
         }
+    }
+
+    #[test]
+    fn dependency_caches_are_private_to_each_download() -> io::Result<()> {
+        if !confinement() {
+            return Ok(());
+        }
+        let run = Run::new()?;
+        let output = run.shell(
+            r#"set -eu
+            test "$PNPM_CONFIG_STORE_DIR" = "$npm_config_store_dir"
+            for dir in "$CARGO_HOME" "$GOMODCACHE" "$PNPM_CONFIG_STORE_DIR"; do
+                test "$(dirname "$dir")" = "$(dirname "$MISE_STATE_DIR")"
+                mkdir -p "$dir"
+                touch "$dir/cache-entry"
+                printf '%s\n' "$dir"
+            done"#,
+            true,
+        )?;
+        assert!(output.is_success(), "{output:?}");
+        let directories: std::collections::BTreeSet<_> = output.stdout.lines().collect();
+        assert_eq!(directories.len(), 3);
+        for directory in directories {
+            assert!(!Path::new(directory).exists(), "dependency cache survived");
+        }
+        Ok(())
     }
 
     #[test]

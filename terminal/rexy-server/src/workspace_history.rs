@@ -418,6 +418,11 @@ impl TurnTool for History {
             .map(|_| ())
     }
 
+    fn validation_hint(&self, arguments: &Value, code: &str) -> Option<String> {
+        (code == "invalid_history_query" && arguments.get("limit").is_some())
+            .then(|| format!("Remove limit. History search returns up to {RESULT_LIMIT} results."))
+    }
+
     fn concurrent_read(&self) -> Option<&dyn ConcurrentRead> {
         Some(self)
     }

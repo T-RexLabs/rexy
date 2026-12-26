@@ -170,6 +170,7 @@ pub(super) fn propose(
         turn_tools: vec![],
         memory: vec![],
         max_output_tokens: 4_096,
+        images: std::collections::BTreeMap::new(),
         response_cache: None,
     };
     let response = provider.complete(&request, Duration::from_secs(60))?;

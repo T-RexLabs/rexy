@@ -464,6 +464,12 @@ pub trait TurnTool {
     /// Returns a credential-free code for invalid input.
     fn validate(&self, arguments: &Value) -> Result<(), &'static str>;
 
+    /// Explains a validation failure to the model. Return only a short,
+    /// credential-free correction, without quoting the submitted arguments.
+    fn validation_hint(&self, _arguments: &Value, _code: &str) -> Option<String> {
+        None
+    }
+
     /// Opts a read into programs. A program may use only one data source.
     fn program_source(&self) -> Option<&str> {
         None

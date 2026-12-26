@@ -1,7 +1,5 @@
 //! Mouse selection of text from Rexy's rendered transcript.
 
-use std::io::{self, Write};
-
 use ratatui_core::{
     layout::{Position, Rect},
     style::Modifier,
@@ -32,6 +30,13 @@ struct Range {
     area: Rect,
     anchor: Position,
     end: Position,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Release {
+    Click,
+    Selected,
+    Ignore,
 }
 
 impl Range {
@@ -137,13 +142,20 @@ impl Selection {
     }
 
     /// A release is a click only if the pointer never left its starting cell.
-    pub(crate) fn up(&mut self, point: Position) -> bool {
-        self.drag(point);
-        let click = self.press.take().is_some() && !self.dragged;
-        if click {
-            self.range = None;
+    pub(crate) fn up(&mut self, point: Position) -> Release {
+        if self.press.is_none() {
+            return Release::Ignore;
         }
-        click
+        self.drag(point);
+        self.press = None;
+        if !self.dragged {
+            self.range = None;
+            Release::Click
+        } else if self.selected_region().is_some() {
+            Release::Selected
+        } else {
+            Release::Ignore
+        }
     }
 
     pub(crate) fn clear(&mut self) {
@@ -210,40 +222,11 @@ impl Region {
     }
 }
 
-/// OSC 52 writes to a supporting terminal's clipboard, including over SSH.
-pub(crate) fn copy(text: &str) -> io::Result<()> {
-    let mut out = io::stdout().lock();
-    write!(out, "\x1b]52;c;{}\x07", base64(text.as_bytes()))?;
-    out.flush()
-}
-
-fn base64(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut encoded = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let a = chunk[0];
-        let b = chunk.get(1).copied().unwrap_or(0);
-        let c = chunk.get(2).copied().unwrap_or(0);
-        encoded.push(char::from(DIGITS[usize::from(a >> 2)]));
-        encoded.push(char::from(DIGITS[usize::from((a & 3) << 4 | b >> 4)]));
-        encoded.push(if chunk.len() > 1 {
-            char::from(DIGITS[usize::from((b & 15) << 2 | c >> 6)])
-        } else {
-            '='
-        });
-        encoded.push(if chunk.len() > 2 {
-            char::from(DIGITS[usize::from(c & 63)])
-        } else {
-            '='
-        });
-    }
-    encoded
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use ratatui_core::{backend::TestBackend, terminal::Terminal};
+    use std::io;
 
     #[test]
     fn reverse_drag_copies_visible_rows_and_wide_glyphs() -> io::Result<()> {
@@ -271,10 +254,19 @@ mod tests {
         };
         render(&mut terminal, &mut selection).map_err(io::Error::other)?;
         selection.down(Position::new(1, 1));
-        assert!(!selection.up(Position::new(2, 0)));
+        assert_eq!(selection.up(Position::new(2, 0)), Release::Selected);
+        assert_eq!(selection.up(Position::new(2, 0)), Release::Ignore);
         render(&mut terminal, &mut selection).map_err(io::Error::other)?;
         assert_eq!(selection.text().as_deref(), Some("界\nxy"));
         Ok(())
+    }
+
+    #[test]
+    fn a_drag_outside_the_transcript_does_not_copy_or_click() {
+        let mut selection = Selection::default();
+        selection.down(Position::new(1, 0));
+        assert_eq!(selection.up(Position::new(3, 0)), Release::Ignore);
+        assert!(selection.text().is_none());
     }
 
     #[test]
@@ -283,15 +275,8 @@ mod tests {
         let point = Position::new(0, 0);
         selection.down(point);
         selection.drag(Position::new(1, 0));
-        assert!(!selection.up(point));
+        assert_eq!(selection.up(point), Release::Ignore);
         selection.down(point);
-        assert!(selection.up(point));
-    }
-
-    #[test]
-    fn clipboard_payload_encoding() {
-        assert_eq!(base64(b"a"), "YQ==");
-        assert_eq!(base64(b"ab"), "YWI=");
-        assert_eq!(base64("界".as_bytes()), "55WM");
+        assert_eq!(selection.up(point), Release::Click);
     }
 }

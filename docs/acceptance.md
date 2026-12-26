@@ -32,6 +32,26 @@ Record the build revision, host, provider, verifier revision, elapsed time, mode
 
 For changes to the ordinary work loop, include at least one actual development request in the pilot. Compare the same user prompt, initial workspace, provider/model and permissions. Record time to the first meaningful accepted action (first applied edit for an implementation task), total elapsed time, rejected proposals and their causes, model usage, verifier availability and actual outcome. Inspect the final artifact independently. A scripted provider demonstrates control-flow and contract behavior; it does not show how quickly a live model generates a useful action or how well it implements the request. Do not claim a live latency or quality improvement without a matched authorized live trial. Keep failed, unverified, and unfinished runs in the report.
 
+### Task progress above the prompt
+
+The original client showed task counts only in the second header row. Moving them beside the provider made earlier completions look like progress on the latest request. In one session the client showed `14/18 done · 3 blocked` even though all 14 completions preceded that request. The regression test also found that F8 sent no inspection request.
+
+In an isolated tmux session with a loopback provider, the client showed `F8 Tasks · 4 open · 3 blocked` beside the provider at 100 × 24 and directly above it at 48 × 24. During a model call, F8 showed the task in progress, the three blocked tasks and then the earlier completions with observations. Esc returned to the unsent draft. Inspection made no extra model call. Rendering tests also check that the title and goal stay at the top, F6 remains visible beside a suggestion, and clicking the counts requests the same list.
+
+### Transcript selection on macOS
+
+The original client highlighted a drag but waited for a copy key. A terminal can consume Cmd+C before Rexy receives it. In an isolated 80 × 24 Rex session, the offline client displayed a sample reply. Simulated mouse events selected `rexy-drag-42` on row 8, columns 22–33. The highlighted cells matched that text. After release, the client reported a copy and the Mac clipboard matched the 12 bytes exactly, without a key press.
+
+The separate `make tui-daily` fixture uses an isolated tmux buffer and the SSH copy path. Ctrl+C delivered the selected substring and `/copy-reply` delivered the full reply. This does not establish how a physical keyboard shortcut reached the original session.
+
+### Prompt attachments and diff display
+
+In an isolated macOS tmux session, pasting a workspace path with spaces produced a quoted reference. Pasting an external PNG and pressing Ctrl+V with a second image produced two markers. The loopback provider received both images in order only after Enter, even after the first file was deleted. An offline send kept the draft and showed an error. The ChatGPT and OpenAI loopback checks replayed the same image across tool calls and a restart. These checks cover message delivery and replay. They do not measure live model behavior.
+
+An image retry initially used a different message ID during the full suite. Holding the draft lock reproduced a send without a saved retry ID. With the fix, the same test observed no outgoing call until the lock was released. Reopening the draft after submission reproduced the original request, including the message ID and image bytes.
+
+Before the diff fix, a tab in a context line appeared as the two characters `\t`. The preview test failed on that line. With four-column tab stops, the preview and full diff tests passed for context, removed and added lines, including a tab after a wide character. In a separate tmux edit review, two leading tabs occupied eight columns on both changed lines. The applied Go file retained the two tab bytes.
+
 ### Long investigation and first send
 
 On macOS arm64, a Standard session used ChatGPT `gpt-6.2-sol` to follow 15 linked files in order, implement a Python function and add and run tests. Both trials started with the same files and prompt. The model had to read one file per response and leave the source files intact. Independent task verification was off. An external check compared the traversal, original files and exact tuple against the seeded data and reran the tests under confinement.
@@ -94,8 +114,36 @@ The first loopback implementation request stayed queued because the gateway lack
 
 Other review tests refused the wrong owner, attempts and digest. A rejection survived a restart and blocked later approval. Changing the workspace invalidated approval even when the target file still matched. Terminal key tests bound decisions to the displayed proposal and parent session. None of these checks grants a verification verdict for the parent goal.
 
+### Command evidence and workspace limits
+
+A loopback provider sent a history search with `limit`, a regex with an unclosed group and an edit with `replacement_text`. Previously, the next request contained only rejection codes and action IDs. The updated server kept those codes, identified each correction and left the workspace file unchanged. The host command state also explained nested sandbox limits and credential filtering. The isolated verification state received no host credential guidance. This checks what the provider received. A live model can still misinterpret a diagnostic.
+
+The command parser accepted 1,600 UTF-8 bytes across the program and arguments. At 1,601 bytes it returned the generic `invalid_command_arguments` error. The revised parser kept the same boundary and reported the limit and how to shorten the command. A loopback provider received the new guidance and the specific rejection for a 1,930-byte Python command. The rejected command created no approval request or command record.
+
+In an offline Trusted session on macOS, a shell check using `$(gofmt -l ...)` waited for approval. Direct `gofmt -l` with the same filename containing spaces succeeded under host confinement. This checks the two invocation forms. It does not measure how often a live model will choose each one.
+
+A successful Cargo command ran zero tests. Clearing its output previously kept only the successful exit. After a real Cargo run in a temporary project, the loopback provider received `0 passed, 0 failed, 0 ignored` in the cleared result with its original event number. The regression also checks a saved lookup. A second case combines an empty suite with three passing tests and one ignored test. Partial output does not supply totals. These observations describe command output and do not change the verifier's decision.
+
+In a temporary Git repository, a large untracked package store hid a new source file from the status result. The bounded retry showed the directory and the source file. Staging skipped the package store, then reported the 64 MiB file limit when the same oversized file moved into the source tree.
+
+On macOS, a loopback provider invoked the confined host tools in a temporary workspace. Cargo used a local Git dependency, Go extracted a module from a local file proxy and pnpm reported its temporary store path. The extracted module was absent after the command. These checks used local inputs and did not test a public registry.
+
 ### Independent public page reads
 
 In one macOS arm64 research session, three of six concurrent page reads failed with HTTP 429. A replay through the native reader used the same six public URLs and character limits with search disabled. All six returned readable text, including a page that moved to another public host. This observation covers one batch. The replay used no model account.
 
 The loopback tests check that a search quota failure leaves direct reads available, a redirect to a private address fails, and repeated excerpts keep the source citation. The public search test initially received a challenge. The HTTP/2-capable client returned search hits and the requested documentation through a scripted model. Run `cargo test --locked -p rexy-server --test providers web_research:: -- --include-ignored` for that public check. Its result depends on the sites and does not establish search availability or model quality.
+
+### Trusted shell commands
+
+At `f0ff5d9`, a lookup followed by help and version queries returned `Ask` in Trusted. A read-only replay of 31 recorded requests through argument parsing, inspection and Cedar with the default reviewer and network enabled gave 23 confined decisions in Trusted and none in Standard. These 23 included four requests the operator had approved and 19 that the model had withdrawn. The remaining requests included wildcard staging, a computed output path and four explicit escalations. The replay did not execute any recorded command.
+
+On macOS arm64, `TMPDIR=/private/tmp REXY_TEST_HOST_CONFINEMENT=1 mise exec -- cargo test --locked -p rexy-server --test stdio trusted_shell` exercised a fresh workspace. Standard saved a pending request. In Trusted the same command returned the Git version with the original arguments under confinement. A write to `.git/probe` failed and left no file. A deletion in an unselected branch still waited for approval.
+
+### One command outside confinement
+
+On macOS arm64, the original server rejected the new request before it could save an approval. With the candidate server, the same isolated Kingdom `TestSeatbeltNativeLaunch` executable failed under approved loopback access with `sandbox_apply: Operation not permitted` (probe exit 71). It passed after one explicit approval outside Seatbelt. The executable's SHA-256 was unchanged.
+
+Run `REXY_TEST_HOST_CONFINEMENT=1 mise exec -- cargo test --locked -p rexy-server escalation` on a supported host. In a disposable workspace, ordinary approval left the fixture's Git metadata protected. The escalated invocation wrote once, omitted the fixture token and SSH agent socket, and returned its output to the session. A second request needed a new decision. Disabling network access across restart blocked approval. After restoring access, the running command accepted cancellation. A loopback reviewer received the full scope and reason, approved one invocation and denied the next. This tests review routing with scripted responses.
+
+In an isolated 110 × 35 tmux terminal, F2 and Enter showed the directory, JSON arguments, outside-sandbox policy, credential warning and justification. The only decisions were approve, reject and withdraw. Pressing R recorded a rejection without execution.

@@ -38,6 +38,20 @@ pub struct Selection {
 }
 
 impl Selection {
+    /// Whether this native adapter can encode images with a user message.
+    /// Custom gateways still determine which of their models accept vision input.
+    #[must_use]
+    pub fn supports_images(&self) -> bool {
+        let adapter = self.provider.split(':').next().unwrap_or_default();
+        matches!(
+            adapter,
+            responses::PLAN_PROVIDER | responses::API_PROVIDER | openai::PROVIDER
+        ) && !matches!(
+            self.model.as_str(),
+            "o1-mini" | "o1-preview" | "o3-mini" | "gpt-4"
+        ) && !self.model.starts_with("gpt-3.5")
+    }
+
     /// Select a provider and model with the connection's default reasoning effort.
     pub fn new(provider: impl Into<String>, model: impl Into<String>) -> Self {
         Self {
@@ -163,6 +177,11 @@ pub struct Request {
     pub memory: Vec<harness_store::MemoryItem>,
     /// Provider output token limit for this call.
     pub max_output_tokens: u32,
+    /// Ordered image data URLs keyed by the original user event. The worker resolves
+    /// these from the immutable inbox at dispatch, including on replay. Persisting
+    /// the event sequence avoids copying image bytes into every model checkpoint.
+    #[serde(skip)]
+    pub images: std::collections::BTreeMap<i64, Vec<String>>,
     /// Optional cache layout; earlier requests retain their original rendering.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_cache: Option<ResponseCache>,

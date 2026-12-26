@@ -1,5 +1,5 @@
 use super::compaction::{CheckpointKind, Compaction, CONVERSATION_SUMMARY};
-use super::{Error, Run, TurnRequest};
+use super::{Error, Run, TurnRequest, MAX_RECORD_BYTES};
 use crate::model::{
     Message, Provider, Request, Response, ResponseCache, Selection, ToolDefinition,
     TurnToolDefinition, SCHEMA,
@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 const PAGE: u32 = 128;
+const MAX_REPLAY_REQUEST_BYTES: usize = 2 * MAX_RECORD_BYTES;
 const SUMMARY: &str = "context_summary";
 pub(super) const OVERFLOW_RETRY: &str = "context_overflow_retry";
 const DEADLINE_RETRY: &str = "model_deadline_retry";
@@ -85,16 +86,67 @@ impl Retry {
     }
 }
 
+/// The store shares immutable history chunks across requests. Allow up to
+/// one extra record for encrypted replay items only. Charge all other bytes
+/// in full and always bound the complete serialized request.
+fn record_charge(request: &Request, bytes: usize) -> usize {
+    if !request
+        .response_cache
+        .is_some_and(ResponseCache::retains_native_history)
+    {
+        return bytes;
+    }
+    let opaque = request
+        .messages
+        .iter()
+        .filter(|m| {
+            m.kind == "model_output" && !m.truncated && m.text.contains("encrypted_content")
+        })
+        .filter_map(|m| {
+            serde_json::from_str::<Response>(&m.text)
+                .ok()?
+                .native_output
+        })
+        .filter(|native| native.selection.as_ref() == Some(&request.selection))
+        .flat_map(|native| native.items)
+        .filter(|item| item["type"] == "reasoning")
+        .filter_map(|item| item["encrypted_content"].as_str().map(str::len))
+        .sum::<usize>();
+    bytes.saturating_sub(opaque).max(bytes.div_ceil(2))
+}
+
+fn fits_record(request: &Request, bytes: usize) -> bool {
+    bytes <= MAX_RECORD_BYTES
+        || (bytes <= MAX_REPLAY_REQUEST_BYTES && record_charge(request, bytes) <= MAX_RECORD_BYTES)
+}
+
+fn encode(request: &Request) -> Result<Option<Vec<u8>>, Error> {
+    let bytes = serde_json::to_vec(request)?;
+    Ok(fits_record(request, bytes.len()).then_some(bytes))
+}
+
 impl Run<'_, '_> {
+    pub(super) fn read_request(&self, sequence: i64) -> Result<Request, Error> {
+        let bytes = self.store.event_payload(self.lease.session(), sequence)?;
+        if bytes.len() > MAX_REPLAY_REQUEST_BYTES {
+            return Err(Error::Protocol);
+        }
+        let request = serde_json::from_slice(&bytes)?;
+        if !fits_record(&request, bytes.len()) {
+            return Err(Error::Protocol);
+        }
+        Ok(request)
+    }
+
     /// Memory, retry instructions or a different model can grow a request after
     /// compaction. Retry locally before saving a turn or calling the provider.
     pub(super) fn encode_request(&self, request: &mut Request) -> Result<Option<Vec<u8>>, Error> {
-        let payload = super::encode(request)?;
+        let payload = encode(request)?;
         if payload.is_some() {
             return Ok(payload);
         }
         while request.memory.pop().is_some() {
-            if let Some(bytes) = super::encode(request)? {
+            if let Some(bytes) = encode(request)? {
                 return Ok(Some(bytes));
             }
         }
@@ -118,7 +170,7 @@ impl Run<'_, '_> {
         ) {
             return Ok(None);
         }
-        super::encode(request)
+        encode(request)
     }
 
     pub(super) fn continuous_request(
@@ -178,6 +230,7 @@ impl Run<'_, '_> {
             turn_tools,
             memory: Vec::new(),
             max_output_tokens: output_limit,
+            images: std::collections::BTreeMap::new(),
             response_cache: self.provider.response_cache(),
         };
         let work = self.work_state(&request, delivered)?;
@@ -223,7 +276,7 @@ impl Run<'_, '_> {
             .messages
             .sort_by_key(|item| item.kind == super::work::WORK_STATE);
         if let Some(previous) = self.store.latest_model_turn(self.lease.session())? {
-            let saved: Request = self.read_record(previous.input_sequence)?;
+            let saved: Request = self.read_request(previous.input_sequence)?;
             if previous.output_sequence.is_some() {
                 append_context(&saved, &mut current);
             }
@@ -232,7 +285,7 @@ impl Run<'_, '_> {
         // The fresh projection remains authoritative if retaining it would
         // exceed either the model window or the durable record limit.
         if fits_window(self.provider, &current, self.context_window())
-            && super::encode(&current)?.is_some()
+            && encode(&current)?.is_some()
         {
             *request = current;
         }
@@ -572,28 +625,43 @@ pub(super) fn estimate(provider: &dyn Provider, request: &Request) -> u32 {
 /// limit the byte share consumes the entire usable window, even for a provider
 /// that bills few tokens for opaque response items.
 pub(super) fn compaction_load(provider: &dyn Provider, request: &Request, window: u32) -> u32 {
-    compaction_pressure(provider, request, window).0
+    compaction_pressure(provider, request, window).load
 }
 
-/// Return overall pressure and the share attributable to the serialized record,
-/// both in units of the usable window.
+/// Both loads use units of the usable token window. The provider estimate
+/// still includes all encrypted history, even when the record charge is lower.
+pub(super) struct Pressure {
+    pub(super) load: u32,
+    pub(super) record: u32,
+    pub(super) opaque: bool,
+}
+
 pub(super) fn compaction_pressure(
     provider: &dyn Provider,
     request: &Request,
     window: u32,
-) -> (u32, u32) {
+) -> Pressure {
     let Ok(len) = serde_json::to_vec(request).map(|bytes| bytes.len()) else {
-        return (u32::MAX, u32::MAX);
+        return Pressure {
+            load: u32::MAX,
+            record: u32::MAX,
+            opaque: false,
+        };
     };
     let usable = window.saturating_sub(request.max_output_tokens);
-    let byte_share = (len as u64)
+    let charge = record_charge(request, len);
+    let byte_share = (charge as u64)
         .saturating_mul(u64::from(usable))
-        .div_ceil(super::MAX_RECORD_BYTES as u64);
+        .div_ceil(MAX_RECORD_BYTES as u64);
     let tokens = provider
         .estimate_input_tokens(request)
         .unwrap_or_else(|| crate::model::estimate_tokens(len));
     let record = u32::try_from(byte_share).unwrap_or(u32::MAX);
-    (tokens.max(record), record)
+    Pressure {
+        load: tokens.max(record),
+        record,
+        opaque: charge < len,
+    }
 }
 
 pub(super) fn fits_window(provider: &dyn Provider, request: &Request, window: u32) -> bool {
@@ -891,8 +959,38 @@ mod tests {
             turn_tools: Vec::new(),
             memory: Vec::new(),
             max_output_tokens: 100,
+            images: std::collections::BTreeMap::new(),
             response_cache: Some(ResponseCache::AppendOnly),
         }
+    }
+
+    #[test]
+    fn only_matching_encrypted_reasoning_earns_replay_space() -> Result<(), serde_json::Error> {
+        use super::{fits_record, record_charge, MAX_RECORD_BYTES, MAX_REPLAY_REQUEST_BYTES};
+        use crate::model::{Content, NativeOutput, Response, Usage};
+        let mut input = request(Vec::new());
+        let mut response = Response::new("id", "model", Content::Commentary, Usage::default());
+        response.native_output = Some(NativeOutput {
+            selection: Some(input.selection.clone()),
+            items: vec![
+                serde_json::json!({"type":"reasoning","encrypted_content":"abcd"}),
+                serde_json::json!({"type":"message","encrypted_content":"no"}),
+            ],
+        });
+        let saved = serde_json::to_string(&response)?;
+        input.messages.push(note(1, "model_output", &saved));
+        input.messages.push(note(2, "tool_result", &saved));
+        input.messages.push(note(3, "message", &saved));
+        assert!(fits_record(&input, MAX_RECORD_BYTES + 4));
+        assert!(!fits_record(&input, MAX_RECORD_BYTES + 5));
+        assert_eq!(record_charge(&input, 6), 3);
+        assert!(!fits_record(&input, MAX_REPLAY_REQUEST_BYTES + 1));
+        input.messages[0].truncated = true;
+        assert!(!fits_record(&input, MAX_RECORD_BYTES + 1));
+        input.messages[0].truncated = false;
+        input.selection.model = "other".into();
+        assert!(!fits_record(&input, MAX_RECORD_BYTES + 1));
+        Ok(())
     }
 
     #[test]

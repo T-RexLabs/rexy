@@ -93,11 +93,14 @@ pub(super) fn describe(goal: &Value) -> String {
     let priority = goal["priority"].as_array();
     let mut ordered: Vec<_> = tasks.iter().collect();
     ordered.sort_by_key(|task| {
+        let group = match status(task) {
+            "In progress" => 0,
+            "Done" => 2,
+            "Deferred" | "Removed" => 3,
+            _ => 1,
+        };
         let position = priority.and_then(|ids| ids.iter().position(|id| id == &task["id"]));
-        (
-            matches!(status(task), "Deferred" | "Removed"),
-            position.unwrap_or(usize::MAX),
-        )
+        (group, position.unwrap_or(usize::MAX))
     });
     let mut previous = "";
     for task in ordered {

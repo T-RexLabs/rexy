@@ -63,7 +63,19 @@ pub(in crate::model) fn conversation(request: &Request, catalog: &Catalog) -> Co
             out.tool_run(&stable[index..end], catalog);
             index = end;
         } else {
-            out.record(stable[index]);
+            let message = stable[index];
+            if let Some(images) = request
+                .images
+                .get(&message.sequence)
+                .filter(|_| message.kind == "message")
+            {
+                out.stable.push(NativeMessage::Illustrated {
+                    text: user_text(message),
+                    images: images.clone(),
+                });
+            } else {
+                out.record(message);
+            }
             index += 1;
         }
     }

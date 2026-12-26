@@ -1,4 +1,4 @@
-use crate::composer::Composer;
+use crate::{composer::Composer, images::Attachment};
 use rexy_protocol::MAX_MESSAGE_BYTES;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -19,6 +19,8 @@ pub(crate) struct Saved {
     pub(crate) text: String,
     pub(crate) cursor: usize,
     pub(crate) pending_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) images: Vec<Attachment>,
 }
 
 impl Saved {
@@ -29,6 +31,7 @@ impl Saved {
         Some(Self {
             text: editor.text.clone(),
             cursor: editor.cursor,
+            images: editor.images.clone(),
             pending_id: pending
                 .filter(|(_, text)| text == &editor.text)
                 .map(|(id, _)| id.clone()),
@@ -58,7 +61,24 @@ impl Store {
     }
 
     pub(crate) fn load(&self, workspace: &str, session: &str) -> io::Result<Option<Saved>> {
-        read(&self.path(workspace, session))
+        let path = self.path(workspace, session);
+        let Some(mut draft) = read(&path)? else {
+            return Ok(None);
+        };
+        let mut remaining = rexy_protocol::MAX_IMAGE_BYTES;
+        for image in &mut draft.images {
+            let file = File::open(path.with_extension(&image.digest))?;
+            let mut url = String::new();
+            file.take(remaining as u64 + 1).read_to_string(&mut url)?;
+            if url.len() > remaining
+                || format!("{:x}", Sha256::digest(url.as_bytes())) != image.digest
+            {
+                return Err(io::Error::other("Invalid saved image data"));
+            }
+            remaining -= url.len();
+            image.url = std::rc::Rc::new(url);
+        }
+        Ok(Some(draft))
     }
 
     pub(crate) fn save(
@@ -89,8 +109,33 @@ impl Store {
             }
             TryLockError::Error(error) => error,
         })?;
-        if read(&path)?.as_ref() != expected {
+        let result = self.save_locked(&path, expected, draft);
+        // A child process can briefly hold a duplicate file descriptor. Release
+        // the advisory lock here so the next keystroke can save immediately.
+        lock.unlock()?;
+        result
+    }
+
+    fn save_locked(
+        &self,
+        path: &Path,
+        expected: Option<&Saved>,
+        draft: Option<&Saved>,
+    ) -> io::Result<()> {
+        if read(path)?.as_ref() != expected {
             return Err(io::Error::other("Another Rexy window changed this draft"));
+        }
+        // Publish new snapshots before the draft refers to them. Ordinary typing
+        // rewrites only the small draft record, even for large screenshots.
+        let old = expected.map_or(&[][..], |saved| saved.images.as_slice());
+        let new = draft.map_or(&[][..], |saved| saved.images.as_slice());
+        for image in new {
+            if !old.iter().any(|a| a.digest == image.digest) {
+                let mut file = tempfile::NamedTempFile::new_in(&self.root)?;
+                file.write_all(image.url.as_bytes())?;
+                file.persist(path.with_extension(&image.digest))
+                    .map_err(|error| error.error)?;
+            }
         }
         if let Some(draft) = draft {
             let mut file = tempfile::NamedTempFile::new_in(&self.root)?;
@@ -99,6 +144,11 @@ impl Store {
             file.persist(path).map_err(|error| error.error)?;
         } else {
             fs::remove_file(path)?;
+        }
+        for image in old {
+            if !new.iter().any(|a| a.digest == image.digest) {
+                let _ = fs::remove_file(path.with_extension(&image.digest));
+            }
         }
         Ok(())
     }
@@ -141,6 +191,23 @@ fn read(path: &Path) -> io::Result<Option<Saved>> {
     {
         return Err(io::Error::other("Invalid saved prompt draft"));
     }
+    if draft.images.len() > rexy_protocol::MAX_IMAGES {
+        return Err(io::Error::other("Too many saved images"));
+    }
+    let mut end = 0;
+    for (index, image) in draft.images.iter().enumerate() {
+        let marker = format!("[Image #{}]", index + 1);
+        if image.digest.len() != 64
+            || !image.digest.bytes().all(|b| b.is_ascii_hexdigit())
+            || image.start < end
+            || image.start > draft.text.len()
+            || draft.text.get(image.start..image.end()) != Some(marker.as_str())
+            || (image.start < draft.cursor && draft.cursor < image.end())
+        {
+            return Err(io::Error::other("Invalid saved image reference"));
+        }
+        end = image.end();
+    }
     Ok(Some(draft))
 }
 
@@ -155,6 +222,7 @@ mod tests {
             text: "ö\nDraft".into(),
             cursor: 2,
             pending_id: None,
+            images: Vec::new(),
         };
         Store::new(Some(root.path()), root.path(), "offline")?.save(
             "/one",

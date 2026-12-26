@@ -285,7 +285,7 @@ impl Run<'_, '_> {
         else {
             return Ok(None);
         };
-        let response: Response = self.read_record(sequence)?;
+        let response: Response = self.read_response(sequence)?;
         let Content::Work { calls, progress } = response.content else {
             return Ok(None);
         };

@@ -119,16 +119,16 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn persist_draft(&mut self) {
+    pub(super) fn persist_draft(&mut self) -> bool {
         let (Some(store), Some(info), Some(session)) =
             (&self.draft_store, &self.info, &self.session)
         else {
-            return;
+            return false;
         };
         let active = self.command_draft.as_ref().unwrap_or(&self.composer);
         let current = drafts::Saved::current(active, self.pending_send.as_ref());
         if current == self.saved_composer {
-            return;
+            return true;
         }
         match store.save(
             &info.workspace,
@@ -136,10 +136,14 @@ impl App {
             self.saved_composer.as_ref(),
             current.as_ref(),
         ) {
-            Ok(()) => self.saved_composer = current,
+            Ok(()) => {
+                self.saved_composer = current;
+                true
+            }
             Err(error) => {
                 self.error
                     .get_or_insert_with(|| format!("Could not save draft. {error}"));
+                false
             }
         }
     }
@@ -172,6 +176,7 @@ impl App {
         match store.load(&info.workspace, session) {
             Ok(Some(saved)) => {
                 self.composer = Composer::from_draft(saved.text.clone(), saved.cursor);
+                self.composer.images.clone_from(&saved.images);
                 self.pending_send = saved.pending_id.clone().map(|id| (id, saved.text.clone()));
                 self.saved_composer = Some(saved);
             }

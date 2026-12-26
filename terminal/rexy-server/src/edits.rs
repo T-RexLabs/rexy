@@ -829,6 +829,22 @@ impl TurnTool for Propose {
         }
     }
 
+    fn validation_hint(&self, arguments: &Value, code: &str) -> Option<String> {
+        if self.capability != REPLACE_PIN || code != "invalid_replace_arguments" {
+            return None;
+        }
+        let wrong_field = |entry: &Value| entry.get("replacement_text").is_some();
+        let hint = "Remove replacement_text and supply a single replacement field.";
+        if wrong_field(arguments) {
+            return Some(hint.into());
+        }
+        let index = arguments["edits"]
+            .as_array()?
+            .iter()
+            .position(wrong_field)?;
+        Some(format!("Check edits[{index}]. {hint}"))
+    }
+
     fn execute(&mut self, context: &TurnContext<'_>, arguments: &Value) -> Outcome {
         if self.capability != PATCH_PIN
             && arguments.get("preview").and_then(Value::as_bool) == Some(false)

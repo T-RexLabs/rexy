@@ -74,6 +74,7 @@ fn request(messages: Vec<Message>) -> Request {
         turn_tools: vec![turn_tool("workspace.read"), turn_tool(MCP_TOOL)],
         memory: Vec::new(),
         max_output_tokens: 1,
+        images: std::collections::BTreeMap::new(),
         response_cache: None,
     }
 }
@@ -407,7 +408,9 @@ fn every_native_call_is_followed_by_its_result() {
                 assert_eq!(pending.first(), Some(call_id));
                 pending.remove(0);
             }
-            NativeMessage::User(_) => assert!(pending.is_empty()),
+            NativeMessage::User(_) | NativeMessage::Illustrated { .. } => {
+                assert!(pending.is_empty());
+            }
         }
     }
     assert!(pending.is_empty());
@@ -746,6 +749,10 @@ fn discovering_an_edit_tool_adds_development_guidance_and_preserves_reply_style(
     let development = prompt::system(prompt::BASE, &asked);
     assert!(development.contains("Code with Intent"));
     assert!(development.contains(reply_style));
+    assert!(development.contains("failed edits"));
+    assert!(development.contains("fixture"));
+    assert!(development.contains("change of approach"));
+    assert!(!inspection.contains("failed edits"));
 }
 
 #[test]

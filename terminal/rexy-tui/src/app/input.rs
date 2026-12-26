@@ -98,10 +98,39 @@ impl App {
                     && !self.edits.visible
                     && !self.sending_prompt() =>
             {
-                self.insert(&text.replace("\r\n", "\n").replace('\r', "\n"));
+                let text = text.replace("\r\n", "\n").replace('\r', "\n");
+                self.paste_prompt(&text);
                 Ok(false)
             }
             _ => Ok(false),
+        }
+    }
+
+    fn paste_prompt(&mut self, text: &str) {
+        let before = &self.composer.text[..self.composer.cursor];
+        if !self.composer.text.trim_start().starts_with(['!', '/'])
+            && before.chars().next_back().is_none_or(char::is_whitespace)
+        {
+            if let Some(info) = &self.info {
+                if let Some(paste) =
+                    crate::paste::files(std::path::Path::new(&info.workspace), text)
+                {
+                    self.insert_paste(paste);
+                    return;
+                }
+            }
+        }
+        self.insert(text);
+    }
+
+    fn insert_paste(&mut self, paste: io::Result<crate::images::Paste>) {
+        match paste.and_then(|paste| self.composer.paste(paste).map_err(io::Error::other)) {
+            Ok(()) => {
+                self.pending_send = None;
+                self.error = None;
+                self.refresh_slash();
+            }
+            Err(error) => self.error = Some(format!("Could not paste: {error}")),
         }
     }
 
@@ -422,6 +451,13 @@ impl App {
             return Ok(());
         }
         match key {
+            KeyCode::Char('v')
+                if !self.has_surface()
+                    && !self.sending_prompt()
+                    && !self.composer.text.trim_start().starts_with(['!', '/']) =>
+            {
+                self.insert_paste(crate::images::clipboard());
+            }
             KeyCode::Char('p') => self.open_command_palette(),
             KeyCode::Char('l') => self.show_models(connection)?,
             KeyCode::Char('f') => {

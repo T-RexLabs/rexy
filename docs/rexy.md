@@ -164,7 +164,7 @@ Offline mode uses a deterministic provider and separate session storage. To use 
 
 ### Track a work goal
 
-Describe the outcome in your own words. For example, ask “Let's plan how to make Rexy ready for daily development.” When Rexy records the proposal, the header shows the goal and task count. Ask for changes while you discuss the plan. To start, select Work mode and tell Rexy to go ahead. A proposal grants no permission to edit files or run commands.
+Describe the outcome in your own words. For example, ask “Let's plan how to make Rexy ready for daily development.” When Rexy records the proposal, the goal appears below the session title. The task count appears above the prompt. Ask for changes while you discuss the plan. To start, select Work mode and tell Rexy to go ahead. A proposal grants no permission to edit files or run commands.
 
 | You can say | Expected behavior |
 | --- | --- |
@@ -177,11 +177,13 @@ Describe the outcome in your own words. For example, ask “Let's plan how to ma
 | “Continue.” | Resume the current unfinished goal. |
 | “Go back to draft recovery.” | Select the goal named Draft recovery. |
 
-On terminals with room for a second header row, Rexy shows reported progress and the next pending task. Click the row to inspect the tasks and saved observations. Deferred tasks have their own count. Removed tasks remain in the details. Neither counts as done.
+On terminals with room for a second header row, Rexy shows the goal and, when space permits, the next pending task. The open count covers the current goal across requests. For example, `F8 Tasks · 4 open · 3 blocked` means that three of the four unfinished tasks are blocked. Deferred and removed tasks are outside the open count. The counts appear beside the current activity above the prompt. In narrow windows they move just above that activity.
+
+Press **F8** or click the goal or counts to see the full list and saved observations. Tasks in progress appear first, followed by other open tasks, completed tasks, then deferred and removed tasks. Press **Esc** to return to your draft.
 
 Rexy recognizes short continuations and exact goal names directly. The model interprets other wording, including changes to the task list. If a name is ambiguous, specify which goal you mean. You can also use `/roadmap` for the latest goal, `/roadmap 42` to inspect goal 42, or `Continue roadmap #42` to resume it. Inspection does not call the model.
 
-Rexy keeps the task list when the conversation is summarized or the session reopens. A later plan can add tasks. The model updates individual tasks by ID. Omitted tasks keep their previous state. **In progress** identifies work that has started. **Done** means the model reported completion with a saved observation. **Pending** means work remains. **Needs review** identifies an older check without a completion decision or a task with invalid references. Open the progress row to inspect the reason. Commands can support completion only after a successful exit with code zero. **Blocked** and **Needs decision** include a reason. Independent task verification and `/goals` file checks have separate results.
+Rexy keeps the task list when the conversation is summarized or the session reopens. A later plan can add tasks. The model updates individual tasks by ID. Omitted tasks keep their previous state. **In progress** identifies work that has started. **Done** means the model reported completion with a saved observation. **Pending** means work remains. **Needs review** identifies an older check without a completion decision or a task with invalid references. Click the counts to inspect the reason. Commands can support completion only after a successful exit with code zero. **Blocked** and **Needs decision** include a reason. Independent task verification and `/goals` file checks have separate results.
 
 In Work mode the model chooses the next authorized action. A roadmap records outcomes, priorities and supporting observations. The model can attach a question, a decision and findings to a task by ID. Rexy checks the revision of each cited file before it reuses a finding. If a new step could apply to several tasks, Rexy clears the previous step and leaves the new one unassigned. A status question does not resume a task.
 
@@ -234,9 +236,15 @@ If an interactive model returns an invalid response, Rexy retries the unanswered
 
 Rexy estimates input size (about 3.25 bytes per token) and reserves room for the reply. API adapters report the context window and maximum reply size that the vendor publishes for the selected model, and ignore a gateway or cloud prefix such as `openai/` or `bedrock/`. For ChatGPT, Rexy reads the current context window from the signed-in account’s model list, not the larger API window or the account’s maximum expansion. It caches the list for the connection profile until the server restarts. If the account cannot report a window, the unknown-model policy applies. F1 Workspace details and copied session information show the effective context window for the selected or most recently routed model. Set `worker.context_tokens` to cap one request; a smaller window reported by the adapter takes precedence. For a model Rexy does not know, set `worker.model_context_tokens` and `worker.model_output_tokens` to its window and reply limit. Without them, Rexy assumes a 32,768-token window and a 16,384-token reply. A reply never uses more than 32,000 tokens or a quarter of the window, so a long reply cannot crowd out the conversation. Each earlier message or tool result is sent in full up to 32 KiB. A larger record keeps its start and end around a marker that states how many bytes were omitted and that `session.tool_result` can retrieve the full result.
 
-Rexy checks two limits before it saves a model request. The model has a token window with space reserved for the reply. Rexy also has a 1 MiB limit on the saved request, including the tool definitions, work state and provider history. A large token window can leave room for more text even when the saved request is almost full. Rexy uses the higher percentage of the two limits to decide when to shrink the conversation.
+Rexy reserves space for the reply and limits the saved request to 1 MiB. An append-only request can use up to 1 MiB more for encrypted reasoning from the same provider and model. The complete request cannot exceed 2 MiB. The token estimate still includes the full history. Rexy uses the highest percentage of these limits to decide when to shrink the conversation.
 
-At 60%, Rexy replaces the text of the oldest tool results with a one-line stub that names the tool and the result's sequence, until the request is near 40%. It always keeps the most recent results (up to eight, within a quarter of the window), results of the current turn, and every message; a cleared result stays cleared in later requests, and `session.tool_result` retrieves its full text. If clearing leaves the saved request above 60% of the 1 MiB record limit, Rexy checks for summary space immediately. Otherwise, at 85%, Rexy checks whether a summary can bring the request down to at most 70% of both limits. It budgets the summary using the remaining tool definitions, protected messages, and recent records, with an output limit of at most one sixteenth of the usable window and 8,192 tokens. A tool call and its result count together in the recent-record budget. If enough space remains, Rexy asks the model to summarize the earlier conversation: goals, decisions, findings with file paths and sequences, current state and next steps. The newest records (about 20,000 tokens at most, and a quarter of the usable window) stay verbatim, along with the paths the summarized tool calls touched and the work notes. Rexy checks the reported output token count for a summary. If that count is unavailable, it estimates the tokens from the text. The reduced request must still fit both limits. If there is too little space, the summary fails, or the answer cannot reduce the request enough, Rexy compacts the older records into excerpts with source references instead and the run continues. The model can use `session.tool_result` to retrieve an exact saved result without calling the original tool again, 16 KiB at a time. Agent Skill reads also return up to 16 KiB per call.
+Rexy starts clearing old tool results above 60%, or above 80% when the request includes encrypted reasoning for replay. It aims to reduce the request to 40%. A cleared result keeps the tool name and original result number. Rexy keeps the most recent results in full (up to eight within a quarter of the window), the current turn's results and the user messages. Use `session.tool_result` to retrieve a saved result without running the tool again. Each call returns up to 16 KiB, as do Agent Skill reads.
+
+If clearing leaves the saved request above its trigger, Rexy checks for summary space immediately. For encrypted replay this also applies to the token estimate. Otherwise, Rexy checks above 85%. A summary must reduce the request to at most 70% of each limit. Rexy keeps the work notes, the paths that earlier tool calls touched and the most recent records. The recent records can use up to 20,000 tokens or a quarter of the usable window, whichever is smaller. A tool call and its result stay together.
+
+Rexy asks for fewer than 1,500 tokens about unresolved work, decisions, evidence and next steps. The latest user request takes precedence over an earlier plan. The output budget is at most one sixteenth of the usable window and 2,048 tokens. For providers without a hard output cap, Rexy can accept up to 8,192 tokens within the same window and reduction limits. Rexy checks reported output tokens when available and otherwise estimates them from the text. If there is too little space, the summary fails or the answer is too large, Rexy uses excerpts with source references and continues.
+
+When Rexy clears a command result, it retains the process state and exit code when available. It also keeps recognized Rust test counts, Cargo build notices and Go reports of packages with no tests. A partial output page cannot establish test totals. A successful exit alone does not show that tests ran. Use the original result number to inspect the saved output.
 
 For new Responses conversation requests on GPT-5.6 and later model families, Rexy places reusable instructions in the first developer message and keeps per-request state last. API-key Responses requests also mark the developer prefix and recent completed history boundaries explicitly, leaving the dynamic tail outside the cache writes. The signed-in ChatGPT plan endpoint does not accept those cache controls on the verified GPT-6.2-Astra path, so Rexy uses the developer-message layout without explicit markers for plan requests. The chosen layout is saved with the request; an older saved request without that field keeps its original wire layout on replay. Session usage reports recorded cache reads and writes separately; an omitted write count is not a measured zero. The context inspector also shows the last response's cache usage and provider attempt duration when reported. Provider cache hits are observations, not guarantees.
 
@@ -356,9 +364,10 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 | Up or Down | Move between visible rows in the composer or queued-prompt editor. |
 | Ctrl+W | Delete the previous word in the active text field. |
 | Ctrl+_ | Undo the last edit in the composer or queued-prompt editor. |
+| Ctrl+V | Attach an image from the local clipboard to a prompt. Use the terminal's paste shortcut for text and file paths. |
 | Ctrl+Z | Suspend Rexy on Unix. Run `fg` in the shell to resume. |
 | Page Up, Page Down, or mouse wheel | Scroll the transcript. Ctrl+End returns to the latest reply. |
-| Left-drag, then Ctrl+C | Select and copy visible transcript text without changing modes. Mouse-wheel scrolling stays enabled. Clipboard copying requires a terminal that allows OSC 52. |
+| Left-drag in the transcript | On a local Mac, release the mouse to copy. Press Ctrl+C to copy the selection again. On other platforms and over SSH, press Ctrl+C to copy. |
 | Alt+Up or Alt+Down | Jump to the previous or next user prompt. |
 | Ctrl+End | Return to the latest turn. |
 | `/` | Show command suggestions in the message field. Type to filter, use the arrow keys to move, and press Enter to select. Commands that need arguments are filled in for editing. |
@@ -369,7 +378,7 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 | Ctrl+T | Open activity for the current session. |
 | Alt+T | Expand or collapse the last visible tool group in the transcript. |
 | Alt+I | Expand or collapse the last visible reasoning summary. |
-| Alt+D | Open the full diff for the last visible edit. You can also click an applied edit header. |
+| Alt+D | Open the full diff for the last visible edit. You can also click an applied edit header. Diff views show tabs at four-column stops. The file keeps its original tabs. |
 | Ctrl+F | Search messages in the current conversation. |
 | Ctrl+G | Open queued prompts from the composer. |
 | Ctrl+N | Start a new session from the composer. In the session picker, use F5. |
@@ -378,6 +387,7 @@ Use `--workspace PATH` to choose a different directory and `--session NAME` to o
 | F1 | Show the workspace, model, and sandbox status. Use Up/Down or Page Up/Page Down to scroll, and Esc or F1 to close. |
 | F2 | Open command requests and their results. |
 | F3 | Open proposed edits and review their diffs. |
+| F8 | View tasks for the current goal. Press Esc to return to the composer. |
 | Ctrl+C | Request a pause at the next safe boundary. A model call already in progress can return before the pause takes effect. |
 | Ctrl+R | Resume a paused or stopped session. If the connection closed, reopen the workspace server or reconnect to the attached server. |
 | Ctrl+Q | Quit. |
@@ -443,11 +453,13 @@ Press Ctrl+T or run `/activity` to inspect turns in the current session. Select 
 
 Use `/rename TITLE` to name the active session. Run `/rename` or select **Rename session** in the command palette to open the title editor. The session ID stays the same. Before you save a title, Rexy uses a short label from the first few delivered prompts. It skips greetings and marked code blocks. The picker shows a short prompt excerpt below the title.
 
-Run `/recall-prompt` to put the latest sent prompt back in the composer for editing. Rexy does not send it until you press Enter. It does not replace another unsent draft. Run `/copy-reply` to send the full text of the latest saved assistant reply to the terminal clipboard, including Markdown and text outside the visible area. The terminal must support OSC 52 and can set its own clipboard size limit.
+Run `/recall-prompt` to put the latest sent prompt back in the composer for editing. Rexy does not send it until you press Enter. It does not replace another unsent draft. Run `/copy-reply` to copy the full text of the latest saved assistant reply, including Markdown and text outside the visible area.
+
+On a local Mac, Rexy uses `/usr/bin/pbcopy` for selections and copy commands, including inside tmux. A drag replaces the clipboard when you release the mouse. A click or a selection containing only whitespace leaves the clipboard unchanged. The terminal may handle Cmd+C itself. In an SSH session or on other platforms, Rexy sends an OSC 52 request. The terminal and any multiplexer must allow it and may limit the size. Rexy cannot confirm delivery through OSC 52.
 
 Run `/revert-edit ID` in Work mode to prepare a new reverse edit for an applied edit in this session. Review the new diff in F3 before applying it. If a file no longer matches the original edit's result, Rexy refuses the reverse edit or marks it stale at approval. The original edit record remains unchanged. Reversing file creation does not remove its parent directories.
 
-Run `/copy-session-info` or select **Copy session info** in the command palette to copy diagnostic details for the active session. The summary includes the session ID, workspace name, model, mode, status, and last event number. It omits the transcript, full workspace path, and account label. Copying requires a terminal that supports OSC 52.
+Run `/copy-session-info` or select **Copy session info** in the command palette to copy diagnostic details for the active session. The summary includes the session ID, workspace name, model, mode, status, and last event number. It omits the transcript, full workspace path, and account label.
 
 Use `/tag NAME` and `/untag NAME` to label the active session. To edit tags on any session in the picker, select it and press Ctrl+T. Type a tag name, or use the arrow keys and Tab to complete a tag from the workspace. Enter adds the tag or removes it if already assigned. Search with `tag:ux scroll` to find sessions tagged `ux` that also match `scroll`. Each workspace stores its own tags.
 
@@ -815,7 +827,19 @@ Use the spelling returned by the file listing. Rexy excludes private paths such 
 
 Type `@` and the start of a relative path, then press Tab. If several paths match, select one with the arrow keys and press Enter. Press Tab again after a directory to complete a path inside it. The composer adds a file reference that Rexy can read through its workspace tools. In offline mode, try `:read @sample.txt`.
 
+You can also paste or drop workspace file paths into a prompt. Rexy converts existing files to relative references, for example `@"release notes.md"`. It accepts quoted names, escaped spaces and lists of paths. Mixed prose and paths stay as text. A reference does not grant additional file access.
+
 The offline provider also accepts `:list`, `:read src/main.rs`, and `:search some text` to exercise the same read-only tools without an API call. Native sandbox availability gates command execution.
+
+### Attach images
+
+Press Ctrl+V with an image on the local clipboard, or paste a PNG, JPEG or WebP path. Over SSH, paste a path on the remote host. Rexy also accepts absolute paths to images outside the workspace. Other external paths stay as text.
+
+Each attachment appears as `[Image #1]`, `[Image #2]` and so on. Use Backspace immediately after a marker to remove the image. Ctrl+_ undoes the edit. Typing a marker by hand does not attach a file. Press Enter to send the prompt to an image-capable ChatGPT or OpenAI model. To change a queued image prompt, withdraw it and send a new one.
+
+Rexy saves a copy with the local draft. After submission, the session stores the copy for retries and later turns, even if the source file changes. The model receives the image data. The transcript shows the marker. Small files can retain embedded metadata.
+
+Attach up to eight images per prompt, with a combined limit of 3.75 MiB after base64 encoding. Source files can be up to 24 MiB. Images can have up to 24 million pixels. Rexy can resize larger images to fit within 2048 × 2048 pixels and convert them to JPEG.
 
 ## Code Mode
 
@@ -1156,7 +1180,7 @@ Use `/permissions` to see the host settings and rules. Press F1 to check the san
 
 ## Native sandbox
 
-For isolated execution, Rexy stages workspace files in a private copy and records a digest of the copied paths, contents, and executable modes. Staging uses the workspace path policy and skips build directories such as `target` and `node_modules`. When Rexy can read the workspace's Git metadata, it also skips ignored untracked paths. Tracked files and unignored new files still pass through the normal staging limits.
+For isolated execution, Rexy stages workspace files in a private copy and records a digest of the copied paths, contents, and executable modes. Staging uses the workspace path policy and skips `target`, `node_modules`, `.pnpm-store`, `.venv` and `__pycache__` directories. When Rexy can read the workspace's Git metadata, it also skips ignored untracked paths. The snapshot limits are 16,384 entries, 64 MiB per file and 384 MiB in total. Rexy identifies the limit that stopped staging. If a Git status listing exceeds 48 KiB, Rexy retries with untracked directories grouped under names that end in `/`. Inspect those directories before deciding what to stage.
 
 On Linux, run Rexy as a non-root user. Install Bubblewrap and `prlimit` through the system package manager. The launcher gives the process a private network and process view, clears its environment, mounts system tools read-only, and bounds scratch space, process time, memory, and output. The Workspace panel shows the host's launch result. When the host rejects namespace setup, it shows Bubblewrap's diagnostic.
 
@@ -1257,13 +1281,15 @@ A reviewed command can set `preview = true` and `resume = true`. After the comma
 
 ## Host commands and permissions
 
+By default, host commands run inside Seatbelt on macOS and Bubblewrap on Linux. A second sandbox can fail to start inside the first one. For a test that must start its own sandbox, see [One command outside the sandbox](#one-command-outside-the-sandbox). Ordinary host commands omit environment variables whose names contain `KEY`, `SECRET`, `TOKEN` or `PASSWORD`, regardless of case. An empty lookup inside a command cannot tell you whether the variable is set outside Rexy.
+
 Open `/permissions` and use ↑ or ↓ to select a profile. Press Enter to apply it. The active label shows the saved profile. Press Esc to go back without applying a pending selection. Use PgUp and PgDn to scroll through rules, services and saved grants. You can also type `/permissions ` and press Tab to complete a profile name. The profile belongs to the session. Work, Read-only and Plan remain separate. Only Work can start or approve commands.
 
 | Command | Behavior in Work |
 | --- | --- |
 | `/permissions restricted` | Run ordinary commands offline. Review unclassified commands. Disable extra access requests, named services and session or tool grants. |
 | `/permissions standard` | Run eligible commands offline under host confinement. Request approval for network access. New sessions use this profile. |
-| `/permissions trusted` | Run eligible commands with the configured network setting. Use explicitly trusted CLI configurations on request. |
+| `/permissions trusted` | Run eligible commands, including inspected shell scripts, with the configured network setting. Use explicitly trusted CLI configurations on request. |
 
 You can change profiles while commands wait for approval. A switch leaves each pending request in place with its original scope. It cannot run, reject or expand the request. Restricted blocks earlier requests for host network access, account access and session grants. Use F2 to review pending requests and X to withdraw one. Press F2 again to return. Finish or pause an active turn and let approved or running commands settle before switching. A session saved before profiles existed opens in Restricted. A fork starts without session grants and drops Trusted to Standard. A more permissive profile cannot enable commands in Plan or Read-only, undo a deny rule or enable a disabled host backend.
 
@@ -1283,6 +1309,18 @@ When a command needs a resource, Rexy can request access for that invocation. Ch
 | `access = "network"` | Any destination for this command and its children. Standard requires approval. Trusted can run eligible requests directly. A saved login needs a separate grant. |
 | `external_input` | An approved read-only copy of an external file or directory in the isolated guest. |
 | `https_origin` on supported Linux hosts | An approved HTTPS origin through the existing isolated relay. |
+
+### One command outside the sandbox
+
+In Work mode, `workspace.command` can request `sandbox_permissions = "require_escalated"` with a one-line `justification` of up to 512 UTF-8 bytes. Use this only when a narrower permission cannot do the job. A failed command does not retry automatically. Check for partial changes before another attempt.
+
+**This gives the command and its children your account's file and network access.** They can read credential files, change files outside the workspace and modify Git metadata. Rexy still filters secret environment variables and removes `SSH_AUTH_SOCK`. It saves output and shares it with the model.
+
+Review the policy, directory, arguments and reason in F2. Press A to approve once or R to reject. An ordinary approval, allow rule or saved grant cannot remove confinement. The approval covers the invocation in the live workspace. It does not freeze files that the command loads.
+
+Restricted, disabled host commands, disabled network access and services-only network access block escalation. The command must run in the foreground. It cannot combine escalation with a named check, verification, staged inputs, published outputs, a direct Git write, a service, `user_config` or `access`.
+
+By default, Standard and Trusted both ask you. To let the independent reviewer decide eligible requests in Trusted, set `permissions.reviewer = "automatic_with_escalation"` in your user configuration. This also enables ordinary automatic review. A workspace cannot select this setting. Explicit previews, ask rules and fixed risks still require your decision. A deny rule blocks the request. An uncertain or unavailable review returns the request to you.
 
 ### User configuration for a command
 
@@ -1366,7 +1404,7 @@ The command tool accepts `["rexy-service", "pulls", "{\"title\":\"Fix pagination
 
 Rexy reports possible missing tools, network errors, access errors and authentication failures as diagnostic hints. They cannot authorize a retry. The host inventory lists executable candidates on PATH. It does not establish a working installation or account access. A check in the verification guest stays in that guest. A separate host run cannot replace evidence from the verifier.
 
-On macOS with Seatbelt and on Linux with Bubblewrap, an eligible [host command](#where-commands-run) runs in Work mode on your machine in the real workspace, with your installed tools and `PATH`. The command can write only the workspace and temporary directories. `.git` stays read-only except for [direct Git writes](#make-git-changes). Rexy masks known credential paths such as `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.kube`, `~/.netrc` and configured tool directories. Before launch, Rexy also masks existing regular files with protected names such as `.env` and `credentials.json` in the workspace root and the working directory. This check does not scan every subdirectory or cover files created later. Host commands can still read other files outside the workspace. It removes environment variables whose names contain `KEY`, `SECRET`, `TOKEN`, or `PASSWORD`. A command runs for at most 10 minutes. When a stream produces more than 256 KiB, Rexy keeps the most recent output.
+On macOS with Seatbelt and on Linux with Bubblewrap, an eligible [host command](#where-commands-run) runs in Work mode on your machine in the real workspace, with your installed tools and `PATH`. Under [default confinement](#host-commands-and-permissions), the command can write only the workspace and temporary directories. `.git` stays read-only except for [direct Git writes](#make-git-changes). Rexy masks known credential paths such as `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.kube`, `~/.netrc` and configured tool directories. Before launch, Rexy also masks existing regular files with protected names such as `.env` and `credentials.json` in the workspace root and the working directory. This check does not scan every subdirectory or cover files created later. Host commands can still read other files outside the workspace. It removes environment variables whose names contain `KEY`, `SECRET`, `TOKEN`, or `PASSWORD`. A command runs for at most 10 minutes. When a stream produces more than 256 KiB, Rexy keeps the most recent output.
 
 ### Background commands
 
@@ -1374,7 +1412,7 @@ A host command can set `background = true` with `preview = false` to start a lon
 
 `workspace.command_result` with the id returns the current state and the output so far, paged as for any command; Rexy saves the latest output about every half second while the command runs. `workspace.command_stop` with the id records a stop request for a running background command of the same session and terminates the command with its whole process group. The command ends as `cancelled`, and its output stays readable. When the command settles, Rexy wakes the session with a `command_completion` finding, as it does after a review.
 
-Background commands keep the 10 minute host limit; the configuration has no longer limit. They are available only for host commands. They cannot be combined with `preview = true`, `edit_id`, `verification`, `outputs`, `external_input`, `https_origin`, or `resume = false`, and the isolated sandbox and macOS guest do not run them. When the server shuts down, Rexy stops each running background command and records it as `interrupted`. If the server was killed instead, the next server start records any command that was still running as `interrupted`, never as `succeeded`, and then wakes the session. A command that outlived a killed server may still be running on your machine.
+Background commands keep the 10 minute host limit; the configuration has no longer limit. They are available only for host commands. They cannot be combined with escalation, `preview = true`, `edit_id`, `verification`, `outputs`, `external_input`, `https_origin`, or `resume = false`, and the isolated sandbox and macOS guest do not run them. When the server shuts down, Rexy stops each running background command and records it as `interrupted`. If the server was killed instead, the next server start records any command that was still running as `interrupted`, never as `succeeded`, and then wakes the session. A command that outlived a killed server may still be running on your machine.
 
 ### Permission rules
 
@@ -1384,13 +1422,23 @@ Rexy applies these checks before it runs a host command.
 
 1. A deny rule that matches any part of the command refuses it.
 2. An ask rule that matches any part makes it wait for approval.
-3. High-risk commands wait for approval even when an allow rule matches: `sudo`, `rm -r`, `git push`, Git commands that discard work, a download piped into a shell, `dd`, `eval`, `xargs`, `find -exec`, redirects outside the workspace, and other credential access. Direct protected file arguments are refused before review.
+3. High-risk commands wait for approval even when an allow rule matches. Examples include `sudo`, `rm -r`, `git push`, Git commands that discard work, a download piped into a shell, `dd`, `eval`, unrecognized `xargs` targets, `find -exec`, redirects outside the workspace, and other credential access. Direct protected file arguments are refused before review.
 4. Read-only commands such as `ls`, `cat`, `rg`, `git status`, and `git diff` run without a rule. The exact inventory queries `mise --version`, `dotnet --list-sdks`, `dotnet --list-runtimes`, and `go version` also run without a rule. The profile and permission rules apply to other invocations of mise and dotnet.
 5. An allow rule covers matching ordinary commands. Inline code, local configuration flags and update dry runs depend on the profile. They cannot acquire a reusable grant. Allow rules alone cannot grant access to the network or a saved login.
 6. An exact session grant can authorize a matching foreground host command offline. Explicit previews still ask. For other eligible commands, the profile and reviewer setting determine whether Rexy runs the command or requests review.
-7. When the policy selects independent review, Rexy uses the session's configured connection. The reviewer receives the exact command, working directory and bounded conversation context; it cannot run tools. A positive decision authorizes that invocation only, with network access disabled. A refusal does not run the command. An uncertain, unavailable, or invalid review falls back to human approval. Explicit ask and deny rules, fixed risks, protected path restrictions and explicit previews never become automatically approved by the reviewer.
+7. When the policy selects independent review, Rexy uses the session's configured connection. The reviewer receives the exact command, working directory and bounded conversation context; it cannot run tools. A positive decision authorizes one invocation. Network access stays disabled except for [explicit escalation](#one-command-outside-the-sandbox). A refusal does not run the command. An uncertain, unavailable, or invalid review falls back to human approval. Explicit ask and deny rules, fixed risks, protected path restrictions and explicit previews never become automatically approved by the reviewer.
 
-Rexy splits `bash -c` scripts at `&&`, `||`, `;`, and `|`, and looks through `env`, `timeout`, `nice`, and `nohup`. It checks both mise and an explicitly forwarded command in `mise exec -- COMMAND`. Standard and Trusted can run a single read printed by `echo`, such as `echo $(pwd)`, when the command has literal arguments and there are no ask or deny patterns. Other command substitutions, backticks, subshells, `if`, loops and here-documents wait for approval. Deny and ask rules also match a program written with a path, so `curl *` matches `/usr/bin/curl`, and Git rules ignore options such as `-C dir`. Allow rules match only the program as written, so `cargo *` does not match `./cargo`.
+Rexy splits `bash -c` scripts at `&&`, `||`, `;`, and `|`, and looks through `env`, `timeout`, `nice`, and `nohup`. It checks both mise and an explicitly forwarded command in `mise exec -- COMMAND`. Standard and Trusted can run a single read printed by `echo`, such as `echo $(pwd)`, when the command has literal arguments and there are no ask or deny patterns.
+
+With the default reviewer and no ask or deny patterns, Trusted can run additional commands under host confinement.
+
+- A single-line `bash -c` or `sh -c` script with substitutions, conditions or loops when Rexy can inspect all branches. For example, `test -z "$(gofmt -l file.go)" && go test ./...` checks formatting before testing.
+- A successful `command -v` lookup followed by a file listing or help and version checks of the same program, such as `p=$(command -v git) && "$p" --version`.
+- A file list passed to `xargs gofmt` or `xargs -0 gofmt` with optional `-l`, `-w`, `-s` or `-d` flags.
+
+These commands run with the configured network setting. They cannot acquire a reusable grant. Standard and Restricted still request review. A computed output path, a dynamically selected program that Rexy cannot identify, unsupported syntax or a risky command in any branch still requires review. Use direct arguments where possible. To stage files, list the specific paths after `git add --`. Wildcard staging still requires approval.
+
+Deny and ask rules also match a program written with a path, so `curl *` matches `/usr/bin/curl`, and Git rules ignore options such as `-C dir`. Allow rules match only the program as written, so `cargo *` does not match `./cargo`.
 
 Configure host commands in `init.lua`:
 
@@ -1411,6 +1459,8 @@ return {
 A rule is a list of words. `*` as a word matches any remaining arguments, including none, so `git push *` also matches `git push`. Inside a word, `*` matches any text, so `test:*` matches `test:unit`.
 
 A workspace's `.rexy/config.lua` can add `ask` and `deny` rules and set `network = false` or `host = false`. It cannot add `allow` rules or turn the network or host commands on, so a cloned repository cannot approve its own commands. Set `host = false` in `init.lua` to keep every command in the native sandbox. Requests that review a pending edit, publish outputs, mount an external input, or use an HTTPS grant always use the native sandbox.
+
+Ordinary network-enabled host commands use private Cargo, Go module and pnpm caches. The command and its children share the caches until the command ends. Later commands may need to download the same dependencies again. Offline host commands and commands with an explicit `--offline` or `--frozen` argument keep their existing dependency paths. The verification guest uses its own caches.
 
 Ordinary host commands use disposable directories for mise, the Go build cache, GitHub CLI configuration, npm, pip, uv, .NET CLI state and the NuGet HTTP cache. Rexy removes `SSH_AUTH_SOCK` from the ordinary command environment. The private GitHub CLI configuration lets version checks run without opening the operator's configuration. Each command can read the operator’s existing mise trust and ignore records. The confinement rules protect those records from writes. Rexy disables mise auto-install and Go automatic toolchain downloads in these confined commands. For a direct command whose first PATH entry is a mise shim, Rexy can use the next system installation if a confined query confirms that no version is selected. An uncertain result leaves the shim in place. Go uses its own checks. It advertises a bounded inventory of observed mise Go installations, including missing or incomplete ones, separate from guest inventory. For analyzable bare Go and mise run/exec commands with a configured Go, a confined safe-mode probe validates the selected executable and standard-library layout before execution. An incomplete or unresolved installation produces a host prerequisite diagnostic instead of running a different Go. Safe mode is for inspection only; actual mise tasks still follow the project trust policy. The inventory is an observation for the broker lifetime; the selected toolchain is checked again before each applicable command. They can use already installed tools without writing the operator's shared state or caches. Rexy does not change mise's project trust policy or grant permission to install tools. These directories are removed when the command stops. On macOS, automatically reviewed host commands cannot open TCP sockets, including loopback sockets. Use the provisioned independent development guest for private TCP tests or request one-time host loopback access.
 

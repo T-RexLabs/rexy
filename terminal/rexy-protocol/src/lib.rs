@@ -6,6 +6,7 @@ mod goal;
 mod improvement;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod local;
+pub mod paths;
 pub mod state;
 pub mod supervisor;
 #[cfg(windows)]
@@ -42,6 +43,10 @@ pub const VERSION: u32 = 7;
 pub const AUTO_MODEL: &str = "rexy:auto";
 /// Maximum byte length of a user message.
 pub const MAX_MESSAGE_BYTES: usize = 4 * 1024;
+/// Maximum total encoded image data per prompt, leaving room for JSON and prompt text.
+pub const MAX_IMAGE_BYTES: usize = 3 * 1024 * 1024 + 768 * 1024;
+/// Maximum number of image attachments in one message.
+pub const MAX_IMAGES: usize = 8;
 /// Embedded startup can continue after the operator chooses a model provider.
 pub const SETUP_REQUIRED: i32 = -32020;
 /// Embedded startup requires a change to existing settings before it can continue.
@@ -419,6 +424,21 @@ pub enum Call {
         message_id: String,
         /// User's message.
         text: String,
+    },
+    /// Admit a user message and its ordered image data. A distinct method prevents
+    /// earlier servers from silently accepting only the text.
+    #[serde(rename = "session.send_images")]
+    SendImages {
+        /// Destination session.
+        session: String,
+        /// Stable retry identity for the text and all images.
+        message_id: String,
+        /// Visible message with numbered image placeholders.
+        text: String,
+        /// Local image snapshots encoded as data URLs in placeholder order.
+        images: Vec<String>,
+        /// Hold until current work ends.
+        after_current: bool,
     },
     /// Admit a prompt that waits until current work finishes successfully.
     #[serde(rename = "session.send_after")]

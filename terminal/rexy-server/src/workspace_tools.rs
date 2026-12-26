@@ -108,6 +108,30 @@ impl TurnTool for Adapter {
         self.kind.parse(arguments).map(|_| ())
     }
 
+    fn validation_hint(&self, arguments: &Value, code: &str) -> Option<String> {
+        if code != "invalid_workspace_regex" {
+            return None;
+        }
+        // Only this error has passed the query count and length checks.
+        // Keep the parser's explanation, never its rendering of the pattern.
+        let input: Search = serde_json::from_value(arguments.clone()).ok()?;
+        let queries = input
+            .queries
+            .unwrap_or_else(|| input.query.into_iter().collect());
+        match compile(&queries).err()? {
+            regex::Error::Syntax(message) => {
+                let reason = message.lines().last()?.strip_prefix("error: ")?;
+                Some(format!(
+                    "The regex parser reported {reason}. For literal text, omit regex."
+                ))
+            }
+            regex::Error::CompiledTooBig(_) => {
+                Some("Simplify the regex or split the search.".into())
+            }
+            _ => None,
+        }
+    }
+
     fn program_source(&self) -> Option<&str> {
         Some("workspace")
     }
@@ -359,7 +383,7 @@ impl Kind {
                     return Err(INVALID);
                 }
                 let query = if input.regex {
-                    Query::Pattern(compile(&queries)?)
+                    Query::Pattern(compile(&queries).map_err(|_| "invalid_workspace_regex")?)
                 } else {
                     Query::Literals(queries)
                 };
@@ -384,7 +408,7 @@ impl Kind {
 }
 
 /// Compiles the alternatives as one bounded expression, reporting a precise code on failure.
-fn compile(queries: &[String]) -> Result<regex::Regex, &'static str> {
+fn compile(queries: &[String]) -> Result<regex::Regex, regex::Error> {
     let combined = queries
         .iter()
         .map(|query| format!("(?:{query})"))
@@ -394,7 +418,6 @@ fn compile(queries: &[String]) -> Result<regex::Regex, &'static str> {
         .size_limit(REGEX_SIZE_LIMIT)
         .dfa_size_limit(REGEX_SIZE_LIMIT)
         .build()
-        .map_err(|_| "invalid_workspace_regex")
 }
 
 fn directory(path: &str) -> Result<(), &'static str> {

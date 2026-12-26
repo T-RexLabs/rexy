@@ -1035,13 +1035,13 @@ fn mixed_edit_preview_shows_both_colors_and_marks_omissions() -> io::Result<()> 
 
     let long = "word ".repeat(110);
     for patch in [
-        format!("@@ -1 +1 @@\n-old {long}\n+new {long}\n"),
+        format!("@@ -1 +1 @@\n-\t\told {long}\n+\tnew {long}\n"),
         format!(
-            "@@ -1,0 +1,10 @@\n{}@@ -20 +30,0 @@\n-old\n",
-            "+new\n".repeat(10)
+            "@@ -1,0 +1,10 @@\n{}@@ -20 +30,0 @@\n-\t\told\n",
+            "+\tnew\n".repeat(10)
         ),
         format!(
-            "--- a/a\n+++ b/a\n@@ -1 +1,0 @@\n-old {long}\n--- a/b\n+++ b/b\n@@ -0,0 +1 @@\n+new\n"
+            "--- a/a\n+++ b/a\n@@ -1 +1,0 @@\n-\t\told {long}\n--- a/b\n+++ b/b\n@@ -0,0 +1 @@\n+\tnew\n"
         ),
     ] {
         let mut app = App::new(None, Ui::default());
@@ -1059,8 +1059,8 @@ fn mixed_edit_preview_shows_both_colors_and_marks_omissions() -> io::Result<()> 
             let buffer = terminal.backend().buffer();
             let rows = buffer.content.chunks(usize::from(columns));
             for (marker, fg, bg) in [
-                ("+ new", colors.added, colors.added_background),
-                ("- old", colors.removed, colors.removed_background),
+                ("+     new", colors.added, colors.added_background),
+                ("-         old", colors.removed, colors.removed_background),
             ] {
                 assert!(
                     rows.clone().any(|cells| {
@@ -2439,5 +2439,167 @@ fn a_large_draft_chunk_appears_in_steps_and_the_reply_replaces_it_whole() -> io:
     app.update_draft(None);
     assert!(app.draft.is_none());
     assert_eq!(app.pace_due(now), None);
+    Ok(())
+}
+
+#[test]
+fn pasting_files_creates_one_undoable_reference_edit() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    for name in ["one.rs", "two words.md", ".env"] {
+        std::fs::write(root.join(name), "private contents")?;
+    }
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.info = Some(serde_json::from_value(serde_json::json!({
+        "version": VERSION, "workspace": root, "model": "offline", "sandbox":{"backend":"fixture"}
+    }))?);
+    let absolute = root.join("two words.md").display().to_string();
+    for paste in [
+        format!("one.rs '{absolute}'"),
+        format!("one.rs {}", absolute.replace(' ', "\\ ")),
+        "one.rs\ntwo words.md".into(),
+    ] {
+        app.composer = Composer::at_end("Compare ".into());
+        app.input(Input::Paste(paste), &connection)?;
+        assert_eq!(app.composer.text, "Compare @one.rs @\"two words.md\" ");
+        app.composer.undo();
+        assert_eq!(app.composer.text, "Compare ");
+    }
+    for text in [
+        "read one.rs",
+        "one.rs # comment",
+        "missing.rs",
+        ".env",
+        "../one.rs",
+        "one.rs\nother text",
+    ] {
+        app.composer = Composer::default();
+        app.input(Input::Paste(text.into()), &connection)?;
+        assert_eq!(app.composer.text, text);
+    }
+    app.composer = Composer::at_end("!cat ".into());
+    app.input(Input::Paste(absolute.clone()), &connection)?;
+    assert_eq!(app.composer.text, format!("!cat {absolute}"));
+    assert!(calls.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn image_paste_retries_the_snapshot_after_restart_and_supports_removal() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let path = root.join("first image.png");
+    image::RgbImage::new(4, 3)
+        .save(&path)
+        .map_err(io::Error::other)?;
+    let open = || -> io::Result<App> {
+        let mut app = App::new(None, Ui::default());
+        app.phase = Phase::Ready;
+        app.session = Some("session".into());
+        app.info = Some(serde_json::from_value(serde_json::json!({
+            "version": VERSION, "workspace": root, "model": "fixture", "sandbox":{"backend":"fixture"}
+        }))?);
+        app.draft_store = Some(drafts::Store::new(Some(&root), &root, "stdio")?);
+        app.recover_draft("session");
+        Ok(app)
+    };
+    let (connection, calls) = Connection::test_requests();
+    let mut app = open()?;
+    app.input(Input::Paste(path.display().to_string()), &connection)?;
+    assert_eq!(app.composer.text, "[Image #1] ");
+    app.input(Input::Paste("Review this.".into()), &connection)?;
+    std::fs::remove_file(path)?;
+    let lock_path = std::fs::read_dir(root.join("drafts"))?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "lock"))
+        .ok_or_else(|| io::Error::other("missing draft lock"))?;
+    let lock = std::fs::OpenOptions::new().write(true).open(lock_path)?;
+    lock.try_lock().map_err(io::Error::from)?;
+    app.send(&connection)?;
+    assert!(app
+        .error
+        .as_deref()
+        .is_some_and(|error| error.contains("save draft")));
+    assert!(
+        calls.try_recv().is_err(),
+        "sent without saving the retry ID"
+    );
+    lock.unlock()?;
+    app.send(&connection)?;
+    assert!(app.error.is_none(), "{:?}", app.error);
+    let first = calls.try_recv().map_err(io::Error::other)?;
+    let Call::SendImages {
+        images,
+        message_id,
+        text,
+        ..
+    } = &first
+    else {
+        return Err(io::Error::other("missing image message"));
+    };
+    assert_eq!(text, "[Image #1] Review this.");
+    assert_eq!(images.len(), 1);
+    assert!(images[0].starts_with("data:image/png;base64,"));
+    assert!(!message_id.is_empty());
+    drop(app);
+    let mut reopened = open()?;
+    assert!(reopened.retrying_send(), "{:?}", reopened.error);
+    reopened.send(&connection)?;
+    let retry = calls.try_recv().map_err(io::Error::other)?;
+    assert_eq!(serde_json::to_value(first)?, serde_json::to_value(retry)?);
+
+    let mut app = open()?;
+    app.composer.home();
+    app.composer.right();
+    app.composer.backspace();
+    assert_eq!(app.composer.text, " Review this.");
+    assert!(app.composer.images.is_empty());
+    app.composer.undo();
+    assert_eq!(app.composer.images.len(), 1);
+    app.composer.backspace();
+    app.persist_draft();
+    assert!(open()?.composer.images.is_empty());
+    assert_eq!(std::fs::read_dir(root.join("drafts"))?.count(), 2);
+    Ok(())
+}
+
+#[test]
+fn mixed_file_pastes_number_images_in_order_and_reject_invalid_images() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let workspace = root.join("project");
+    std::fs::create_dir(&workspace)?;
+    std::fs::write(workspace.join("notes.md"), "fixture")?;
+    image::RgbImage::new(4, 3)
+        .save(root.join("outside.png"))
+        .map_err(io::Error::other)?;
+    image::RgbImage::new(3, 2)
+        .save(workspace.join("one.jpg"))
+        .map_err(io::Error::other)?;
+    let paths = format!("one.jpg notes.md '{}'", root.join("outside.png").display());
+    let paste = crate::paste::files(&workspace, &paths)
+        .ok_or_else(|| io::Error::other("expected file paste"))??;
+    let mut composer = Composer::at_end("Å ".into());
+    composer.paste(paste).map_err(io::Error::other)?;
+    assert_eq!(composer.text, "Å [Image #1] @notes.md [Image #2] ");
+    assert!(composer.images[0].url.starts_with("data:image/jpeg;"));
+    assert!(composer.images[1].url.starts_with("data:image/png;"));
+    composer.home();
+    composer.right();
+    composer.right();
+    composer.delete();
+    assert_eq!(composer.text, "Å  @notes.md [Image #1] ");
+    assert!(composer.images[0].url.starts_with("data:image/png;"));
+    composer.undo();
+    assert_eq!(composer.images.len(), 2);
+    std::fs::write(workspace.join("broken.png"), "plain text")?;
+    assert!(matches!(
+        crate::paste::files(&workspace, "notes.md broken.png"),
+        Some(Err(_))
+    ));
+    assert!(crate::paste::files(&workspace, "explain one.jpg").is_none());
     Ok(())
 }

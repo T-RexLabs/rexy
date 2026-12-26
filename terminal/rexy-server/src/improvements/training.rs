@@ -354,6 +354,7 @@ impl Job {
             turn_tools: Vec::new(),
             memory: Vec::new(),
             max_output_tokens: 4_096,
+            images: std::collections::BTreeMap::new(),
             response_cache: None,
         };
         let response = provider.complete(&request, Duration::from_secs(60))?;

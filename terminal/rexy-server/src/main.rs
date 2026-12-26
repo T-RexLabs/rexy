@@ -344,6 +344,13 @@ fn serve_workspace(
                 status["workspace_mode"] = serde_json::json!(mode);
                 let profile = crate::mode::profile(store, session).ok();
                 status["command"]["reviewer"] = reviewer.into();
+                if reviewer == "automatic_with_escalation"
+                    && network_requests
+                    && profile == Some(rexy_protocol::PermissionProfile::Trusted)
+                {
+                    status["command"]["automatic_review_network"] =
+                        "on only for approved escalation".into();
+                }
                 status["command"]["services_only"] = services_only.into();
                 status["command"]["network_enabled"] = (network_requests
                     && mode == Some(rexy_protocol::WorkspaceMode::Work)
