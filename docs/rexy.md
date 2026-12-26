@@ -1278,6 +1278,8 @@ A reviewed command can set `preview = true` and `resume = true`. After the comma
 
 ## Host commands and permissions
 
+Host commands run inside Seatbelt on macOS and Bubblewrap on Linux. A second sandbox can fail to start inside the first one. Verify that check independently before concluding the host lacks support. Ordinary host commands omit environment variables whose names contain `KEY`, `SECRET`, `TOKEN` or `PASSWORD`, regardless of case. An empty lookup inside a command cannot tell you whether the variable is set outside Rexy.
+
 Open `/permissions` and use ↑ or ↓ to select a profile. Press Enter to apply it. The active label shows the saved profile. Press Esc to go back without applying a pending selection. Use PgUp and PgDn to scroll through rules, services and saved grants. You can also type `/permissions ` and press Tab to complete a profile name. The profile belongs to the session. Work, Read-only and Plan remain separate. Only Work can start or approve commands.
 
 | Command | Behavior in Work |

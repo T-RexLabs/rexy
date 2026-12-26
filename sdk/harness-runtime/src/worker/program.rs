@@ -285,7 +285,7 @@ impl Reads<'_, '_, '_> {
             if !concurrent && calls.len() > 1 {
                 return Ok(self.fail("program_requires_sequential_reads"));
             }
-            if let Screen::Refused(code) =
+            if let Screen::Refused(code, _) =
                 self.run
                     .screen_selected_call(self.request, self.turn, proposal, &call)?
             {

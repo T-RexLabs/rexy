@@ -117,7 +117,7 @@ fn recovery(output: &CommandOutput) -> Option<(&'static str, &'static str)> {
     } else if text.contains("sandbox_apply: operation not permitted")
         || text.contains("bwrap: creating new namespace failed")
     {
-        Some(("sandbox_start", "The sandbox could not start. Nested confinement may be unavailable. Report this check as blocked and inspect other failures separately."))
+        Some(("sandbox_start", "Sandbox startup failed in this execution environment. Nested confinement may be unavailable. Report the exact blocked check and verify it independently before diagnosing the host."))
     } else if output.exit_code == Some(127)
         || text.contains("command not found")
         || text.contains("host_go_")

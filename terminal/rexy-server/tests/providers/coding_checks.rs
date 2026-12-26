@@ -287,6 +287,63 @@ fn host_approval_provider(listener: &TcpListener) -> Result<(), Failure> {
 }
 
 #[test]
+fn rejected_workspace_calls_explain_the_correction_before_dispatch() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let project = root.path().join("project");
+    fs::create_dir(&project)?;
+    fs::write(project.join("notes.md"), "old")?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()),
+    )?;
+    let fixture = thread::spawn(move || -> Result<Value, Failure> {
+        let (connection, _, initial) = read_provider_request(&listener)?;
+        let host = &work_state(&model_projection(&initial)?)?["host"];
+        assert!(host["command"].get("confinement").is_none());
+        send_tools(
+            connection,
+            &json!([
+                {"name":"workspace.search_history","arguments":{"query":"test","kind":"command","limit":5}},
+                {"name":"workspace.search","arguments":{"path":".","regex":true,"query":"func (.*requireActive"}},
+                {"name":"workspace.replace","arguments":{"path":"notes.md","revision":"a".repeat(64),"preview":false,
+                    "edits":[{"expected_text":"old","replacement":"new"},{"expected_text":"new","replacement_text":"changed","replacement":"other"}]}}
+            ]),
+        )?;
+        let (connection, _, body) = read_provider_request(&listener)?;
+        send_reply(connection, "reply from openai")?;
+        model_projection(&body)
+    });
+    run_session(root.path(), &project, &config, "openai", true)?;
+    let projection = fixture.join().map_err(|_| "Tool fixture failed")??;
+    assert_eq!(fs::read_to_string(project.join("notes.md"))?, "old");
+    let rejections = projection["messages"]
+        .as_array()
+        .ok_or("Missing messages")?
+        .iter()
+        .filter(|m| m["kind"] == "tool_rejected")
+        .map(|m| serde_json::from_str::<Value>(m["text"].as_str().unwrap_or_default()))
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(rejections.len(), 3);
+    for (rejection, (code, correction)) in rejections.iter().zip([
+        ("invalid_history_query", "Remove limit"),
+        ("invalid_workspace_regex", "unclosed group"),
+        (
+            "invalid_replace_arguments",
+            "edits[1]. Remove replacement_text",
+        ),
+    ]) {
+        assert_eq!(rejection["code"], code);
+        let hint = rejection["hint"].as_str().ok_or("Missing correction")?;
+        assert!(hint.contains(correction), "{hint}");
+        assert!(!hint.contains("requireActive"));
+    }
+    Ok(())
+}
+
+#[test]
 fn independent_command_review_allows_refuses_and_escalates_without_overriding_rules(
 ) -> Result<(), Failure> {
     let root = tempfile::tempdir()?;
@@ -352,6 +409,14 @@ fn independent_command_review_allows_refuses_and_escalates_without_overriding_ru
 fn drive_command_reviews(listener: &TcpListener) -> Result<(), Failure> {
     let (connection, _, body) = read_provider_request(listener)?;
     let projection = model_projection(&body)?;
+    let host = &work_state(&projection)?["host"];
+    assert!(host["command"]["confinement"]
+        .as_str()
+        .is_some_and(|text| text.contains("nested sandbox")));
+    assert!(host["command"]["credentials"]
+        .as_str()
+        .is_some_and(|text| text.contains("KEY") && text.contains("user_config")));
+    assert!(host["verification"].get("credentials").is_none());
     let command = projection["turn_tools"]
         .as_array()
         .and_then(|tools| {

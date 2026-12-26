@@ -139,6 +139,18 @@ impl Readiness {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             let status = if unavailable.is_none() {
                 let mut status = status;
+                let backend = if cfg!(target_os = "macos") {
+                    "Seatbelt"
+                } else {
+                    "Bubblewrap"
+                };
+                status["confinement"] = format!(
+                    "Host commands run inside {backend}. If a nested sandbox cannot start, report the exact check blocked inside Rexy. Verify it independently before diagnosing the host."
+                ).into();
+                status["credentials"] = format!(
+                    "Ordinary host commands filter environment names containing {}. An absent value here cannot establish the operator's settings. Only use user_config for an eligible direct CLI with an approved grant. Never request a secret in chat.",
+                    super::host::SECRET_NAMES.join(", ")
+                ).into();
                 status["toolchains"] = self
                     .host_toolchains
                     .get_or_init(|| super::host::toolchain_inventory(&self.workspace))

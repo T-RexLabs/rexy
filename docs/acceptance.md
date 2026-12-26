@@ -104,6 +104,8 @@ Other review tests refused the wrong owner, attempts and digest. A rejection sur
 
 ### Command evidence and workspace limits
 
+A loopback provider sent a history search with `limit`, a regex with an unclosed group and an edit with `replacement_text`. Previously, the next request contained only rejection codes and action IDs. The updated server kept those codes, identified each correction and left the workspace file unchanged. The host command state also explained nested sandbox limits and credential filtering. The isolated verification state received no host credential guidance. This checks what the provider received. A live model can still misinterpret a diagnostic.
+
 The command parser accepted 1,600 UTF-8 bytes across the program and arguments. At 1,601 bytes it returned the generic `invalid_command_arguments` error. The revised parser kept the same boundary and reported the limit and how to shorten the command. A loopback provider received the new guidance and the specific rejection for a 1,930-byte Python command. The rejected command created no approval request or command record.
 
 In an offline Trusted session on macOS, a shell check using `$(gofmt -l ...)` waited for approval. Direct `gofmt -l` with the same filename containing spaces succeeded under host confinement. This checks the two invocation forms. It does not measure how often a live model will choose each one.

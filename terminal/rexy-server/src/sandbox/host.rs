@@ -28,7 +28,7 @@ const OUTPUT_BYTES: usize = 256 * 1024;
 /// Longest a host command may run.
 pub(crate) const MAX_RUNTIME: Duration = Duration::from_secs(600);
 /// Environment variable names that hold secrets contain one of these.
-const SECRET_NAMES: [&str; 4] = ["KEY", "SECRET", "TOKEN", "PASSWORD"];
+pub(super) const SECRET_NAMES: [&str; 4] = ["KEY", "SECRET", "TOKEN", "PASSWORD"];
 /// Home paths that hold credentials, hidden from host commands.
 const CREDENTIAL_PATHS: &[&str] = &[
     ".ssh",

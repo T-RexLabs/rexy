@@ -2780,11 +2780,11 @@ impl Run<'_, '_> {
             if let Some(tool) = concurrent {
                 match self.screen_turn_proposal(&id, request, turn, proposal)? {
                     Screen::Ready => staged.push(StagedRead { id, tool, proposal }),
-                    Screen::Refused(code) => {
+                    Screen::Refused(code, hint) => {
                         if self.run_staged_reads(turn, &mut staged)? {
                             return Ok(Some("unknown_action"));
                         }
-                        self.reject(&id, code)?;
+                        self.reject(&id, code, hint)?;
                     }
                 }
                 continue;
@@ -2848,14 +2848,14 @@ impl Run<'_, '_> {
             .iter()
             .find(|tool| tool.goal_id == proposal.goal_id && tool.name == proposal.name)
         else {
-            self.reject(id, "tool_not_advertised")?;
+            self.reject(id, "tool_not_advertised", None)?;
             return Ok(false);
         };
         let Some(goal) = self.store.goal(proposal.goal_id)?.filter(|goal| {
             goal.session == self.lease.session()
                 && matches!(goal.status, GoalStatus::Queued | GoalStatus::Running)
         }) else {
-            self.reject(id, "goal_unavailable")?;
+            self.reject(id, "goal_unavailable", None)?;
             return Ok(false);
         };
         let capability = Capability {
@@ -2891,8 +2891,8 @@ impl Run<'_, '_> {
         proposal: &TurnProposal,
     ) -> Result<bool, Error> {
         match self.screen_turn_proposal(id, request, turn, proposal)? {
-            Screen::Refused(code) => {
-                self.reject(id, code)?;
+            Screen::Refused(code, hint) => {
+                self.reject(id, code, hint)?;
                 Ok(false)
             }
             Screen::Ready => {
@@ -2939,7 +2939,7 @@ impl Run<'_, '_> {
         proposal: &TurnProposal,
     ) -> Result<Screen, Error> {
         let Some(tool) = advertised_turn_tool(request, proposal) else {
-            return Ok(Screen::Refused(unoffered_code(request, proposal)));
+            return Ok(Screen::Refused(unoffered_code(request, proposal), None));
         };
         let call = turn_call(
             id,
@@ -2964,7 +2964,14 @@ impl Run<'_, '_> {
         let TurnCall { grant, call } = selected;
         // Static validation must precede baseline capture and model review.
         if let Err(error) = self.gateway.validate_turn_tool(grant, call) {
-            return Ok(Screen::Refused(refusal_code(error)?));
+            let hint = if let gateway::Error::InvalidArguments(code) = &error {
+                self.gateway
+                    .approved_turn_adapter(grant.capability)
+                    .and_then(|tool| tool.validation_hint(&call.arguments, code))
+            } else {
+                None
+            };
+            return Ok(Screen::Refused(refusal_code(error)?, hint));
         }
         if let Some(host) = self.finalizer.as_deref_mut() {
             if let Some(decision) = host.start_work_qualification(
@@ -3014,7 +3021,7 @@ impl Run<'_, '_> {
         }
         if let Some(host) = self.finalizer.as_deref() {
             if !host.allow_turn_tool(self.store, self.lease.session(), proposal)? {
-                return Ok(Screen::Refused("qualified_task_required"));
+                return Ok(Screen::Refused("qualified_task_required", None));
             }
         }
         Ok(Screen::Ready)
@@ -3028,16 +3035,18 @@ impl Run<'_, '_> {
         match result {
             Ok(state) => Ok(state == ActionState::Unknown),
             Err(error) => {
-                self.reject(id, refusal_code(error)?)?;
+                self.reject(id, refusal_code(error)?, None)?;
                 Ok(false)
             }
         }
     }
 
-    fn reject(&mut self, id: &str, code: &str) -> Result<(), Error> {
+    fn reject(&mut self, id: &str, code: &str, hint: Option<String>) -> Result<(), Error> {
         let mut payload = json!({"action_id": id, "code": code});
         if code == tools::NOT_LOADED {
             payload["hint"] = tools::NOT_LOADED_HINT.into();
+        } else if let Some(hint) = hint {
+            payload["hint"] = hint.into();
         }
         self.store.record_tool_rejection(
             &self.lease,
@@ -3074,7 +3083,7 @@ enum Screen {
     /// The call may dispatch.
     Ready,
     /// The call is refused with this credential-free code.
-    Refused(&'static str),
+    Refused(&'static str, Option<String>),
 }
 
 /// A screened concurrent read waiting for its run to close.
