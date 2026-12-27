@@ -4,6 +4,8 @@ import RexyClient
 struct ConversationView: View {
     @EnvironmentObject private var model: DesktopModel
 
+    @FocusState private var composing: Bool
+
     var body: some View {
         VStack(spacing: 0) {
             if model.connecting {
@@ -11,11 +13,26 @@ struct ConversationView: View {
             } else if model.sessionID == nil {
                 welcome
             } else {
-                Text(model.title)
-                    .font(.headline)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding()
+                HStack {
+                    Text(model.title).font(.headline).lineLimit(1)
+                    Spacer()
+                    Menu {
+                        Button("New Conversation") { model.select(UUID().uuidString) }
+                        Button("Copy Conversation") {
+                            let text = model.transcript.messages.compactMap(\.text).joined(separator: "\n\n")
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(text, forType: .string)
+                        }
+                    } label: { Image(systemName: "ellipsis") }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    Button { model.layout = model.layout == .chat ? .split : .chat } label: {
+                        Image(systemName: "sidebar.right")
+                    }
+                    .buttonStyle(.plain)
+                    .help("Toggle workspace")
+                }
+                .padding(.horizontal, 18)
+                .frame(height: 52)
                 Divider()
                 transcript
                 composer
@@ -26,8 +43,8 @@ struct ConversationView: View {
 
     private var welcome: some View {
         VStack(spacing: 16) {
-            Image(systemName: "command.square.fill")
-                .font(.system(size: 48))
+            RexyMark().frame(width: 52, height: 48)
+
                 .foregroundStyle(FlightDeck.accent)
             Text("Rexy Desktop").font(.title.bold())
             Text("Open a folder to start a conversation. Try a local page in the browser alongside it.")
@@ -82,7 +99,10 @@ struct ConversationView: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
         case "assistant":
             VStack(alignment: .leading, spacing: 8) {
-                Label("Rexy", systemImage: "command.square.fill")
+                HStack {
+                    RexyMark().frame(width: 24, height: 22)
+                    Text("Rexy")
+                }
                     .font(.headline)
                     .foregroundStyle(FlightDeck.accent)
                 Text(event.text ?? "")
@@ -99,21 +119,49 @@ struct ConversationView: View {
     private var composer: some View {
         VStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 10) {
-                if let attachment = model.attachment {
-                    HStack {
-                        Text(attachment).font(.caption.monospaced()).textSelection(.enabled)
-                        Spacer()
-                        Button { model.attachment = nil } label: {
-                            Image(systemName: "xmark.circle")
-                        }.help("Remove annotation")
+                if !model.annotations.isEmpty {
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 6) {
+                            ForEach(Array(model.annotations.enumerated()), id: \.element.id) { index, pin in
+                                HStack(spacing: 6) {
+                                    Button {
+                                        model.editor = pin
+                                    } label: {
+                                        Text("\(index + 1) · \(pin.note.isEmpty ? pin.label : pin.note)")
+                                            .lineLimit(1).frame(maxWidth: 170)
+                                    }
+                                    .help(pin.text)
+                                    Button { model.remove(pin) } label: { Image(systemName: "xmark") }
+                                        .help("Remove annotation")
+                                }
+                                .foregroundStyle(FlightDeck.accent)
+                                .padding(7)
+                                .background(FlightDeck.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
+                            }
+                        }
                     }
-                    .foregroundStyle(FlightDeck.accent)
+                    .scrollIndicators(.hidden)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
                 TextField("Ask Rexy or describe a change…", text: $model.draft, axis: .vertical)
+                    .focused($composing)
+                    .onChange(of: model.composerRequest) { composing = true }
                     .lineLimit(2...7)
                     .textFieldStyle(.plain)
                     .font(.system(size: 15))
                 HStack {
+                    Menu {
+                        Button("New Browser Tab") { model.newBrowser() }
+                        Button("Inspect Mac Control") {
+                            model.revealWorkspace()
+                            model.tabs.show(.app)
+                        }
+                        Button("Review Annotations") {
+                            model.revealWorkspace()
+                            model.tabs.show(.changes)
+                        }
+                    } label: { Image(systemName: "plus") }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                     Label(model.offline ? "Offline" : "Configured provider", systemImage: "cpu")
                     Spacer()
                     Button { model.send() } label: {
@@ -122,7 +170,7 @@ struct ConversationView: View {
                             .foregroundStyle(FlightDeck.accent)
                     }
                     .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(model.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled((try? Prompt(model.message)) == nil)
                     .help("Send message (⌘ Return)")
                 }
                 .foregroundStyle(FlightDeck.muted)
@@ -135,10 +183,25 @@ struct ConversationView: View {
                 Label("Plan", systemImage: "shield")
                 Spacer()
                 Text("\(model.message.utf8.count) / 4096 bytes")
+                    .foregroundStyle(model.message.utf8.count > 4096 ? FlightDeck.warning : FlightDeck.muted)
             }
             .font(.caption)
             .foregroundStyle(FlightDeck.muted)
         }
         .padding(16)
+    }
+}
+
+private struct RexyMark: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let outline = [(9,2),(22,2),(22,4),(25,4),(25,13),(21,13),(21,11),(19,11),
+                       (19,13),(16,13),(16,11),(14,11),(14,15),(23,15),(23,17),(12,17),
+                       (12,20),(8,20),(8,23),(3,23),(3,20),(1,20),(1,9),(4,9),(4,6),(9,6)]
+        path.addLines(outline.map { CGPoint(x: $0.0, y: $0.1) })
+        path.closeSubpath()
+        path.addRect(CGRect(x: 12, y: 5, width: 3, height: 3))
+        path.addRect(CGRect(x: 21, y: 6, width: 2, height: 2))
+        return path.applying(CGAffineTransform(scaleX: rect.width / 26, y: rect.height / 24))
     }
 }

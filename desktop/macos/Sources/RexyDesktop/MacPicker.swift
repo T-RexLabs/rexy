@@ -44,6 +44,7 @@ private enum MacControl {
 
 struct MacPicker: View {
     @EnvironmentObject private var model: DesktopModel
+    let tabID: UUID
     @State private var sampling = false
     @State private var sample: String?
     @State private var issue: String?
@@ -69,8 +70,8 @@ struct MacPicker: View {
             }
             if let sample {
                 Text(sample).font(.body.monospaced()).textSelection(.enabled)
-                Button("Attach to chat") {
-                    model.attachment = sample
+                Button("Add note…") {
+                    model.editor = Annotation(tabID: tabID, control: sample)
                 }
                 .disabled(model.sessionID == nil || model.sending)
             }

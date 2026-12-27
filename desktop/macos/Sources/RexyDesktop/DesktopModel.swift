@@ -13,11 +13,24 @@ final class DesktopModel: ObservableObject {
     @Published private(set) var offline = true
     @Published var error: String?
     @Published var draft = ""
-    @Published var attachment: String?
+    @Published var annotations: [Annotation] = []
+    @Published var editor: Annotation?
+    @Published var tabs = WorkspaceTabs()
+    @Published var layout = LayoutMode.split
+    @Published var searchRequest = UUID()
+    @Published var composerRequest = UUID()
+    @Published var recent: [URL] = []
 
     private var workspace: Workspace?
     private var stream: Task<Void, Never>?
-    private var drafts: [String: (String, String?)] = [:]
+    private struct Draft {
+        let text: String
+        let annotations: [Annotation]
+        let tabs: WorkspaceTabs
+        let pending: Prompt?
+    }
+
+    private var drafts: [String: Draft] = [:]
     private var pending: Prompt?
 
     var title: String {
@@ -25,7 +38,41 @@ final class DesktopModel: ObservableObject {
     }
 
     var message: String {
-        [draft, attachment].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+        Annotation.message(draft, with: annotations)
+    }
+
+    func newBrowser() {
+        revealWorkspace()
+        tabs.newBrowser()
+    }
+
+    func revealWorkspace() {
+        if layout == .chat { layout = .split }
+    }
+
+    func attach(_ annotation: Annotation) {
+        guard sessionID != nil, !connecting, !sending else { return }
+        if let index = annotations.firstIndex(where: { $0.id == annotation.id }) {
+            annotations[index] = annotation
+        } else {
+            annotations.append(annotation)
+        }
+        if layout == .workspace { layout = .split }
+        composerRequest = UUID()
+    }
+
+    func remove(_ annotation: Annotation) {
+        guard !sending else { return }
+        annotations.removeAll { $0.id == annotation.id }
+    }
+
+    func chooseFile() {
+        let panel = NSOpenPanel()
+        panel.directoryURL = root
+        if panel.runModal() == .OK, let url = panel.url {
+            revealWorkspace()
+            tabs.show(.files(url))
+        }
     }
 
     func chooseProject(offline: Bool) {
@@ -39,6 +86,11 @@ final class DesktopModel: ObservableObject {
             : "Rexy will use your configured provider. Messages and project context may leave your Mac."
         guard picker.runModal() == .OK, let url = picker.url else { return }
 
+        openProject(url, offline: offline)
+    }
+
+    func openProject(_ url: URL, offline: Bool) {
+        guard !sending, !connecting else { return }
         connecting = true
         stream?.cancel()
         Task {
@@ -56,6 +108,8 @@ final class DesktopModel: ObservableObject {
                 )
                 workspace = server
                 root = url
+                recent.removeAll { $0 == url }
+                recent.insert(url, at: 0)
                 sessions = try await server.sessions()
                 await activate(sessions.first?.id ?? UUID().uuidString, on: server)
             } catch {
@@ -82,7 +136,11 @@ final class DesktopModel: ObservableObject {
         sessionID = nil
         transcript = Transcript()
         draft = ""
-        attachment = nil
+        editor = nil
+        annotations = []
+        tabs.shutDown()
+        for saved in drafts.values { saved.tabs.shutDown() }
+        tabs = WorkspaceTabs()
         pending = nil
         error = nil
         drafts = [:]
@@ -90,9 +148,12 @@ final class DesktopModel: ObservableObject {
 
     func select(_ id: String) {
         guard let workspace, !connecting, !sending else { return }
+        guard id != sessionID else { return }
         stream?.cancel()
+        tabs.cancelLookup()
+        editor = nil
         if let sessionID {
-            drafts[sessionID] = (draft, attachment)
+            drafts[sessionID] = Draft(text: draft, annotations: annotations, tabs: tabs, pending: pending)
         }
         connecting = true
         Task {
@@ -105,8 +166,11 @@ final class DesktopModel: ObservableObject {
         error = nil
         sessionID = nil
         transcript = Transcript()
-        pending = nil
-        (draft, attachment) = drafts[id] ?? ("", nil)
+        let saved = drafts.removeValue(forKey: id)
+        pending = saved?.pending
+        draft = saved?.text ?? ""
+        annotations = saved?.annotations ?? []
+        tabs = saved?.tabs ?? WorkspaceTabs()
         do {
             try await server.open(id)
             sessions = try await server.sessions()
@@ -161,7 +225,12 @@ final class DesktopModel: ObservableObject {
                 try await workspace.send(prompt, to: sessionID)
                 pending = nil
                 draft = ""
-                attachment = nil
+                annotations = []
+                for item in tabs.items {
+                    if case .browser(let browser) = item.content, browser.picking {
+                        browser.picking = false
+                    }
+                }
                 sessions = try await workspace.sessions()
             } catch {
                 self.error = error.localizedDescription

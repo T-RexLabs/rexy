@@ -31,88 +31,104 @@ struct RexyDesktopApp: App {
                 Button("New Conversation") { model.select(UUID().uuidString) }
                     .keyboardShortcut("n")
                     .disabled(model.root == nil || model.connecting || model.sending)
+                Divider()
+                Button("New Browser Tab") { model.newBrowser() }.keyboardShortcut("t")
+                Button("Open File…") { model.chooseFile() }.keyboardShortcut("o", modifiers: [.command, .shift])
+                Button("Close Workspace Tab") { model.tabs.close(model.tabs.active) }
+                    .keyboardShortcut("w", modifiers: [.shift, .command])
+                    .disabled(model.layout == .chat)
             }
+            CommandMenu("Workspace") {
+                Button("Search Conversations") { model.searchRequest = UUID() }.keyboardShortcut("k")
+                Button("Toggle Workspace") { model.layout = model.layout == .chat ? .split : .chat }
+                    .keyboardShortcut("b", modifiers: [.command, .option])
+                Button("Focus Address Bar") {
+                    model.revealWorkspace()
+                    if case .browser = model.tabs.active.content {
+                        model.tabs.focusAddress = UUID()
+                    } else {
+                        model.tabs.newBrowser()
+                    }
+                }.keyboardShortcut("l")
+                Button("Next Tab") { model.tabs.cycle(1) }.keyboardShortcut(.tab, modifiers: .control)
+                Button("Previous Tab") { model.tabs.cycle(-1) }
+                    .keyboardShortcut(.tab, modifiers: [.control, .shift])
+                Button("Review Annotations") {
+                    model.revealWorkspace()
+                    model.tabs.show(.changes)
+                }.keyboardShortcut("i", modifiers: [.command, .shift])
+            }
+        }
+        Settings {
+            VStack(alignment: .leading, spacing: 18) {
+                HStack {
+                    Text("Flight Deck").font(.headline)
+                    Spacer()
+                    ForEach([FlightDeck.accent, FlightDeck.working, FlightDeck.success,
+                             FlightDeck.warning, FlightDeck.error], id: \.self) { color in
+                        Circle().fill(color).frame(width: 18, height: 18)
+                    }
+                }
+                Divider()
+                Text("Annotation shortcuts").font(.headline)
+                Text("V   Select and move     C   Comment     R   Draw region")
+                Text("Arrows   Nudge     Return   Add note     Esc   Cancel")
+                Text("Shortcuts apply when the annotation canvas has focus.")
+                    .foregroundStyle(FlightDeck.muted)
+            }
+            .padding(24)
+            .frame(width: 420)
+            .background(FlightDeck.panel)
+            .foregroundStyle(FlightDeck.text)
+            .preferredColorScheme(.dark)
         }
     }
 }
 
 private struct WorkspaceWindow: View {
     @EnvironmentObject private var model: DesktopModel
-    @State private var showWorkspace = true
+    @State private var visibility = NavigationSplitViewVisibility.all
+    @State private var previousVisibility = NavigationSplitViewVisibility.all
     @State private var query = ""
+    @State private var expanded = true
+    @FocusState private var searching: Bool
 
     var body: some View {
-        NavigationSplitView {
-            VStack(alignment: .leading, spacing: 12) {
-                Button {
-                    model.select(UUID().uuidString)
-                } label: {
-                    Label("New chat", systemImage: "square.and.pencil")
-                }
-                .disabled(model.root == nil || model.connecting || model.sending)
-                .buttonStyle(.plain)
-                .padding(.horizontal, 14)
-
-                TextField("Search conversations", text: $query)
-                    .textFieldStyle(.roundedBorder)
-                    .padding(.horizontal, 10)
-
-                if let root = model.root {
-                    Label(root.lastPathComponent, systemImage: "folder")
-                        .font(.headline)
-                        .lineLimit(1)
-                        .padding(.horizontal, 14)
-                }
-                ScrollView {
-                    LazyVStack(spacing: 3) {
-                        ForEach(model.sessions.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }) { session in
-                            Button {
-                                model.select(session.id)
-                            } label: {
-                                Text(session.name)
-                                    .lineLimit(1)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(9)
-                                    .background(model.sessionID == session.id ? FlightDeck.selection : .clear,
-                                                in: RoundedRectangle(cornerRadius: 7))
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 8)
-                }
-                Divider()
-                Menu {
-                    Button("Open Project Offline…") { model.chooseProject(offline: true) }
-                    Button("Open with Configured Provider…") { model.chooseProject(offline: false) }
-                } label: {
-                    Label("Open project", systemImage: "folder.badge.plus")
-                }
-                .disabled(model.connecting || model.sending)
-                .padding([.horizontal, .bottom], 12)
-            }
-            .padding(.top, 16)
-            .background(FlightDeck.panel)
-            .navigationSplitViewColumnWidth(min: 185, ideal: 235, max: 310)
+        NavigationSplitView(columnVisibility: $visibility) {
+            sidebar.navigationSplitViewColumnWidth(min: 185, ideal: 235, max: 310)
         } detail: {
             HSplitView {
-                ConversationView()
-                    .frame(minWidth: 320, idealWidth: 435)
-                if showWorkspace {
-                    InspectorWorkspace()
-                        .id(model.root)
+                if model.layout != .workspace {
+                    ConversationView().frame(minWidth: 320, idealWidth: 435)
+                }
+                if model.layout != .chat {
+                    InspectorWorkspace(tabs: model.tabs)
                         .frame(minWidth: 415, idealWidth: 710)
                 }
             }
             .navigationTitle(model.root?.lastPathComponent ?? "Rexy Desktop")
             .toolbar {
                 Button {
-                    showWorkspace.toggle()
-                } label: {
-                    Label("Toggle workspace", systemImage: "sidebar.right")
-                }
+                    model.layout = model.layout == .split ? .chat : .split
+                } label: { Label("Toggle panels", systemImage: "sidebar.right") }
             }
+        }
+        .onChange(of: model.layout) { old, new in
+            if new == .workspace {
+                previousVisibility = visibility
+                visibility = .detailOnly
+            } else if old == .workspace {
+                visibility = previousVisibility
+            }
+        }
+        .onChange(of: model.searchRequest) {
+            if model.layout == .workspace { model.layout = .split }
+            visibility = .all
+            expanded = true
+            searching = true
+        }
+        .sheet(item: $model.editor) { annotation in
+            AnnotationEditor(annotation: annotation)
         }
         .alert("Rexy Desktop", isPresented: Binding(
             get: { model.error != nil },
@@ -121,6 +137,108 @@ private struct WorkspaceWindow: View {
             Button("OK") { model.error = nil }
         } message: {
             Text(model.error ?? "")
+        }
+    }
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Button {
+                model.select(UUID().uuidString)
+            } label: {
+                HStack {
+                    Label("New chat", systemImage: "square.and.pencil")
+                    Spacer()
+                    Text("⌘ N").foregroundStyle(FlightDeck.muted)
+                }
+                .contentShape(Rectangle())
+            }
+            .disabled(model.sessionID == nil || model.connecting || model.sending)
+            .padding(.horizontal, 9)
+            HStack {
+                Image(systemName: "magnifyingglass")
+                TextField("Search conversations", text: $query)
+                    .focused($searching).textFieldStyle(.plain)
+                    .onChange(of: query) { expanded = true }
+                if query.isEmpty {
+                    Text("⌘ K").font(.caption)
+                } else {
+                    Button { query = "" } label: { Image(systemName: "xmark.circle") }
+                }
+            }
+            .foregroundStyle(FlightDeck.muted)
+            .padding(9)
+            .background(searching ? FlightDeck.field : .clear, in: RoundedRectangle(cornerRadius: 8))
+            HStack {
+                Text("Projects").font(.headline)
+                Spacer()
+                projectMenu
+            }
+            .foregroundStyle(FlightDeck.muted)
+            .padding(.horizontal, 9)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 4) {
+                    if let root = model.root {
+                        Button { expanded.toggle() } label: {
+                            Label(root.lastPathComponent, systemImage: expanded ? "folder" : "folder.fill")
+                                .font(.headline).lineLimit(1).padding(8)
+                        }
+                        .help(root.path)
+                        if expanded { conversations }
+                    } else {
+                        Button("Open project…") { model.chooseProject(offline: true) }
+                            .padding(9)
+                    }
+                    ForEach(model.recent.filter { $0 != model.root }, id: \.self) { url in
+                        Menu {
+                            Button("Open Offline") { model.openProject(url, offline: true) }
+                            Button("Open with Configured Provider") { model.openProject(url, offline: false) }
+                        } label: {
+                            Label(url.lastPathComponent, systemImage: "folder").lineLimit(1)
+                        }
+                        .menuStyle(.borderlessButton).help(url.path)
+                        .padding(8)
+                    }
+                }
+            }
+            Divider()
+            SettingsLink { Label("Settings", systemImage: "gearshape") }
+                .padding(.horizontal, 9)
+        }
+        .buttonStyle(.plain)
+        .padding(.vertical, 16)
+        .padding(.horizontal, 10)
+        .background(LinearGradient(colors: [FlightDeck.panel, FlightDeck.field],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing))
+    }
+
+    private var projectMenu: some View {
+        Menu {
+            Button("Open Project Offline…") { model.chooseProject(offline: true) }
+            Button("Open with Configured Provider…") { model.chooseProject(offline: false) }
+        } label: {
+            Image(systemName: "folder.badge.plus")
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .disabled(model.connecting || model.sending)
+        .help("Open project")
+    }
+
+    private var conversations: some View {
+        let matches = model.sessions.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
+        return ForEach(matches) { session in
+            let active = model.sessionID == session.id
+            Button { model.select(session.id) } label: {
+                HStack(spacing: 10) {
+                    Circle().fill(active ? FlightDeck.accent : .clear).frame(width: 6, height: 6)
+                    Text(session.name).lineLimit(1).foregroundStyle(active ? FlightDeck.text : FlightDeck.muted)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 12).frame(height: 34)
+                .background(active ? FlightDeck.selection : .clear, in: RoundedRectangle(cornerRadius: 7))
+                .contentShape(Rectangle())
+            }
+            .accessibilityAddTraits(active ? .isSelected : [])
+            .help(session.name)
         }
     }
 }
