@@ -126,8 +126,14 @@ impl Roadmaps {
                 })
                 .filter(|id| self.goals.contains_key(id)),
         };
+        // Even a single step can declare outcomes. Keep those accountable
+        // without lowering the separate multi-step planning requirement.
         let intent = progress.intent.filter(|plan| {
-            plan.has_plan() && !matches!(plan.profile, TaskProfile::Research | TaskProfile::Review)
+            !matches!(plan.profile, TaskProfile::Research | TaskProfile::Review)
+                && plan
+                    .acceptance
+                    .iter()
+                    .any(|outcome| !outcome.trim().is_empty())
         });
         if linked.is_none() && intent.is_none() {
             return Ok(());
@@ -463,6 +469,7 @@ impl Task {
         self.evidence.clear();
         self.note = check.note.chars().take(400).collect();
         let mut observed_success = false;
+        let mut checkouts = Vec::new();
         for reference in check.evidence {
             let result = observation(store, session, source, sequence, reference)?;
             if let Some(reason) = result.problem(check.status) {
@@ -471,11 +478,18 @@ impl Task {
             if !matches!(result, Observation::Invalid(_)) {
                 self.evidence.push(reference);
             }
-            observed_success |= matches!(result, Observation::Success);
+            observed_success |= matches!(result, Observation::Success | Observation::Command(_));
+            if let Observation::Command(Some(checkout)) = result {
+                checkouts.push(checkout);
+            }
         }
-        if check.status == Disposition::Done && !observed_success && self.review_issues.is_empty() {
-            self.review_issues
-                .push("missing successful tool_result".into());
+        if check.status == Disposition::Done && self.review_issues.is_empty() {
+            if !observed_success {
+                self.review_issues
+                    .push("missing successful tool_result".into());
+            } else if let Some(issue) = super::review::missing_check(&self.outcome, &checkouts) {
+                self.review_issues.push(issue.into());
+            }
         }
         // Keep eligible observations for inspection even when another citation
         // is invalid or a command has no confirmed successful exit.
@@ -504,12 +518,14 @@ impl Run<'_, '_> {
             Selection::Unresolved => None,
             _ => plans.current(),
         };
+        let mut scope_source = None;
         let continuation = match (executing, selected) {
             (Some(source), Some(goal))
                 if !goal.proposed
                     && (goal.last_request == source
                         || matches!(selection, Selection::Resume(_))) =>
             {
+                scope_source = Some(goal.source);
                 let reader = tools
                     .iter()
                     .find(|tool| tool.name == "workspace.read" && !tool.deferred)
@@ -535,6 +551,7 @@ impl Run<'_, '_> {
             "proposed":goal.proposed, "unfinished":goal.unfinished()
         })).collect();
         Ok(Context {
+            scope_source,
             roadmap: selected,
             continuation,
             other_goals,
@@ -596,6 +613,8 @@ impl Run<'_, '_> {
 
 #[derive(Default, Serialize)]
 pub(super) struct Context<'a> {
+    #[serde(skip)]
+    pub(super) scope_source: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) roadmap: Option<&'a Roadmap>,
     #[serde(skip_serializing_if = "Option::is_none")]

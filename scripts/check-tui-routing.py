@@ -42,7 +42,7 @@ STEPS = [
     ("deep-fixture", {"finish": "reply", "text": "Premature report one."}),
     ("deep-fixture", {"finish": "reply", "text": "Premature report two."}),
     ("deep-fixture", {"finish": "work", "progress": {
-        "updates": [{"id": 0, "status": "done", "evidence": [], "note": "Observed applied patch"}],
+        "updates": [{"id": 0, "status": "done", "remaining_work": "", "evidence": [], "note": "Observed applied patch"}],
     }, "calls": []}),
     ("deep-fixture", {"finish": "reply", "text": "Second routed reply."}),
     ("fixed-fixture", {"finish": "reply", "text": "Manual reply."}),

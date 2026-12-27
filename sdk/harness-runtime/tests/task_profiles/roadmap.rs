@@ -166,6 +166,82 @@ fn compact(store: &mut Store) -> TestResult {
 }
 
 #[test]
+fn original_plan_survives_newer_replies_and_a_summary_restart() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let database = root.path().join("session.sqlite");
+    let mut store = Store::open(&database)?;
+    store.open_session(SESSION, "owner")?;
+    store.pin_session_tools(SESSION, "owner", &[READ])?;
+    let mut gateway = Gateway::new();
+    gateway.set_host_status(json!({"workspace_mode":"work"}));
+    gateway.register_turn_tool(Fixture(READ))?;
+    let worker = Worker::new(Limits::default())?.with_continuous_context();
+    for (id, answer) in [
+        ("Plan the migration", "Support export and playlists"),
+        ("Use Go instead", "Change the server language"),
+    ] {
+        enqueue(&mut store, id, id.as_bytes(), 1)?;
+        let mut provider = Probe(|_: &Request| {
+            let mut reply = response(Content::Reply {
+                text: answer.into(),
+            });
+            reply.request_id = "p".repeat(36_000);
+            reply
+        });
+        assert_eq!(
+            worker.run_next(&mut store, &mut provider, &mut gateway, &|| 1)?,
+            Outcome::Finished
+        );
+    }
+    start(&mut store, &mut gateway)?;
+    let source = session_roadmap(&store, SESSION, None)?.ok_or("missing roadmap")?["source"]
+        .as_i64()
+        .ok_or("missing source")?;
+    compact(&mut store)?;
+    drop(store);
+    let mut store = Store::open(&database)?;
+    assert!(store.resume_worker(SESSION, 3)?);
+    let mut status = Probe(|_: &Request| report());
+    assert_eq!(
+        worker.run_next(&mut store, &mut status, &mut gateway, &|| 4)?,
+        Outcome::Finished
+    );
+    enqueue(
+        &mut store,
+        "resume",
+        format!("Continue roadmap #{source}").as_bytes(),
+        5,
+    )?;
+    let mut provider = Probe(|request: &Request| {
+        let replies: Vec<_> = request
+            .messages
+            .iter()
+            .filter(|m| m.kind == "model_output")
+            .filter_map(|m| serde_json::from_str::<serde_json::Value>(&m.text).ok())
+            .filter_map(|m| m["content"]["text"].as_str().map(str::to_owned))
+            .collect();
+        assert_eq!(
+            replies
+                .iter()
+                .filter(|s| *s == "Support export and playlists")
+                .count(),
+            1
+        );
+        assert!(replies.contains(&"Change the server language".to_owned()));
+        assert!(request
+            .messages
+            .iter()
+            .any(|m| m.kind == "message" && m.text == "Use Go instead"));
+        report()
+    });
+    assert_eq!(
+        worker.run_next(&mut store, &mut provider, &mut gateway, &|| 6)?,
+        Outcome::Finished
+    );
+    Ok(())
+}
+
+#[test]
 fn status_and_restart_retain_all_tasks_and_resume_only_the_requested_one() -> TestResult {
     let root = tempfile::tempdir()?;
     let database = root.path().join("session.sqlite");

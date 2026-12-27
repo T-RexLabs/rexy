@@ -2419,20 +2419,12 @@ impl Run<'_, '_> {
                 }
             }
             Content::Waiting { .. } => (false, Step::Continue),
-            Content::Work { progress, calls }
-                if calls.is_empty()
-                    && (!progress.updates.is_empty()
-                        || progress
-                            .intent
-                            .as_ref()
-                            .is_some_and(|intent| intent.review.is_some())) =>
-            {
-                (true, Step::Continue)
-            }
             Content::Work { calls, progress } if calls.is_empty() => {
-                if self.preceding_plan(turn)?.is_some_and(|previous| {
-                    !work::reopens_investigation(request, &previous, progress)
-                }) {
+                if !work::has_task_updates(progress)
+                    && self.preceding_plan(turn)?.is_some_and(|previous| {
+                        !work::reopens_investigation(request, &previous, progress)
+                    })
+                {
                     (false, Step::Stop("repeated_plan_without_action"))
                 } else {
                     (true, Step::Continue)

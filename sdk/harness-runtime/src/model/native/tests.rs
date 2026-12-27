@@ -865,11 +865,42 @@ fn a_saved_decision_preserves_the_authorized_tool_catalog() {
 }
 
 #[test]
+fn a_validation_blocker_cannot_close_outstanding_implementation() -> Result<(), String> {
+    let asked = request(vec![state(&json!({"roadmap":{"source":1}}))]);
+    let catalog = Catalog::of(&asked);
+    for (remaining, expected) in [
+        (None, "in_progress"),
+        (Some("Implement isolation"), "in_progress"),
+        (Some(""), "blocked"),
+    ] {
+        let mut item = json!({"id":3,"status":"blocked","note":"GPU unavailable","evidence":[19]});
+        if let Some(text) = remaining {
+            item["remaining_work"] = json!(text);
+        }
+        let result = catalog.parse(reply(vec![call(
+            "p",
+            "update_plan",
+            &json!({"updates":[item]}),
+        )]));
+        let Ok(Content::Work { progress, .. }) = result else {
+            return Err("lost blocked task".into());
+        };
+        let change = &json!(progress)["updates"][0];
+        assert_eq!(change["status"], expected);
+        assert_eq!(change["id"], 3);
+        assert_eq!(change["evidence"], json!([19]));
+        let note = change["note"].as_str().ok_or("note")?;
+        assert!(note.contains("GPU unavailable"));
+        assert!(note.contains(remaining.unwrap_or("remaining_work")));
+    }
+    Ok(())
+}
+
+#[test]
 fn task_updates_need_no_plan_copy_and_survive_accompanying_text() -> Result<(), String> {
     let asked = request(vec![state(&json!({"roadmap":{"source":1}}))]);
     let catalog = Catalog::of(&asked);
-    let change =
-        json!({"updates":[{"id":2,"status":"done","note":"Restart passed","evidence":[19]}]});
+    let mut change = json!({"updates":[{"id":2,"status":"done","note":"Restart passed","evidence":[19],"remaining_work":""}]});
     let result = catalog.parse(NativeReply {
         text: "The restart passed.".into(),
         calls: vec![call("p", "update_plan", &change)],
@@ -877,7 +908,27 @@ fn task_updates_need_no_plan_copy_and_survive_accompanying_text() -> Result<(), 
     let Ok(Content::Work { progress, .. }) = result else {
         return Err("discarded task change".into());
     };
+    change["updates"][0]
+        .as_object_mut()
+        .ok_or("missing change")?
+        .remove("remaining_work");
     assert_eq!(json!(progress)["updates"], change["updates"]);
+    for gap in [None, Some("Run the missing upgrade check")] {
+        if let Some(action) = gap {
+            change["updates"][0]["remaining_work"] = json!(action);
+        }
+        let Ok(Content::Work { progress, .. }) =
+            catalog.parse(reply(vec![call("p", "update_plan", &change)]))
+        else {
+            return Err("lost incomplete review".into());
+        };
+        let saved = json!(progress);
+        assert_eq!(saved["updates"][0]["status"], "in_progress");
+        assert_eq!(saved["updates"][0]["evidence"], json!([19]));
+        assert!(saved["updates"][0]["note"]
+            .as_str()
+            .is_some_and(|text| text.contains(gap.unwrap_or("remaining_work"))));
+    }
     let tool = catalog
         .definitions()
         .iter()
