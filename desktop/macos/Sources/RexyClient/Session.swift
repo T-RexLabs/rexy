@@ -1,0 +1,75 @@
+import Foundation
+
+public struct Session: Decodable, Identifiable, Sendable {
+    public let session: String
+    public let title: String?
+    public let fallbackTitle: String?
+    public let preview: String?
+    public var id: String { session }
+
+    public var name: String {
+        title ?? fallbackTitle ?? preview ?? "New conversation"
+    }
+}
+
+public struct Event: Decodable, Identifiable, Sendable {
+    public let sequence: Int64
+    public let kind: String
+    public let text: String?
+    public let name: String?
+    public let reason: String?
+    public let detail: String?
+    public let messageId: String?
+    public var id: Int64 { sequence }
+}
+
+public struct EventPage: Decodable, Sendable {
+    public let through: Int64
+    public let more: Bool
+    public let events: [Event]
+    public let draft: String?
+    public let mode: String?
+    public let fallbackTitle: String?
+}
+
+public struct Transcript: Sendable {
+    public private(set) var cursor: Int64 = 0
+    public private(set) var messages: [Event] = []
+    public private(set) var draft: String?
+
+    public init() {}
+
+    public mutating func receive(_ page: EventPage) {
+        guard page.through >= cursor else { return }
+        // Draft changes can arrive without a new durable event.
+        draft = page.draft
+        for event in page.events where event.sequence > cursor {
+            if ["user", "assistant", "tool", "suspended"].contains(event.kind) {
+                messages.append(event)
+            }
+        }
+        cursor = page.through
+    }
+}
+
+public struct Prompt: Sendable {
+    public let id: String
+    public let text: String
+
+    public init(_ text: String) throws {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf8.count <= 4096 else {
+            throw ClientError("Enter a message between 1 and 4,096 UTF-8 bytes.")
+        }
+        self.id = UUID().uuidString
+        self.text = trimmed
+    }
+}
+
+public struct ClientError: LocalizedError, Sendable {
+    public let errorDescription: String?
+
+    public init(_ description: String) {
+        errorDescription = description
+    }
+}
