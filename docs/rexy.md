@@ -738,6 +738,21 @@ on = {
 
 If a callback fails, Rexy discards the changes it requested, turns off that callback until you reload `ui.lua` or restart, and shows the error with its file and line. Press Esc to dismiss the error. `/lua-messages` keeps it. Other callbacks keep running. A failing panel restores the default view.
 
+## Archive a workspace
+
+Rexy keeps previous sessions until you manage the state files. Check the size of each workspace and the time it takes to list and open sessions. Review storage when either exceeds your local budget. The [storage benchmark](development.md#session-storage) uses repeated text. Large tool results can use much more space at the same event count.
+
+On macOS or Linux, finish pending work and [stop the workspace server](#shared-workspace-servers). From the source checkout, set `database` to the full path of the original `workspace-<hash>.sqlite3` or `offline-<hash>.sqlite3` file in the state directory. The hash is the SHA-256 digest of the canonical project path without a trailing newline. Choose two new directories with existing parents outside the project. Use Python 3.9 or later with SQLite 3.37 or later.
+
+```sh
+python3 -B scripts/session_storage.py archive "$database" "$new_archive_directory"
+python3 -B scripts/session_storage.py restore "$new_archive_directory" "$new_state_directory"
+```
+
+The archive covers all sessions for that workspace and mode. It includes the available command, edit, goal, check and improvement databases and the local task registry. Back up project files, external registries, settings, shared state and drafts separately. Keep the archive private. It can contain prompts, command output and executable artifacts. Restore only trusted archives. The manifest checks file contents and session counts but cannot authenticate the source.
+
+Restore checks database integrity and references and refuses to overwrite an existing directory. To check the copy, start Rexy at the same canonical project path with `--state-dir "$new_state_directory"` and the original mode. Use `--offline` for offline sessions. Check the session list and saved results before you rely on the copy. Neither command deletes sessions or frees disk space.
+
 ## Shared workspace servers
 
 On Linux and macOS, `rexy` asks a background supervisor for the workspace server and starts the supervisor if it is not running. The supervisor keeps one server for each workspace and provider mode. A second terminal on the workspace joins the same server and sessions. A server keeps working after its terminals close. It stops after ten minutes without clients or work. The supervisor stops one minute after its last server.
