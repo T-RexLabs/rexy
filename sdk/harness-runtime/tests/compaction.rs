@@ -964,6 +964,7 @@ fn append_only_replays_opaque_history_until_the_window_needs_a_summary() -> Test
             assert_eq!(request.max_output_tokens, 8_192);
             assert!(request.messages.last().is_some_and(|message| {
                 message.text.contains("under 1500 tokens")
+                    && message.text.contains("12 short bullets")
                     && message.text.contains("latest user request")
             }));
             // The plan endpoint can exceed the requested length. Keep a
@@ -1004,6 +1005,81 @@ fn append_only_replays_opaque_history_until_the_window_needs_a_summary() -> Test
     };
     assert_eq!(session.run(500_000, 34, &mut answer)?, Outcome::Finished);
     assert_eq!(summaries, 1);
+    Ok(())
+}
+
+#[test]
+fn large_fixed_context_does_not_clear_a_single_result_on_every_turn() -> TestResult {
+    let mut session = Session::start()?;
+    let mut read = session.read_call();
+    if let Content::Tools { calls } = &mut read.content {
+        calls[0].arguments = json!({"size":12_000});
+    }
+    let mut calls = 0;
+    let mut answer = |request: &Request| {
+        if asks_for_summary(request) {
+            return Ok(reply(SUMMARY_TEXT));
+        }
+        if calls == 30 {
+            return Ok(reply("done"));
+        }
+        calls += 1;
+        Ok(read.clone())
+    };
+    assert_eq!(
+        session.run_with_overhead(64_000, 0, 17_000, &mut answer)?,
+        Outcome::Finished
+    );
+    let saved = checkpoints(&session.store)?;
+    let passes = saved.iter().filter(|c| c["kind"] == "clearing").count();
+    assert!(
+        passes > 0 && passes <= 15,
+        "{passes} clearing passes in 30 reads"
+    );
+    Ok(())
+}
+
+#[test]
+fn small_savings_near_the_record_limit_do_not_repeat_within_two_turns() -> TestResult {
+    let mut session = Session::start()?;
+    let mut read = session.read_call();
+    let mut count = 0;
+    let mut answer = |request: &Request| {
+        if asks_for_summary(request) {
+            return Ok(reply(SUMMARY_TEXT));
+        }
+        if count == 95 {
+            return Ok(reply("done"));
+        }
+        count += 1;
+        // Most bytes are in replayed calls. Clearing the results alone cannot
+        // keep the next few inputs below the record threshold.
+        if let Content::Tools { calls } = &mut read.content {
+            calls[0].arguments = json!({"text":"x".repeat(6_000), "size":6_000});
+        }
+        Ok(read.clone())
+    };
+    assert_eq!(session.run(500_000, 0, &mut answer)?, Outcome::Finished);
+    let saved = checkpoints(&session.store)?;
+    let passes = saved
+        .iter()
+        .map(|c| {
+            (
+                c["through"].as_i64().unwrap_or_default(),
+                c["kind"].as_str().unwrap_or_default(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        passes.iter().any(|(_, kind)| *kind == "summary"),
+        "{passes:?}"
+    );
+    assert!(
+        !passes
+            .windows(2)
+            .any(|p| p[0].1 == "clearing" && p[1].1 == "clearing" && p[1].0 - p[0].0 <= 9),
+        "{passes:?}"
+    );
     Ok(())
 }
 
