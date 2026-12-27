@@ -2,6 +2,25 @@ import Foundation
 
 /// A dedicated desktop server never connects to or replaces a terminal supervisor.
 public actor Workspace {
+    // Foundation can shorten /private/var to /var while Rust canonicalizes the same path.
+    // Compare the opened directory's filesystem identity, including its volume.
+    struct DirectoryID: Equatable {
+        private let device: UInt64
+        private let inode: UInt64
+
+        init(_ url: URL) throws {
+            let path = url.resolvingSymlinksInPath().path
+            let attributes = try FileManager.default.attributesOfItem(atPath: path)
+            guard attributes[.type] as? FileAttributeType == .typeDirectory,
+                  let volume = attributes[.systemNumber] as? NSNumber,
+                  let number = attributes[.systemFileNumber] as? NSNumber else {
+                throw ClientError("Cannot identify the selected project directory.")
+            }
+            device = volume.uint64Value
+            inode = number.uint64Value
+        }
+    }
+
     private struct ServerInfo: Decodable {
         let version: Int
         let workspace: String
@@ -31,10 +50,11 @@ public actor Workspace {
         binary: URL, root: URL, state: URL, offline: Bool
     ) async throws -> Workspace {
         let root = root.resolvingSymlinksInPath()
+        let selected = try DirectoryID(root)
         let channel = try Connection(binary: binary, workspace: root, state: state, offline: offline)
         do {
             let server: ServerInfo = try await channel.call("initialize", ["version": 7])
-            guard server.version == 7, server.workspace == root.path else {
+            guard server.version == 7, try DirectoryID(URL(fileURLWithPath: server.workspace)) == selected else {
                 throw ClientError("The server opened a different project or protocol version.")
             }
             return Workspace(connection: channel)

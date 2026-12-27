@@ -3,6 +3,20 @@ import XCTest
 @testable import RexyClient
 
 final class WorkspaceTests: XCTestCase {
+    func testProjectIdentityFollowsAliasesButRejectsOtherDirectories() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let project = root.appendingPathComponent("Project")
+        let alias = root.appendingPathComponent("Alias")
+        try files.createDirectory(at: project, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        try files.createSymbolicLink(at: alias, withDestinationURL: project)
+
+        let expected = try Workspace.DirectoryID(project)
+        XCTAssertEqual(try Workspace.DirectoryID(alias), expected)
+        XCTAssertNotEqual(try Workspace.DirectoryID(root), expected)
+    }
+
     func testPromptLimitCountsUTF8Bytes() throws {
         XCTAssertThrowsError(try Prompt(" \n "))
         let limit = String(repeating: "🌋", count: 1024)
