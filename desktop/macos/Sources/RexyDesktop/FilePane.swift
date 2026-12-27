@@ -33,7 +33,14 @@ struct FilePane: View {
                 }
             }
         }
-        .onAppear { folder = model.root }
+        .onAppear {
+            guard let root = model.root else { return }
+            if let file, file.pathComponents.starts(with: root.pathComponents) {
+                folder = file.deletingLastPathComponent()
+            } else {
+                folder = root
+            }
+        }
     }
 }
 

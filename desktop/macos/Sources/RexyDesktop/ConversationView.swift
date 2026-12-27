@@ -43,8 +43,7 @@ struct ConversationView: View {
 
     private var welcome: some View {
         VStack(spacing: 16) {
-            RexyMark().frame(width: 52, height: 48)
-
+            RexyMark().fill(style: FillStyle(eoFill: true)).frame(width: 52, height: 48)
                 .foregroundStyle(FlightDeck.accent)
             Text("Rexy Desktop").font(.title.bold())
             Text("Open a folder to start a conversation. Try a local page in the browser alongside it.")
@@ -100,11 +99,11 @@ struct ConversationView: View {
         case "assistant":
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    RexyMark().frame(width: 24, height: 22)
+                    RexyMark().fill(style: FillStyle(eoFill: true)).frame(width: 24, height: 22)
                     Text("Rexy")
                 }
-                    .font(.headline)
-                    .foregroundStyle(FlightDeck.accent)
+                .font(.headline)
+                .foregroundStyle(FlightDeck.accent)
                 Text(event.text ?? "")
             }
         case "tool":
@@ -170,7 +169,7 @@ struct ConversationView: View {
                             .foregroundStyle(FlightDeck.accent)
                     }
                     .keyboardShortcut(.return, modifiers: .command)
-                    .disabled((try? Prompt(model.message)) == nil)
+                    .disabled(!model.canSend)
                     .help("Send message (⌘ Return)")
                 }
                 .foregroundStyle(FlightDeck.muted)

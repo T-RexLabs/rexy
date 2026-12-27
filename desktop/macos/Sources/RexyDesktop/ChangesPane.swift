@@ -3,28 +3,28 @@ import SwiftUI
 
 struct ChangesPane: View {
     @EnvironmentObject private var model: DesktopModel
-    @State private var patch: URL?
+    @Bindable var tabs: WorkspaceTabs
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(patch?.lastPathComponent ?? "Draft annotations").font(.headline).lineLimit(1)
+                Text(tabs.patch?.lastPathComponent ?? "Draft annotations").font(.headline).lineLimit(1)
                 Spacer()
-                if patch != nil {
-                    Button("Back to notes") { patch = nil }
+                if tabs.patch != nil {
+                    Button("Back to notes") { tabs.patch = nil }
                 } else {
                     Button("Open Diff…") {
                         let panel = NSOpenPanel()
                         panel.directoryURL = model.root
                         panel.message = "Choose a unified diff or patch to review locally."
-                        if panel.runModal() == .OK { patch = panel.url }
+                        if panel.runModal() == .OK { tabs.patch = panel.url }
                     }
                 }
             }
             .padding(.horizontal, 16)
             .frame(height: 48)
             Divider()
-            if let patch {
+            if let patch = tabs.patch {
                 TextPreview(file: patch, diff: true)
             } else if model.annotations.isEmpty {
                 ContentUnavailableView("No draft changes", systemImage: "arrow.triangle.branch",

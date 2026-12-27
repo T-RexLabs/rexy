@@ -111,6 +111,7 @@ struct BrowserPane: View {
             } label: {
                 Label(browser.width.rawValue, systemImage: browser.width.symbol)
             }
+            .fixedSize()
             Spacer()
             if browser.picking, let selection = browser.history.current {
                 Button {
@@ -127,6 +128,7 @@ struct BrowserPane: View {
                     ForEach([75, 90, 100, 110, 125, 150], id: \.self) { Text("\($0)%").tag($0) }
                 }
             }
+            .fixedSize()
             Button {
                 model.tabs.show(.changes)
             } label: {

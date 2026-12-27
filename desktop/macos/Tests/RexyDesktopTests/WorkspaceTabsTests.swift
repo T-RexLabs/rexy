@@ -83,6 +83,67 @@ final class WorkspaceTabsTests: XCTestCase {
     }
 
     @MainActor
+    func testSessionSwitchRestoresOnlyItsOwnTabsAndNotes() async throws {
+        guard let path = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else {
+            throw XCTSkip("Set REXY_TEST_SERVER to the matching rexy-server executable.")
+        }
+        _ = NSApplication.shared
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let project = root.appendingPathComponent("Sample")
+        try files.createDirectory(at: project, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let server = try await Workspace.connect(binary: URL(fileURLWithPath: path), root: project,
+                                                 state: root.appendingPathComponent("state"), offline: true)
+        do {
+            try await exerciseSessionSwitch(server, project: project)
+        } catch {
+            await server.close()
+            throw error
+        }
+        await server.close()
+    }
+
+    @MainActor
+    private func exerciseSessionSwitch(_ server: Workspace, project: URL) async throws {
+        let model = DesktopModel()
+        await model.resume(server, root: project)
+        let first = try XCTUnwrap(model.sessionID)
+        model.newBrowser()
+        let tab = model.tabs.active.id
+        model.draft = "Compare these"
+        for label in ["AXButton", "AXGroup"] {
+            model.attach(Annotation(tabID: tab, control: label))
+        }
+        let firstMessage = model.message
+        let second = UUID().uuidString
+        model.select(second)
+        try await waitFor { !model.connecting }
+        XCTAssertEqual(model.sessionID, second)
+        XCTAssertTrue(model.message.isEmpty)
+        XCTAssertFalse(model.tabs.items.contains { $0.id == tab })
+
+        model.select(first)
+        try await waitFor { !model.connecting }
+        XCTAssertEqual(model.tabs.active.id, tab)
+        XCTAssertEqual(model.message, firstMessage)
+        model.tabs.close(model.tabs.active)
+        XCTAssertEqual(model.annotations.count, 2)
+        var edited = try XCTUnwrap(model.annotations.first)
+        edited.note = "More spacing"
+        model.attach(edited)
+        XCTAssertEqual(model.annotations.count, 2)
+        model.remove(edited)
+        XCTAssertEqual(model.annotations.map(\.context), ["AXGroup"])
+        model.send()
+        try await waitFor { !model.sending }
+        XCTAssertNil(model.error)
+        XCTAssertTrue(model.message.isEmpty)
+        let page = try await server.events(first, after: 0)
+        XCTAssertEqual(page.events.first { $0.kind == "user" }?.text, "Compare these\n\nAXGroup")
+    }
+
+    @MainActor
     private func waitFor(_ condition: () -> Bool) async throws {
         let clock = ContinuousClock()
         let deadline = clock.now + .seconds(12)

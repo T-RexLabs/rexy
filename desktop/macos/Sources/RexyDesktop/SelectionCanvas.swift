@@ -28,11 +28,15 @@ struct SelectionCanvas: View {
                     .accessibilityLabel("Annotation canvas")
                     .accessibilityHint("V to move, C to comment, R to mark a region, Escape to exit.")
                 outlines(in: proxy.size).allowsHitTesting(false)
+                if let value = preview, drag == nil {
+                    noteButton(for: value, in: proxy.size)
+                }
                 pins(in: proxy.size)
                 palette
                     .padding(.bottom, 14)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             }
+            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
             .onAppear { focused = true }
             .onChange(of: proxy.size) { browser.invalidateSurface() }
             .onChange(of: drag == nil) { if drag == nil { cancelled = false } }
@@ -40,7 +44,7 @@ struct SelectionCanvas: View {
     }
 
     private func handle(_ key: KeyPress) -> KeyPress.Result {
-        guard key.modifiers.isEmpty else { return .ignored }
+        guard key.modifiers.intersection([.command, .control, .option]).isEmpty else { return .ignored }
         switch key.key {
         case .escape:
             if drag != nil {
@@ -120,6 +124,23 @@ struct SelectionCanvas: View {
             .overlay(Rectangle().stroke(color, style: StrokeStyle(lineWidth: 2, dash: dashed ? [5, 4] : [])))
             .frame(width: rect.width, height: rect.height)
             .offset(x: rect.minX, y: rect.minY)
+    }
+
+    private func noteButton(for value: WebSelection, in size: CGSize) -> some View {
+        let rect = value.destination
+        return Button { edit(value) } label: {
+            Image(systemName: "plus.bubble.fill")
+                .font(.system(size: 17))
+                .foregroundStyle(FlightDeck.background)
+                .frame(width: 29, height: 29)
+                .background(FlightDeck.accent, in: Circle())
+                .shadow(radius: 3)
+        }
+        .buttonStyle(.plain)
+        .help("Add note to selection")
+        .accessibilityLabel("Add note to selection")
+        .position(x: max(16, min(rect.maxX, size.width - 16)),
+                  y: max(16, min(rect.maxY, size.height - 16)))
     }
 
     private func pins(in size: CGSize) -> some View {

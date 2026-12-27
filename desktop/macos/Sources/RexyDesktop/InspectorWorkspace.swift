@@ -15,6 +15,7 @@ struct InspectorWorkspace: View {
                             }
                         }
                     }
+                    .frame(height: 32)
                     .scrollIndicators(.hidden)
                     .onChange(of: tabs.active.id, initial: true) {
                         reader.scrollTo(tabs.active.id, anchor: .center)
@@ -90,7 +91,7 @@ struct InspectorWorkspace: View {
         case .browser(let browser): BrowserPane(tabID: tabs.active.id, browser: browser)
         case .files(let url): FilePane(file: url)
         case .app: MacPicker(tabID: tabs.active.id)
-        case .changes: ChangesPane()
+        case .changes: ChangesPane(tabs: tabs)
         }
     }
 }

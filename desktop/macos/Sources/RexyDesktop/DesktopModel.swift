@@ -41,6 +41,22 @@ final class DesktopModel: ObservableObject {
         Annotation.message(draft, with: annotations)
     }
 
+    var canSend: Bool {
+        let input = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !input.isEmpty && input.utf8.count <= 4096
+    }
+
+    private func confirmDiscard() -> Bool {
+        let otherDrafts = drafts.values.contains { !$0.text.isEmpty || !$0.annotations.isEmpty }
+        guard !draft.isEmpty || !annotations.isEmpty || otherDrafts else { return true }
+        let alert = NSAlert()
+        alert.messageText = "Discard unsent drafts and annotations?"
+        alert.informativeText = "Opening another project closes all tabs and clears unsent notes across conversations."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Discard and Open")
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
     func newBrowser() {
         revealWorkspace()
         tabs.newBrowser()
@@ -91,6 +107,8 @@ final class DesktopModel: ObservableObject {
 
     func openProject(_ url: URL, offline: Bool) {
         guard !sending, !connecting else { return }
+        if url == root, self.offline == offline, sessionID != nil { return }
+        guard confirmDiscard() else { return }
         connecting = true
         stream?.cancel()
         Task {
@@ -106,16 +124,24 @@ final class DesktopModel: ObservableObject {
                 let server = try await Workspace.connect(
                     binary: serverURL(), root: url, state: state, offline: offline
                 )
-                workspace = server
-                root = url
-                recent.removeAll { $0 == url }
-                recent.insert(url, at: 0)
-                sessions = try await server.sessions()
-                await activate(sessions.first?.id ?? UUID().uuidString, on: server)
+                await resume(server, root: url)
             } catch {
                 self.error = error.localizedDescription
             }
             connecting = false
+        }
+    }
+
+    func resume(_ server: Workspace, root url: URL) async {
+        workspace = server
+        root = url
+        recent.removeAll { $0 == url }
+        recent.insert(url, at: 0)
+        do {
+            sessions = try await server.sessions()
+            await activate(sessions.first?.id ?? UUID().uuidString, on: server)
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 
@@ -184,7 +210,9 @@ final class DesktopModel: ObservableObject {
                         guard page.mode == "plan" else {
                             throw ClientError("This conversation is no longer in Plan mode.")
                         }
-                        self?.transcript.receive(page)
+                        if self?.transcript.cursor != page.through || self?.transcript.draft != page.draft {
+                            self?.transcript.receive(page)
+                        }
                         if !page.more {
                             try await Task.sleep(for: .milliseconds(500))
                         }

@@ -42,6 +42,7 @@ final class WorkspaceTabs {
     private(set) var active: WorkspaceTab
     private let store = WKWebsiteDataStore.nonPersistent()
     var focusAddress = UUID()
+    var patch: URL?
 
     init() {
         let browser = BrowserModel(store: store)
@@ -62,7 +63,8 @@ final class WorkspaceTabs {
         let browser = BrowserModel(store: store)
         let tab = WorkspaceTab(content: .browser(browser))
         routeLinks(browser, from: tab.id)
-        items.insert(tab, at: (items.firstIndex { $0.id == active.id } ?? 0) + 1)
+        let insertion = items.firstIndex { $0.id == active.id }.map { $0 + 1 } ?? items.endIndex
+        items.insert(tab, at: insertion)
         select(tab)
         if let url {
             browser.address = url.absoluteString
@@ -103,6 +105,7 @@ final class WorkspaceTabs {
     func close(_ tab: WorkspaceTab) {
         guard let index = items.firstIndex(where: { $0.id == tab.id }) else { return }
         if case .browser(let browser) = tab.content { browser.close() }
+        if case .changes = tab.content { patch = nil }
         items.remove(at: index)
         if items.isEmpty {
             newBrowser()
