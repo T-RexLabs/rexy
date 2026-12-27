@@ -1,0 +1,58 @@
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
+import Foundation
+import XCTest
+import RexyClient
+
+final class AnnotationTests: XCTestCase {
+    let size = CGSize(width: 600, height: 400)
+
+    func testRegionClipsReverseDragInScaledViewport() throws {
+        let area = CGRect(x: 200, y: 120, width: -250, height: -80)
+        let region = try XCTUnwrap(WebSelection(region: area, viewport: size, cssSize: CGSize(width: 1200, height: 800)))
+        XCTAssertEqual(region.bounds, CGRect(x: 0, y: 40, width: 200, height: 80))
+        XCTAssertTrue(region.summary.contains("(0, 80, 400, 160) CSS px"))
+        XCTAssertFalse(region.summary.contains("offset"))
+        XCTAssertNil(WebSelection(region: CGRect(x: 0, y: 0, width: 4, height: 6), viewport: size, cssSize: size))
+        XCTAssertEqual(region.moved(by: size), region)
+    }
+
+    func testMoveClampsAtEdgeAndNewEditDropsRedo() throws {
+        let first = try XCTUnwrap(WebSelection(tag: "nav", geometry: [100, 100, 200, 80, 600, 400],
+                                               viewport: size, offset: .zero))
+        var history = SelectionHistory()
+        history.record(first)
+        history.record(first.moved(by: size))
+        XCTAssertEqual(history.current?.offset, CGSize(width: 300, height: 220))
+        history.undo()
+        XCTAssertEqual(history.current, first)
+        history.undo()
+        XCTAssertNil(history.current)
+        history.redo()
+        XCTAssertTrue(history.canRedo)
+        history.record(first.moved(by: CGSize(width: -150, height: 4)))
+        XCTAssertFalse(history.canRedo)
+        XCTAssertEqual(history.current?.delta, "(-100, 4)")
+    }
+
+    func testNotesPreserveOrderAndStripPrivateURLComponents() throws {
+        let region = try XCTUnwrap(WebSelection(region: CGRect(x: 12, y: 24, width: 36, height: 48),
+                                                viewport: size, cssSize: size))
+        var web = Annotation(tabID: UUID(), surfaceID: UUID(), selection: region,
+                             origin: URL(string: "https://user:secret@example.com:8443/private?token=a#hash"))
+        web.note = "Align with header"
+        let mac = Annotation(tabID: UUID(), control: "Mac control AXButton")
+        let message = Annotation.message("Compare", with: [web, mac])
+        XCTAssertEqual(message, """
+        Compare
+
+        https://example.com:8443 · Web region in 600 × 400 · x, y, width, height (12, 24, 36, 48) CSS px.
+        Note: Align with header
+
+        Mac control AXButton
+        """)
+        web.note = String(repeating: "🌋", count: 1024)
+        XCTAssertThrowsError(try Prompt(Annotation.message("", with: [web])))
+    }
+}

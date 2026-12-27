@@ -14,4 +14,7 @@ let package = Package(
 package.targets.append(
     .executableTarget(name: "RexyDesktop", dependencies: ["RexyClient"])
 )
+package.targets.append(
+    .testTarget(name: "RexyDesktopTests", dependencies: ["RexyDesktop", "RexyClient"])
+)
 #endif
