@@ -1672,11 +1672,17 @@ In Work mode, ask for a specific change. For example, “Stage only README.md, c
 
 The supported write forms require the repository root as the workspace and command directory, with a local `.git` directory. Shell scripts, wrappers, linked worktrees and other argument forms do not get write access to Git metadata. A commit uses the entire staged index. If the index, current branch tip or repository configuration changes while approval is pending, inspect the changes and request the command again. Staging reads the live files when Git runs.
 
+Ordinary host approval cannot enable `git fetch` to write `FETCH_HEAD` or `git rebase` to use `--continue`, `--skip` or `--quit`. Rexy rejects these direct requests with `git_metadata_write_unavailable` before it asks for approval. A fetch with `--dry-run` or `--no-write-fetch-head` still goes through normal permission checks. Other writes can still fail.
+
 Rexy uses `/usr/bin/git` with Git hooks and credential helpers disabled. Local Git writes run offline. Pull and push also require network access under your host policy. Repository settings that select external helpers, local includes and alternate object stores are unsupported. Signing and remote authentication can fail under confinement. If your project requires hooks, run the operation yourself in your terminal.
 
 ### Search workspace history
 
 Run `/search-history QUERY` or select **Search workspace history** in the command palette. Select a result and press Enter to read it or F5 to send it to the current session. You can also use `/open-finding NUMBER` or `/send-finding NUMBER`. Rexy can also use the read-only `workspace.search_history` tool with repository, session, and record-type filters. Search includes locally registered descendant workspaces in the same state directory and provider mode. Open an older descendant workspace once to register it. A result can refer to an older Git revision or file snapshot.
+
+The tool returns up to eight results. Set `kind` to `event` to search messages, replies and verification records together. Use `message`, `model_output` or `verification` to select one type. Use `command` or `edit` for the other records.
+
+For each workspace, search considers the first 16,384 characters of up to 512 recent events that match the session and type filters. Tool calls without reply text do not count toward this limit. Each search can index up to 32 MiB of excerpts across workspaces. A missing result does not establish that the text is absent from the full history.
 
 Rexy shows a delivered excerpt as **Related finding**. An idle session receives it on its next user-initiated turn. When a repeated command failure matches an earlier diagnosis in the same repository, Rexy can queue that diagnosis automatically. The improvement draft records the original observations and the prior excerpt it used.
 

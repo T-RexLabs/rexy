@@ -55,6 +55,17 @@ impl Propose {
     }
 
     fn arguments(&self, arguments: &Value) -> Result<Arguments, &'static str> {
+        let args = self.expand_check(arguments)?;
+        if self.host_route(&args, true).is_some()
+            && !args.escalated()
+            && permissions::git::unsupported_write(&args.argv)
+        {
+            return Err("git_metadata_write_unavailable");
+        }
+        Ok(args)
+    }
+
+    fn expand_check(&self, arguments: &Value) -> Result<Arguments, &'static str> {
         let Some(check) = arguments.get("check") else {
             return Arguments::parse(arguments);
         };
@@ -713,6 +724,12 @@ impl TurnTool for Propose {
 
     fn validate(&self, arguments: &Value) -> Result<(), &'static str> {
         self.arguments(arguments).map(|_| ())
+    }
+
+    fn validation_hint(&self, _: &Value, code: &str) -> Option<String> {
+        (code == "git_metadata_write_unavailable").then(|| {
+            "This Git operation needs .git writes that ordinary approval cannot grant. Inspect local state, report the blocked step and continue independent work. Do not retry with a wrapper.".into()
+        })
     }
 
     fn execute(&mut self, context: &TurnContext<'_>, arguments: &Value) -> Outcome {

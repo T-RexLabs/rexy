@@ -26,6 +26,16 @@ pub(crate) const READ_PIN: Capability<'static> = Capability {
 
 const RECORD_LIMIT: u32 = 512;
 const RESULT_LIMIT: u32 = 8;
+// Bound indexed excerpts across workspaces even when individual plans are long.
+const INDEX_TEXT_BYTES: usize = 32 * 1024 * 1024;
+const SEARCH_KINDS: [&str; 6] = [
+    "event",
+    "message",
+    "model_output",
+    "verification",
+    "command",
+    "edit",
+];
 
 #[derive(Clone)]
 pub(crate) struct History {
@@ -123,11 +133,13 @@ impl History {
 
         let mut insert = projection.prepare("INSERT INTO history VALUES (?1, ?2, ?3, ?4)")?;
         let mut records = Vec::new();
+        let mut remaining = INDEX_TEXT_BYTES;
         'sources: for source in sources.into_iter().take(32) {
             let request = ReadRecords {
                 actor,
                 session: query.session.as_deref(),
                 record: None,
+                kind: query.kind.as_deref(),
             };
             for kind in [
                 HistoryRecord::Event,
@@ -137,11 +149,12 @@ impl History {
                 if let Ok(findings) = self.records(&source, &request, kind) {
                     partial |= findings.len() >= RECORD_LIMIT as usize;
                     for finding in findings {
-                        if records.len() == 8_192 {
-                            partial = true;
-                            break 'sources;
-                        }
-                        if matches_filters(query, &finding) && include(&finding) {
+                        if matches_repository(query, &finding) && include(&finding) {
+                            if records.len() == 8_192 || finding.excerpt.len() > remaining {
+                                partial = true;
+                                break 'sources;
+                            }
+                            remaining -= finding.excerpt.len();
                             let references = format!(
                                 "{} {} {} {} {}",
                                 finding.source.workspace,
@@ -206,6 +219,7 @@ impl History {
             actor,
             session: Some(&reference.session),
             record: Some(reference.record),
+            kind: None,
         };
         Ok(self
             .records(&source, &request, reference.kind)?
@@ -266,7 +280,13 @@ impl History {
         let path = source.root.strip_prefix(&self.root)?.to_string_lossy();
         let workspace_path = if path.is_empty() { "." } else { &path };
         let rows = statement.query_map(
-            params![request.actor, request.session, request.record, RECORD_LIMIT],
+            params![
+                request.actor,
+                request.session,
+                request.record,
+                RECORD_LIMIT,
+                request.kind
+            ],
             |row| {
                 let git: Option<String> = row.get(5)?;
                 let command: Option<String> = row.get(7)?;
@@ -298,19 +318,22 @@ struct ReadRecords<'a> {
     actor: &'a str,
     session: Option<&'a str>,
     record: Option<i64>,
+    kind: Option<&'a str>,
 }
 
 const EVENTS: &str = "
     SELECT e.session_id, e.sequence, e.at_ms, e.kind,
-           CASE e.kind
-             WHEN 'model_output' THEN COALESCE(substr(json_extract(CAST(p.bytes AS TEXT), '$.content.text'), 1, 4096), '')
-             ELSE substr(p.bytes, 1, 4096) END,
+           substr(CASE e.kind
+             WHEN 'model_output' THEN COALESCE(json_extract(CAST(p.bytes AS TEXT), '$.content.text'), '')
+             ELSE CAST(p.bytes AS TEXT) END, 1, 16384) AS excerpt,
            NULL, NULL, NULL
     FROM events e JOIN sessions s ON s.id = e.session_id JOIN payloads p ON p.digest = e.payload_digest
     WHERE s.owner = ?1 AND (?2 IS NULL OR e.session_id = ?2) AND (?3 IS NULL OR e.sequence = ?3)
       AND e.kind IN ('message', 'model_output', 'verification')
+      AND (?5 IS NULL OR ?5 = 'event' OR e.kind = ?5)
       AND NOT EXISTS (SELECT 1 FROM model_turns t WHERE t.session_id = e.session_id
                       AND t.output_sequence = e.sequence AND t.suppressed = 1)
+      AND (?3 IS NOT NULL OR trim(excerpt, char(9,10,11,12,13,32)) <> '')
     ORDER BY e.at_ms DESC, e.rowid DESC LIMIT ?4";
 
 const EDITS: &str = "
@@ -320,6 +343,7 @@ const EDITS: &str = "
     FROM ledger.edits e JOIN sessions s ON s.id = e.session
     LEFT JOIN ledger.edit_git g ON g.edit = e.id
     WHERE s.owner = ?1 AND (?2 IS NULL OR e.session = ?2) AND (?3 IS NULL OR e.id = ?3)
+      AND (?5 IS NULL OR ?5 = 'edit')
       AND e.resolved_at IS NOT NULL
     ORDER BY e.resolved_at DESC, e.id DESC LIMIT ?4";
 
@@ -335,22 +359,22 @@ const COMMANDS: &str = "
     LEFT JOIN ledger.command_git g ON g.command = c.id
     LEFT JOIN ledger.command_observations o ON o.command = c.id
     WHERE s.owner = ?1 AND (?2 IS NULL OR c.session = ?2) AND (?3 IS NULL OR c.id = ?3)
+      AND (?5 IS NULL OR ?5 = 'command')
       AND c.state IN ('succeeded', 'failed') AND c.resolved_at IS NOT NULL
     ORDER BY c.resolved_at DESC, c.id DESC LIMIT ?4";
 
-fn matches_filters(query: &HistoryQuery, finding: &HistoryFinding) -> bool {
-    query.kind.as_ref().is_none_or(|kind| kind == &finding.kind)
-        && query.repository.as_ref().is_none_or(|repository| {
-            finding.git.as_ref().is_some_and(|git| {
-                git["repository"] == *repository
-                    || git["root"] == *repository
-                    || format!(
-                        "{}/{}",
-                        finding.workspace_path,
-                        git["root"].as_str().unwrap_or_default()
-                    ) == *repository
-            })
+fn matches_repository(query: &HistoryQuery, finding: &HistoryFinding) -> bool {
+    query.repository.as_ref().is_none_or(|repository| {
+        finding.git.as_ref().is_some_and(|git| {
+            git["repository"] == *repository
+                || git["root"] == *repository
+                || format!(
+                    "{}/{}",
+                    finding.workspace_path,
+                    git["root"].as_str().unwrap_or_default()
+                ) == *repository
         })
+    })
 }
 
 fn expression(text: &str) -> Option<String> {
@@ -400,27 +424,38 @@ impl TurnTool for History {
     }
 
     fn description(&self) -> &'static str {
-        "Search prior workspace work by literal terms. Filter by repository, session or record kind. Saved findings are advisory; verify current state before acting."
+        "Search workspace history by literal terms. Returns up to 8 results. Use kind event for messages, replies and verification. Verify saved findings before acting."
     }
 
     fn argument_schema(&self) -> Value {
         json!({"type":"object","required":["query"],"additionalProperties":false,"properties":{
             "query":{"type":"string","maxLength":256},"repository":{"type":"string"},
-            "session":{"type":"string"},"kind":{"type":"string"}
+            "session":{"type":"string"},"kind":{"type":"string","enum":SEARCH_KINDS}
         }})
     }
 
     fn validate(&self, arguments: &Value) -> Result<(), &'static str> {
         let query: HistoryQuery =
             serde_json::from_value(arguments.clone()).map_err(|_| "invalid_history_query")?;
+        if invalid_kind(arguments) {
+            return Err("invalid_history_query");
+        }
         expression(&query.query)
             .ok_or("invalid_history_query")
             .map(|_| ())
     }
 
     fn validation_hint(&self, arguments: &Value, code: &str) -> Option<String> {
-        (code == "invalid_history_query" && arguments.get("limit").is_some())
-            .then(|| format!("Remove limit. History search returns up to {RESULT_LIMIT} results."))
+        if code != "invalid_history_query" {
+            return None;
+        }
+        if arguments.get("limit").is_some() {
+            return Some(format!(
+                "Remove limit. History search returns up to {RESULT_LIMIT} results."
+            ));
+        }
+        invalid_kind(arguments)
+            .then(|| format!("Omit kind or use one of {}.", SEARCH_KINDS.join(", ")))
     }
 
     fn concurrent_read(&self) -> Option<&dyn ConcurrentRead> {
@@ -430,6 +465,15 @@ impl TurnTool for History {
     fn execute(&mut self, context: &TurnContext<'_>, arguments: &Value) -> Outcome {
         context.run_read(self, arguments)
     }
+}
+
+fn invalid_kind(arguments: &Value) -> bool {
+    arguments.get("kind").is_some_and(|value| {
+        !value.is_null()
+            && value
+                .as_str()
+                .is_none_or(|kind| !SEARCH_KINDS.contains(&kind))
+    })
 }
 
 impl ConcurrentRead for History {
@@ -489,5 +533,110 @@ impl ConcurrentRead for ReadHistory {
             Ok(Some(finding)) => Outcome::Succeeded(json!(finding)),
             _ => Outcome::Failed("history_source_unavailable"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_tool_accepts_source_kinds_and_explains_unknown_filters() -> Result<(), Failure> {
+        let dir = tempfile::tempdir()?;
+        let history = History::register(dir.path(), &dir.path().join("offline.sqlite3"), true)?;
+        for kind in SEARCH_KINDS {
+            history.validate(&json!({"query":"migration","kind":kind}))?;
+        }
+        let invalid = json!({"query":"migration","kind":"reply"});
+        let code = history
+            .validate(&invalid)
+            .err()
+            .ok_or("accepted unknown kind")?;
+        assert_eq!(code, "invalid_history_query");
+        assert!(history
+            .validation_hint(&invalid, code)
+            .is_some_and(|hint| hint.contains("model_output")));
+        Ok(())
+    }
+
+    #[test]
+    fn tool_turns_do_not_hide_searchable_events() -> Result<(), Failure> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let database = root.join(format!("offline-{}.sqlite3", workspace_identity(&root)));
+        let history = History::register(&root, &database, true)?;
+        let mut store = Store::open(&database)?;
+        store.open_session("main", "owner")?;
+        store.enqueue_owned(
+            &Message {
+                session: "main",
+                actor: "owner",
+                id: "request",
+                payload: b"Include migration",
+            },
+            1,
+        )?;
+        store.activate("main", 1)?;
+        let lease = store.claim_next(1, 100)?.ok_or("missing lease")?;
+        store.import_inbox(&lease, 2)?;
+        let (source, _) = store
+            .latest_user_message("main")?
+            .ok_or("missing message")?;
+        for i in 0..=RECORD_LIMIT {
+            let response = match i {
+                0 => {
+                    json!({"finish":"reply","text":format!("Check {}migration", "step ".repeat(2400))})
+                }
+                1 => json!({"finish":"reply","text":" \t\n"}),
+                _ => json!({"finish":"turn_tools","calls":[{"name":"migration"}]}),
+            };
+            let input = store.begin_model_turn(&lease, source, b"{}", 3)?;
+            let bytes = serde_json::to_vec(&json!({"content":response}))?;
+            store.record_model_response(&lease, input, &bytes, false, 4)?;
+            store.finish_model_turn(&lease, input, true, 5)?;
+        }
+        let input = store.begin_model_turn(&lease, source, b"{}", 6)?;
+        store.record_superseded_reply(
+            &lease,
+            input,
+            br#"{"content":{"finish":"reply","text":"Hidden migration"}}"#,
+            7,
+            None,
+        )?;
+        drop(store);
+
+        for (kind, count) in [
+            (None, 2),
+            (Some("event"), 2),
+            (Some("message"), 1),
+            (Some("model_output"), 1),
+            (Some("command"), 0),
+            (Some("edit"), 0),
+            (Some("verification"), 0),
+        ] {
+            let query = HistoryQuery {
+                query: "migration".into(),
+                repository: None,
+                session: Some("main".into()),
+                kind: kind.map(str::to_owned),
+            };
+            let results = history.search("owner", &query)?;
+            assert_eq!(results.findings.len(), count, "{kind:?}");
+            assert!(!results.partial);
+            assert!(history.search("other", &query)?.findings.is_empty());
+            for finding in results.findings {
+                assert!(finding.excerpt.contains("migration"));
+                if let Some("message" | "model_output") = kind {
+                    assert_eq!(Some(finding.kind.as_str()), kind);
+                }
+                let saved = history
+                    .read("owner", &finding.source)?
+                    .ok_or("lost event")?;
+                assert!(
+                    saved.excerpt == "Include migration" || saved.excerpt.starts_with("Check step")
+                );
+            }
+        }
+        Ok(())
     }
 }

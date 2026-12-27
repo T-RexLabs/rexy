@@ -92,6 +92,42 @@ pub fn write(command: &[String]) -> Option<Write> {
     }
 }
 
+/// Reject known metadata writes that ordinary host review cannot enable.
+/// This classification never grants access, including for Git with global options.
+#[must_use]
+pub fn unsupported_write(command: &[String]) -> bool {
+    let Some((program, mut args)) = command.split_first() else {
+        return false;
+    };
+    if program != "git" || write(command).is_some() {
+        return false;
+    }
+    while let [flag, _, rest @ ..] = args {
+        if !matches!(flag.as_str(), "-c" | "-C") {
+            break;
+        }
+        args = rest;
+    }
+    let Some((operation, options)) = args.split_first() else {
+        return false;
+    };
+    if options
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
+    {
+        return false;
+    }
+    match operation.as_str() {
+        "fetch" => !options
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "--dry-run" | "--no-write-fetch-head")),
+        "rebase" => options
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "--continue" | "--skip" | "--quit")),
+        _ => false,
+    }
+}
+
 pub(super) fn unstage(args: &[&str]) -> bool {
     matches!(args, ["--staged" | "-S", tail @ ..] if paths(tail, &[]))
 }
@@ -134,6 +170,28 @@ fn message(mut args: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preflight_preserves_inspection_and_supported_operations() {
+        for (line, blocked) in [
+            ("git fetch origin main", true),
+            ("git -c core.editor=true rebase --continue", true),
+            ("git rebase --skip", true),
+            ("git rebase --abort", false),
+            ("git fetch --dry-run", false),
+            ("git fetch --help", false),
+            ("git log --grep fetch", false),
+            ("git status", false),
+            ("git add -- file", false),
+            ("echo git fetch", false),
+        ] {
+            let argv = line
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            assert_eq!(unsupported_write(&argv), blocked, "{line}");
+        }
+    }
 
     #[test]
     fn only_direct_known_forms_receive_git_access() {

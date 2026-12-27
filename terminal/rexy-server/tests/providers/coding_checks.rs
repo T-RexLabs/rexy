@@ -308,6 +308,9 @@ fn rejected_workspace_calls_explain_the_correction_before_dispatch() -> Result<(
             &json!([
                 {"name":"workspace.search_history","arguments":{"query":"test","kind":"command","limit":5}},
                 {"name":"workspace.search","arguments":{"path":".","regex":true,"query":"func (.*requireActive"}},
+                {"name":"workspace.search","arguments":{"path":".","query":"privateTerm","max_matches":20}},
+                {"name":"workspace.search","arguments":{"path":".","query":"privateTerm","pattern":"**/*.{go,md}"}},
+                {"name":"workspace.search","arguments":{"path":".","query":"privateTerm","context":18}},
                 {"name":"workspace.replace","arguments":{"path":"notes.md","revision":"a".repeat(64),"preview":false,
                     "edits":[{"expected_text":"old","replacement":"new"},{"expected_text":"new","replacement_text":"changed","replacement":"other"}]}}
             ]),
@@ -326,10 +329,13 @@ fn rejected_workspace_calls_explain_the_correction_before_dispatch() -> Result<(
         .filter(|m| m["kind"] == "tool_rejected")
         .map(|m| serde_json::from_str::<Value>(m["text"].as_str().unwrap_or_default()))
         .collect::<Result<Vec<_>, _>>()?;
-    assert_eq!(rejections.len(), 3);
+    assert_eq!(rejections.len(), 6);
     for (rejection, (code, correction)) in rejections.iter().zip([
         ("invalid_history_query", "Remove limit"),
         ("invalid_workspace_regex", "unclosed group"),
+        ("invalid_workspace_arguments", "Remove max_matches"),
+        ("invalid_workspace_path_pattern", "**/*.rs"),
+        ("workspace_search_context_must_be_0_to_10", "workspace.read"),
         (
             "invalid_replace_arguments",
             "edits[1]. Remove replacement_text",
@@ -339,6 +345,7 @@ fn rejected_workspace_calls_explain_the_correction_before_dispatch() -> Result<(
         let hint = rejection["hint"].as_str().ok_or("Missing correction")?;
         assert!(hint.contains(correction), "{hint}");
         assert!(!hint.contains("requireActive"));
+        assert!(!hint.contains("privateTerm"));
     }
     Ok(())
 }
@@ -578,6 +585,32 @@ fn send_review(mut connection: TcpStream, answer: &str) -> Result<(), Failure> {
     Ok(())
 }
 
+fn reject_unsupported_git_writes(listener: &TcpListener) -> Result<TcpStream, Failure> {
+    let (connection, _, _) = read_provider_request(listener)?;
+    send_tools(
+        connection,
+        &json!([
+            {"name":"workspace.command","arguments":{"argv":["git","fetch","origin","main"],"preview":true}},
+            {"name":"workspace.command","arguments":{"argv":["git","-c","core.editor=true","rebase","--continue"],"preview":true}}
+        ]),
+    )?;
+    let (connection, _, request) = read_provider_request(listener)?;
+    let projection = model_projection(&request)?;
+    let messages = projection["messages"]
+        .as_array()
+        .ok_or("missing messages")?;
+    let errors = messages
+        .iter()
+        .filter(|m| m["kind"] == "tool_rejected")
+        .map(|m| m["text"].as_str().unwrap_or_default())
+        .collect::<Vec<_>>();
+    assert_eq!(errors.len(), 2);
+    assert!(errors
+        .iter()
+        .all(|text| text.contains("git_metadata_write_unavailable") && text.contains(".git")));
+    Ok(connection)
+}
+
 #[test]
 fn git_commands_receive_separate_reviews_before_writing() -> Result<(), Failure> {
     let root = tempfile::tempdir()?;
@@ -613,17 +646,17 @@ fn git_commands_receive_separate_reviews_before_writing() -> Result<(), Failure>
     }
     call("session.open", json!({"session":"shared"}))?;
     let fixture = thread::spawn(move || -> Result<(), Failure> {
+        let mut connection = reject_unsupported_git_writes(&listener)?;
         for (command, decision) in [
             (json!(["git", "add", "--", "notes.txt"]), "allow"),
             (json!(["git", "commit", "-m", "docs: add notes"]), "allow"),
             (json!(["git", "add", "--", "other.txt"]), "deny"),
         ] {
-            let (connection, _, _) = read_provider_request(&listener)?;
             send_tools(
                 connection,
                 &json!([{"name":"workspace.command","arguments":{"argv":command,"preview":false}}]),
             )?;
-            let (connection, _, body) = read_provider_request(&listener)?;
+            let (review, _, body) = read_provider_request(&listener)?;
             let projection = model_projection(&body)?;
             let input: Value = serde_json::from_str(
                 projection["messages"][0]["text"]
@@ -634,11 +667,11 @@ fn git_commands_receive_separate_reviews_before_writing() -> Result<(), Failure>
             assert_eq!(input["network"], false);
             assert_eq!(input["git_write"], true);
             send_review(
-                connection,
+                review,
                 &json!({"decision":decision, "reason":"Checked requested paths"}).to_string(),
             )?;
+            (connection, _, _) = read_provider_request(&listener)?;
         }
-        let (connection, _, _) = read_provider_request(&listener)?;
         send_reply(connection, "Committed notes.")
     });
     call(
