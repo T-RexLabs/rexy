@@ -55,15 +55,15 @@ final class WorkspaceTests: XCTestCase {
         try await server.open(session)
         try await server.send(prompt, to: session)
         try await server.send(prompt, to: session)
-        var history = Transcript()
-        for _ in 0..<100 {
-            let page = try await server.events(session, after: history.cursor)
-            history.receive(page)
-            if history.messages.contains(where: { $0.kind == "assistant" }) { break }
-            try await Task.sleep(for: .milliseconds(50))
-        }
+        let history = try await conversation(server, session: session, awaiting: "Received: hello")
         XCTAssertEqual(history.messages.filter { $0.messageId == prompt.id }.count, 1)
         XCTAssertTrue(history.messages.contains { $0.text == "Received: hello" })
+        let edit = try Prompt(#":edit {"path":"change.txt","content":"new","preview":false}"#)
+        try await server.send(edit, to: session)
+
+        let blocked = try await conversation(server, session: session, awaiting: "Plan mode blocks")
+        XCTAssertTrue(blocked.messages.contains { $0.text?.contains("Plan mode blocks") == true })
+        XCTAssertFalse(FileManager.default.fileExists(atPath: project.appendingPathComponent("change.txt").path))
         await server.close()
 
         let reopened = try await connect()
@@ -74,5 +74,20 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(page.mode, "plan")
         XCTAssertTrue(page.events.contains { $0.messageId == prompt.id })
         await reopened.close()
+    }
+
+    private func conversation(_ server: Workspace, session: String, awaiting reply: String) async throws -> Transcript {
+        var history = Transcript()
+        for _ in 0..<100 {
+            let page = try await server.events(session, after: history.cursor)
+            history.receive(page)
+            if history.messages.contains(where: {
+                $0.kind == "assistant" && $0.text?.contains(reply) == true
+            }) {
+                return history
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        throw ClientError("The offline provider did not return the expected reply.")
     }
 }

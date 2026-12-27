@@ -1,18 +1,13 @@
 import SwiftUI
 import WebKit
+import RexyClient
 
 @MainActor
 final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate {
-    struct Selection {
-        let bounds: CGRect
-        let offset: CGSize
-        let summary: String
-    }
-
     let webView: WKWebView
     @Published var address = "http://localhost:3000"
     @Published var picking = false
-    @Published var selection: Selection?
+    @Published var selection: WebSelection?
     @Published var issue: String?
     @Published var pageLoaded = false
     @Published var canGoBack = false
@@ -77,36 +72,29 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate {
     func select(_ gesture: DragGesture.Value, viewport: CGSize) {
         clearSelection()
         let token = generation
+        guard viewport.width > 0, viewport.height > 0 else { return }
         let start = gesture.startLocation
         let delta = gesture.translation
         // The script can return geometry and a tag only. No page text or form values cross the bridge.
         let script = """
-        const node = document.elementFromPoint(x, y)
+        const node = document.elementFromPoint(x * innerWidth, y * innerHeight)
         if (!node) return null
         const rect = node.getBoundingClientRect()
         return [node.localName, rect.left, rect.top, rect.width, rect.height, innerWidth, innerHeight]
         """
         webView.callAsyncJavaScript(
-            script, arguments: ["x": start.x, "y": start.y], in: nil, in: .defaultClient
+            script, arguments: ["x": start.x / viewport.width, "y": start.y / viewport.height], in: nil, in: .defaultClient
         ) { [weak self] result in
             guard let self, self.generation == token, self.picking else { return }
             guard case .success(let value) = result, let fields = value as? [Any],
                   fields.count == 7, let tag = fields.first as? String,
-                  tag.range(of: "^[a-z][a-z0-9-]{0,40}$", options: .regularExpression) != nil,
                   let values = Array(fields.dropFirst()) as? [NSNumber] else {
                 self.issue = "No element found. Select another point."
                 return
             }
             let numbers = values.map { CGFloat($0.doubleValue) }
-            let bounds = CGRect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3])
-            let frame = numbers.prefix(4).map { String(Int($0.rounded())) }.joined(separator: ", ")
-            let size = "\(Int(viewport.width)) × \(Int(viewport.height))"
-            let move = "Proposed offset (\(Int(delta.width.rounded())), \(Int(delta.height.rounded())))"
-            self.issue = nil
-            self.selection = Selection(
-                bounds: bounds, offset: delta,
-                summary: "Web <\(tag)> in \(size) · x, y, width, height (\(frame)). \(move) px."
-            )
+            self.selection = WebSelection(tag: tag, geometry: numbers, viewport: viewport, offset: delta)
+            self.issue = self.selection == nil ? "Select a visible element in the page." : nil
         }
     }
 }
@@ -150,6 +138,7 @@ struct BrowserPane: View {
 
             ZStack {
                 WebContent(webView: browser.webView)
+                    .allowsHitTesting(!browser.picking)
                 if !browser.pageLoaded {
                     ContentUnavailableView("Open your development site", systemImage: "globe",
                         description: Text("Enter a URL above, then choose Annotate to select or drag an element."))
@@ -159,19 +148,26 @@ struct BrowserPane: View {
                 }
             }
             .clipped()
-            if let selection = browser.selection {
+            if browser.picking {
                 HStack {
-                    Text(selection.summary).font(.caption.monospaced())
-                    Spacer()
-                    Button("Attach to chat") {
-                        model.attachment = selection.summary
-                        browser.clearSelection()
-                        browser.picking = false
+                    if let selection = browser.selection {
+                        Text(selection.summary).font(.caption.monospaced()).lineLimit(3)
+                        Spacer()
+                        Button("Attach to chat") {
+                            model.attachment = selection.summary
+                            browser.clearSelection()
+                            browser.picking = false
+                        }
+                        .disabled(model.sessionID == nil || model.sending)
+                        Button("Clear") { browser.clearSelection() }
+                    } else {
+                        Text("Click to select an element or drag to propose a move.")
+                            .foregroundStyle(FlightDeck.muted)
+                        Spacer()
                     }
-                    .disabled(model.sessionID == nil || model.sending)
-                    Button("Clear") { browser.clearSelection() }
                 }
-                .padding()
+                .padding(.horizontal)
+                .frame(height: 76)
             }
         }
     }
@@ -195,6 +191,7 @@ struct BrowserPane: View {
                 }
             }
             .contentShape(Rectangle())
+            .onChange(of: proxy.size) { browser.clearSelection() }
             .gesture(DragGesture(minimumDistance: 0).onEnded {
                 browser.select($0, viewport: proxy.size)
             })
