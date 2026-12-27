@@ -155,14 +155,22 @@ pub(super) fn run_on_host(
     let Some(command) = ledger.claim_automatic(id)? else {
         return result(ledger, context.session, id);
     };
-    if args.background {
+    if args.background
+        || (context.source == harness_runtime::gateway::InvocationSource::Model
+            && args.runs_in_background())
+    {
         let launch = background::Launch {
             workspace: workspace.to_path_buf(),
             network: host.network,
             tools: host.tools.clone(),
             access: access.clone(),
         };
-        background::start(ledger, command, launch)?;
+        if args.background {
+            background::start(ledger, command, launch)?;
+        } else {
+            let deadline = context.deadline_ms;
+            background::supervise(ledger, command, launch, deadline, background::QUIET)?;
+        }
         return result(ledger, context.session, id);
     }
     let next = Cell::new(Instant::now());
@@ -175,12 +183,13 @@ pub(super) fn run_on_host(
         }
         access.stopping() || cancelled.get() || crate::now_ms() >= context.deadline_ms
     };
-    let (state, output) = match sandbox::run_on_host(
+    let (state, output) = match sandbox::run_on_host_with_progress(
         workspace,
         &command,
         host.network,
         Some(&host.tools),
         &stopping,
+        &ledger.progress(command.id),
     ) {
         Ok((CommandState::Succeeded, output)) => ("succeeded", output),
         Ok((CommandState::Cancelled, output)) => ("cancelled", output),
@@ -196,9 +205,10 @@ pub(super) fn run_on_host(
 }
 
 pub(super) fn result(ledger: &Ledger, session: &str, id: i64) -> Result<Outcome, crate::Failure> {
-    let Some(command) = ledger.get(session, id)? else {
+    let Some(saved) = ledger.result(session, id)? else {
         return Ok(Outcome::Failed("command_unavailable"));
     };
+    let command = &saved.command;
     if command.state == CommandState::Interrupted {
         return Ok(Outcome::Unknown("command_interrupted"));
     }
@@ -206,8 +216,12 @@ pub(super) fn result(ledger: &Ledger, session: &str, id: i64) -> Result<Outcome,
         "command_id": id, "state": command.state, "approval_required": false,
         "policy": command.policy,
         "snapshot": command.snapshot,
-        "output": ledger.output(session, id)?.as_ref().map(render::summary),
+        "output": saved.output.as_ref().map(render::summary),
     });
+    ledger.checkout_evidence(command, &mut result)?;
+    if let Some(timing) = saved.timing() {
+        result["timing"] = timing;
+    }
     if ledger.is_background(id)? {
         result["background"] = json!(true);
     }

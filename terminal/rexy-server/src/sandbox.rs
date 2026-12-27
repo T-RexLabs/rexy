@@ -216,16 +216,8 @@ pub(crate) fn on_host(policy: &str) -> bool {
     policy.starts_with(HOST_PREFIX)
 }
 
-/// Runs a command on the host in the live workspace.
-pub(crate) fn run_on_host(
-    workspace: &std::path::Path,
-    command: &rexy_protocol::CommandSummary,
-    network: bool,
-    tools: Option<&user_config::Tools>,
-    stopping: &impl Fn() -> bool,
-) -> io::Result<(rexy_protocol::CommandState, rexy_protocol::CommandOutput)> {
-    run_on_host_with_progress(workspace, command, network, tools, stopping, &|_, _| ())
-}
+/// Maximum time allowed for a host process.
+pub(crate) const HOST_RUNTIME: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// Runs a command on the host and reports the stdout and stderr kept so far
 /// while it runs.
@@ -310,7 +302,7 @@ pub(crate) fn run_on_host_with_progress(
         Ok(settle(host::execute_with_progress(
             &host,
             boundary,
-            host::MAX_RUNTIME,
+            HOST_RUNTIME,
             stopping,
             progress,
         )?))

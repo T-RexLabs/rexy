@@ -8,6 +8,36 @@ use std::{
     time::Duration,
 };
 
+pub(super) struct CommandResult {
+    pub command: CommandSummary,
+    pub output: Option<CommandOutput>,
+    pub started: Option<i64>,
+    pub reported: Option<i64>,
+}
+
+impl CommandResult {
+    pub(super) fn timing(&self) -> Option<serde_json::Value> {
+        if self.command.state != CommandState::Running
+            || !crate::sandbox::on_host(&self.command.policy)
+            || super::is_service(&self.command.argv)
+        {
+            return None;
+        }
+        let started = self.started?;
+        let now = crate::now_ms();
+        let elapsed = now.saturating_sub(started).max(0);
+        let silent = now
+            .saturating_sub(self.reported.unwrap_or(started))
+            .clamp(0, elapsed);
+        Some(serde_json::json!({
+            "elapsed_ms": elapsed,
+            "timeout_ms": crate::sandbox::HOST_RUNTIME.as_millis(),
+            "no_output_ms": silent,
+            "quiet": Duration::from_millis(silent.unsigned_abs()) >= super::background::QUIET,
+        }))
+    }
+}
+
 pub(super) struct Ledger {
     connection: Connection,
     database: PathBuf,
@@ -204,6 +234,41 @@ impl Ledger {
         }
     }
 
+    /// A reviewed command already has a completion wake-up. Leave it intact
+    /// and deliver a separate, idempotent progress notice to its owner.
+    pub(super) fn notify_quiet(&self, id: i64) -> Result<(), crate::Failure> {
+        let session: Option<String> = self.connection.query_row(
+            "SELECT session FROM commands WHERE id=?1 AND state='running' AND cancel_requested=0
+             AND id IN (SELECT command FROM command_resumptions)
+             AND id NOT IN (SELECT command FROM command_background)",
+            [id], |row| row.get(0),
+        ).optional()?;
+        let Some(session) = session else {
+            return Ok(());
+        };
+        let Some(timing) = self.result(&session, id)?.and_then(|saved| saved.timing()) else {
+            return Ok(());
+        };
+        if timing["quiet"] != true {
+            return Ok(());
+        }
+        let payload = serde_json::to_vec(&serde_json::json!({"command_quiet":{
+            "id":id, "state":"running", "timing":timing,
+            "detail":"Read workspace.command_result for current output. Do not repeat this command. Continue independent work. Completion will arrive separately."
+        }}))?;
+        let mut store = harness_store::Store::open(self.database.with_extension("sqlite3"))?;
+        store.enqueue_waking_finding(
+            &harness_store::Message {
+                session: &session,
+                id: &format!("rexy-command-quiet:{id}"),
+                actor: crate::app::ACTOR,
+                payload: &payload,
+            },
+            crate::now_ms(),
+        )?;
+        Ok(())
+    }
+
     pub(super) fn dispatch_resumptions(&self) -> Result<(), crate::Failure> {
         let mut query = self.connection.prepare(
             "SELECT c.id, c.session, c.state, c.snapshot FROM command_resumptions r
@@ -271,6 +336,67 @@ impl Ledger {
         } else {
             self.connection
                 .execute("DELETE FROM command_git WHERE command = ?1", [id])?;
+        }
+        Ok(())
+    }
+
+    /// Attach only facts from the saved launch and exit, never the current
+    /// working tree or a claim that the child printed to stdout.
+    pub(super) fn checkout_evidence(
+        &self,
+        command: &CommandSummary,
+        result: &mut serde_json::Value,
+    ) -> rusqlite::Result<()> {
+        if command.state != CommandState::Succeeded || !crate::sandbox::on_host(&command.policy) {
+            return Ok(());
+        }
+        let args: Vec<_> = command.argv.iter().map(String::as_str).collect();
+        let directory = &command.directory;
+        let (key, path, operation) = match args.as_slice() {
+            ["git", "clone", ".", dest]
+            | ["git", "clone", "--no-hardlinks" | "--no-local", ".", dest]
+                if directory == "."
+                    && !dest.starts_with('-')
+                    && crate::workspace::valid_path(dest) =>
+            {
+                ("created", *dest, None)
+            }
+            _ if directory != "." => {
+                let Some(operation) = checkout_operation(&args) else {
+                    return Ok(());
+                };
+                ("checked", directory.as_str(), Some(operation))
+            }
+            _ => return Ok(()),
+        };
+        let root = if directory == "." {
+            ""
+        } else {
+            directory.as_str()
+        };
+        let saved = self
+            .connection
+            .query_row(
+                "SELECT json_extract(g.metadata,'$.head'), c.started_at, c.resolved_at
+             FROM command_git g JOIN commands c ON c.id=g.command
+             WHERE c.id=?1 AND json_extract(g.metadata,'$.root')=?2
+               AND json_extract(g.metadata,'$.head') IS NOT NULL AND c.state='succeeded'",
+                params![command.id, root],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        if let Some((head, start, end)) = saved {
+            let at = if key == "created" { end } else { start };
+            result["checkout"] = serde_json::json!({(key):path, "head":head, "at_ms":at});
+            if let Some(operation) = operation {
+                result["checkout"]["operation"] = operation.into();
+            }
         }
         Ok(())
     }
@@ -472,6 +598,25 @@ impl Ledger {
             .connection
             .execute("DELETE FROM saved_command_rules WHERE rule = ?1", [rule])?
             != 0)
+    }
+
+    /// Read state and output together so a finishing command cannot look like a live success.
+    pub(super) fn result(&self, session: &str, id: i64) -> rusqlite::Result<Option<CommandResult>> {
+        let sql = format!(
+            "SELECT {COLUMNS}, output, started_at, json_extract(output, '$.reported_at_ms')
+             FROM commands WHERE session = ?1 AND id = ?2"
+        );
+        self.connection
+            .query_row(&sql, params![session, id], |row| {
+                let text: Option<String> = row.get(7)?;
+                Ok(CommandResult {
+                    command: summary(row)?,
+                    output: text.map(|value| read_json(&value, 7)).transpose()?,
+                    started: row.get(8)?,
+                    reported: row.get(9)?,
+                })
+            })
+            .optional()
     }
 
     pub(super) fn output(&self, session: &str, id: i64) -> rusqlite::Result<Option<CommandOutput>> {
@@ -699,6 +844,23 @@ impl Ledger {
         Ok(())
     }
 
+    /// Install recovery and completion delivery before returning a running
+    /// receipt. The process and its original deadline stay with this worker.
+    pub(super) fn release_quiet(&self, id: i64) -> rusqlite::Result<bool> {
+        let tx = self.connection.unchecked_transaction()?;
+        let changed = tx.execute(
+            "INSERT INTO command_background SELECT id, ?2 FROM commands
+             WHERE id=?1 AND state='running' AND cancel_requested=0
+             AND decision IS NULL AND id NOT IN (SELECT command FROM command_background)",
+            params![id, super::background::owner()],
+        )?;
+        if changed != 0 {
+            tx.execute("INSERT INTO command_resumptions VALUES (?1)", [id])?;
+        }
+        tx.commit()?;
+        Ok(changed != 0)
+    }
+
     pub(super) fn is_background(&self, id: i64) -> rusqlite::Result<bool> {
         self.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM command_background WHERE command = ?1)",
@@ -721,13 +883,28 @@ impl Ledger {
         Ok(changed != 0)
     }
 
+    pub(super) fn progress(&self, id: i64) -> impl Fn(&str, &str) + '_ {
+        move |stdout, stderr| {
+            let partial = CommandOutput {
+                exit_code: None,
+                detail: "Running. This is the output so far.".into(),
+                stdout: stdout.into(),
+                stderr: stderr.into(),
+            };
+            if let Err(error) = self.record_progress(id, &partial) {
+                eprintln!("Could not save command output: {error}");
+            }
+        }
+    }
+
     /// Saves the output a running command has produced so far.
     pub(super) fn record_progress(&self, id: i64, output: &CommandOutput) -> rusqlite::Result<()> {
         let output = serde_json::to_string(output)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))?;
         self.connection.execute(
-            "UPDATE commands SET output = ?2 WHERE id = ?1 AND state = 'running'",
-            params![id, output],
+            "UPDATE commands SET output = json_set(?2, '$.reported_at_ms', ?3)
+             WHERE id = ?1 AND state = 'running'",
+            params![id, output, crate::now_ms()],
         )?;
         Ok(())
     }
@@ -867,6 +1044,20 @@ fn read_json<T: serde::de::DeserializeOwned>(text: &str, column: usize) -> rusql
     })
 }
 
+// Recognize direct invocations only. Flags can redirect a check to another
+// project, list tests, print help or skip execution.
+fn checkout_operation<'a>(args: &[&'a str]) -> Option<&'a str> {
+    match args {
+        ["cargo", op @ ("test" | "check" | "build")]
+        | ["go" | "dotnet" | "pnpm" | "yarn", op @ ("test" | "build")]
+        | ["go", op @ ("test" | "build"), "./..."]
+        | ["make", op @ ("check" | "test" | "build" | "ci")]
+        | ["mise" | "npm" | "pnpm", "run", op @ ("ci" | "check" | "build" | "test")] => Some(op),
+        ["pytest"] | ["npm", "test"] => Some("test"),
+        _ => None,
+    }
+}
+
 fn summary(row: &Row<'_>) -> rusqlite::Result<CommandSummary> {
     let state = match row.get_ref(5)?.as_str()? {
         "pending" => CommandState::Pending,
@@ -916,6 +1107,113 @@ fn reviewed(row: &Row<'_>) -> rusqlite::Result<CommandSummary> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checkout_receipts_use_launch_metadata_and_direct_invocations() -> Result<(), crate::Failure>
+    {
+        use super::super::{Arguments, HOST_SNAPSHOT};
+        use serde_json::json;
+        let root = tempfile::tempdir()?;
+        let mut ledger = Ledger::open(&root.path().join("commands.sqlite3"))?;
+        let policy = crate::sandbox::host_policy(false, true);
+        for (index, (argv, directory, git_root, key)) in [
+            (
+                json!(["git", "clone", "--no-hardlinks", ".", "verify"]),
+                ".",
+                "",
+                Some("created"),
+            ),
+            (json!(["git", "clone", ".", "--help"]), ".", "", None),
+            (json!(["make", "test"]), "verify", "verify", Some("checked")),
+            (json!(["make", "test"]), "verify", "", None),
+            (json!(["cargo", "test", "--help"]), "verify", "verify", None),
+            (json!(["mise", "run", "build"]), ".", "", None),
+            (json!(["echo", "passed"]), "verify", "verify", None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let args =
+                Arguments::parse(&json!({"argv":argv,"preview":false,"directory":directory}))?;
+            let git = json!({"root":git_root,"head":"abc"});
+            let id = ledger
+                .request(
+                    &index.to_string(),
+                    "main",
+                    &args,
+                    HOST_SNAPSHOT,
+                    Some(&git),
+                    &policy,
+                )?
+                .ok_or("command")?;
+            ledger.claim_automatic(id)?.ok_or("claim")?;
+            let mut output = super::super::detail("completed");
+            output.exit_code = Some(0);
+            ledger.finish(id, "succeeded", &output)?;
+            let saved = ledger.get("main", id)?.ok_or("missing command")?;
+            let mut receipt = json!({});
+            ledger.checkout_evidence(&saved, &mut receipt)?;
+            if let Some(key) = key {
+                assert_eq!(receipt["checkout"][key], "verify");
+                assert_eq!(receipt["checkout"]["head"], "abc");
+                if key == "checked" {
+                    assert_eq!(receipt["checkout"]["operation"], "test");
+                }
+            } else {
+                assert!(receipt.get("checkout").is_none());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn running_command_reports_silence_until_output_arrives() -> Result<(), crate::Failure> {
+        use super::super::{output, tools::ResultTool, Arguments, HOST_SNAPSHOT};
+        let root = tempfile::tempdir()?;
+        let mut ledger = Ledger::open(&root.path().join("commands.sqlite3"))?;
+        let args =
+            Arguments::parse(&serde_json::json!({"argv":["git","status"], "preview":false}))?;
+        let id = ledger
+            .request(
+                "host",
+                "main",
+                &args,
+                HOST_SNAPSHOT,
+                None,
+                &crate::sandbox::host_policy(false, true),
+            )?
+            .ok_or("command")?;
+        ledger.claim_automatic(id)?.ok_or("claim")?;
+        ledger.connection.execute(
+            "UPDATE commands SET started_at = ?1 WHERE id = ?2",
+            params![crate::now_ms() - 65_000, id],
+        )?;
+        let tool = ResultTool::new(ledger.reopen()?);
+        let request = output::Request::parse(&serde_json::json!({"id":id}))?;
+        let read = || tool.read("main", &request);
+        assert!(tool.read("other", &request).is_err());
+        let silent = read()?;
+        assert_eq!(silent["state"], "running");
+        assert_eq!(silent["timing"]["quiet"], true);
+        assert_eq!(silent["timing"]["timeout_ms"], 600_000);
+        assert!(silent["timing"]["elapsed_ms"]
+            .as_i64()
+            .is_some_and(|ms| ms >= 65_000));
+        let mut partial = super::super::detail("Running");
+        partial.stdout = "still working".into();
+        ledger.record_progress(id, &partial)?;
+        let live = read()?;
+        assert_eq!(live["timing"]["quiet"], false);
+        assert_eq!(live["output"]["stdout"], "still working");
+        assert!(live["output"]["exit_code"].is_null());
+        ledger.finish(id, "failed", &super::super::detail("Timeout"))?;
+        ledger.record_progress(id, &partial)?;
+        let done = read()?;
+        assert_eq!(done["state"], "failed");
+        assert_eq!(done["output"]["detail"], "Timeout");
+        assert!(done.get("timing").is_none());
+        Ok(())
+    }
 
     #[test]
     fn exact_grants_keep_argv_boundaries_directory_and_session() -> Result<(), crate::Failure> {

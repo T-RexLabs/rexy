@@ -2086,7 +2086,7 @@ impl Server {
             .map_err(|error| store_error(&error))?;
         let value: Value = serde_json::from_slice(&bytes)
             .map_err(|_| rpc_error(-32002, "Invalid saved finding"))?;
-        if value.get("command_completion").is_some() {
+        if value.get("command_completion").is_some() || value.get("command_quiet").is_some() {
             // The Commands panel already projects this command from its ledger.
             return Ok(None);
         }

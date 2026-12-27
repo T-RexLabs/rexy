@@ -747,6 +747,10 @@ impl Arguments {
     /// preview, change a staged copy, publish outputs or use special access.
     fn runs_in_background(&self) -> bool {
         self.preview == Some(false)
+            && !self.escalated()
+            && !self.user_config
+            && !self.multiline()
+            && !is_service(&self.argv)
             && self.edit_id.is_none()
             && !self.verification
             && self.outputs.is_empty()
@@ -1001,14 +1005,35 @@ fn execute_on_host(
     if let Err(error) = ledger.observe_git(command.id, git.as_ref()) {
         eprintln!("Could not record command Git metadata: {error}");
     }
-    match crate::sandbox::run_on_host(
+    let last_output = Cell::new(Instant::now());
+    let notified = Cell::new(false);
+    let monitor = || {
+        if stopping() {
+            return true;
+        }
+        if !notified.get() && last_output.get().elapsed() >= background::QUIET {
+            match ledger.notify_quiet(command.id) {
+                Ok(()) => notified.set(true),
+                Err(error) => {
+                    last_output.set(Instant::now());
+                    eprintln!("Could not report quiet command: {error}");
+                }
+            }
+        }
+        false
+    };
+    match crate::sandbox::run_on_host_with_progress(
         place.workspace.path(),
         command,
         host.network_for(&command.argv)
             && command.policy != OFFLINE_POLICY
             && command.policy != LOOPBACK_POLICY,
         Some(&host.tools),
-        &stopping,
+        &monitor,
+        &|stdout, stderr| {
+            last_output.set(Instant::now());
+            ledger.progress(command.id)(stdout, stderr);
+        },
     ) {
         Ok((CommandState::Cancelled, _)) => stopped(cancelled.get()),
         Ok((CommandState::Succeeded, output)) => ("succeeded", output),
