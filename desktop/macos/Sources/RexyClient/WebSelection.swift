@@ -1,3 +1,6 @@
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 import Foundation
 
 /// WebKit reports CSS pixels. The overlay and pointer use local view points.
