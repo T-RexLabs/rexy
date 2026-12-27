@@ -1,0 +1,20 @@
+#!/bin/bash
+set -euo pipefail
+
+cd "$(dirname "$0")"
+root="$(cd ../.. && pwd)"
+app="$root/build/Rexy.app"
+
+(cd "$root" && cargo build --locked -p rexy-server)
+swift build --product RexyDesktop
+bin="$(swift build --show-bin-path)"
+
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers"
+cp "$bin/RexyDesktop" "$app/Contents/MacOS/"
+cp "${CARGO_TARGET_DIR:-$root/target}/debug/rexy-server" "$app/Contents/Helpers/"
+cp Info.plist "$app/Contents/"
+plutil -lint "$app/Contents/Info.plist"
+codesign --force --sign - "$app/Contents/Helpers/rexy-server"
+codesign --force --sign - "$app"
+codesign --verify --deep --strict "$app"
+printf 'Built %s\n' "$app"
