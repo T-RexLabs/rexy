@@ -6,6 +6,7 @@ use super::{
 use harness_runtime::gateway::{
     Capability, Outcome as ToolOutcome, SavedToolResult, TurnContext, TurnTool, SAVED_TOOL_RESULT,
 };
+use harness_runtime::model::work_review::{Disposition, TaskUpdate};
 use serde_json::{json, Value};
 
 fn result(request: &Request) -> i64 {
@@ -221,8 +222,107 @@ impl TurnTool for Command {
         Ok(())
     }
     fn execute(&mut self, _: &TurnContext<'_>, _: &Value) -> ToolOutcome {
+        if let Some(timing) = self.1.get_mut("timing") {
+            timing["elapsed_ms"] = json!(timing["elapsed_ms"].as_u64().unwrap_or_default() + 1);
+        }
         ToolOutcome::Succeeded(self.1.clone())
     }
+}
+
+#[test]
+fn fresh_checkout_needs_a_matching_clone_and_later_check() -> TestResult {
+    let clone = json!({"created":"scratch","head":"abc","at_ms":10});
+    for (setup, check, accepted) in [
+        (
+            clone.clone(),
+            json!({"operation":"test","checked":"scratch","head":"abc","at_ms":11}),
+            false,
+        ),
+        (Value::Null, Value::Null, false),
+        (
+            clone.clone(),
+            json!({"operation":"build","checked":"other","head":"abc","at_ms":11}),
+            false,
+        ),
+        (
+            clone.clone(),
+            json!({"operation":"build","checked":"scratch","head":"def","at_ms":11}),
+            false,
+        ),
+        (
+            clone.clone(),
+            json!({"operation":"build","checked":"scratch","head":"abc","at_ms":9}),
+            false,
+        ),
+        (
+            clone,
+            json!({"operation":"build","checked":"scratch","head":"abc","at_ms":11}),
+            true,
+        ),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("session.sqlite");
+        let mut store = Store::open(&path)?;
+        store.open_session(SESSION, "owner")?;
+        let start = Capability {
+            name: "workspace.command",
+            version: "1",
+        };
+        let end = Capability {
+            name: "workspace.command_result",
+            version: "1",
+        };
+        store.pin_session_tools(SESSION, "owner", &[start, end])?;
+        enqueue(&mut store, "test", b"Build from a fresh checkout", 1)?;
+        let mut gateway = Gateway::new();
+        gateway.set_host_status(json!({"workspace_mode":"work"}));
+        for (tool, checkout) in [(start, setup), (end, check)] {
+            gateway.register_turn_tool(Command(
+                tool,
+                json!({
+                    "state":"succeeded","output":{"exit_code":0,"stdout":"fresh checkout passed"},
+                    "checkout":checkout
+                }),
+            ))?;
+        }
+        let mut turn = 0;
+        let mut provider = Probe(|request: &Request| {
+            turn += 1;
+            match turn {
+                1 => call(start.name, json!({})),
+                2 => call(end.name, json!({})),
+                3 => {
+                    let mut plan = review(request, 0..1, false);
+                    plan.steps.truncate(1);
+                    plan.acceptance[0] = "Fresh checkout builds via mise".into();
+                    if let Some(review) = &mut plan.review {
+                        review.coverage[0].evidence.push(result(request));
+                    }
+                    update(None, Some(plan), false)
+                }
+                _ => report(),
+            }
+        });
+        let outcome = Worker::new(Limits::default())?
+            .with_continuous_context()
+            .run_next(&mut store, &mut provider, &mut gateway, &|| 2)?;
+        assert_eq!(
+            outcome,
+            if accepted {
+                Outcome::Finished
+            } else {
+                Outcome::Suspended("work_review_required")
+            }
+        );
+        drop(store);
+        let store = Store::open_read_only(&path)?;
+        let saved = session_roadmap(&store, SESSION, None)?.ok_or("lost roadmap")?;
+        assert_eq!(
+            saved["tasks"][0]["status"],
+            if accepted { "done" } else { "pending" }
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -447,6 +547,66 @@ fn select_task(task: usize, next: &str, decision: &str) -> Response {
 }
 
 #[test]
+fn a_blocker_followed_by_a_task_switch_allows_the_next_tool() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path().join("session.sqlite"))?;
+    store.open_session(SESSION, "owner")?;
+    store.pin_session_tools(SESSION, "owner", &[READ])?;
+    enqueue(&mut store, "one", b"Build three features", 1)?;
+    let mut gateway = Gateway::new();
+    gateway.set_host_status(json!({"workspace_mode":"work"}));
+    gateway.register_turn_tool(Fixture(READ))?;
+    let mut calls = 0;
+    let mut provider = Probe(|request: &Request| {
+        calls += 1;
+        match calls {
+            1 => select_task(2, "Check deployment", ""),
+            2 => {
+                let mut reply = update(None, None, false);
+                if let Content::Work { progress, .. } = &mut reply.content {
+                    progress.updates.push(TaskUpdate {
+                        id: 2,
+                        status: Disposition::Blocked,
+                        note: "Deployment requires host access".into(),
+                        evidence: vec![result(request)],
+                    });
+                }
+                reply
+            }
+            3 => {
+                assert_eq!(state(request)["roadmap"]["tasks"][2]["status"], "blocked");
+                let mut reply = update(None, None, false);
+                if let Content::Work { progress, .. } = &mut reply.content {
+                    progress.next_step = "Inspect playback".into();
+                    progress.focus = Some(Box::new(harness_runtime::model::TaskFocus {
+                        task: 1,
+                        question: String::new(),
+                        decision: String::new(),
+                    }));
+                }
+                reply
+            }
+            4 => {
+                assert_eq!(state(request)["continuation"]["task"], 1);
+                call(READ.name, json!({}))
+            }
+            5 => update(None, Some(review(request, 0..2, false)), false),
+            _ => {
+                assert_eq!(calls, 6);
+                report()
+            }
+        }
+    });
+    let worker = Worker::new(Limits::default())?.with_continuous_context();
+    assert_eq!(
+        worker.run_next(&mut store, &mut provider, &mut gateway, &|| 2)?,
+        Outcome::Finished
+    );
+    assert_eq!(store.succeeded_tool_outputs(SESSION, READ.name)?.len(), 2);
+    Ok(())
+}
+
+#[test]
 fn task_switches_keep_steps_and_decisions_on_the_selected_outcome() -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path().join("session.sqlite"))?;
@@ -501,15 +661,21 @@ fn task_switches_keep_steps_and_decisions_on_the_selected_outcome() -> TestResul
 
 #[test]
 fn repeated_command_receipts_and_exits_are_bounded() -> TestResult {
-    let command = Capability {
-        name: "workspace.command",
-        version: "1",
-    };
     for receipt in [
+        json!({"command_id":7,"state":"running","timing":{"elapsed_ms":1}}),
         json!({"state":"running"}),
         json!({"state":"failed","output":{"exit_code":1}}),
         json!({"state":"succeeded","output":{"exit_code":0}}),
     ] {
+        let polling = receipt.get("timing").is_some();
+        let command = Capability {
+            name: if polling {
+                "workspace.command_result"
+            } else {
+                "workspace.command"
+            },
+            version: "1",
+        };
         let dir = tempfile::tempdir()?;
         let mut store = Store::open(dir.path().join("session.sqlite"))?;
         store.open_session(SESSION, "owner")?;
@@ -529,7 +695,12 @@ fn repeated_command_receipts_and_exits_are_bounded() -> TestResult {
                 _ => {
                     let focus = &state(request)["continuation"];
                     assert!(focus.get("action").is_none());
-                    call(command.name, json!({"argv":["cargo","test"]}))
+                    let args = if polling {
+                        json!({"id":7})
+                    } else {
+                        json!({"argv":["cargo","test"]})
+                    };
+                    call(command.name, args)
                 }
             }
         });

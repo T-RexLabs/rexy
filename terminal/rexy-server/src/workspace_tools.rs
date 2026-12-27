@@ -27,6 +27,7 @@ const OUTPUT_BYTES: usize = 24 * 1024;
 /// Compiled size allowed for a model-supplied regular expression.
 const REGEX_SIZE_LIMIT: usize = 256 * 1024;
 const MAX_CONTEXT: usize = 10;
+const MAX_QUERIES: usize = 8;
 
 pub(crate) const PINS: [Capability<'static>; 3] = [
     Capability {
@@ -109,25 +110,17 @@ impl TurnTool for Adapter {
     }
 
     fn validation_hint(&self, arguments: &Value, code: &str) -> Option<String> {
-        if code != "invalid_workspace_regex" {
-            return None;
-        }
-        // Only this error has passed the query count and length checks.
-        // Keep the parser's explanation, never its rendering of the pattern.
-        let input: Search = serde_json::from_value(arguments.clone()).ok()?;
-        let queries = input
-            .queries
-            .unwrap_or_else(|| input.query.into_iter().collect());
-        match compile(&queries).err()? {
-            regex::Error::Syntax(message) => {
-                let reason = message.lines().last()?.strip_prefix("error: ")?;
-                Some(format!(
-                    "The regex parser reported {reason}. For literal text, omit regex."
-                ))
+        match code {
+            "invalid_workspace_path_pattern" => Some(
+                "Use a relative pattern such as **/*.rs. Use separate calls for alternatives. Braces and brackets are unsupported.".into(),
+            ),
+            "workspace_search_context_must_be_0_to_10" => Some(format!(
+                "Set context to 0 through {MAX_CONTEXT}. For more lines, use workspace.read on the matching file."
+            )),
+            "invalid_workspace_arguments" if matches!(self.kind, Kind::Search) => {
+                search_argument_hint(arguments)
             }
-            regex::Error::CompiledTooBig(_) => {
-                Some("Simplify the regex or split the search.".into())
-            }
+            "invalid_workspace_regex" => regex_hint(arguments),
             _ => None,
         }
     }
@@ -147,6 +140,59 @@ impl TurnTool for Adapter {
     fn reconcile(&mut self, _context: &TurnContext<'_>) -> Option<Outcome> {
         // No durable external effect may be left by these read-only adapters.
         Some(Outcome::Failed("workspace_read_interrupted"))
+    }
+}
+
+fn search_argument_hint(arguments: &Value) -> Option<String> {
+    // Only name known fields. Unknown keys and values may contain private text.
+    if let Some(field) = ["limit", "max_matches", "max_files"]
+        .into_iter()
+        .find(|key| arguments.get(*key).is_some())
+    {
+        return Some(format!(
+            "Remove {field}. Narrow the path or pattern. To continue, pass the returned next object as after."
+        ));
+    }
+    let input: Search = serde_json::from_value(arguments.clone()).ok()?;
+    if input.after.is_some_and(|cursor| cursor.line == 0) {
+        return Some("Omit after on the first page. For later pages, copy next into after unchanged. Line numbers start at 1.".into());
+    }
+    let queries = search_queries(input.query, input.queries);
+    if let Some(queries) = queries.filter(|q| (1..=MAX_QUERIES).contains(&q.len())) {
+        return queries
+            .iter()
+            .any(|q| q.chars().any(char::is_control))
+            .then(|| {
+                "Remove control characters from the search text. Search one line at a time.".into()
+            });
+    }
+    Some(format!(
+        "Use query for one string or queries for 1 to {MAX_QUERIES} strings. Split larger lists across calls."
+    ))
+}
+
+fn search_queries(query: Option<String>, queries: Option<Vec<String>>) -> Option<Vec<String>> {
+    match (query, queries) {
+        (Some(query), None) => Some(vec![query]),
+        (None, Some(queries)) => Some(queries),
+        _ => None,
+    }
+}
+
+fn regex_hint(arguments: &Value) -> Option<String> {
+    // Only this error has passed the query count and length checks.
+    // Keep the parser's explanation, never its rendering of the pattern.
+    let input: Search = serde_json::from_value(arguments.clone()).ok()?;
+    let queries = search_queries(input.query, input.queries)?;
+    match compile(&queries).err()? {
+        regex::Error::Syntax(message) => {
+            let reason = message.lines().last()?.strip_prefix("error: ")?;
+            Some(format!(
+                "The regex parser reported {reason}. For literal text, omit regex."
+            ))
+        }
+        regex::Error::CompiledTooBig(_) => Some("Simplify the regex or split the search.".into()),
+        _ => None,
     }
 }
 
@@ -182,7 +228,7 @@ impl Kind {
 
     fn argument_schema(self) -> Value {
         let directory = json!({"type":"string","description":"Workspace-relative directory. Use . for the workspace root."});
-        let pattern = json!({"type":"string","maxLength":512,"description":"Relative to path (the parent for a single file). * and ? match within a name. ** as a whole segment matches zero or more directories."});
+        let pattern = json!({"type":"string","maxLength":512,"description":"Relative to path (the parent for a single file). * and ? match within a name. ** as a whole segment matches zero or more directories. Use separate calls for alternatives. Braces and brackets are unsupported."});
         match self {
             Kind::List => json!({
                 "type":"object","properties":{"path":directory,"pattern":pattern},"required":["path"],"additionalProperties":false,
@@ -204,7 +250,7 @@ impl Kind {
                 "properties":{
                     "path":{"type":"string","description":"Workspace-relative file or directory. Use . for the workspace root."},
                     "query":{"type":"string","minLength":1,"maxLength":256},
-                    "queries":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string","minLength":1,"maxLength":256}},
+                    "queries":{"type":"array","minItems":1,"maxItems":MAX_QUERIES,"items":{"type":"string","minLength":1,"maxLength":256}},
                     "regex":{"type":"boolean","default":false,"description":"Treat query or queries as Rust regular expressions matched against each line."},
                     "suffix":{"type":"string","minLength":1,"maxLength":128},
                     "pattern":pattern,
@@ -347,11 +393,7 @@ impl Kind {
             Self::Search => {
                 let input: Search = serde_json::from_value(value.clone()).map_err(|_| INVALID)?;
                 directory(&input.path)?;
-                let queries = match (input.query, input.queries) {
-                    (Some(query), None) => vec![query],
-                    (None, Some(queries)) => queries,
-                    _ => return Err(INVALID),
-                };
+                let queries = search_queries(input.query, input.queries).ok_or(INVALID)?;
                 let valid = |value: &str, bytes| {
                     !value.is_empty()
                         && value.len() <= bytes
@@ -361,7 +403,7 @@ impl Kind {
                     return Err("workspace_search_context_must_be_0_to_10");
                 }
                 if queries.is_empty()
-                    || queries.len() > 8
+                    || queries.len() > MAX_QUERIES
                     || queries.iter().any(|query| !valid(query, 256))
                     || input
                         .suffix
@@ -893,6 +935,56 @@ mod tests {
                 .err(),
             Some("invalid_workspace_regex")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn rejected_searches_explain_how_to_retry_without_echoing_input(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let workspace = Arc::new(Workspace::open(root.path())?);
+        let search = Adapter {
+            workspace: workspace.clone(),
+            kind: Kind::Search,
+        };
+        for (key, value, correction) in [
+            ("limit", json!(10), "Remove limit"),
+            ("max_files", json!(3), "Remove max_files"),
+            ("after", json!({"path":"private.go","line":0}), "next"),
+            ("pattern", json!("{private,other}.go"), "separate"),
+            ("query", json!("private\u{0}"), "control characters"),
+        ] {
+            let mut args = json!({"path":".","query":"private"});
+            args[key] = value;
+            let code = search
+                .validate(&args)
+                .err()
+                .ok_or("accepted invalid search")?;
+            let hint = search.validation_hint(&args, code).ok_or("missing hint")?;
+            assert!(hint.contains(correction), "{hint}");
+            assert!(!hint.contains("private"));
+        }
+        let many = json!({"path":".","queries":vec!["private"; 9]});
+        let code = search
+            .validate(&many)
+            .err()
+            .ok_or("accepted too many queries")?;
+        assert!(search
+            .validation_hint(&many, code)
+            .is_some_and(|hint| hint.contains("1 to 8 strings")));
+        let list = Adapter {
+            workspace,
+            kind: Kind::List,
+        };
+        let args = json!({"path":".","pattern":"00[78]*"});
+        let code = list
+            .validate(&args)
+            .err()
+            .ok_or("accepted character class")?;
+        assert_eq!(code, "invalid_workspace_path_pattern");
+        assert!(list
+            .validation_hint(&args, code)
+            .is_some_and(|hint| hint.contains("brackets")));
         Ok(())
     }
 

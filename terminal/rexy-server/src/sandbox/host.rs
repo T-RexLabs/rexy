@@ -25,8 +25,6 @@ use std::{
 
 /// Output kept from each stream; older output is dropped first.
 const OUTPUT_BYTES: usize = 256 * 1024;
-/// Longest a host command may run.
-pub(crate) const MAX_RUNTIME: Duration = Duration::from_secs(600);
 /// Environment variable names that hold secrets contain one of these.
 pub(super) const SECRET_NAMES: [&str; 4] = ["KEY", "SECRET", "TOKEN", "PASSWORD"];
 /// Home paths that hold credentials, hidden from host commands.
@@ -205,7 +203,7 @@ pub(super) fn execute_with_progress(
     };
     let mut output = capture_group_with_progress(
         process,
-        timeout.min(MAX_RUNTIME),
+        timeout.min(super::HOST_RUNTIME),
         OUTPUT_BYTES,
         stopping,
         &report,

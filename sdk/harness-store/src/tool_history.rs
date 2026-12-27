@@ -148,11 +148,11 @@ impl Store {
                  SELECT input FROM turns ORDER BY input DESC LIMIT ?4
              ), observations AS (
                  SELECT a.tool, a.tool_version, a.input_digest, a.state, t.input,
-                        CASE WHEN a.tool='workspace.command' AND json_valid(CAST(p.bytes AS TEXT))
-                             THEN json_remove(CAST(p.bytes AS TEXT),'$.command_id')
+                        CASE WHEN a.tool IN ('workspace.command','workspace.command_result') AND json_valid(CAST(p.bytes AS TEXT))
+                             THEN json_remove(CAST(p.bytes AS TEXT),'$.command_id','$.timing')
                              ELSE a.result_digest END AS result
                  FROM turns t JOIN actions a ON a.session_id=?1 AND a.turn_input_sequence=t.input
-                 LEFT JOIN payloads p ON a.tool='workspace.command' AND p.digest=a.result_digest
+                 LEFT JOIN payloads p ON a.tool IN ('workspace.command','workspace.command_result') AND p.digest=a.result_digest
                  WHERE a.program_parent IS NULL
              )
              SELECT CASE WHEN ?4 > 0 AND (SELECT count(*) FROM recent) = ?4 THEN NOT EXISTS (

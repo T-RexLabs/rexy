@@ -10,6 +10,14 @@ use serde::{Deserialize, Serialize};
 
 pub(super) const WORK_STATE: &str = "work_state";
 
+pub(super) fn has_task_updates(progress: &WorkProgress) -> bool {
+    !progress.updates.is_empty()
+        || progress
+            .intent
+            .as_ref()
+            .is_some_and(|intent| intent.review.is_some())
+}
+
 // A saved decision can lead to one new question. Preserve that transition
 // for existing sessions without granting credit for another plan.
 pub(super) fn reopens_investigation(
@@ -42,6 +50,7 @@ pub(super) fn reopens_investigation(
 pub(super) struct WorkState {
     pub(super) message: Message,
     pub(super) keep: Vec<i64>,
+    pub(super) scope_source: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -100,6 +109,7 @@ impl State<'_> {
             .unwrap_or_default();
         Ok(WorkState {
             keep,
+            scope_source: self.goals.scope_source,
             message: note(0, WORK_STATE, &self.encode(window)?),
         })
     }
@@ -289,12 +299,7 @@ impl Run<'_, '_> {
         let Content::Work { calls, progress } = response.content else {
             return Ok(None);
         };
-        Ok((calls.is_empty()
-            && progress
-                .intent
-                .as_ref()
-                .is_none_or(|intent| intent.review.is_none()))
-        .then_some(progress))
+        Ok((calls.is_empty() && !has_task_updates(&progress)).then_some(progress))
     }
 
     fn saved_admission(&self, current: Option<i64>) -> Result<Option<AdmissionDecision>, Error> {

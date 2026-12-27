@@ -182,13 +182,11 @@ impl History {
             actor: crate::app::ACTOR,
             session: Some(&command.source.session),
             record: None,
+            kind: Some("model_output"),
         };
         let mut records = self.records(source, &request, HistoryRecord::Event)?;
         let finding = records.iter_mut().find(|record| {
-            record.kind == "model_output"
-                && record.at_ms >= command.at_ms
-                && record.at_ms < cutoff
-                && record.excerpt.contains(error)
+            record.at_ms >= command.at_ms && record.at_ms < cutoff && record.excerpt.contains(error)
         });
         Ok(finding.map(|finding| {
             finding.reason = format!(

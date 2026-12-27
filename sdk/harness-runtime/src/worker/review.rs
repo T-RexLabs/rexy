@@ -85,6 +85,7 @@ impl Run<'_, '_> {
 
 pub(super) enum Observation {
     Success,
+    Command(Option<Checkout>),
     Unsuccessful(&'static str),
     Invalid(String),
 }
@@ -149,25 +150,78 @@ pub(super) fn observation(
             reference,
             u32::try_from(super::MAX_RECORD_BYTES).unwrap_or(u32::MAX),
         )?;
-        let succeeded =
-            output.is_some_and(|(bytes, clipped)| !clipped && command_succeeded(&bytes));
-        if !succeeded {
-            return Ok(Observation::Unsuccessful("command lacks a successful exit"));
-        }
+        return Ok(output
+            .and_then(|(bytes, clipped)| (!clipped).then_some(bytes))
+            .and_then(|bytes| successful_command(&bytes))
+            .unwrap_or(Observation::Unsuccessful("command lacks a successful exit")));
     }
     Ok(Observation::Success)
 }
 
-fn command_succeeded(bytes: &[u8]) -> bool {
+/// Host observations about the checkout at command execution. A claim in
+/// stdout or in the model's completion note cannot establish this relationship.
+#[derive(serde::Deserialize)]
+pub(super) struct Checkout {
+    created: Option<String>,
+    checked: Option<String>,
+    operation: Option<String>,
+    head: String,
+    at_ms: i64,
+}
+
+pub(super) fn missing_check(outcome: &str, checkouts: &[Checkout]) -> Option<&'static str> {
+    let words = outcome.to_ascii_lowercase().replace('-', " ");
+    if ![
+        "fresh checkout",
+        "clean checkout",
+        "fresh clone",
+        "clean clone",
+    ]
+    .iter()
+    .any(|phrase| words.contains(phrase))
+    {
+        return None;
+    }
+    let requires = |forms: &[&str]| {
+        words
+            .split(|c: char| !c.is_ascii_alphabetic())
+            .any(|word| forms.contains(&word))
+    };
+    let build = requires(&["build", "builds", "building", "compile", "compiles"]);
+    let test = requires(&["test", "tests", "testing"]);
+    let verified = checkouts.iter().any(|setup| {
+        let Some(directory) = setup.created.as_ref().filter(|d| !d.is_empty()) else {
+            return false;
+        };
+        let checks: Vec<_> = checkouts
+            .iter()
+            .filter(|check| {
+                check.checked.as_ref() == Some(directory)
+                    && !setup.head.is_empty()
+                    && check.head == setup.head
+                    && check.at_ms >= setup.at_ms
+            })
+            .filter_map(|check| check.operation.as_deref())
+            .collect();
+        !checks.is_empty()
+            && (!build || checks.contains(&"build"))
+            && (!test || checks.contains(&"test"))
+    });
+    (!verified).then_some("Cite the successful local clone and each requested direct build or test there at the same commit. Report any missing check separately.")
+}
+
+fn successful_command(bytes: &[u8]) -> Option<Observation> {
     #[derive(serde::Deserialize)]
     struct Command {
         state: String,
         output: Exit,
+        checkout: Option<Checkout>,
     }
     #[derive(serde::Deserialize)]
     struct Exit {
         exit_code: i32,
     }
-    serde_json::from_slice::<Command>(bytes)
-        .is_ok_and(|command| command.state == "succeeded" && command.output.exit_code == 0)
+    let command = serde_json::from_slice::<Command>(bytes).ok()?;
+    (command.state == "succeeded" && command.output.exit_code == 0)
+        .then_some(Observation::Command(command.checkout))
 }

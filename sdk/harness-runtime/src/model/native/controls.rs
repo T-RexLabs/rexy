@@ -79,7 +79,10 @@ fn update_plan(host_owned: bool) -> NativeTool {
         UPDATE_PLAN,
         format!(
             "Create a plan or update only the tasks that changed. {intent} \
+             Separate implementation from checks that depend on hardware, credentials or deployment. \
+             For done, tie each claim to the original result that demonstrates it. A local build cannot prove a fresh checkout. For that check cite both checkout receipts from a direct local git clone . DEST and a build or test with directory=DEST. Never overwrite an existing destination. \
              Use one acceptance outcome per task. Add outcomes only for new work. \
+             For done and blocked tasks always specify remaining_work. Continue independent work. \
              For a continuation set goal_source to the roadmap source. For new work omit it. \
              Before switching tasks, record the previous task's result in updates, using its saved ID. \
              Use focus for the next task and its working notes. Send changes with useful calls or before a final reply. \
@@ -98,6 +101,7 @@ fn update_plan(host_owned: bool) -> NativeTool {
                             "id":{"type":"integer","minimum":0,"description":"Stable roadmap task ID."},
                             "status":{"type":"string","enum":["pending","in_progress","done","blocked","needs_decision"]},
                             "note":{"type":"string","description":"What changed or the specific blocker or decision."},
+                            "remaining_work":{"type":"string","description":"Required for done and blocked. Compare each part of the task outcome with the cited results. Give the next action for any gap. Use an empty string only if the results cover the whole outcome or the blocker prevents every remaining action."},
                             "evidence":{"type":"array","items":{"type":"integer"},"description":"For done, cite successful original tool_result sequences. Commands require confirmed exit 0. A lookup or a running command is insufficient."}
                         },
                         "required":["id","status","note"]
@@ -360,9 +364,42 @@ pub(super) fn ending(kind: Ending, arguments: Value) -> Result<Content, Error> {
 }
 
 /// Reads the arguments of `update_plan` as working notes.
-pub(super) fn progress(arguments: Value) -> Result<WorkProgress, Error> {
+pub(super) fn progress(mut arguments: Value) -> Result<WorkProgress, Error> {
     if arguments.as_object().is_some_and(serde_json::Map::is_empty) {
         return Err(shape());
     }
+    if let Some(updates) = arguments.get_mut("updates").and_then(Value::as_array_mut) {
+        for update in updates {
+            assess_remaining_work(update)?;
+        }
+    }
     decode(arguments)
+}
+
+/// Normalize new native reports before saving them. Previously saved roadmaps
+/// keep their original interpretation, including genuine external blockers.
+fn assess_remaining_work(update: &mut Value) -> Result<(), Error> {
+    let fields = update.as_object_mut().ok_or_else(shape)?;
+    let remaining = fields
+        .remove("remaining_work")
+        .map(decode::<String>)
+        .transpose()?;
+    let done = matches!(update["status"].as_str(), Some("done" | "completed"));
+    if !done && update["status"] != "blocked" {
+        return Ok(());
+    }
+    let next = match remaining.as_deref() {
+        Some("") => return Ok(()),
+        Some(action) if !action.trim().is_empty() => action.trim(),
+        _ if done => "Compare each part of the outcome with the cited results. Set remaining_work to empty only for full coverage.",
+        _ => "Review this blocker. Specify remaining_work, empty only if no independent work remains.",
+    };
+    let note = update["note"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(shape)?;
+    let next = next.chars().take(180).collect::<String>();
+    update["note"] = json!(format!("{next} | {note}"));
+    update["status"] = json!("in_progress");
+    Ok(())
 }

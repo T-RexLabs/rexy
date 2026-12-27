@@ -35,6 +35,18 @@ On macOS or Linux with Python 3, run `make storage` to inspect the checkout's `t
 
 The macOS server tests keep development guest disks in the test fixture. A development guest run must leave the parent cache unchanged, even when the caller sets `REXY_MACOS_DEV_CACHE_DIR`.
 
+### Session storage
+
+After `make build`, use Python 3.9 or later on macOS or Linux. Both scripts use temporary directories. If you have a custom target directory, pass `--server PATH` to the benchmark.
+
+```sh
+python3 -B scripts/test-session-storage.py
+python3 -B scripts/benchmark-session-storage.py --sessions 50 --events 1000
+python3 -B scripts/benchmark-session-storage.py --sessions 500 --events 1000
+```
+
+The benchmark starts an offline server, checks that the archive refuses its lock and saves a real file read. Each additional session has the requested number of synthetic events with the same payload. The script [archives and restores](rexy.md#archive-a-workspace) the stopped workspace, checks the catalog and event page, then reads the saved tool result again. It reports one archive and restore time and the median of seven local calls each to `session.catalog`, recent `session.open` and `session.events`. Archive bytes exclude the manifest. Compare runs on the same host and build. The fixture measures row growth and does not model unique tool payloads or concurrent writes.
+
 ### Integration checks
 
 For [Code Mode](rexy.md#code-mode), run `cargo test --locked -p rexy-server --test providers programs::` with OS confinement available. Set `REXY_TEST_LUA_CONFINEMENT=1` to require it. The loopback fixtures check dependent reads, output selection, saved result retrieval, hook refusal, resource limits and isolation of MCP calls.

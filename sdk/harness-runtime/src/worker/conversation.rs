@@ -196,7 +196,7 @@ impl Run<'_, '_> {
         if delivered == through && self.repeated_work(through)? {
             return Ok(Err("repeated_work"));
         }
-        let protected = records
+        let mut protected: Vec<_> = records
             .into_iter()
             .filter(|record| {
                 required.contains(&record.sequence) || conversation.contains(&record.sequence)
@@ -234,6 +234,17 @@ impl Run<'_, '_> {
             response_cache: self.provider.response_cache(),
         };
         let work = self.work_state(&request, delivered)?;
+        if let Some(source) = work.scope_source {
+            let mut budget = (window / 2).min(64 * 1024);
+            let limit = budget.min(self.limits.context_bytes_per_record);
+            for record in self.store.roadmap_dialogue(session, source, limit)? {
+                let size = u32::try_from(record.bytes.len()).unwrap_or(u32::MAX);
+                if size <= budget {
+                    budget -= size;
+                    protected.push(record);
+                }
+            }
+        }
         let compaction = match self.extend_conversation(
             cursor,
             delivered,

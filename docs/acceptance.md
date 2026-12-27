@@ -88,6 +88,20 @@ In a small context window the excerpt fallback discarded every tool result, so t
 
 ### Task updates and retry
 
+In a saved session, a successful command in the working tree at event 167 supported a fresh checkout claim at event 169. In a disposable Git project, a passing `make test` in the working tree at event 6 now led to `work_review_required` at event 11. Rexy accepted the local clone at event 15 and the test in that clone at event 19. The run succeeded at event 24. A replay also rejected checks with an earlier start time, another directory, another commit or the wrong operation. This check applies to recognized commands and explicit checkout requirements.
+
+The original plan in a long session occupied 36,101 bytes with provider data. A later checkpoint retained only the revision and the approval. A read-only query recovered the request, both visible plans, the revision request and the approval in 24,468 bytes. A separate restart test previously lost the original plan. It now finds each plan once after a summary.
+
+In a loopback session with a 64,000-token window, the worker cleared results 96 times during 100 distinct file reads. Batching repeat passes reduced the count to 52. Both plan details remained in every subsequent work request, including after a summary that omitted both. The run used 104 ordinary requests and one summary request. Deferring the first clearing pass also prevented a short follow-up from retrieving a saved result by number. The first pass now proceeds as usual.
+
+A native task update previously marked an implementation task blocked when the model omitted the assessment of remaining work. The updated parser keeps it in progress. In a loopback session, a missing GPU blocked testing while implementation remained possible. The server kept the task in progress and returned `work_review_required` after a premature final reply. An explicit empty `remaining_work` then left the task blocked. The test checks the reported assessment. It cannot verify that a model identified every independent action.
+
+In a 95-call fixture with a 500,000-token window, the worker cleared results through events 349 and 358 within two work turns. After the change it summarized without two clearing passes that close together. Four saved ChatGPT summary attempts in a separate session reported 8,714, 8,260, 8,255 and 8,279 output tokens. Each exceeded the 8,192-token limit. The replay test checks the shorter instruction for providers without an enforced output limit. It does not measure live adherence.
+
+An offline worker marked one task blocked and then selected a different task without a tool call. The previous worker suspended with `repeated_plan_without_action`. The updated worker ran the next read without a manual resume. Two consecutive standalone plans still cause a pause.
+
+In a read-only replay through event 3500 of a long session, workspace history selected 512 empty excerpts. The updated query selected all six events with text. The first 4,096 characters of both saved plans omitted the term `migration`. An in-memory search with the longer excerpts found it in events 58 and 115. An isolated store test recovered a user message and a long reply with the `event` filter. It excluded a superseded reply and returned no results to another owner.
+
 On the previous build a single task update with saved evidence and accompanying text failed to reach the roadmap. The same test now records the change without a copy of the plan. A restart test checks that missing evidence holds a task open, a correction survives a summary, and the header and inspector report the same outcome. Duplicate and unknown IDs cannot partly apply a batch.
 
 In a long ChatGPT session the provider reported 6,861 tokens for a 28,678-byte summary. The estimate exceeded the 8,192-token budget. A regression with four bytes per token reproduced the fallback to excerpts. With measured usage the worker kept the summary. Oversized responses still fell back to excerpts.
@@ -114,7 +128,26 @@ The first loopback implementation request stayed queued because the gateway lack
 
 Other review tests refused the wrong owner, attempts and digest. A rejection survived a restart and blocked later approval. Changing the workspace invalidated approval even when the target file still matched. Terminal key tests bound decisions to the displayed proposal and parent session. None of these checks grants a verification verdict for the parent goal.
 
+### Session storage
+
+On macOS arm64 with Rust 1.89.0 and Python 3.15.3, the [offline benchmark](development.md#session-storage) produced these results with 1,000 events per synthetic session. The original session contributed nine events. The sample sizes do not establish an archive threshold.
+
+| Sessions | Events | Archive bytes | Archive ms | Restore ms | Catalog ms | Recent open ms | Event page ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 50 | 49,009 | 8,572,928 | 82.54 | 55.93 | 13.27 | 4.06 | 1.29 |
+| 500 | 499,009 | 83,468,288 | 702.21 | 602.71 | 133.91 | 4.12 | 1.15 |
+
+Both runs refused to archive a running server and recovered the original file read from the restored state. Separate fixtures recovered committed WAL data and rejected pending work, changed or missing artifacts, broken references, linked files and an existing restore destination.
+
 ### Command evidence and workspace limits
+
+In two macOS host sessions a foreground `sleep 65` produced no output. Previously the model waited for completion. At 60 seconds the automatic command returned a running result and the approved command sent one quiet notice. Each process finished once without a retry. The first approved run exposed an `Invalid saved finding` error when reading the notice. The corrected event reader returned the notice and the later completion. A shorter fixture checked that releasing the caller did not extend the deadline.
+
+A running host command had no timing information after 65 seconds of simulated silence. The result now reports `quiet`, elapsed time and the 600,000 ms limit. A saved output update cleared `quiet`. A late update could not overwrite the final failure. Repeated polls with changing elapsed time alone still triggered the repeated-work guard.
+
+A confined host previously offered ordinary approval for `git fetch` and `git -c core.editor=true rebase --continue`. They could not write `FETCH_HEAD` and the index lock. The macOS loopback test now rejects both before review. Supported staging and commit operations still went through their own reviews.
+
+A long session had 59 rejected search or listing calls. Five had invalid regular expressions. The other 54 included 19 requests for excess context and eight unsupported path patterns. A loopback provider previously received no correction for an unsupported match limit. It now receives the field to remove, a supported pattern example for brace patterns and a way to read more lines for excess context. The rejection codes stay the same. The new hints omit user text.
 
 A loopback provider sent a history search with `limit`, a regex with an unclosed group and an edit with `replacement_text`. Previously, the next request contained only rejection codes and action IDs. The updated server kept those codes, identified each correction and left the workspace file unchanged. The host command state also explained nested sandbox limits and credential filtering. The isolated verification state received no host credential guidance. This checks what the provider received. A live model can still misinterpret a diagnostic.
 

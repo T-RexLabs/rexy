@@ -439,6 +439,45 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Return the owner request behind a roadmap and the preceding two exchanges.
+    /// Keep only visible reply text so provider replay data cannot crowd out a plan.
+    ///
+    /// # Errors
+    /// Returns an error when the session history cannot be read.
+    pub fn roadmap_dialogue(
+        &self,
+        session: &str,
+        source: i64,
+        bytes: u32,
+    ) -> Result<Vec<ContextRecord>, Error> {
+        let mut query = self.connection.prepare_cached(
+            "WITH prompts AS (
+                SELECT sequence, kind, payload_digest FROM events
+                WHERE session_id=?1 AND sequence<=?2 AND kind='message'
+                  AND actor=(SELECT owner FROM sessions WHERE id=?1)
+                ORDER BY sequence DESC LIMIT 3
+             ), replies AS (
+                SELECT e.sequence, e.kind, e.payload_digest FROM model_turns t
+                JOIN events e ON e.session_id=t.session_id AND e.sequence=t.output_sequence
+                WHERE t.session_id=?1 AND t.input_sequence<?2 AND t.output_sequence<?2
+                  AND t.source_through >= (SELECT min(sequence) FROM prompts)
+                  AND t.handled=1 AND t.followup=0 AND t.suppressed=0 AND e.kind='model_output'
+                ORDER BY t.input_sequence DESC LIMIT 2
+             ), dialogue AS (
+                SELECT sequence, kind, p.bytes AS body FROM prompts JOIN payloads p ON p.digest=payload_digest
+                UNION ALL
+                SELECT sequence, kind, CAST(json_object('content',json_object('finish','reply',
+                    'text',json_extract(CAST(p.bytes AS TEXT),'$.content.text'))) AS BLOB)
+                FROM replies JOIN payloads p ON p.digest=payload_digest
+                WHERE json_extract(CAST(p.bytes AS TEXT),'$.content.finish')='reply'
+             )
+             SELECT sequence, kind, NULL, body, 0, 0, NULL, NULL FROM dialogue
+             WHERE length(body)<=?3 ORDER BY sequence DESC",
+        )?;
+        let rows = query.query_map(params![session, source, bytes], map_context)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     fn recent_settled_conversation(
         &self,
         session: &str,

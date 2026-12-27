@@ -189,6 +189,12 @@ In Work mode the model chooses the next authorized action. A roadmap records out
 
 When the model tries to finish, Rexy checks the active roadmap against saved results. If work remains, Rexy returns the open tasks and any evidence errors to the model. A specific blocker can require your input. Use `/roadmap` to see the remaining work.
 
+For new `done` and `blocked` updates through `update_plan`, the model must assess `remaining_work`. Rexy keeps the task in progress if the assessment is missing or identifies an action that can still proceed. An explicit empty string means the cited results cover the outcome or the blocker prevents all remaining actions on the task. For example, a missing test device can block a hardware check while implementation continues. Rexy tracks explicit implementation outcomes even when the plan has only one step.
+
+When an outcome specifies a fresh or clean checkout or clone, Rexy checks for two kinds of command evidence. A direct local `git clone . DEST` at the project root must succeed. The command can also specify `--no-hardlinks` or `--no-local`. Each requested build or test must then run in `DEST` at the same commit. Use a new directory within the workspace. Rexy checks the saved command times, directory and commit. A successful command in the original project cannot satisfy this check.
+
+This advisory check recognizes the English phrases above and a limited set of direct commands, including `make test`, `cargo build`, `go test ./...` and `mise run test`. For a combined build and test outcome, cite separate build and test results. Shell wrappers and custom target names can leave the task open. Rexy cannot establish that an arbitrary test script exercised every requirement. The approved verification contracts still govern independent verification.
+
 Repeated results prompt the model to change its approach. In continuous plain Work, Rexy pauses after 24 follow-up responses with no new tool observations for the same request in a run. It compares calls and results across up to 48 responses. A new command ID alone does not count. A new result in a batch breaks the cycle. This check also applies without a roadmap. It leaves the conversation intact. Context limits and provider retries control history reduction separately. Press Ctrl+R to retry.
 
 ### Model settings
@@ -238,9 +244,11 @@ Rexy estimates input size (about 3.25 bytes per token) and reserves room for the
 
 Rexy reserves space for the reply and limits the saved request to 1 MiB. An append-only request can use up to 1 MiB more for encrypted reasoning from the same provider and model. The complete request cannot exceed 2 MiB. The token estimate still includes the full history. Rexy uses the highest percentage of these limits to decide when to shrink the conversation.
 
-Rexy starts clearing old tool results above 60%, or above 80% when the request includes encrypted reasoning for replay. It aims to reduce the request to 40%. A cleared result keeps the tool name and original result number. Rexy keeps the most recent results in full (up to eight within a quarter of the window), the current turn's results and the user messages. Use `session.tool_result` to retrieve a saved result without running the tool again. Each call returns up to 16 KiB, as do Agent Skill reads.
+Rexy starts clearing old tool results above 60%, or above 80% when the request includes encrypted reasoning for replay. It aims to reduce the request to 40%. After the first pass, Rexy can defer further clearing if only the token estimate crosses the ordinary trigger. It resumes when it can recover 20 percentage points or the load reaches 85%. A cleared result keeps the tool name and original result number. Rexy keeps the most recent results in full (up to eight within a quarter of the window), the current turn's results and the user messages. Use `session.tool_result` to retrieve a saved result without running the tool again. Each call returns up to 16 KiB, as do Agent Skill reads.
 
-If clearing leaves the saved request above its trigger, Rexy checks for summary space immediately. For encrypted replay this also applies to the token estimate. Otherwise, Rexy checks above 85%. A summary must reduce the request to at most 70% of each limit. Rexy keeps the work notes, the paths that earlier tool calls touched and the most recent records. The recent records can use up to 20,000 tokens or a quarter of the usable window, whichever is smaller. A tool call and its result stay together.
+During work on an active roadmap, Rexy protects the original request and up to two preceding exchanges from summary loss. It can recover the visible replies directly from session history after a restart. The extra records share a budget of half the context window in bytes, up to 64 KiB, and must fit the individual record limit. The newest eligible records take priority. Earlier plans provide context only. Later instructions and scope changes still apply.
+
+If clearing leaves less than five percentage points of space below the trigger for the saved request, Rexy checks for summary space immediately. For encrypted replay this also applies to the token estimate. Otherwise, Rexy checks above 85%. A summary must reduce the request to at most 70% of each limit. Rexy keeps the work notes, the paths that earlier tool calls touched and the most recent records. The recent records can use up to 20,000 tokens or a quarter of the usable window, whichever is smaller. A tool call and its result stay together.
 
 Rexy asks for fewer than 1,500 tokens about unresolved work, decisions, evidence and next steps. The latest user request takes precedence over an earlier plan. The output budget is at most one sixteenth of the usable window and 2,048 tokens. For providers without a hard output cap, Rexy can accept up to 8,192 tokens within the same window and reduction limits. Rexy checks reported output tokens when available and otherwise estimates them from the text. If there is too little space, the summary fails or the answer is too large, Rexy uses excerpts with source references and continues.
 
@@ -737,6 +745,21 @@ on = {
 ```
 
 If a callback fails, Rexy discards the changes it requested, turns off that callback until you reload `ui.lua` or restart, and shows the error with its file and line. Press Esc to dismiss the error. `/lua-messages` keeps it. Other callbacks keep running. A failing panel restores the default view.
+
+## Archive a workspace
+
+Rexy keeps previous sessions until you manage the state files. Check the size of each workspace and the time it takes to list and open sessions. Review storage when either exceeds your local budget. The [storage benchmark](development.md#session-storage) uses repeated text. Large tool results can use much more space at the same event count.
+
+On macOS or Linux, finish pending work and [stop the workspace server](#shared-workspace-servers). From the source checkout, set `database` to the full path of the original `workspace-<hash>.sqlite3` or `offline-<hash>.sqlite3` file in the state directory. The hash is the SHA-256 digest of the canonical project path without a trailing newline. Choose two new directories with existing parents outside the project. Use Python 3.9 or later with SQLite 3.37 or later.
+
+```sh
+python3 -B scripts/session_storage.py archive "$database" "$new_archive_directory"
+python3 -B scripts/session_storage.py restore "$new_archive_directory" "$new_state_directory"
+```
+
+The archive covers all sessions for that workspace and mode. It includes the available command, edit, goal, check and improvement databases and the local task registry. Back up project files, external registries, settings, shared state and drafts separately. Keep the archive private. It can contain prompts, command output and executable artifacts. Restore only trusted archives. The manifest checks file contents and session counts but cannot authenticate the source.
+
+Restore checks database integrity and references and refuses to overwrite an existing directory. To check the copy, start Rexy at the same canonical project path with `--state-dir "$new_state_directory"` and the original mode. Use `--offline` for offline sessions. Check the session list and saved results before you rely on the copy. Neither command deletes sessions or frees disk space.
 
 ## Shared workspace servers
 
@@ -1406,6 +1429,10 @@ Rexy reports possible missing tools, network errors, access errors and authentic
 
 On macOS with Seatbelt and on Linux with Bubblewrap, an eligible [host command](#where-commands-run) runs in Work mode on your machine in the real workspace, with your installed tools and `PATH`. Under [default confinement](#host-commands-and-permissions), the command can write only the workspace and temporary directories. `.git` stays read-only except for [direct Git writes](#make-git-changes). Rexy masks known credential paths such as `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.kube`, `~/.netrc` and configured tool directories. Before launch, Rexy also masks existing regular files with protected names such as `.env` and `credentials.json` in the workspace root and the working directory. This check does not scan every subdirectory or cover files created later. Host commands can still read other files outside the workspace. It removes environment variables whose names contain `KEY`, `SECRET`, `TOKEN`, or `PASSWORD`. A command runs for at most 10 minutes. When a stream produces more than 256 KiB, Rexy keeps the most recent output.
 
+For a running host command, `workspace.command_result` returns the available output and a `timing` object with `elapsed_ms`, `timeout_ms` and `no_output_ms`. Elapsed time starts when the server claims the command. After 60 seconds without new visible output, `quiet` becomes true. A quiet command can still be working. Rexy keeps the original timeout and does not retry the command. When Rexy supplies a configured token, it withholds partial output until it can redact the result.
+
+An automatic foreground command requested by the model with `preview = false` can return a running result after 60 seconds of silence. This applies only to commands eligible for background execution. The same process continues. The model can inspect its output and do independent work, and the original pause and deadline checks still apply. A command approved by the operator stays in the foreground and can send one `command_quiet` notice. The final `command_completion` follows separately. Setting `resume = false` disables both wake-ups.
+
 ### Background commands
 
 A host command can set `background = true` with `preview = false` to start a long-running command, such as a development server, a watcher, or a slow test run. The command follows the same permission rules, independent review, and Seatbelt or Bubblewrap confinement as any host command. If a rule or review lets it run now, the call returns at once with the command id and `state = running`. A command that needs your approval waits for it as usual and starts after you approve.
@@ -1657,11 +1684,17 @@ In Work mode, ask for a specific change. For example, “Stage only README.md, c
 
 The supported write forms require the repository root as the workspace and command directory, with a local `.git` directory. Shell scripts, wrappers, linked worktrees and other argument forms do not get write access to Git metadata. A commit uses the entire staged index. If the index, current branch tip or repository configuration changes while approval is pending, inspect the changes and request the command again. Staging reads the live files when Git runs.
 
+Ordinary host approval cannot enable `git fetch` to write `FETCH_HEAD` or `git rebase` to use `--continue`, `--skip` or `--quit`. Rexy rejects these direct requests with `git_metadata_write_unavailable` before it asks for approval. A fetch with `--dry-run` or `--no-write-fetch-head` still goes through normal permission checks. Other writes can still fail.
+
 Rexy uses `/usr/bin/git` with Git hooks and credential helpers disabled. Local Git writes run offline. Pull and push also require network access under your host policy. Repository settings that select external helpers, local includes and alternate object stores are unsupported. Signing and remote authentication can fail under confinement. If your project requires hooks, run the operation yourself in your terminal.
 
 ### Search workspace history
 
 Run `/search-history QUERY` or select **Search workspace history** in the command palette. Select a result and press Enter to read it or F5 to send it to the current session. You can also use `/open-finding NUMBER` or `/send-finding NUMBER`. Rexy can also use the read-only `workspace.search_history` tool with repository, session, and record-type filters. Search includes locally registered descendant workspaces in the same state directory and provider mode. Open an older descendant workspace once to register it. A result can refer to an older Git revision or file snapshot.
+
+The tool returns up to eight results. Set `kind` to `event` to search messages, replies and verification records together. Use `message`, `model_output` or `verification` to select one type. Use `command` or `edit` for the other records.
+
+For each workspace, search considers the first 16,384 characters of up to 512 recent events that match the session and type filters. Tool calls without reply text do not count toward this limit. Each search can index up to 32 MiB of excerpts across workspaces. A missing result does not establish that the text is absent from the full history.
 
 Rexy shows a delivered excerpt as **Related finding**. An idle session receives it on its next user-initiated turn. When a repeated command failure matches an earlier diagnosis in the same repository, Rexy can queue that diagnosis automatically. The improvement draft records the original observations and the prior excerpt it used.
 

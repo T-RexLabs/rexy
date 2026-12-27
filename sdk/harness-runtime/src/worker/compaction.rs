@@ -30,6 +30,8 @@ const CLEAR_START_PERCENT: u32 = 60;
 const REPLAY_CLEAR_PERCENT: u32 = 80;
 /// Share of the usable window that clearing aims for.
 const CLEAR_TARGET_PERCENT: u32 = 40;
+/// Avoid another prefix rewrite immediately after a marginal clearing pass.
+const CLEAR_HEADROOM_PERCENT: u32 = 5;
 /// Share of the usable window at which the model summarizes the conversation.
 const SUMMARY_PERCENT: u32 = 85;
 /// A summary must leave room below the trigger for new work.
@@ -293,6 +295,7 @@ pub(super) fn clear_old_results(
     protected: &[i64],
     free: u32,
     recent_budget: u32,
+    minimum: u32,
 ) -> bool {
     let names = tool_names(messages);
     let results: Vec<usize> = messages
@@ -326,6 +329,13 @@ pub(super) fn clear_old_results(
         };
         freed = freed.saturating_add(tokens_of(saved));
         stubs.push((index, text));
+    }
+    if freed < minimum
+        && results
+            .iter()
+            .any(|&i| messages[i].text.starts_with(STUB_PREFIX))
+    {
+        return false;
     }
     let changed = !stubs.is_empty();
     for (index, text) in stubs {
@@ -496,15 +506,34 @@ impl Run<'_, '_> {
             let target = percent(usable, CLEAR_TARGET_PERCENT);
             let free = pressure.load.saturating_sub(target);
             let recent_budget = percent(usable, RECENT_RESULTS_PERCENT);
-            if clear_old_results(&mut request.messages, protected, free, recent_budget) {
+            // A large fixed prompt can keep the request above the trigger
+            // even with only the two newest results. After the first pass,
+            // batch small savings until the usual margin returns or a limit nears.
+            let minimum = if force
+                || pressure.opaque
+                || pressure.record > start
+                || pressure.load >= percent(usable, SUMMARY_PERCENT)
+            {
+                0
+            } else {
+                start.saturating_sub(target)
+            };
+            if clear_old_results(
+                &mut request.messages,
+                protected,
+                free,
+                recent_budget,
+                minimum,
+            ) {
                 Compaction::record(&mut done, CheckpointKind::Clearing);
                 pressure = compaction_pressure(self.provider, request, window);
             }
         }
-        // Neither the record nor the token estimate can shed encrypted
-        // history by clearing tools. Avoid rewriting the prefix every turn.
+        // Clearing cannot shrink saved calls or encrypted reasoning. When
+        // those bytes still nearly fill the record, summarize in this pass.
+        let resume = start.saturating_sub(percent(usable, CLEAR_HEADROOM_PERCENT));
         let stalled = done.is_some()
-            && (pressure.record > start || (pressure.opaque && pressure.load > start));
+            && (pressure.record > resume || (pressure.opaque && pressure.load > resume));
         if !force && !stalled && pressure.load <= percent(usable, SUMMARY_PERCENT) {
             return Ok(Ok(done));
         }
@@ -578,7 +607,10 @@ impl Run<'_, '_> {
             .max()
             .unwrap_or_default();
         let length = call.max_output_tokens.min(SUMMARY_TARGET_TOKENS);
-        let instruction = format!("{INSTRUCTION} Keep the summary under {length} tokens.");
+        let mut instruction = format!("{INSTRUCTION} Keep the summary under {length} tokens.");
+        if !self.provider.enforces_output_limit() {
+            instruction.push_str(" Use at most 12 short bullets. Combine repeated checks. Omit the history of earlier attempts unless it changes the next action.");
+        }
         call.messages
             .push(note(latest, SUMMARY_REQUEST, &instruction));
         if !fits_window(self.provider, &call, window) {
@@ -739,7 +771,7 @@ mod tests {
             note(5, "tool_result", "latest"),
             note(6, "tool_result", "last"),
         ]);
-        assert!(clear_old_results(&mut messages, &[], u32::MAX, 0));
+        assert!(clear_old_results(&mut messages, &[], u32::MAX, 0, 0));
         for index in [1, 3] {
             let text = &messages[index].text;
             assert!(text.contains("result #2"));
@@ -747,6 +779,6 @@ mod tests {
             assert!(!text.contains("private"));
             assert!(!text.contains("sequence 4"));
         }
-        assert!(!clear_old_results(&mut messages, &[], u32::MAX, 0));
+        assert!(!clear_old_results(&mut messages, &[], u32::MAX, 0, 0));
     }
 }
