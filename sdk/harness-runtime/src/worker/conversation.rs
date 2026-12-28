@@ -196,10 +196,18 @@ impl Run<'_, '_> {
         if delivered == through && self.repeated_work(through)? {
             return Ok(Err("repeated_work"));
         }
+        // A fresh rejection must reach the first repair request verbatim.
+        // On later calls the saved diagnostic in work_state can take its place.
+        let previous_input = self
+            .store
+            .latest_model_turn(session)?
+            .map_or(0, |turn| turn.input_sequence);
         let mut protected: Vec<_> = records
             .into_iter()
             .filter(|record| {
-                required.contains(&record.sequence) || conversation.contains(&record.sequence)
+                required.contains(&record.sequence)
+                    || conversation.contains(&record.sequence)
+                    || (record.kind == "goal_proposal_rejected" && record.sequence > previous_input)
             })
             .collect();
         let selection = self.provider.selection();
