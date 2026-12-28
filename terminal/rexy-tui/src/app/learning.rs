@@ -175,6 +175,7 @@ impl App {
                 })
                 .map_or(0, |view| view.scroll);
             self.result = Some(ResultView {
+                choices: None,
                 title: "Improvement suggestion",
                 text,
                 scroll,

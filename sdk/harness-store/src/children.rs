@@ -84,6 +84,12 @@ pub struct ChildStatus {
     pub goal_id: i64,
     /// Current child goal status.
     pub status: GoalStatus,
+    /// Delegated assignment, without the attached private context.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assignment: Option<String>,
+    /// Reason the most recent run stopped without a scheduled continuation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suspension: Option<String>,
     /// Parent goal and attempt needed to cancel this child.
     pub parent_goal: i64,
     /// Attempt that admitted this child.
@@ -91,6 +97,9 @@ pub struct ChildStatus {
     /// Current attempt with a saved implementation proposal, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proposal_attempt: Option<i64>,
+    /// Stored proposal identity for checking its disposition without loading the diff.
+    #[serde(skip)]
+    pub proposal_payload: Option<String>,
     /// Advisory text already delivered to this parent, when available.
     pub reply: Option<String>,
 }
@@ -337,6 +346,21 @@ impl Store {
         )?)
     }
 
+    /// Whether the latest owner message has child assignments to control.
+    ///
+    /// # Errors
+    /// Returns an error if the child links cannot be read.
+    pub fn current_request_has_children(&self, session: &str) -> Result<bool, Error> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM requests r JOIN goals g ON g.request_id=r.id
+                JOIN child_sessions c ON c.parent_goal=g.id WHERE r.session_id=?1
+                AND g.owner_source = (SELECT max(sequence) FROM events
+                  WHERE session_id=?1 AND kind='message' AND actor=r.actor))",
+            [session],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Lists children admitted by the owning session's current parent attempt.
     ///
     /// # Errors
@@ -354,6 +378,7 @@ impl Store {
             &parent.session,
             actor,
             Some(parent.goal_id),
+            None,
             None,
         )
     }
@@ -377,6 +402,7 @@ impl Store {
             actor,
             Some(parent.goal_id),
             Some(child_goal),
+            None,
         )?
         .pop()
         .ok_or(Error::GoalUnavailable)?;
@@ -389,7 +415,19 @@ impl Store {
     /// # Errors
     /// Returns an error when the database cannot read the relationships.
     pub fn recent_children(&self, session: &str, actor: &str) -> Result<Vec<ChildStatus>, Error> {
-        query_children(&self.connection, session, actor, None, None)
+        query_children(&self.connection, session, actor, None, None, None)
+    }
+
+    /// Lists assignments linked to one original owner message.
+    /// # Errors
+    /// Returns an error if the child history cannot be read.
+    pub fn children_for_request(
+        &self,
+        session: &str,
+        actor: &str,
+        source: i64,
+    ) -> Result<Vec<ChildStatus>, Error> {
+        query_children(&self.connection, session, actor, None, None, Some(source))
     }
 
     /// Requests cancellation of a child in the owning session's current parent attempt.
@@ -753,6 +791,7 @@ fn query_children(
     actor: &str,
     parent: Option<i64>,
     child: Option<i64>,
+    owner_source: Option<i64>,
 ) -> Result<Vec<ChildStatus>, Error> {
     let mut statement = connection.prepare(
         "SELECT c.session_id, c.child_goal,
@@ -763,8 +802,23 @@ fn query_children(
             CASE WHEN json_extract(CAST(p.bytes AS TEXT), '$.advisory') = 1
                  THEN json_extract(CAST(p.bytes AS TEXT), '$.reply') END,
             CASE WHEN proposal.result_inbox IS NOT NULL AND g.status = 'needs_review'
-                 THEN result.child_attempt END
+                 THEN result.child_attempt END,
+            CASE WHEN g.status = 'queued' AND NOT EXISTS (
+                 SELECT 1 FROM activations WHERE session_id = c.session_id AND status = 'pending'
+            ) THEN (
+                SELECT CAST(reason.bytes AS TEXT)
+                FROM events stop JOIN payloads reason ON reason.digest = stop.payload_digest
+                WHERE stop.session_id = c.session_id AND stop.kind = 'run_suspended'
+                  AND stop.run_id = (SELECT id FROM runs WHERE session_id = c.session_id
+                                     ORDER BY id DESC LIMIT 1)
+                ORDER BY stop.sequence DESC LIMIT 1
+            ) END,
+            CASE WHEN r.source = 'harness.delegation' AND json_valid(CAST(brief.bytes AS TEXT))
+                 THEN substr(json_extract(CAST(brief.bytes AS TEXT), '$.question'), 1, 512) END,
+            proposal.payload_digest
          FROM child_sessions c JOIN goals g ON g.id = c.child_goal
+         JOIN requests assignment ON assignment.id = g.request_id
+         JOIN payloads brief ON brief.digest = assignment.payload_digest
          JOIN goals anchor ON anchor.id = c.parent_goal AND anchor.current_attempt = c.parent_attempt
          JOIN requests r ON r.id = anchor.request_id
          LEFT JOIN child_results result ON result.child_goal = c.child_goal
@@ -774,19 +828,28 @@ fn query_children(
          LEFT JOIN payloads p ON p.digest = i.payload_digest
          WHERE r.session_id = ?1 AND r.actor = ?2 AND (?3 IS NULL OR c.parent_goal = ?3)
            AND (?4 IS NULL OR c.child_goal = ?4)
+           AND (?5 IS NULL OR anchor.owner_source = ?5)
           ORDER BY c.child_goal DESC LIMIT CASE WHEN ?3 IS NULL THEN 32 ELSE -1 END",
     )?;
-    let rows = statement.query_map(params![session, actor, parent, child], |row| {
-        Ok(ChildStatus {
-            session: row.get(0)?,
-            goal_id: row.get(1)?,
-            status: read_status(row, 2)?,
-            parent_goal: row.get(3)?,
-            parent_attempt: row.get(4)?,
-            reply: row.get(5)?,
-            proposal_attempt: row.get(6)?,
-        })
-    })?;
+    let rows = statement.query_map(
+        params![session, actor, parent, child, owner_source],
+        |row| {
+            Ok(ChildStatus {
+                session: row.get(0)?,
+                goal_id: row.get(1)?,
+                status: read_status(row, 2)?,
+                parent_goal: row.get(3)?,
+                parent_attempt: row.get(4)?,
+                reply: row.get(5)?,
+                proposal_attempt: row.get(6)?,
+                proposal_payload: row.get(9)?,
+                assignment: row.get(8)?,
+                suspension: row
+                    .get::<_, Option<String>>(7)?
+                    .and_then(|value| value.lines().next().map(str::to_owned)),
+            })
+        },
+    )?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 

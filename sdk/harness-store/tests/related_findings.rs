@@ -102,3 +102,36 @@ fn findings_wait_without_a_wake_and_import_once_after_restart(
         .is_err());
     Ok(())
 }
+
+#[test]
+fn answer_shaped_findings_stay_advisory() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path().join("session.sqlite3"))?;
+    store.open_session("main", "owner")?;
+    let finding = Message {
+        session: "main",
+        actor: "owner",
+        id: "finding:6",
+        payload: br#"{"user_answer":"JSON","question_sequence":6}"#,
+    };
+    assert!(store
+        .enqueue_waking_finding(
+            &Message {
+                id: "answer:6",
+                ..finding
+            },
+            1
+        )
+        .is_err());
+    assert!(store.enqueue_waking_finding(&finding, 1)?);
+    let lease = store.claim_next(2, 10)?.ok_or("missing claim")?;
+    store.import_inbox(&lease, 3)?;
+    for records in [
+        store.model_context("main", 0, 10, 1024)?,
+        store.conversation_records("main", 0, i64::MAX, 10, 1024)?,
+    ] {
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].kind, "related_finding");
+    }
+    Ok(())
+}

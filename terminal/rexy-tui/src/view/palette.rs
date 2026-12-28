@@ -43,14 +43,18 @@ pub(super) fn palette_view(frame: &mut Frame, app: &App, palette: &Palette, menu
             ));
         }
     } else {
-        lines.push(Line::styled("No matching commands", muted(surface)));
+        lines.push(Line::styled("No matching actions", muted(surface)));
     }
     let hint = list_hint(matches.len(), palette.position, rows, action_hint(selected));
     search_menu(
         frame,
         menu,
-        "Commands",
-        &dialog::Input::new(&palette.query, "Search commands"),
+        if matches!(palette.priority, actions::Priority::Pending) {
+            "Needs attention"
+        } else {
+            "Actions"
+        },
+        &dialog::Input::new(&palette.query, "Search actions"),
         lines,
         &hint,
         surface,
@@ -80,7 +84,7 @@ impl Suggestions {
         }
         let position = app.slash?;
         let prefix = actions::slash_prefix(&app.composer.text)?;
-        let entries = app.command_entries(actions::Priority::Regular);
+        let entries = app.slash_entries(prefix);
         let matches = actions::slash_matches(prefix, &entries);
         Some(Self {
             title: None,
@@ -144,6 +148,30 @@ impl Suggestions {
 
 pub(super) fn action_hint(entry: Option<&actions::Entry>) -> &'static str {
     match entry {
+        Some(entry)
+            if matches!(
+                entry.name.as_str(),
+                ":review"
+                    | ":answer"
+                    | "commands"
+                    | "edits"
+                    | "sub-agents"
+                    | "inspect-sub-agent"
+                    | "inspect-sub-agent-proposal"
+                    | "cancel-sub-agent"
+                    | "models"
+                    | "sessions"
+                    | "queue"
+                    | "help"
+                    | "roadmap"
+                    | "mode"
+                    | "delegation"
+                    | "verify-task"
+                    | "verify-file"
+            ) =>
+        {
+            "Enter Open"
+        }
         Some(entry) if entry.takes_arguments => "Enter Add arguments",
         Some(_) => "Enter Run",
         None => "",

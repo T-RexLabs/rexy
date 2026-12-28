@@ -104,13 +104,19 @@ impl Hooks {
     /// # Errors
     ///
     /// Returns an error if the runner path cannot be resolved.
-    pub(crate) fn install(self, gateway: &mut Gateway<'_>) -> io::Result<()> {
-        if self.scripts.is_empty() {
-            return Ok(());
-        }
-        let runner = Runner::installed()?;
+    pub(crate) fn install(
+        self,
+        gateway: &mut Gateway<'_>,
+        mut delegation: crate::delegation::Gate,
+    ) -> io::Result<()> {
+        let runner = (!self.scripts.is_empty())
+            .then(Runner::installed)
+            .transpose()?;
         gateway.set_turn_policy(move |context, tool, arguments| {
-            self.refusal(&runner, context, tool, arguments)
+            runner
+                .as_ref()
+                .and_then(|runner| self.refusal(runner, context, tool, arguments))
+                .or_else(|| delegation.refusal(context, tool, arguments))
         });
         Ok(())
     }

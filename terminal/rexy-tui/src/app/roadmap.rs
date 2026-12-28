@@ -5,6 +5,21 @@ use serde_json::Value;
 use std::{fmt::Write as _, io};
 
 impl App {
+    pub(super) fn show_roadmap(&mut self, goal: &Value) {
+        let Some(source) = goal["source"].as_i64() else {
+            self.show_task_result("");
+            return;
+        };
+        let mut text = describe(goal);
+        if let Some(history) = self.tasks.get(&source) {
+            let _ = write!(text, "\nVerification\n{}", history.details());
+        }
+        self.show_result("Current task · Work roadmap", text);
+        if let Some(view) = self.result.as_mut() {
+            view.task_source = Some(source);
+        }
+    }
+
     pub(super) fn roadmap_command(
         &mut self,
         arguments: &str,
@@ -50,6 +65,26 @@ fn status(task: &Value) -> &str {
     }
 }
 
+fn describe_plan(text: &mut String, goal: &Value) {
+    if let Some(steps) = goal["steps"].as_array() {
+        text.push_str("\nPlan\n");
+        for (index, step) in steps.iter().filter_map(Value::as_str).enumerate() {
+            let _ = writeln!(text, "  {}. {step}", index + 1);
+        }
+    }
+    if let Some(agents) = goal["agents"].as_array().filter(|items| !items.is_empty()) {
+        text.push_str("\nSub-agents\n");
+        for agent in agents {
+            let label = agent["assignment"].as_str().unwrap_or("Sub-agent");
+            let state = super::delegation::state(
+                agent["status"].as_str().unwrap_or("unknown"),
+                agent["suspension"].as_str(),
+            );
+            let _ = writeln!(text, "  #{}  {label} · {state}", agent["id"]);
+        }
+    }
+}
+
 pub(super) fn describe(goal: &Value) -> String {
     let Some(tasks) = goal["tasks"].as_array() else {
         return "No matching work roadmap in this session.".into();
@@ -59,7 +94,7 @@ pub(super) fn describe(goal: &Value) -> String {
     let done = count("Done");
     let total = tasks.len() - count("Deferred") - count("Removed");
     let mut text = format!(
-        "Goal #{}  {}\nReported done {done}/{}    Attempts {attempts}",
+        "Goal #{}  {}\nAcceptance criteria · Reported done {done}/{}    Attempts {attempts}",
         goal["source"],
         goal["objective"].as_str().unwrap_or_default(),
         total
@@ -90,6 +125,8 @@ pub(super) fn describe(goal: &Value) -> String {
         let _ = write!(text, "    Needs review {warnings}");
     }
     text.push('\n');
+    describe_plan(&mut text, goal);
+    text.push_str("\nOutcomes\n");
     let priority = goal["priority"].as_array();
     let mut ordered: Vec<_> = tasks.iter().collect();
     ordered.sort_by_key(|task| {

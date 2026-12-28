@@ -842,7 +842,7 @@ fn tool_history_links_dispatches_and_returns_owned_outputs() -> Result<()> {
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].turn, prompt.sequence);
     assert!(matches!(&records[0].item,
-        ActivityItem::Tool { name, outcome: ToolOutcome::Succeeded, call_id, summary }
+        ActivityItem::Tool { name, outcome: ToolOutcome::Succeeded, call_id, edit_id: None, summary }
             if name == "workspace.read" && call_id.as_ref() == Some(&call.id)
                 && summary.as_deref() == Some("Line 1")
     ));
@@ -1547,6 +1547,24 @@ fn operator_can_list_and_cancel_only_children_in_the_selected_parent_attempt() -
     Ok(())
 }
 
+fn delegate_new_work(server: &mut Server) -> Result<()> {
+    server.call(&Call::SessionDelegation {
+        session: "interactive".into(),
+        mode: Some(rexy_protocol::DelegationMode::Manual),
+    })?;
+    server.send(
+        "interactive",
+        "new",
+        r#":delegate {"question":"Check this excerpt"}"#,
+    )?;
+    server.until("interactive", 0, |_, events| {
+        messages(events)
+            .iter()
+            .any(|text| text.starts_with("I received the sub-agent"))
+    })?;
+    Ok(())
+}
+
 #[test]
 fn durable_child_work_requires_opt_in_after_restart() -> Result<()> {
     use harness_store::{
@@ -1589,6 +1607,10 @@ fn durable_child_work_requires_opt_in_after_restart() -> Result<()> {
         messages(&events),
         ["Ordinary prompt", "Received: Ordinary prompt"]
     );
+    assert!(!store.session_has_run("child")?);
+
+    // Activating the new pool for this launch must still exclude older work.
+    delegate_new_work(&mut server)?;
     assert!(!store.session_has_run("child")?);
     drop(server);
 
@@ -1708,10 +1730,85 @@ fn sub_agent_worker_limit_allows_two_overlapping_runs() -> Result<()> {
 }
 
 #[test]
+fn delegation_default_and_session_override_survive_restart() -> Result<()> {
+    use rexy_protocol::DelegationMode::{Ask, Auto, Off};
+    let root = tempfile::tempdir()?;
+    let user = root.path().join("user.lua");
+    let options = ["--config", user.to_str().ok_or("config path")?];
+    fs::write(
+        &user,
+        "return { delegation = { mode = 'ask', max_workers = 3 } }",
+    )?;
+    let mut server = Server::with_options(root.path(), 0, &options)?;
+    for session in ["custom", "inherited"] {
+        server.open(session)?;
+        assert_eq!(server.history(session, 0)?.delegation, Some(Ask));
+    }
+    server.call(&Call::SessionDelegation {
+        session: "custom".into(),
+        mode: Some(Off),
+    })?;
+    drop(server);
+    fs::write(&user, "return { delegation = { max_workers = 5 } }")?;
+    let mut server = Server::with_options(root.path(), 0, &options)?;
+    assert_eq!(server.history("custom", 0)?.delegation, Some(Off));
+    assert_eq!(server.history("inherited", 0)?.delegation, Some(Auto));
+    Ok(())
+}
+
+#[test]
+fn approval_cannot_start_a_second_request() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start(root.path(), 0)?;
+    server.open("parent")?;
+    let mut cursor = 0;
+    server.call(&Call::SessionDelegation {
+        session: "parent".into(),
+        mode: Some(rexy_protocol::DelegationMode::Ask),
+    })?;
+    let mut previous = None;
+    for (id, approve) in [("first", true), ("next", false)] {
+        server.send(
+            "parent",
+            id,
+            r#":delegate {"question":"Review the excerpt","context":"One"}"#,
+        )?;
+        server.until("parent", cursor, |page, _| page.access.is_some())?;
+        let request = server
+            .history("parent", cursor)?
+            .access
+            .ok_or("Missing decision")?;
+        assert_ne!(previous.as_ref(), Some(&request.id));
+        assert_eq!(request.assignments.len(), 1);
+        server.call(&Call::AccessDecide {
+            session: "parent".into(),
+            id: request.id.clone(),
+            approve,
+        })?;
+        previous = Some(request.id);
+        let (end, _) = server.until("parent", cursor, |_, events| {
+            ended(events)
+                && (!approve
+                    || messages(events)
+                        .iter()
+                        .any(|text| text.starts_with("I received the sub-agent")))
+        })?;
+        cursor = end;
+    }
+    let store = harness_store::Store::open(offline_database(root.path())?)?;
+    assert_eq!(store.recent_children("parent", "rexy-user")?.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn root_model_can_delegate_and_receive_advice() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut server = Server::with_options(root.path(), 150, &["--sub-agents"])?;
     server.open("parent")?;
+    server.call(&Call::SessionDelegation {
+        session: "parent".into(),
+        mode: Some(rexy_protocol::DelegationMode::Manual),
+    })?;
     server.send(
         "parent",
         "delegate",
@@ -1812,6 +1909,10 @@ fn scoped_explorer_read(
     std::fs::write(workspace.join("report.txt"), "outside finding")?;
     let mut server = Server::with_options(root.path(), 0, options)?;
     server.open("parent")?;
+    server.call(&Call::SessionDelegation {
+        session: "parent".into(),
+        mode: Some(rexy_protocol::DelegationMode::Manual),
+    })?;
     let mut arguments = serde_json::json!({
         "question": ":read report.txt",
         "context": "first line\nsecond line",
@@ -1841,6 +1942,24 @@ fn scoped_explorer_read(
             let pins = store.session_tools(&explorer.session)?;
             assert_eq!(pins.len(), expected_pins);
             assert!(pins.iter().any(|pin| pin.name == "subagent.read"));
+            let turn = store
+                .latest_model_turn(&explorer.session)?
+                .ok_or("missing explorer turn")?;
+            let request: harness_runtime::model::Request = serde_json::from_slice(
+                &store.event_payload(&explorer.session, turn.input_sequence)?,
+            )?;
+            let intent = request
+                .messages
+                .iter()
+                .find(|item| item.kind == "tool_intent")
+                .ok_or("read result without its call")?;
+            assert!(intent.action_id.is_some());
+            assert!(request
+                .messages
+                .iter()
+                .any(|item| item.kind == "tool_result"
+                    && item.action_id == intent.action_id
+                    && item.text.contains("scoped finding")));
             if let Some(profile) = profile {
                 let payload = store
                     .explorer_request(&explorer.session)?
@@ -2953,6 +3072,10 @@ fn saved_parent_model_wait_resumes_after_operator_cancels_the_explorer() -> Resu
     assert_eq!(payload["child_goal"], goal_id);
     assert_eq!(payload["status"], "cancelled");
     assert!(payload.get("reply").is_none());
+    let (source, _) = store
+        .latest_user_message("parent")?
+        .ok_or("missing request")?;
+    assert_eq!(turn.owner_source, Some(source));
     Ok(())
 }
 
@@ -5455,6 +5578,20 @@ fn applied_edit_links_survive_restart_and_fetch_the_full_patch() -> Result<()> {
         .filter_map(|event| event.edit_diff_id)
         .collect();
     assert_eq!(replayed, [id, second]);
+    let activity = history.activity.ok_or("missing edit activity")?;
+    let applied: Vec<_> = activity
+        .records
+        .iter()
+        .filter_map(|record| match &record.item {
+            ActivityItem::Tool {
+                edit_id: Some(edit),
+                summary: Some(label),
+                ..
+            } if label == "Applied" => Some(*edit),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(applied, [id, second]);
     for (id, expected) in [(id, "+First edit"), (second, "+Second edit 表")] {
         let diff = server.call(&Call::EditDiff {
             session: "edits".into(),
@@ -5861,7 +5998,7 @@ fn check_failed_command_display(server: &mut Server, policy: &str) -> Result<()>
         .ok_or("Missing command dispatch")?;
     assert_eq!(dispatch.label.as_deref(), Some("Run /bin/sh"));
     assert!(activity.records.iter().any(|record| matches!(&record.item,
-        ActivityItem::Tool { name, outcome: ToolOutcome::Failed, call_id, summary }
+        ActivityItem::Tool { name, outcome: ToolOutcome::Failed, call_id, edit_id: None, summary }
             if name == "workspace.command" && call_id.as_ref() == Some(&dispatch.id)
                 && summary.as_deref() == Some("Exit code 7")
     )));

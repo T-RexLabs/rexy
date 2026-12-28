@@ -14,7 +14,26 @@ impl App {
         connection: &Connection,
     ) -> io::Result<()> {
         match call {
-            Call::CommandDecide { .. } => {
+            Call::CommandDecide {
+                session,
+                id,
+                decision,
+                ..
+            } => {
+                if self.session.as_ref() != Some(&session) {
+                    return Ok(());
+                }
+                if result["accepted"] == true {
+                    use rexy_protocol::CommandDecision;
+                    let message = match decision {
+                        CommandDecision::Approve => "Approved once",
+                        CommandDecision::Reject => "Rejected",
+                        CommandDecision::Withdraw => "Withdrawn",
+                        CommandDecision::Cancel => "Cancellation requested",
+                        _ => "Approved with saved permission",
+                    };
+                    self.local_notice(format!("Command #{id} · {message}"));
+                }
                 self.commands.deciding = false;
                 self.error = None;
                 self.refresh(connection)?;
@@ -25,7 +44,10 @@ impl App {
                         .save_output(id, serde_json::from_value(result)?);
                 }
             }
-            Call::EditDecide { .. } => {
+            Call::EditDecide { session, .. } => {
+                if self.session.as_ref() != Some(&session) {
+                    return Ok(());
+                }
                 self.edits.deciding = false;
                 self.error = None;
                 self.refresh(connection)?;

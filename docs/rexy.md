@@ -43,7 +43,7 @@ Once connected, press F1 to see what the server actually loaded: the default `in
 | Investigate without changing files | Press Shift+Tab until the session shows **Read-only**. Ask Rexy to locate the relevant code and cite file paths. |
 | Approve a plan and start work | Select **Plan**, ask for a plan, then review it. Switch to **Work** yourself and tell Rexy which scope to implement. Switching modes does not approve commands or start the work. See [workspace modes](#workspace-modes). |
 | Track work across requests | Ask “Where are we?” or click the progress row. Say “Continue” to [resume the current goal](#track-a-work-goal). |
-| Review and validate a change | Use F3 for staged edits and F2 for command requests and results. Read the diff and the command's execution policy separately. Run the agreed [project checks](#project-checks); if independent verification is enabled, inspect **Task details** for its separate verdict. |
+| Review and validate a change | Open **Review diff** for a staged edit or **Details** for a command. Use F2 for command results. Read the diff and the command's execution policy separately. Run the agreed [project checks](#project-checks); if independent verification is enabled, inspect **Task details** for its separate verdict. |
 | Undo an applied edit | In Work, run `/revert-edit ID`, then review the new reverse diff in F3. If the file changed since the original edit, Rexy will not overwrite the newer contents. See [reviewed edits](#reviewed-edits). |
 | Pick up where you left off | Use Ctrl+S to reopen a session in the current workspace or Ctrl+P → **Open another workspace** to switch first. If the server disconnected, use Ctrl+R to reconnect. See [keyboard shortcuts](#keyboard-shortcuts) and [keep the server running](#keep-the-server-running). |
 | Diagnose a missing dependency or tool | If Rexy cannot start, run [doctor](#troubleshoot-startup). If connected, use F1 to see sandbox status and F2 for the actual command result. A host binary is not necessarily installed in the [native sandbox](#native-sandbox). |
@@ -61,7 +61,7 @@ Once connected, press F1 to see what the server actually loaded: the default `in
 
 Run `/help` to open the same searchable command list as Ctrl+P. The list shows shortcuts where available.
 
-Press Ctrl+P to search for actions by name or intent, such as `approve`, `undo`, or `switch project`. You can also type `/` in the composer to browse slash commands. After typing `/permissions `, `/verify-task `, or `/knowledge ` (including the space), press Tab to complete an argument. Choosing a suggestion only edits the composer; press Enter to run the completed command.
+Press Ctrl+P to search for actions by name or intent, such as `approve`, `undo`, or `switch project`. Type `/` to see common conversation actions. During work the list also includes `/steer` and `/queue-next`. Type a prefix to find more commands, including Lua commands. After typing `/permissions `, `/verify-task `, or `/knowledge ` (including the space), press Tab to complete an argument. Choosing a suggestion only edits the composer; press Enter to run the completed command.
 
 For local workspaces, type `/switch ` and press Tab to see recent directories. Type the beginning of the absolute path before pressing Tab to narrow the list. Selecting a path fills the composer without switching; press Enter again to connect. Rexy remembers local workspace paths in its state directory after connecting successfully. This history does not grant trust, and it does not include attached endpoints. You can still enter an absolute path directly, including paths with spaces, without quotes.
 
@@ -147,8 +147,8 @@ From a source checkout, `make tui-smoke` also creates a disposable example. Try 
 |---|---|
 | `hello` | The reply streams in and finishes as `Received: hello`. |
 | `:read sample.txt` | Rexy shows the original text `before`. |
-| `:edit {"path":"sample.txt","content":"after"}` | Press F3 and Enter to see the diff. Press A to apply it. When you see **Applied**, press F3 to return. Enter `:read sample.txt` again to see `after`. |
-| `:run ["/usr/bin/printf","%s","two words"]` | With a command backend available, press F2 and Enter to review the command. Check the arguments and policy. Press A to approve once. Wait for `two words` in the output, then press F2 to return. |
+| `:edit {"path":"sample.txt","content":"after"}` | Press Enter on **Review diff**. Press A to apply it. When you see **Applied**, press F3 to return. Enter `:read sample.txt` again to see `after`. |
+| `:run ["/usr/bin/printf","%s","two words"]` | With a command backend available, check the arguments and policy. Select **Allow once** with → and press Enter. Use F2 to check the output for `two words`. |
 
 Press F1 to check sandbox status. See the [native sandbox setup](#native-sandbox) if command execution is unavailable.
 
@@ -228,7 +228,7 @@ For both commits and pull requests, Rexy should state only reasons supported by 
 
 For research questions, Rexy should inspect relevant sources and implementation, follow incomplete results, and distinguish observed facts from inferences and unknowns. The depth of inspection depends on the request, not the length of the reply. Rexy should not provide unrequested effort or time estimates. Research does not require a separate mode or a task verification contract. External research still requires configured and allowed tools, such as an MCP search and fetch service.
 
-Interactive sessions continue across model calls and tool calls. Individual operations have timeouts, and the worker keeps a renewable lease while it works. You can pause a turn with Ctrl+C and continue it with Ctrl+R. Rexy accepts the former `worker.tool_calls` and `worker.tokens` settings for compatibility and reports that it ignores them. Framework callers can still use a bounded worker for evaluations and other jobs.
+Interactive sessions continue across model calls and tool calls. Individual operations have timeouts, and the worker keeps a renewable lease while it works. You can pause a turn with Ctrl+C and continue it with Ctrl+R. The interactive worker ignores `worker.tool_calls` and `worker.tokens`. These settings override the limits for sub-agent runs. Framework callers can still use a bounded worker for evaluations and other jobs.
 
 By default, an interactive ChatGPT or OpenAI Responses call can continue past five minutes while the model sends output. Each nonempty fragment of reply text, reasoning summary or tool arguments renews the five-minute window. Heartbeats and metadata do not renew it. Each call stops after at most 20 minutes. Other conversation adapters and summaries keep the 300-second deadline. Set `worker = { model_timeout_ms = 180000 }` in Lua to set a fixed three-minute deadline even if output continues.
 
@@ -439,11 +439,28 @@ The command palette and the model, session, and activity pickers open over the c
 
 Press Ctrl+P and type what you want to do. Try `undo` to find **Reverse applied edit**, `approve` to find command and edit reviews, or `sandbox status` to find **Workspace details**. Search terms help you find commands in the palette; they don't create new slash commands. Press Esc to close the palette without running an action.
 
+When the composer is idle, a new review appears below the conversation. It shows the requested work and its scope. A draft, an open panel or a selection keeps focus. Optional commands stay in the command list.
+
+- For sub-agents, outside access and commands, no action is selected. Use ← or →, Tab or a click to select an action. Press Enter to confirm. **Details** opens the full command review. Only that review offers saved grants.
+- Use ↑ and ↓ to scroll or Ctrl+F to expand. If more of the scope remains below the visible area, Enter on an approval shows the next page and clears the selection.
+- For **Review diff** or **Review patch**, Enter opens the proposed change. Read it before you press A to apply or R to reject.
+- Esc leaves the request pending. In the expanded view, press Esc first to return to the smaller view. Typing or pasting in an inline approval starts a draft. Rexy does not reopen a deferred review on each refresh.
+
+To return to pending work, click the status line or press Enter with an empty composer. If several kinds of review are pending, select one from the list. With a draft, use Ctrl+P. F2, F3 and F7 still open the full reviews.
+
+A model can use `ask_user` while it continues other work. Press Enter with an empty composer to open the question, or use **Answer question** in Ctrl+P. When all useful work depends on a decision, `request_user_input` ends the turn. Rexy opens the question below the conversation if the composer is empty and no other review needs attention.
+
+With the question open, press the number of an option to send it immediately. You can also move with ↑ and ↓ and press Enter. To write a reply, start typing or select **Write another answer**. Use that option if your reply starts with a choice number. Esc returns from the editor to the choices. Esc on the choices leaves the question for later. Rexy keeps unfinished answer text while you stay in the session. The question itself survives a restart.
+
+If you are typing when a question arrives, your draft keeps focus. Pressing Enter on a plain text draft offers two actions. **Answer the question** continues the original request. **Replace request with this message** starts a new request. An answer cannot approve a command, edit, external access or sub-agent.
+
+Select **Current task** in Ctrl+P or press F8 to inspect the plan, reported outcomes and related sub-agents. Use E for recorded task edits, S for session sub-agents and C for command history. The reported count measures acceptance criteria. The verification result is separate.
+
 Press Ctrl+F or run `/history` to search saved prompts and replies. Press Enter to jump to a result, then use Page Up or Page Down to read around it. Esc returns to the latest reply. Select a saved reply and press Ctrl+B to fork into a new session in the same workspace. The fork inherits the conversation through that reply and starts with fresh tool approvals, actions, and the workspace's default model. Its next model request includes the inherited messages that fit within the context limit.
 
 Run `/context` to see the event references in the latest saved model request, the number of memory entries, any clipped records, and the output limit. Input tokens appear when reported by the provider. Select a prompt or reply and press Enter to jump to it.
 
-When a reply is in progress, Enter submits a prompt for the next safe delivery boundary. Use `/steer MESSAGE` to explicitly correct current work at that boundary. Use `/queue-next MESSAGE` for independent follow-up work that must wait for the current run to end normally and any active goal checks or repairs to settle. If no work is active, the follow-up is delivered normally. A held follow-up stays in the durable queue across suspension and restart; it does not interrupt verification or wake a suspended run. Resume the current work or withdraw the follow-up if you no longer need it. The queue marks held prompts as **After current**. Press Ctrl+G or run `/queue` to list the next 32 prompts that the worker has yet to pick up. Press Enter to edit the selected prompt in place, or Delete to withdraw it. F5 refreshes the queue. If the prompt changes or the worker takes it during an edit, press F6 to move your edits to the composer as a follow-up draft. Ctrl+_ restores any draft you had there before.
+With a draft, choose **Queue after current work** or **Steer current work** in Ctrl+P to prepare the message. Press Enter to submit it or Ctrl+_ to undo the prefix. When a reply is in progress, Enter submits a prompt for the next safe delivery boundary. Use `/steer MESSAGE` to explicitly correct current work at that boundary. Use `/queue-next MESSAGE` for independent follow-up work that must wait for the current run to end normally and any active goal checks or repairs to settle. If no work is active, the follow-up is delivered normally. A held follow-up stays in the durable queue across suspension and restart; it does not interrupt verification or wake a suspended run. Resume the current work or withdraw the follow-up if you no longer need it. The queue marks held prompts as **After current**. Press Ctrl+G or run `/queue` to list the next 32 prompts that the worker has yet to pick up. Press Enter to edit the selected prompt in place, or Delete to withdraw it. F5 refreshes the queue. If the prompt changes or the worker takes it during an edit, press F6 to move your edits to the composer as a follow-up draft. Ctrl+_ restores any draft you had there before.
 
 If the server stops while the TUI is open, Ctrl+R brings back the session and any open queue edit. Rexy checks the current prompt revision before you can save the edit. For an attached session, start the server at the same endpoint before pressing Ctrl+R.
 
@@ -802,9 +819,36 @@ Press Ctrl+Q to close the client. The server continues to process admitted messa
 
 ## Experimental sub-agents
 
-Delegation is off by default. Run `rexy --standalone --sub-agents` for a private server, or add `--sub-agents` to the server command above and attach the client. Sub-agents use the server’s startup connection and model. Check that destination before you enable delegation. Sub-agent requests consume model quota.
+By default, Rexy can start independent work automatically. For example, one sub-agent can prepare the frontend while the parent implements the backend. The model sees the delegation rules from the first turn. For ordinary requests, the server offers the tools after a saved plan has at least two distinct steps and an acceptance outcome. Each assignment must explain its benefit. Simple requests should stay with the parent.
 
-Ask Rexy to delegate a specific question. The parent supplies the question and context, not its transcript or memory. Keep secrets out of both. Advisory sub-agents have no tools.
+Sub-agents use model quota. The defaults below apply to the workspace server. To change them, add a `delegation` table to the table returned by your user `init.lua`. Restart the server to reload it. Workspace configuration cannot set this policy.
+
+```lua
+return {
+  delegation = { mode = "auto", max_workers = 5 },
+}
+```
+
+Set `max_workers` to an integer from 1 to 16. The pool is shared across sessions. Extra work waits for a free worker. The limit of four assignments per message still applies.
+
+Type `/delegation` to inspect or override the mode for the current session. Finish or pause the current turn before changing it. An explicit session choice takes priority over the user setting and survives a restart. Changing the mode applies to new assignments. Use `/sub-agents` to inspect existing work.
+
+When a sub-agent runs, the activity area shows its assignment or the number running. Click this row or use `/sub-agents` to select an assignment. Press Enter to inspect it, P to inspect a pending patch or C to request cancellation. Confirm cancellation with Y.
+
+| Command | When a sub-agent can start |
+| --- | --- |
+| `/delegation auto` (default) | Start eligible assignments without a launch prompt. |
+| `/delegation ask` | Read the assignments, model and quota notice. Select **Start once** or **Continue alone** and press Enter. Esc leaves the group pending. Use **Review sub-agent request** in Ctrl+P to return. |
+| `/delegation manual` | Give a direct instruction or enable a trusted project instruction. There is no separate approval prompt. |
+| `/delegation off` | Block new assignments, including direct requests. |
+
+For a direct request, start the first line with `Use sub-agents to`, for example “Use sub-agents to review the API and the storage design independently.” This permits a proposal before a plan is saved. In Ask mode you still review the group. To request delegation for a trusted project, put `Rexy: use sub-agents` on its own line in `AGENTS.md` (or `CLAUDE.md` if there is no `AGENTS.md` in that directory) and start the server with `--workspace-config`. The project instruction still requires a plan and respects Ask mode.
+
+One user message permits one group of up to four assignments. A decline applies to the whole group. Sub-agents cannot delegate further. They use the server's startup connection and model unless you select a separate Explorer model. They consume model quota. The parent supplies the question and explicit context. Keep secrets out of both. Advisory sub-agents have no tools.
+
+The parent handles questions for the group. **Waiting for sub-agent** means the parent will resume when the assignment reports back or the wait expires. You can still answer a pending question. If an assignment stops, Rexy shows the reason with the parent reply. Use **Inspect suspended sub-agents** in Ctrl+P for details.
+
+A normal launch allows advice and, in Work mode without tool-call hooks, private patch proposals. Earlier assignments stay queued after a restart. Use `rexy --standalone --sub-agents` to resume eligible work and select roles explicitly. On a shared server, pass the flags to the server. With `--sub-agents`, the default role is advice only. Add `--implementation-sub-agents` for private patches. Use `--sub-agent-workers N` to override the configured pool size for this server. These flags keep the session policy for new requests.
 
 To allow explorer sub-agents, add `--explorer-scope DIRECTORY` alongside `--sub-agents`. Explorers can read, list, and search inside that one workspace-relative directory. Paths are relative to the assigned directory, and searches do not apply Git ignore rules. Choose a directory whose contents may be sent to the configured model. Explorer scope is unavailable with tool-call hooks configured. Neither role can edit files or delegate further.
 
@@ -814,17 +858,19 @@ Add `--explorer-profile review:2048:read,search` to give Explorer sub-agents a n
 
 Choose any subset of `read`, `list`, and `search`, or use `none` for no tools. The context limit can be 0–16,384 UTF-8 bytes and applies only to the `context` field, not the question or tool output. It is not a secret filter. On restart, the selected profile must still have the same name, limit, and tool set; changes to other profiles do not affect that attempt. An attempt started without a profile requires the server to still have none configured.
 
-To allow patch proposals in Work mode, run `rexy --standalone --sub-agents --implementation-sub-agents`. For a shared server, add both sub-agent flags to its startup command. Enable this only if the configured model may read the filtered workspace. The Explorer directory limit does not apply to implementation sub-agents. Tool-call hooks are incompatible with this option.
+An implementation assignment lists up to eight workspace-relative files. Assignments in the same group cannot claim overlapping paths. Rexy rejects patches outside the assigned files. The model can read the filtered workspace, including files outside the Explorer directory. Tool-call hooks prevent implementation assignments. Approval to start work does not apply the patch.
 
-An implementation sub-agent can read, list and search the original files and prepare a single patch. Each successful patch replaces its previous proposal. To allow tests, configure [project checks](#project-checks) and use `--workspace-config`. Each check runs on a disposable copy with the proposed patch. Test output and files created by the check cannot change the proposal. If the staged files change or you replace the workspace directory, review your changes and delegate again.
+Each implementation sub-agent works from a fixed copy of the filtered workspace taken when it receives the assignment. The parent can edit other files at the same time. The sub-agent cannot see these later edits. For an empty project, agree on the interface before assigning the frontend and backend.
 
-By default, one sub-agent can run alongside the parent. Add `--sub-agent-workers N` with `--sub-agents` to run up to `N` sub-agents concurrently across the server (1–16). Each parent attempt can have up to four open sub-agents, including advice pending review. Use `/sub-agents` to see recent sub-agents, their status, and returned advice. Use `/sub-agents GOAL ATTEMPT` to filter the list. To cancel pending work, use the `/cancel-sub-agent GOAL ATTEMPT SUB_AGENT` command shown for that sub-agent. A request already sent to the provider may still consume quota.
+Each successful private patch replaces the previous proposal. To allow tests, configure [project checks](#project-checks) and use `--workspace-config`. Each check runs on a disposable copy of the original files with the proposed patch. Test output cannot change the proposal. Run integration checks after applying the patch to test the combined changes.
+
+Each child run has default limits of eight model calls, twelve tool calls and 32,768 reported tokens. Each parent attempt can have up to four open sub-agents, including advice pending review. Use `/sub-agents` to see recent sub-agents, their status, and returned advice. Use `/sub-agents GOAL ATTEMPT` to filter the list. To cancel pending work, use the `/cancel-sub-agent GOAL ATTEMPT SUB_AGENT` command shown for that sub-agent. A request already sent to the provider may still consume quota.
 
 Use `/inspect-sub-agent GOAL ATTEMPT SUB_AGENT` from the list to see status, queued or imported steering, and a preview of settled findings. Imported means saved in the sub-agent's history, not necessarily seen by a model. Inspection does not switch sessions, expose raw tool or model data, or grant control of the sub-agent.
 
 Once the parent imports a settled result, its transcript shows the sub-agent's goal ID, attempt, and status alongside any advisory preview. **Needs review** means the findings have not been verified or approved. A cancelled result does not display a provisional reply.
 
-If an implementation proposal is available, `/inspect-sub-agent-proposal GOAL ATTEMPT SUB_AGENT SUB_AGENT_ATTEMPT` shows its saved diff from the owning parent session. Press `A` to apply the displayed patch in Work mode, `R` to reject it or `Esc` to leave without deciding. Rexy checks the saved workspace state before applying the patch.
+Open **Review patch** to inspect a pending proposal for this request. You can also use **Review sub-agent patch** in Ctrl+P. For older proposals, `/inspect-sub-agent-proposal GOAL ATTEMPT SUB_AGENT SUB_AGENT_ATTEMPT` shows its saved diff from the owning parent session. Press `A` to apply the displayed patch in Work mode, `R` to reject it or `Esc` to leave without deciding. Rexy checks the workspace directory identity and all files in the patch before writing. If a target changed or a proposed new file already exists, Rexy blocks the patch. Edits to unrelated files do not block new proposals. Older proposals still require the original workspace contents.
 
 The parent can wait for one sub-agent from the current user message. Rexy releases the parent worker while it waits. The parent resumes when the result arrives, when you steer the parent, or after 30 seconds. A restart preserves the original deadline. A timeout leaves the sub-agent running.
 
@@ -832,9 +878,9 @@ The parent model can queue short steering instructions for an open sub-agent it 
 
 The parent model can also request cancellation of sub-agents it delegated for the current user message. The request returns without waiting for the worker to stop and does not replace a completed result. To cancel work from an earlier message, use the operator command.
 
-The parent receives each result through its saved inbox. Findings have status `needs_review` and cannot verify a goal. To resume eligible work after a restart, start the server with `--sub-agents` again. Explorers also require the same scope, directory, and model selection. Replacing the directory at the same path does not preserve the assignment. The explorer scope requires a filesystem that reports directory creation times. With no scope, explorers stay queued.
+The parent receives each result through its saved inbox. Findings have status `needs_review` and cannot verify a goal. To resume eligible work after a restart, start the server with `--sub-agents`. Explorers also require the same scope, directory, and model selection. Replacing the directory at the same path does not preserve the assignment. The explorer scope requires a filesystem that reports directory creation times. With no scope, explorers stay queued.
 
-To resume an implementation assignment, enable the same role and keep the original workspace and model selection. Explorers and implementation sub-agents using API keys cannot resume after a server restart. The key source alone cannot confirm the account. If Rexy holds a sub-agent because its policy changed, cancel it and delegate again. You can cancel queued or held assignments even when sub-agents are disabled. Settling that cancellation does not call the model.
+To resume an implementation assignment, enable the same role and keep the original workspace and model selection. Rexy releases the temporary copy when the run ends without more scheduled work or the server exits. To recover without that copy, the filtered workspace must still match the original snapshot. Otherwise, cancel the assignment and delegate again. Explorers and implementation sub-agents using API keys cannot resume after a server restart. The key source alone cannot confirm the account. If Rexy holds a sub-agent because its policy changed, cancel it and delegate again. You can cancel queued or held assignments even when sub-agents are disabled. Settling that cancellation does not call the model.
 
 ## Workspace tools
 
@@ -1264,7 +1310,7 @@ On installed Windows, run `powershell -NoProfile -File ./scripts/check-windows-s
 
 ## Workspace modes
 
-New sessions start in **Work**. The mode belongs to the session and remains selected after reopening. Press Shift+Tab, type `/mode`, or select **Switch mode** in the command palette to cycle Work → Read-only → Plan → Work.
+New sessions start in **Work**. The mode belongs to the session and remains selected after reopening. Use `/mode` or **Switch mode** in the palette to choose a mode. Shift+Tab still cycles Work → Read-only → Plan → Work.
 
 - **Work** applies ordinary workspace edits and evaluates commands before running them. It verifies checkable work when you turn on `/verify-task`.
 - **Read-only** provides protected-path-filtered workspace inspection without commands, edits, external file access or task verification.
@@ -1280,9 +1326,9 @@ keymaps = { ["Shift+Tab"] = false, ["Alt+m"] = "mode" }
 
 Long diffs show a partial preview. Click the **Applied edit** header to inspect the whole patch, or press Alt+D for the last visible edit. Press Esc to return to the transcript.
 
-Ask for a preview to stage a diff. Press F3 to review staged edits. An edit that was pending before an upgrade still needs approval.
+Ask for a preview to stage a diff. Open **Review diff** or use F3 to find a staged edit. An edit that was pending before an upgrade still needs approval.
 
-When Rexy requests access outside the workspace, press F7 to see the operation and exact target. Press A to allow it once or D to deny it. Supported commands can receive a read-only copy of an approved input at `/workspace/.rexy-input`. Commands on a staged copy start with network access off. [Host commands](#host-commands-and-permissions) use a separate policy. On Linux, a qualified HTTPS relay can grant one command GET access to an approved host and port. The command uses `curl --unix-socket /tmp/rexy-https.sock http://localhost/PATH`. Linux commands can also declare text files to publish on success. Mac and Windows commands have a read-only project snapshot and private scratch.
+When Rexy requests access outside the workspace, check the operation and exact target. Select **Allow once** or **Deny** and press Enter. Use F7 to reopen the full review. Supported commands can receive a read-only copy of an approved input at `/workspace/.rexy-input`. Commands on a staged copy start with network access off. [Host commands](#host-commands-and-permissions) use a separate policy. On Linux, a qualified HTTPS relay can grant one command GET access to an approved host and port. The command uses `curl --unix-socket /tmp/rexy-https.sock http://localhost/PATH`. Linux commands can also declare text files to publish on success. Mac and Windows commands have a read-only project snapshot and private scratch.
 
 ## Project checks
 
@@ -1503,7 +1549,7 @@ An earlier host request or a review without automatic resumption appears as opti
 
 ## Command approvals
 
-Press F2, select a pending command and press Enter. Read the directory, arguments and execution policy. A host review shows whether the command can write to your workspace and use the network. A review of a staged copy includes the snapshot digest.
+Read the directory, arguments and execution policy. Select **Allow once**, **Details** or **Reject** and press Enter. To return to a pending command, press F2, select it and press Enter. A host review shows whether the command can write to your workspace and use the network. A review of a staged copy includes the snapshot digest.
 
 ![Review of cargo test counts_partial_pages with workspace writes allowed and network access off](screenshots/rexy-command.png)
 
@@ -1567,7 +1613,7 @@ cd /path/to/your/project
 REXY_GOAL_REGISTRY=/absolute/path/to/registry rexy
 ```
 
-Press Ctrl+P and select **Verify workspace file**. Complete the command with a workspace-relative path and expected UTF-8 text as JSON. Include any expected trailing newline.
+Press Ctrl+P and select **Verify workspace file**. Enter the workspace-relative path, press Enter, then type or paste the expected UTF-8 text. The direct command also accepts JSON. Include any expected trailing newline.
 
 ```text
 /verify-file {"path":"notes.txt","expected":"Approved\n"}

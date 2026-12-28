@@ -21,6 +21,7 @@ mod models;
 mod policy;
 mod progress;
 mod public_net;
+mod question;
 mod sandbox;
 #[cfg(target_os = "macos")]
 mod scratch;
@@ -222,21 +223,26 @@ fn serve_workspace(
         commands::PrivateChecks::new(&config.commands, readiness.clone()),
         stop.clone(),
     )?;
+    let children_enabled = Arc::new(AtomicBool::new(config.resume_children));
     let mut sub_agent_workers = Vec::new();
     for providers in config.sub_agent_providers.drain(..) {
-        let worker = worker_for(config.run_budget_ms, config.worker)?;
-        let explorer = worker_for(config.run_budget_ms, config.worker)?;
+        let worker = child_worker_for(config.run_budget_ms, config.worker)?;
+        let explorer = child_worker_for(config.run_budget_ms, config.worker)?;
         let implementation = if let Some(policy) = &implementation_policy {
-            let worker = worker_for(config.run_budget_ms, config.worker)?;
+            let worker = child_worker_for(config.run_budget_ms, config.worker)?;
             Some((worker, policy.clone()))
         } else {
             None
         };
-        let store = Store::open(&config.database)?;
+        let mut store = Store::open(&config.database)?;
+        if !config.resume_children {
+            store.skip_existing_children()?;
+        }
         sub_agent_workers.push(child_worker::ChildWorker::start(
             worker,
             explorer,
             store,
+            children_enabled.clone(),
             providers,
             explorer_scope.clone(),
             implementation,
@@ -248,6 +254,14 @@ fn serve_workspace(
         config.workspace_path.clone(),
         config.info.sandbox.https_grants,
     ));
+    let delegation_gate = delegation::Gate::new(
+        access.clone(),
+        children_enabled,
+        config.delegation,
+        config.offline,
+        config.info.model.clone(),
+        sub_agent_workers.len(),
+    );
     let worker_access = access.clone();
     let drafts = Arc::new(app::Drafts::default());
     let worker_drafts = drafts.clone();
@@ -293,13 +307,19 @@ fn serve_workspace(
                 config.commands,
             )
             .map_err(|error| error.to_string())?;
+            gateway
+                .register_turn_tool(question::Ask)
+                .map_err(|error| error.to_string())?;
             // Resolve existing pins even after an operator disables delegation.
             let delegation_store = delegation_enabled
                 .then(|| Store::open(&config.database))
                 .transpose()
                 .map_err(|error| error.to_string())?;
             gateway
-                .register_turn_tool(delegation::Spawn::Advisory(delegation_store))
+                .register_turn_tool(delegation::Spawn(
+                    delegation::Role::Advisory(delegation_store),
+                    config.delegation,
+                ))
                 .map_err(|error| error.to_string())?;
             let cancellation_store = delegation_enabled
                 .then(|| Store::open(&config.database))
@@ -327,14 +347,21 @@ fn serve_workspace(
                 .transpose()
                 .map_err(|error| error.to_string())?;
             gateway
-                .register_turn_tool(delegation::Spawn::Explorer(explorer_store))
+                .register_turn_tool(delegation::Spawn(
+                    delegation::Role::Explorer(explorer_store),
+                    config.delegation,
+                ))
                 .map_err(|error| error.to_string())?;
             let implementation_store = implementation_policy
+                .clone()
                 .map(|policy| Store::open(&config.database).map(|store| (store, policy)))
                 .transpose()
                 .map_err(|error| error.to_string())?;
             gateway
-                .register_turn_tool(implementation::Spawn(implementation_store))
+                .register_turn_tool(implementation::Spawn(
+                    implementation_store,
+                    config.delegation,
+                ))
                 .map_err(|error| error.to_string())?;
             knowledge::register(&mut gateway, &workspace, &worker_knowledge)
                 .map_err(|error| error.to_string())?;
@@ -342,6 +369,7 @@ fn serve_workspace(
                 let mut status = worker_readiness.host_status(host_commands);
                 let mode = crate::mode::get(store, session).ok();
                 status["workspace_mode"] = serde_json::json!(mode);
+                status["delegation"] = config.delegation.status(store, session);
                 let profile = crate::mode::profile(store, session).ok();
                 status["command"]["reviewer"] = reviewer.into();
                 if reviewer == "automatic_with_escalation"
@@ -381,7 +409,7 @@ fn serve_workspace(
                 .map_err(|error| error.to_string())?;
             config
                 .hooks
-                .install(&mut gateway)
+                .install(&mut gateway, delegation_gate)
                 .map_err(|error| error.to_string())?;
             let routes = std::cell::RefCell::new(routes);
             while !worker_stop.load(Ordering::Relaxed) {
@@ -391,10 +419,18 @@ fn serve_workspace(
                     &now_ms,
                 )
                 .and_then(|outcome| match outcome {
-                    Outcome::Idle => harness_runtime::worker::settle_implementation_cancellation(
-                        &mut worker_store,
-                        &now_ms,
-                    ),
+                    Outcome::Idle => {
+                        let outcome = harness_runtime::worker::settle_implementation_cancellation(
+                            &mut worker_store,
+                            &now_ms,
+                        )?;
+                        if outcome != Outcome::Idle {
+                            if let Some(policy) = &implementation_policy {
+                                policy.release_finished(&worker_store);
+                            }
+                        }
+                        Ok(outcome)
+                    }
                     _ => Ok(outcome),
                 })
                 .and_then(|outcome| match outcome {
@@ -459,6 +495,7 @@ fn serve_workspace(
         handle.thread().clone(),
         drafts,
         app::WorkspaceContext {
+            delegation: config.delegation,
             progress,
             memory,
             history,
@@ -708,6 +745,32 @@ fn review_timeout(settings: config::WorkerSettings) -> Option<std::num::NonZeroU
         .or(std::num::NonZeroU32::new(120_000))
 }
 
+// Child assignments are bounded runs. The interactive worker's continuous
+// context would bypass the model, tool and reported-token limits.
+fn child_worker_for(
+    run_budget_ms: Option<u32>,
+    settings: config::WorkerSettings,
+) -> Result<Worker, Failure> {
+    let mut limits = Limits {
+        context_bytes_per_record: CONTEXT_BYTES_PER_RECORD,
+        ..Limits::default()
+    };
+    if let Some(duration) =
+        run_budget_ms.or_else(|| model_timeout(settings).map(std::num::NonZeroU32::get))
+    {
+        limits.duration_ms = duration;
+    }
+    if let Some(tokens) = settings.tokens {
+        limits.tokens = tokens.get();
+    }
+    if let Some(calls) = settings.tool_calls {
+        limits.tool_calls = calls.get();
+    }
+    Ok(Worker::new(limits)?
+        .with_context_token_limit(settings.context_tokens)
+        .with_unknown_model_limits(settings.model_context_tokens, settings.model_output_tokens))
+}
+
 fn worker_for(
     run_budget_ms: Option<u32>,
     settings: config::WorkerSettings,
@@ -759,6 +822,7 @@ fn workspace_tool_pins(extensions: &extensions::Registry) -> Vec<ToolPin<'_>> {
     pins.push(harness_runtime::gateway::SEARCH_CONTEXT);
     pins.push(harness_runtime::gateway::SAVED_TASK_DRAFT);
     // Availability is checked on each turn and again before dispatch.
+    pins.push(question::PIN);
     pins.push(delegation::PIN);
     pins.push(delegation::EXPLORE);
     pins.push(implementation::PIN);

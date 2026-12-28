@@ -224,6 +224,14 @@ impl Edits {
             .state)
     }
 
+    pub(crate) fn action_state(
+        &self,
+        session: &str,
+        action: &str,
+    ) -> rusqlite::Result<Option<(i64, EditState)>> {
+        self.ledger.action_state(session, action)
+    }
+
     pub(crate) fn applied_preview(
         &self,
         session: &str,
@@ -368,8 +376,7 @@ impl Edits {
             .is_none_or(|edit| edit.state == EditState::Pending)
             && approve
         {
-            proposal.check_write_paths()?;
-            proposal.base.restore(&self.workspace, &|| false)?;
+            proposal.check_targets(&self.workspace)?;
         }
         let edit = if let Some(edit) = existing {
             edit
@@ -889,7 +896,7 @@ fn pending(id: i64) -> Outcome {
     Outcome::Succeeded(json!({
         "edit_id": id,
         "approval_required": true,
-        "review_instructions": "Press F3, select the edit, press Enter to open the diff, then A to apply."
+        "review_instructions": "Open Review diff, or select the edit in F3 and press Enter. Press A in the diff to apply."
     }))
 }
 

@@ -128,8 +128,36 @@ impl App {
         row: u16,
         connection: &Connection,
     ) -> io::Result<()> {
+        if let Some(review) = self.inline.as_mut() {
+            if self.viewport.review_target.as_ref() == Some(&review.target) {
+                if let Some(index) = self
+                    .viewport
+                    .review_buttons
+                    .iter()
+                    .position(|rect| rect.contains((column, row).into()))
+                {
+                    review.selected = Some(index);
+                }
+            }
+            return Ok(());
+        }
         if self.has_surface() || self.access_review.is_some() {
             return Ok(());
+        }
+        if self
+            .viewport
+            .agents
+            .is_some_and(|area| area.contains((column, row).into()))
+        {
+            self.delegation_command(crate::actions::Action::Children, "", connection)?;
+            return Ok(());
+        }
+        if self
+            .viewport
+            .pending
+            .is_some_and(|area| area.contains((column, row).into()))
+        {
+            return self.open_pending(connection);
         }
         if self
             .viewport
@@ -163,7 +191,9 @@ impl App {
     }
 
     pub(crate) fn scroll_wheel(&mut self, down: bool) {
-        if self.session.is_some() && !self.has_surface() && self.access_review.is_none() {
+        if let Some(review) = self.inline.as_mut() {
+            review.scroll(down, 3);
+        } else if self.session.is_some() && !self.has_surface() && self.access_review.is_none() {
             self.scroll_transcript(down, 3);
         }
     }

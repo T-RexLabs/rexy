@@ -12,11 +12,13 @@ use harness_store::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use snapshots::Snapshots;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
 
+mod snapshots;
 mod tools;
 pub(crate) use tools::register;
 
@@ -31,12 +33,16 @@ pub(crate) struct Policy {
     generation: Option<[u8; 16]>,
     checks: crate::commands::PrivateChecks,
     stop: Arc<AtomicBool>,
+    snapshots: Snapshots,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Brief {
     question: String,
+    #[serde(default)]
+    benefit: String,
+    files: Vec<String>,
     #[serde(default)]
     context: String,
 }
@@ -45,6 +51,8 @@ struct Brief {
 #[serde(deny_unknown_fields)]
 struct Assignment {
     question: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    files: Vec<String>,
     context: String,
     selection: Selection,
     generation: Option<[u8; 16]>,
@@ -89,7 +97,12 @@ impl Policy {
             generation,
             checks,
             stop,
+            snapshots: Snapshots::default(),
         })))
+    }
+
+    pub(crate) fn release_finished(&self, store: &Store) {
+        self.snapshots.release_finished(store);
     }
 
     fn assignment(&self, bytes: &[u8]) -> Option<Assignment> {
@@ -128,11 +141,16 @@ impl Policy {
     }
 }
 
-pub(crate) struct Spawn(pub(crate) Option<(Store, Arc<Policy>)>);
+pub(crate) struct Spawn(
+    pub(crate) Option<(Store, Arc<Policy>)>,
+    pub(crate) crate::delegation::Policy,
+);
 
 fn brief(arguments: &Value) -> Result<Brief, &'static str> {
     let brief = Brief::deserialize(arguments).map_err(|_| "invalid_delegation_brief")?;
-    if brief.question.trim().is_empty()
+    crate::delegation::files(arguments)?;
+    if brief.benefit.len() > 256
+        || brief.question.trim().is_empty()
         || brief.question.len() > 2_048
         || brief.context.len() > crate::workspace_tools::MAX_DELEGATION_CONTEXT_BYTES
     {
@@ -161,17 +179,22 @@ impl TurnTool for Spawn {
     }
 
     fn available_for(&self, store: &Store, session: &str) -> bool {
-        self.0.is_some() && crate::mode::writable(store, session)
+        self.0.is_some()
+            && crate::mode::writable(store, session)
+            && crate::delegation::offer(store, session, self.1)
     }
 
     fn description(&self) -> &'static str {
-        "Delegate a bounded implementation task. The sub-agent can prepare a patch and run configured checks in disposable snapshots. Only the operator can apply its proposal. Send explicit context, not secrets."
+        "Delegate an independent private patch and configured checks. Use the same delegation rules as subagent.spawn. Only the operator can apply it."
     }
 
     fn argument_schema(&self) -> Value {
         json!({
-            "type":"object", "additionalProperties":false, "required":["question"],
-            "properties":{"question":{"type":"string"}, "context":{"type":"string"}},
+            "type":"object", "additionalProperties":false, "required":["question","files"],
+            "properties":{"question":{"type":"string"}, "context":{"type":"string"},
+                "benefit":{"type":"string","maxLength":256,"description":"Why this work is independent and worth delegating"},
+                "files":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string"},
+                    "description":"Exclusive workspace-relative file paths for this patch. No overlap with other assignments."}},
         })
     }
 
@@ -194,11 +217,12 @@ impl TurnTool for Spawn {
         let Ok(brief) = brief(arguments) else {
             return Outcome::Failed("invalid_delegation_brief");
         };
-        let Ok((base, _)) = Base::capture(&policy.workspace, &stop) else {
+        let Ok((base, snapshot)) = Base::capture(&policy.workspace, &stop) else {
             return Outcome::Failed("implementation_base_unavailable");
         };
         let assignment = Assignment {
             question: brief.question,
+            files: brief.files,
             context: brief.context,
             selection: policy.selection.clone(),
             generation: policy.generation,
@@ -220,7 +244,15 @@ impl TurnTool for Spawn {
         if stop() || !crate::mode::writable(context.store(), context.session) {
             return Outcome::Failed("delegation_interrupted");
         }
-        match context.submit_implementation(store, &request, crate::now_ms()) {
+        // Publish the original before admission can wake another thread.
+        if !policy.snapshots.retain(&session, snapshot) {
+            return Outcome::Failed("implementation_snapshot_capacity");
+        }
+        let admitted = context.submit_implementation(store, &request, crate::now_ms());
+        if admitted.is_err() {
+            policy.snapshots.release(&session);
+        }
+        match admitted {
             Ok(_) => receipt(store, context.session, &session)
                 .unwrap_or(Outcome::Unknown("delegation_receipt_unavailable")),
             Err(harness_store::Error::ChildCapacity) => Outcome::Failed("delegation_capacity"),

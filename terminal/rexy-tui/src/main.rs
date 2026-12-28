@@ -110,13 +110,13 @@ struct Args {
 
 #[derive(Clone, clap::Args)]
 struct SubAgentOptions {
-    /// Enable experimental sub-agents for this private server.
+    /// Resume previous sub-agent assignments and select roles explicitly.
     #[arg(long, requires = "standalone")]
     sub_agents: bool,
     /// Allow implementation sub-agents to prepare private patches for review.
     #[arg(long, requires = "sub_agents")]
     implementation_sub_agents: bool,
-    /// Maximum number of sub-agents that can run concurrently (default: 1).
+    /// Maximum number of sub-agents that can run concurrently (default: 5).
     #[arg(long, requires = "sub_agents", value_parser = clap::value_parser!(u8).range(1..=16))]
     sub_agent_workers: Option<u8>,
     /// Allow read-only sub-agents in this one workspace-relative directory.
@@ -670,6 +670,10 @@ impl Drop for Screen {
     }
 }
 
+fn is_history_page(notice: &Notice) -> bool {
+    matches!(notice, Notice::Reply(rexy_protocol::Call::Events { .. }, _))
+}
+
 fn interact(
     terminal: &mut AppTerminal,
     screen: &mut Screen,
@@ -721,13 +725,10 @@ fn interact(
                 }
             }
         }
+        app.viewport.focus_held = selection.active() || editors.focused();
         while let Some(notice) = connection.receive() {
             let sending = app.sending_prompt();
-            let replay_page = app.replaying
-                && matches!(
-                    &notice,
-                    Notice::Reply(rexy_protocol::Call::Events { .. }, _)
-                );
+            let replay_page = app.replaying && is_history_page(&notice);
             match notice {
                 Notice::Rejected(rexy_protocol::Call::Initialize { .. }, issue)
                     if args.attach.is_none()

@@ -78,7 +78,7 @@ pub(crate) struct App {
     pub(crate) submission: Submission,
     command_draft: Option<Composer>,
     return_palette: Option<Palette>,
-    return_result: Option<ResultView>,
+    result_stack: Vec<ResultView>,
     session_drafts: BTreeMap<String, SessionDraft>,
     pub(crate) picker: Option<Picker>,
     pub(crate) session_editor: Option<sessions::Editor>,
@@ -90,6 +90,16 @@ pub(crate) struct App {
     pub(crate) current_model: Option<String>,
     pub(crate) context_window_tokens: Option<u32>,
     pub(crate) current_provider: Option<String>,
+    pub(crate) suspended_children: usize,
+    pub(crate) child_reviews: Vec<rexy_protocol::ChildReview>,
+    pub(crate) inline: Option<inline::Review>,
+    presented: Vec<inline::Target>,
+    access_sending: Option<String>,
+    pub(crate) question: Option<rexy_protocol::Question>,
+    answer_draft: Composer,
+    presented_question: Option<i64>,
+    delegation: Option<rexy_protocol::DelegationMode>,
+    verification: Option<bool>,
     pub(crate) access: Option<rexy_protocol::AccessRequest>,
     pub(crate) access_review: Option<(String, u16)>,
     pub(crate) permission_profile: Option<rexy_protocol::PermissionProfile>,
@@ -153,6 +163,7 @@ struct SessionDraft {
 }
 
 pub(crate) struct ResultView {
+    pub(crate) choices: Option<choices::Panel>,
     pub(crate) proposal: Option<delegation::ProposalReview>,
     pub(crate) title: &'static str,
     pub(crate) text: String,
@@ -255,6 +266,7 @@ pub(crate) enum Phase {
     Ready,
     Starting,
     Queued,
+    WaitingForAgent,
     Running,
     Pausing,
     Paused,
@@ -269,6 +281,7 @@ impl Phase {
             Self::Ready => "Ready",
             Self::Starting => "Starting…",
             Self::Queued => "Queued",
+            Self::WaitingForAgent => "Waiting for sub-agent",
             Self::Running => "Working",
             Self::Pausing => "Pausing",
             Self::Paused => "Paused",
@@ -283,11 +296,13 @@ impl Phase {
 }
 
 mod activity;
+pub(crate) mod choices;
 mod commands;
 mod compose;
 mod delegation;
 mod events;
 mod history;
+pub(crate) mod inline;
 mod input;
 mod learning;
 mod lua;
@@ -340,7 +355,7 @@ impl App {
             interrupted_queue: None,
             command_draft: None,
             return_palette: None,
-            return_result: None,
+            result_stack: Vec::new(),
             title: None,
             fallback_title: None,
             conversation: None,
@@ -360,6 +375,16 @@ impl App {
             current_provider: None,
             workspace_mode: None,
             permission_profile: None,
+            suspended_children: 0,
+            child_reviews: Vec::new(),
+            inline: None,
+            presented: Vec::new(),
+            access_sending: None,
+            question: None,
+            answer_draft: Composer::default(),
+            presented_question: None,
+            delegation: None,
+            verification: None,
             access: None,
             access_review: None,
             references: None,
@@ -421,6 +446,8 @@ impl App {
 
     fn disconnected(&mut self) {
         self.cancel_theme();
+        self.inline = None;
+        self.access_review = None;
         self.phase = Phase::Disconnected;
         self.submission = Submission::Idle;
         self.replaying = false;

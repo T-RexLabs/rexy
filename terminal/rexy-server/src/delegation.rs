@@ -14,6 +14,75 @@ pub(crate) const PIN: Capability<'static> = Capability {
     version: "1",
 };
 
+mod gate;
+pub(crate) use gate::{offer, Gate};
+
+#[derive(Clone, Copy)]
+pub(crate) struct Policy {
+    pub(crate) default_mode: rexy_protocol::DelegationMode,
+    pub(crate) project: bool,
+}
+
+impl Policy {
+    pub(crate) fn mode(
+        self,
+        store: &Store,
+        session: &str,
+    ) -> Result<rexy_protocol::DelegationMode, harness_store::Error> {
+        crate::mode::delegation(store, session, self.default_mode)
+    }
+
+    pub(crate) fn status(self, store: &Store, session: &str) -> Value {
+        use rexy_protocol::DelegationMode;
+        let mode = self.mode(store, session).unwrap_or(DelegationMode::Off);
+        let guidance = match mode {
+            DelegationMode::Off => "Delegation is disabled. Work alone.",
+            DelegationMode::Manual if !self.project => "Delegate only on a direct user instruction.",
+            _ => "Handle simple tasks alone. For parallel work, save two distinct steps and acceptance criteria with update_plan. Sub-agent tools appear on the next turn or earlier for direct requests. Follow the configured mode without asking in chat.",
+        };
+        let mut status =
+            json!({"mode":mode, "project_requested":self.project, "guidance":guidance});
+        if let Ok(Some(stops)) = suspended_assignments(store, session) {
+            status["suspended"] = stops;
+        }
+        status
+    }
+}
+
+const GUIDANCE: &str = "Handle simple tasks alone. Manual needs a direct request or trusted directive. Otherwise record steps and acceptance in update_plan. Delegate only independent work with a clear benefit, in one batch of up to four. Ask requires approval. If declined, continue alone. Omit secrets. Resolve findings in the parent and combine duplicate owner decisions into one question.";
+
+/// Share only the current request's stopped assignments, without child transcripts.
+fn suspended_assignments(
+    store: &Store,
+    session: &str,
+) -> Result<Option<Value>, harness_store::Error> {
+    if !store.current_request_has_children(session)? {
+        return Ok(None);
+    }
+    let Some((source, _)) = store.latest_user_message(session)? else {
+        return Ok(None);
+    };
+    let stopped: Vec<_> = store
+        .children_for_request(session, crate::app::ACTOR, source)?
+        .into_iter()
+        .filter_map(|child| Some(json!({"goal_id": child.goal_id, "reason": child.suspension?})))
+        .collect();
+    Ok((!stopped.is_empty()).then(|| json!(stopped)))
+}
+
+pub(crate) fn files(arguments: &Value) -> Result<Vec<String>, &'static str> {
+    let paths =
+        Vec::<String>::deserialize(&arguments["files"]).map_err(|_| "delegation_needs_files")?;
+    if !(1..=8).contains(&paths.len())
+        || paths
+            .iter()
+            .any(|path| !crate::workspace::automatic_write_path(path) || path.contains(['*', '?']))
+    {
+        return Err("delegation_needs_files");
+    }
+    Ok(paths)
+}
+
 const MAX_QUESTION_BYTES: usize = 2_048;
 
 pub(crate) const EXPLORE: Capability<'static> = Capability {
@@ -85,7 +154,9 @@ pub(crate) fn explorer_scope(
     Ok(Some(Arc::new(scope.with_profiles(profiles)?)))
 }
 
-pub(crate) enum Spawn {
+pub(crate) struct Spawn(pub(crate) Role, pub(crate) Policy);
+
+pub(crate) enum Role {
     Advisory(Option<Store>),
     Explorer(Option<(Store, Arc<ExplorerScope>)>),
 }
@@ -94,6 +165,8 @@ pub(crate) enum Spawn {
 #[serde(deny_unknown_fields)]
 struct Brief<'a> {
     question: &'a str,
+    #[serde(default)]
+    benefit: &'a str,
     #[serde(default)]
     context: &'a str,
     #[serde(default)]
@@ -112,7 +185,8 @@ fn brief<'a, 's>(
         Some(scope) => scope.select_profile(brief.profile)?,
         None => None,
     };
-    if brief.question.trim().is_empty()
+    if brief.benefit.len() > 256
+        || brief.question.trim().is_empty()
         || brief.question.len() > MAX_QUESTION_BYTES
         || brief.context.len() > explorer_context_bytes(profile)
     {
@@ -131,33 +205,36 @@ fn receipt(goal_id: i64, parent: &harness_store::ParentLink) -> Outcome {
 
 impl TurnTool for Spawn {
     fn capability(&self) -> Capability<'_> {
-        match self {
-            Self::Advisory(_) => PIN,
-            Self::Explorer(_) => EXPLORE,
+        match &self.0 {
+            Role::Advisory(_) => PIN,
+            Role::Explorer(_) => EXPLORE,
         }
     }
 
-    fn available_for(&self, _store: &Store, _session: &str) -> bool {
-        match self {
-            Self::Advisory(store) => store.is_some(),
-            Self::Explorer(config) => config.as_ref().is_some_and(|(_, scope)| scope.is_current()),
-        }
+    fn available_for(&self, store: &Store, session: &str) -> bool {
+        offer(store, session, self.1)
+            && match &self.0 {
+                Role::Advisory(store) => store.is_some(),
+                Role::Explorer(config) => {
+                    config.as_ref().is_some_and(|(_, scope)| scope.is_current())
+                }
+            }
     }
 
     fn description(&self) -> &'static str {
-        match self {
-            Self::Advisory(_) => {
-                "Start independent advisory work in an isolated session. The sub-agent sees only the question and explicit context, has no tools, and returns its result to this session asynchronously. Do not send secrets."
+        match &self.0 {
+            Role::Advisory(_) => {
+                "Get independent advice asynchronously. The sub-agent has only the question and context, no tools."
             }
-            Self::Explorer(_) => {
+            Role::Explorer(_) => {
                 "Start a read-only sub-agent using the operator-assigned directory and tool policy. It returns findings to this session asynchronously. Do not send secrets."
             }
         }
     }
 
     fn session_description(&self, _store: &Store, _session: &str) -> Option<String> {
-        let Self::Explorer(Some((_, scope))) = self else {
-            return None;
+        let Role::Explorer(Some((_, scope))) = &self.0 else {
+            return Some(GUIDANCE.to_owned());
         };
         let policy = match scope.profiles() {
             [] => format!("Allowed tools: read, list, search. Explicit context is limited to {MAX_DELEGATION_CONTEXT_BYTES} bytes."),
@@ -177,13 +254,14 @@ impl TurnTool for Spawn {
         let mut schema = json!({
             "type": "object",
             "properties": {
+                "benefit": {"type":"string","maxLength":256,"description":"Why this work is independent and worth delegating"},
                 "question": {"type": "string", "description": "A specific independent question"},
                 "context": {"type": "string", "description": "Only the excerpts needed to answer"}
             },
             "required": ["question"],
             "additionalProperties": false
         });
-        if let Self::Explorer(Some((_, scope))) = self {
+        if let Role::Explorer(Some((_, scope))) = &self.0 {
             let names: Vec<_> = scope.profiles().iter().map(ExplorerProfile::name).collect();
             if names.len() > 1 {
                 schema["required"] = json!(["question", "profile"]);
@@ -196,17 +274,17 @@ impl TurnTool for Spawn {
     }
 
     fn validate(&self, arguments: &Value) -> Result<(), &'static str> {
-        let scope = match self {
-            Self::Explorer(Some((_, scope))) => Some(&**scope),
+        let scope = match &self.0 {
+            Role::Explorer(Some((_, scope))) => Some(&**scope),
             _ => None,
         };
         brief(arguments, scope).map(|_| ())
     }
 
     fn execute(&mut self, context: &TurnContext<'_>, arguments: &Value) -> Outcome {
-        let (store, source, scope) = match self {
-            Self::Advisory(Some(store)) => (store, PIN.name, None),
-            Self::Explorer(Some((store, scope))) => (store, EXPLORE.name, Some(&**scope)),
+        let (store, source, scope) = match &mut self.0 {
+            Role::Advisory(Some(store)) => (store, PIN.name, None),
+            Role::Explorer(Some((store, scope))) => (store, EXPLORE.name, Some(&**scope)),
             _ => return Outcome::Failed("delegation_disabled"),
         };
         let (brief, profile) = match brief(arguments, scope) {
@@ -275,9 +353,9 @@ impl TurnTool for Spawn {
 
     fn reconcile(&mut self, context: &TurnContext<'_>) -> Option<Outcome> {
         let session = session_id(context);
-        let store = match self {
-            Self::Advisory(store) => store.as_ref()?,
-            Self::Explorer(config) => &config.as_ref()?.0,
+        let store = match &self.0 {
+            Role::Advisory(store) => store.as_ref()?,
+            Role::Explorer(config) => &config.as_ref()?.0,
         };
         for goal_id in store.session_goals(&session).ok()? {
             let parent = store.child_parent(goal_id).ok()??;
@@ -314,8 +392,8 @@ impl TurnTool for Cancel {
         CANCEL
     }
 
-    fn available_for(&self, _store: &Store, _session: &str) -> bool {
-        self.0.is_some()
+    fn available_for(&self, store: &Store, session: &str) -> bool {
+        self.0.is_some() && store.current_request_has_children(session).unwrap_or(false)
     }
 
     fn description(&self) -> &'static str {
@@ -367,12 +445,12 @@ impl TurnTool for Wait {
         WAIT
     }
 
-    fn available_for(&self, _store: &Store, _session: &str) -> bool {
-        self.0.is_some()
+    fn available_for(&self, store: &Store, session: &str) -> bool {
+        self.0.is_some() && store.current_request_has_children(session).unwrap_or(false)
     }
 
     fn description(&self) -> &'static str {
-        "Wait for one sub-agent delegated for the current owner message. Use its spawn receipt goal ID. The next model step resumes when the result arrives or after 30 seconds."
+        "Wait for one active sub-agent using its spawn receipt goal ID. Resume on result or after 30 seconds. Check host.delegation.suspended first. For suspended assignments complete what you can within scope, then report any gap and its cause. Never ask the user to retrieve an internal report."
     }
 
     fn argument_schema(&self) -> Value {
@@ -432,8 +510,8 @@ impl TurnTool for Steer {
         STEER
     }
 
-    fn available_for(&self, _store: &Store, _session: &str) -> bool {
-        self.0.is_some()
+    fn available_for(&self, store: &Store, session: &str) -> bool {
+        self.0.is_some() && store.current_request_has_children(session).unwrap_or(false)
     }
 
     fn description(&self) -> &'static str {

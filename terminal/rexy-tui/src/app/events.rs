@@ -192,6 +192,10 @@ impl App {
         self.pending_findings = page.pending_findings;
         if !page.more {
             self.work_goal = page.work_goal;
+            self.delegation = page.delegation;
+            self.verification = page.verification;
+            self.suspended_children = page.suspended_children;
+            self.child_reviews = page.child_reviews;
             self.activity.observe_edits(&page.edits);
             self.improvement_suggestion = page.improvement_suggestion;
         }
@@ -246,6 +250,9 @@ impl App {
         } else if self.phase == Phase::Paused {
             self.phase = Phase::Ready;
         }
+        if !page.more {
+            self.update_question(page.question);
+        }
         Ok(())
     }
 
@@ -273,6 +280,10 @@ impl App {
             {
                 self.suspension_detail = None;
                 self.phase = Phase::Queued;
+            }
+            EventItem::Suspended { reason, .. } if reason == "subagent_wait" => {
+                self.phase = Phase::WaitingForAgent;
+                self.suspension_detail = None;
             }
             EventItem::Suspended { reason, detail } => {
                 self.phase = if reason == "provider_retry_scheduled" {
@@ -313,14 +324,16 @@ impl App {
                     .or_default()
                     .record(sequence, *update);
             }
-            EventItem::User { text, .. } => {
-                self.transcript.push(Line::message(
-                    sequence,
-                    anchor,
-                    LineKind::User,
-                    text,
-                    metadata,
-                ));
+            EventItem::User { text, message_id } => {
+                // A decision answers the existing request. Keep recall and task
+                // navigation anchored to the prompt that started the work.
+                let (kind, text) = if message_id.starts_with("answer:") {
+                    (LineKind::Tool, format!("You answered · {text}"))
+                } else {
+                    (LineKind::User, text)
+                };
+                self.transcript
+                    .push(Line::message(sequence, anchor, kind, text, metadata));
             }
             EventItem::Assistant { text } => {
                 self.activity.observe_reply(sequence, anchor);

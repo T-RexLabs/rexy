@@ -65,6 +65,10 @@ impl Range {
 }
 
 impl Selection {
+    pub(crate) fn active(&self) -> bool {
+        self.press.is_some() || self.range.is_some()
+    }
+
     pub(crate) fn draw(&mut self, frame: &mut Frame<'_>, areas: &[Rect]) {
         let previous = self.text();
         let buffer = frame.buffer_mut();

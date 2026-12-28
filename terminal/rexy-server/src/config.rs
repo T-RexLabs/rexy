@@ -45,10 +45,10 @@ pub(crate) struct Args {
     /// Delay the offline provider for boundary checks.
     #[arg(long, requires = "offline", hide = true)]
     offline_delay_ms: Option<u64>,
-    /// Enable experimental sub-agents.
+    /// Resume previous sub-agent assignments and select roles explicitly.
     #[arg(long)]
     sub_agents: bool,
-    /// Maximum number of sub-agents that can run concurrently (default: 1).
+    /// Maximum number of sub-agents that can run concurrently (default: 5).
     #[arg(long, requires = "sub_agents", value_parser = clap::value_parser!(u8).range(1..=16))]
     sub_agent_workers: Option<u8>,
     /// Allow read-only sub-agents in this one workspace-relative directory.
@@ -117,6 +117,8 @@ pub(crate) struct Config {
     /// Operator hooks that can refuse tool calls.
     pub(crate) hooks: crate::policy::Hooks,
     pub(crate) provider: Box<dyn Provider + Send>,
+    pub(crate) resume_children: bool,
+    pub(crate) delegation: crate::delegation::Policy,
     pub(crate) sub_agent_providers: Vec<SubAgentProviders>,
     pub(crate) explorer_scope: Option<String>,
     pub(crate) explorer_profiles: Vec<crate::workspace_tools::ExplorerProfile>,
@@ -154,12 +156,17 @@ impl Args {
             .map_err(|error| Issue::repair(error.as_ref()).into())
     }
 
-    fn sub_agent_worker_count(&self) -> u8 {
-        if self.sub_agents {
-            self.sub_agent_workers.unwrap_or(1)
-        } else {
-            0
-        }
+    fn delegation_settings(
+        &self,
+        settings: &settings::Settings,
+    ) -> (crate::delegation::Policy, u8) {
+        let defaults = settings.delegation.unwrap_or_default();
+        let policy = crate::delegation::Policy {
+            default_mode: defaults.mode,
+            project: settings.project_delegation,
+        };
+        let workers = self.sub_agent_workers.or(defaults.max_workers).unwrap_or(5);
+        (policy, workers)
     }
 
     pub(crate) fn resolve(mut self) -> Result<Config, super::Failure> {
@@ -176,6 +183,7 @@ impl Args {
         }
         let worker = settings.worker();
         let commands = settings.commands()?;
+        let (delegation, workers) = self.delegation_settings(&settings);
         let hooks = settings.hooks();
         let state_dir = self.state_dir.take().map_or_else(default_state_dir, Ok)?;
         create_state_dir(&state_dir)?;
@@ -204,7 +212,8 @@ impl Args {
                 .map_err(|error| Issue::provider(error.as_ref(), can_configure))?;
             (provider, triage, Some(profile))
         };
-        let sub_agent_providers = self.connect_sub_agents(model_profile.as_ref())?;
+        let sub_agent_providers =
+            self.connect_sub_agents(model_profile.as_ref(), &hooks, workers)?;
         let account = model_profile
             .as_ref()
             .and_then(ModelProfile::chatgpt_account);
@@ -212,12 +221,8 @@ impl Args {
         let memory_scope = workspace_identity(&workspace);
         let mode = if self.offline { "offline" } else { "workspace" };
         let database = state_dir.join(format!("{mode}-{memory_scope}.sqlite3"));
-        let memory_directory = state_dir.join("memory");
-        create_state_dir(&memory_directory)?;
-        let memory_path = memory_directory.join(format!("{mode}.sqlite3"));
-        let shares_directory = state_dir.join("shares");
-        create_state_dir(&shares_directory)?;
-        let shares_path = shares_directory.join(format!("rexy-shares-{mode}.sqlite3"));
+        let memory_path = state_file(&state_dir, "memory", &format!("{mode}.sqlite3"))?;
+        let shares_path = state_file(&state_dir, "shares", &format!("rexy-shares-{mode}.sqlite3"))?;
         let readiness = Arc::new(crate::sandbox::Readiness::new(&workspace));
         let sandbox = readiness.info();
         Ok(Config {
@@ -245,6 +250,8 @@ impl Args {
             commands,
             hooks,
             provider,
+            resume_children: self.sub_agents,
+            delegation,
             sub_agent_providers,
             explorer_scope: self.explorer_scope,
             explorer_profiles: self.explorer_profile,
@@ -266,7 +273,11 @@ impl Args {
     fn connect_sub_agents(
         &self,
         profile: Option<&ModelProfile>,
+        hooks: &crate::policy::Hooks,
+        workers: u8,
     ) -> Result<Vec<SubAgentProviders>, super::Failure> {
+        let implementation =
+            self.implementation_sub_agents || (!self.sub_agents && hooks.is_empty());
         let explorer_profile = profile.filter(|_| self.explorer_scope.is_some());
         let connect_explorer = explorer_profile
             .map(|profile| profile.explorer_connector(self.explorer_model.as_deref()))
@@ -276,7 +287,7 @@ impl Args {
             .filter(|profile| profile.chatgpt_account().is_none())
             .map(|_| delegated_generation())
             .transpose()?;
-        let implementation_profile = profile.filter(|_| self.implementation_sub_agents);
+        let implementation_profile = profile.filter(|_| implementation);
         let connect_implementation = implementation_profile
             .map(ModelProfile::implementation_connector)
             .transpose()
@@ -286,7 +297,7 @@ impl Args {
             .map(|_| delegated_generation())
             .transpose()?;
         let delay = Duration::from_millis(self.offline_delay_ms.unwrap_or_default());
-        (0..self.sub_agent_worker_count())
+        (0..workers)
             .map(|_| {
                 let advisory = connect_advisory_provider(profile, delay)?;
                 let explorer = match &connect_explorer {
@@ -306,7 +317,7 @@ impl Args {
                         Some(connect) => Some(
                             connect().map_err(|error| Issue::provider(error.as_ref(), false))?,
                         ),
-                        None if self.implementation_sub_agents => Some(Box::new(Offline(delay))),
+                        None if implementation => Some(Box::new(Offline(delay))),
                         None => None,
                     },
                     implementation_generation,
@@ -314,6 +325,16 @@ impl Args {
             })
             .collect()
     }
+}
+
+fn state_file(
+    root: &std::path::Path,
+    directory: &str,
+    name: &str,
+) -> Result<PathBuf, super::Failure> {
+    let path = root.join(directory);
+    create_state_dir(&path)?;
+    Ok(path.join(name))
 }
 
 pub(crate) struct SubAgentProviders {
@@ -825,11 +846,11 @@ fn offline_tool_reply(message: &model::Message) -> String {
         );
     }
     if let Some(id) = result["edit_id"].as_i64() {
-        return format!("Edit #{id} needs approval. Press F3 to review the diff.");
+        return format!("Proposed edit #{id} for review.");
     }
     if let Some(id) = result["command_id"].as_i64() {
         if result["approval_required"] == true {
-            return format!("Command #{id} needs approval. Press F2 to review it.");
+            return format!("Requested approval for command #{id}.");
         }
         if let Ok(state) =
             serde_json::from_value::<rexy_protocol::CommandState>(result["state"].clone())
@@ -882,6 +903,39 @@ fn offline_tool_reply(message: &model::Message) -> String {
         lines.push("Results limited.".into());
     }
     lines.join("\n")
+}
+
+#[test]
+fn worker_pool_respects_configuration_and_explicit_override() -> Result<(), super::Failure> {
+    let root = tempfile::tempdir()?;
+    let user = root.path().join("init.lua");
+    let state = root.path().join("state");
+    let project = root.path().join("project");
+    fs::create_dir(&project)?;
+    let count = |extra: &[&str]| -> Result<usize, super::Failure> {
+        let options = Args::try_parse_from(
+            [
+                "rexy-server",
+                "--offline",
+                "--config",
+                user.to_str().ok_or("config path")?,
+                "--workspace",
+                project.to_str().ok_or("project path")?,
+                "--state-dir",
+                state.to_str().ok_or("state path")?,
+            ]
+            .into_iter()
+            .chain(extra.iter().copied()),
+        )?;
+        Ok(options.resolve()?.sub_agent_providers.len())
+    };
+    fs::write(&user, "return {}")?;
+    assert_eq!(count(&[])?, 5);
+    assert_eq!(count(&["--sub-agents"])?, 5);
+    fs::write(&user, "return { delegation = { max_workers = 3 } }")?;
+    assert_eq!(count(&[])?, 3);
+    assert_eq!(count(&["--sub-agents", "--sub-agent-workers", "1"])?, 1);
+    Ok(())
 }
 
 #[test]

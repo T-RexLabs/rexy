@@ -180,3 +180,45 @@ On macOS arm64, the original server rejected the new request before it could sav
 Run `REXY_TEST_HOST_CONFINEMENT=1 mise exec -- cargo test --locked -p rexy-server escalation` on a supported host. In a disposable workspace, ordinary approval left the fixture's Git metadata protected. The escalated invocation wrote once, omitted the fixture token and SSH agent socket, and returned its output to the session. A second request needed a new decision. Disabling network access across restart blocked approval. After restoring access, the running command accepted cancellation. A loopback reviewer received the full scope and reason, approved one invocation and denied the next. This tests review routing with scripted responses.
 
 In an isolated 110 × 35 tmux terminal, F2 and Enter showed the directory, JSON arguments, outside-sandbox policy, credential warning and justification. The only decisions were approve, reject and withdraw. Pressing R recorded a rejection without execution.
+
+## Session delegation
+
+### Questions during delegated work
+
+Before the fix, the first explorer result cleared the parent request identity. A wait for the other explorer failed, and the terminal suggested a retry during an automatic wait. In the store test `imported_child_can_resume_a_sibling_wait_only_for_the_original_request`, the sibling wait now succeeds. A different actor cannot wait on it and a mixed delivery has no owner source.
+
+In an isolated 110 × 35 terminal, a scripted provider held one explorer open. The terminal showed **Waiting for sub-agent** with an answer action. Enter opened the question. The parent resumed without a retry. The child request paired the read with its result. A separate scripted explorer exhausted its call budget and the parent received `model_call_limit`.
+
+At 64 × 16, the original question menu clipped two choices to the same prefix. Both suffixes now fit on wrapped lines. Pressing 2 in the focused question delivered the second answer once. With an existing draft, the same key inserted text. Esc and reopen preserved a custom reply for the same question. A different question started with an empty editor.
+
+### Inline review
+
+Before the change, `live_delegation_shows_scope_before_any_key` failed. The terminal showed **Use sub-agents?** and **Enter Review** above the composer. It hid the file scope and decisions. The same test now shows `static/app.js`, **Start once** and **Continue alone** before any input at 110 × 35, 64 × 16 and 36 × 16.
+
+Run `cargo test --locked -p rexy-tui --bin rexy -- app::inline:: view::tests::live_delegation`. Enter without a choice, repeat events, pasted text and a replaced request sent no approval. When scope continued below the visible area, Enter advanced the review and cleared the choice. An existing draft kept its cursor. Optional commands did not take focus.
+
+In an isolated offline terminal, bare Enter left an outside read and a command pending. Selecting **Allow once** and pressing Enter returned the fixture text and ran the command once. **Review diff** showed the new file without creating it. A applied it. In a separate scripted provider session, **Review patch** opened the frontend diff while `static/app.js` was absent. A created it and preserved the parent's `app.py`. The provider test `parent_builds_backend_while_child_prepares_frontend` also checked that the pending review cleared after approval. An explorer that exhausted its model calls left a stop reason below the parent reply.
+
+### Automatic delegation and worker limits
+
+Before the change, `ordinary_session_delegates_automatically_after_planning` observed `ask` on a fresh session. The same provider test now observes `auto`. The initial request includes planning guidance. After the plan, two child requests reach the local provider while the parent is active. The server reports both running without a pending access request.
+
+Run `cargo test --locked -p rexy-server --bin rexy-server --test providers --test stdio -- delegation worker_pool_respects approval_cannot_start_a_second_request`. Off hides delegation tools for direct and planned work. An explicit override survives restart while an unconfigured session follows the updated user default. An attempt to change the policy during an active turn now asks the user to finish or pause. Malformed limits and project overrides fail at startup.
+
+With a scripted loopback provider, two sessions each submitted three distinct assignments. Holding the child replies open showed five running and one queued. A user limit of two gave two running and four queued. All six completed in each case. The tests exercise scheduling and permissions. They do not measure live model decisions.
+
+### Group approval
+
+With an isolated 110 × 35 terminal and a scripted local provider, the session used Ask. The first request proposed two advisory assignments. F7 showed both questions, their benefits, the model and the quota warning. D produced two declined entries and zero child calls. For a new request, F7 and A started two child calls. The provider tests also retried the declined proposal. The server refused the retry without another review.
+
+Advertising all sub-agent tools on the initial turn caused the 24,000-token verification recovery test to fail. After limiting tool availability to a direct instruction or a saved plan, `invalid_task_review_continues_unverified_and_reopens_the_diagnostic` passed with its original limits and verification rules.
+
+Run `cargo test --locked -p rexy-server --test providers -- delegation::` for the scripted policy cases. Run `cargo test --locked -p rexy-server --test stdio -- durable_child_work_requires_opt_in_after_restart` for recovery. A newly authorized assignment ran while the earlier queued child stayed idle until explicit restart with `--sub-agents`. These checks do not measure how often a live model will propose useful assignments.
+
+## Concurrent frontend and backend implementation
+
+Run `cargo test --locked -p rexy-server --test providers -- parent_builds_backend_while_child_prepares_frontend`. With a scripted loopback provider, the parent assigned a frontend in an empty workspace and added `app.py` before the child listed the root. The previous server returned `implementation_read_failed`. The updated server identified the missing `static` directory, then returned the original empty root. The child proposed `static/app.js`. It was absent until approval. Applying the patch preserved `app.py`.
+
+Run `cargo test --locked -p rexy-server --bin rexy-server -- edits::implementation:: implementation::snapshots::`. A changed target and a conflicting new file each blocked the complete patch. Replacing the directory or altering a retained input also failed. Repeated private checks saw the original dependency even after a parent edit and a write to the previous test copy. Suspension released the registry reference and the last reader released the temporary tree. These checks cover local storage and scripted requests. They do not measure live model behaviour.
+
+In an isolated 110 × 35 terminal with a scripted provider, F7 displayed the assignment and `static/app.js`. After A, the parent created `app.py` and the child submitted a private patch. The `/sub-agents` list showed `needs_review`. Esc returned to the composer. The proposal inspector showed the new file and its contents. A applied the patch. Both files matched their expected contents.

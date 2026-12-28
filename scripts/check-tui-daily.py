@@ -65,9 +65,11 @@ def offline_check(fixture):
     file = fixture.project / "nested/module/note.txt"
     assert not file.exists()
     fixture.key("F3")
-    fixture.screen("Edits ─")
+    # The database can show a pending edit before the client receives its row.
+    fixture.screen(f"› #{original}  Needs approval  nested/module/note.txt")
     fixture.key("Enter")
-    fixture.screen("A Apply")
+    screen = fixture.screen("A Apply")
+    assert f"#{original}" in screen and not file.exists(), screen
     fixture.key("a")
     fixture.wait(file.is_file, "applied nested edit")
     assert file.read_text() == "first\n"

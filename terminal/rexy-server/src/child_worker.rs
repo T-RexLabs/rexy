@@ -82,7 +82,7 @@ impl Role {
             }
             _ => &mut ChildReplyFinalizer,
         };
-        self.worker.run_next_configured_gateway(
+        let outcome = self.worker.run_next_configured_gateway(
             store,
             |store, session| {
                 let allowed = match &self.policy {
@@ -106,7 +106,13 @@ impl Role {
             },
             ContextOptions::default(),
             |_, _| Ok(()),
-        )
+        );
+        if !matches!(outcome, Ok(Outcome::Idle)) {
+            if let Policy::Implementation(policy) = &self.policy {
+                policy.release_finished(store);
+            }
+        }
+        outcome
     }
 }
 
@@ -131,6 +137,7 @@ impl ChildWorker {
         worker: Worker,
         explorer: Worker,
         mut store: Store,
+        enabled: Arc<AtomicBool>,
         providers: crate::config::SubAgentProviders,
         scope: Option<Arc<ExplorerScope>>,
         implementation: Option<(Worker, Arc<crate::implementation::Policy>)>,
@@ -161,6 +168,10 @@ impl ChildWorker {
                 };
                 let stopping = || stopping.load(Ordering::Relaxed);
                 while !stopping() {
+                    if !enabled.load(Ordering::Relaxed) {
+                        thread::park_timeout(Duration::from_millis(125));
+                        continue;
+                    }
                     match run_ready(&mut roles, |role| role.run(&mut store, &stopping)) {
                         Ok(Outcome::Idle) => thread::park_timeout(Duration::from_millis(125)),
                         Ok(_) => {}

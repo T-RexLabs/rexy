@@ -43,6 +43,7 @@ impl Tool {
         context: &TurnContext<'_>,
         goal: i64,
         assignment: &Assignment,
+        retained: Option<&crate::workspace::Snapshot>,
         arguments: &Value,
         stop: &impl Fn() -> bool,
     ) -> Result<Value, &'static str> {
@@ -53,7 +54,7 @@ impl Tool {
         let proposal = Proposal::from_patch_result(&patch, &assignment.base)
             .map_err(|_| "implementation_patch_unavailable")?;
         let snapshot = proposal
-            .snapshot_for_test(&self.policy.workspace, stop)
+            .snapshot_for_test(&self.policy.workspace, retained, stop)
             .map_err(|_| "implementation_base_unavailable")?;
         let current_profile = || {
             let parent = self
@@ -87,10 +88,10 @@ impl TurnTool for Tool {
 
     fn description(&self) -> &'static str {
         match self.operation {
-            Operation::Read(Kind::List) => "List files in the original filtered assignment snapshot.",
+            Operation::Read(Kind::List) => "List files in the fixed assignment snapshot. An empty listing is valid. For new files, use subagent.patch directly. Repeating the listing cannot reveal parent edits.",
             Operation::Read(Kind::Read) => "Read text and its revision from the original filtered assignment snapshot.",
             Operation::Read(Kind::Search) => "Search text in the original filtered assignment snapshot.",
-            Operation::Patch => "Prepare one complete patch against the original snapshot, using snapshot revisions for existing files. A successful patch replaces the prior proposal. This never updates the live workspace.",
+            Operation::Patch => "Prepare a complete private patch against the original snapshot. Each success replaces the prior proposal. Use *** Begin Patch and *** End Patch, with *** Add File: PATH and + lines, *** Update File: PATH with @@ hunks, or *** Delete File: PATH. Missing parent directories are created on application. Supply revisions only for existing files, or {} for additions. Only the operator can apply the patch.",
             Operation::Test => "Run an operator-configured check on the latest successful patch in a disposable snapshot. A replacement patch must be tested separately.",
         }
     }
@@ -133,19 +134,36 @@ impl TurnTool for Tool {
             return Outcome::Failed("implementation_policy_unavailable");
         };
         let workspace = &self.policy.workspace;
+        let Ok(retained) = self.policy.snapshots.get(context.session) else {
+            return Outcome::Failed("implementation_base_unavailable");
+        };
         let result = match self.operation {
             Operation::Read(kind) => assignment
                 .base
-                .restore(workspace, &stop)
+                .restore(workspace, retained.as_deref(), &stop)
+                .map_err(|_| "implementation_base_unavailable")
                 .and_then(|snapshot| {
-                    let private = Workspace::open(snapshot.path())?;
+                    let private = Workspace::open(snapshot.path())
+                        .map_err(|_| "implementation_read_failed")?;
                     kind.read_private(&private, arguments, &stop)
-                        .map_err(std::io::Error::other)
-                })
-                .map_err(|_| "implementation_read_failed"),
-            Operation::Patch => Proposal::prepare(&assignment.base, workspace, arguments, &stop)
-                .map_err(|_| "implementation_patch_failed"),
-            Operation::Test => self.test(context, goal, &assignment, arguments, &stop),
+                }),
+            Operation::Patch => Proposal::prepare(
+                &assignment.base,
+                workspace,
+                retained.as_deref(),
+                arguments,
+                &assignment.files,
+                &stop,
+            )
+            .map_err(|_| "implementation_patch_failed"),
+            Operation::Test => self.test(
+                context,
+                goal,
+                &assignment,
+                retained.as_deref(),
+                arguments,
+                &stop,
+            ),
         };
         if stop() {
             return Outcome::Failed("implementation_interrupted");

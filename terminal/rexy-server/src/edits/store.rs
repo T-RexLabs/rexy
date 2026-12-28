@@ -146,6 +146,20 @@ impl Ledger {
         Ok(())
     }
 
+    pub(super) fn action_state(
+        &self,
+        session: &str,
+        action: &str,
+    ) -> rusqlite::Result<Option<(i64, EditState)>> {
+        self.connection
+            .query_row(
+                "SELECT id, state FROM edits WHERE session = ?1 AND action = ?2",
+                params![session, action],
+                |row| Ok((row.get(0)?, read_state(row.get_ref(1)?.as_str()?)?)),
+            )
+            .optional()
+    }
+
     pub(super) fn find_action(&self, action: &str) -> rusqlite::Result<Option<i64>> {
         self.connection
             .query_row("SELECT id FROM edits WHERE action = ?1", [action], |row| {

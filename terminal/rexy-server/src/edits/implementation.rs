@@ -13,6 +13,9 @@ use serde_json::Value;
 pub(crate) struct Base {
     directory: String,
     stamp: String,
+    // Legacy assignments require an exact workspace match even for approval.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    scoped: bool,
 }
 
 /// A reviewable plan and the private workspace base it was prepared against.
@@ -25,31 +28,61 @@ pub(crate) struct Proposal {
 
 impl Proposal {
     pub(crate) fn patch_schema() -> Value {
-        patch::schema()
+        let mut schema = patch::schema();
+        schema["properties"]["patch"]["description"] = Value::from(
+            "One complete proposal of at most 16,384 UTF-8 bytes including headers and up to eight assigned files.",
+        );
+        schema
     }
 
     pub(crate) fn validate_patch(arguments: &Value) -> Result<(), &'static str> {
         patch::Arguments::parse(arguments).map(|_| ())
     }
 
+    /// Called under the live edit lock, before any approval or file write.
+    pub(super) fn check_targets(&self, workspace: &Workspace) -> Result<(), Failure> {
+        self.check_write_paths()?;
+        if !self.base.scoped {
+            self.base.restore(workspace, None, &|| false)?;
+        } else if !self.base.same_directory(workspace) {
+            return Err("The implementation directory changed.".into());
+        }
+        if !self.plan.matches_base(workspace)? {
+            return Err(
+                "A sub-agent patch target changed. Review the current files before retrying."
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
     pub(crate) fn snapshot_for_test(
         &self,
         workspace: &Workspace,
+        retained: Option<&Snapshot>,
         stop: &impl Fn() -> bool,
     ) -> Result<Snapshot, Failure> {
-        self.base.replay_for_test(workspace, &self.plan, stop)
+        self.base
+            .replay_for_test(workspace, retained, &self.plan, stop)
     }
+
     /// Prepares one complete patch against the original base, not against an earlier patch.
     pub(crate) fn prepare(
         base: &Base,
         workspace: &Workspace,
+        retained: Option<&Snapshot>,
         arguments: &Value,
+        files: &[String],
         stop: &impl Fn() -> bool,
     ) -> Result<Value, Failure> {
         let arguments = patch::Arguments::parse(arguments)?;
-        let snapshot = base.restore(workspace, stop)?;
+        let snapshot = base.restore(workspace, retained, stop)?;
         let private = Workspace::open(snapshot.path())?;
         let plan = arguments.private_plan(&private)?;
+        // Older saved assignments predate file ownership and have no list.
+        if !files.is_empty() && plan.files().iter().any(|file| !files.contains(&file.path)) {
+            return Err("Patch outside assigned files".into());
+        }
         let proposal = Self {
             base: base.clone(),
             plan,
@@ -116,6 +149,7 @@ impl Base {
         let base = Self {
             directory,
             stamp: snapshot.stamp().to_owned(),
+            scoped: true,
         };
         Ok((base, snapshot))
     }
@@ -124,13 +158,19 @@ impl Base {
     pub(crate) fn restore(
         &self,
         workspace: &Workspace,
+        retained: Option<&Snapshot>,
         stop: &impl Fn() -> bool,
     ) -> io::Result<Snapshot> {
         if workspace.directory_identity()? != self.directory {
             return Err(io::Error::other("The implementation directory changed."));
         }
 
-        let snapshot = stage(workspace, stop)?;
+        // Each operation gets a verified copy. No tool or configured check
+        // receives the retained tree itself. Recovery requires an exact match.
+        let snapshot = match retained {
+            Some(original) => stage(&Workspace::open(original.path())?, stop)?,
+            None => stage(workspace, stop)?,
+        };
         if snapshot.stamp() != self.stamp {
             return Err(io::Error::other("The staged implementation base changed."));
         }
@@ -142,10 +182,11 @@ impl Base {
     pub(in crate::edits) fn replay_for_test(
         &self,
         workspace: &Workspace,
+        retained: Option<&Snapshot>,
         plan: &Plan,
         stop: &impl Fn() -> bool,
     ) -> Result<Snapshot, Failure> {
-        let snapshot = self.restore(workspace, stop)?;
+        let snapshot = self.restore(workspace, retained, stop)?;
         plan.apply_to_snapshot(&snapshot)?;
         check_stop(stop)?;
         #[cfg(target_os = "macos")]
@@ -201,12 +242,17 @@ mod tests {
 
     impl Review {
         fn new(plan: Plan) -> Result<Self, Failure> {
+            Self::with_scope(plan, true)
+        }
+
+        fn with_scope(plan: Plan, scoped: bool) -> Result<Self, Failure> {
             let root = tempfile::tempdir()?;
             let project = root.path().join("project");
             fs::create_dir(&project)?;
             fs::write(project.join("source.txt"), "original\n")?;
             let workspace = Arc::new(Workspace::open(&project)?);
-            let (base, _) = Base::capture(&workspace, &|| false)?;
+            let (mut base, _) = Base::capture(&workspace, &|| false)?;
+            base.scoped = scoped;
             let bytes = serde_json::to_vec(&Proposal { base, plan })?;
             let (digest, _) = super::super::inspect_proposal(&bytes).ok_or("invalid proposal")?;
             let parent = ParentLink {
@@ -275,8 +321,78 @@ mod tests {
     }
 
     #[test]
-    fn stale_base_cannot_be_applied_but_can_be_rejected() -> Result<(), Failure> {
-        let review = Review::new(proposal())?;
+    fn changed_target_blocks_the_entire_group_before_any_write() -> Result<(), Failure> {
+        let Plan::Single(original) = proposal() else {
+            return Err("Missing source patch".into());
+        };
+        let addition = Patch {
+            path: "static/app.js".into(),
+            before: None,
+            after: Some(Image {
+                text: "new file".into(),
+                executable: false,
+            }),
+        };
+        for collision in ["source.txt", "static/app.js"] {
+            let review = Review::new(Plan::Group(vec![addition.clone(), original.clone()]))?;
+            let project = review.workspace.path();
+            fs::create_dir(project.join("static"))?;
+            fs::write(project.join(collision), "parent change")?;
+            let edits = review.edits()?;
+            assert!(review
+                .decision(&edits, true)
+                .is_err_and(|error| error.to_string().contains("patch target changed")));
+            assert_eq!(
+                fs::read_to_string(project.join(collision))?,
+                "parent change"
+            );
+            if collision == "source.txt" {
+                assert!(!project.join("static/app.js").try_exists()?);
+            } else {
+                assert_eq!(
+                    fs::read_to_string(project.join("source.txt"))?,
+                    "original\n"
+                );
+            }
+            assert_eq!(review.decision(&edits, false)?, Some(EditState::Rejected));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn retained_snapshot_keeps_original_dependencies_and_checks_its_digest() -> Result<(), Failure>
+    {
+        let project = tempfile::tempdir()?;
+        let live = project.path();
+        fs::write(live.join("source.txt"), "original\n")?;
+        fs::write(live.join("dependency.txt"), "before")?;
+        let workspace = Workspace::open(live)?;
+        let (base, original) = Base::capture(&workspace, &|| false)?;
+        fs::write(live.join("dependency.txt"), "parent")?;
+        let plan = proposal();
+        for _ in 0..2 {
+            let test = base.replay_for_test(&workspace, Some(&original), &plan, &|| false)?;
+            assert_eq!(
+                fs::read_to_string(test.path().join("dependency.txt"))?,
+                "before"
+            );
+            assert_eq!(
+                fs::read_to_string(test.path().join("source.txt"))?,
+                "proposed\n"
+            );
+            fs::write(test.path().join("dependency.txt"), "test output")?;
+        }
+        assert_eq!(fs::read_to_string(live.join("dependency.txt"))?, "parent");
+        fs::write(original.path().join("dependency.txt"), "unexpected")?;
+        assert!(base
+            .restore(&workspace, Some(&original), &|| false)
+            .is_err_and(|error| error.to_string() == "The staged implementation base changed."));
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_stale_base_cannot_be_applied_but_can_be_rejected() -> Result<(), Failure> {
+        let review = Review::with_scope(proposal(), false)?;
         let live = review.workspace.path().join("source.txt");
         fs::write(review.workspace.path().join("new.txt"), "concurrent\n")?;
         let edits = review.edits()?;
@@ -321,10 +437,26 @@ mod tests {
             "revisions": {"source.txt": crate::workspace::text_revision("original\n")},
             "preview": false,
         });
-        let output = Proposal::prepare(&base, &workspace, &arguments, &|| false)?;
+        assert!(Proposal::prepare(
+            &base,
+            &workspace,
+            None,
+            &arguments,
+            &["other.txt".into()],
+            &|| false
+        )
+        .is_err());
+        let output = Proposal::prepare(
+            &base,
+            &workspace,
+            None,
+            &arguments,
+            &["source.txt".into()],
+            &|| false,
+        )?;
         let bytes = serde_json::to_vec(&output)?;
         let proposal = Proposal::from_patch_result(&bytes, &base)?;
-        let replay = base.replay_for_test(&workspace, &proposal.plan, &|| false)?;
+        let replay = base.replay_for_test(&workspace, None, &proposal.plan, &|| false)?;
 
         assert_eq!(
             fs::read_to_string(replay.path().join("source.txt"))?,
@@ -344,8 +476,10 @@ mod tests {
             "revisions": {},
             "preview": true,
         });
-        assert!(Proposal::prepare(&base, &workspace, &arguments, &|| false)
-            .is_err_and(|error| error.to_string() == "edit_path_protected"));
+        assert!(
+            Proposal::prepare(&base, &workspace, None, &arguments, &[], &|| false)
+                .is_err_and(|error| error.to_string() == "edit_path_protected")
+        );
         assert!(!project.path().join(".rexy").try_exists()?);
         Ok(())
     }
@@ -363,7 +497,7 @@ mod tests {
         let plan = proposal();
         assert!(plan.matches_base(&workspace)?);
         assert!(base
-            .replay_for_test(&workspace, &plan, &|| false)
+            .replay_for_test(&workspace, None, &plan, &|| false)
             .is_err_and(|error| error.to_string() == "The staged implementation base changed."));
         assert_eq!(fs::read_to_string(&dependency)?, "concurrent\n");
         Ok(())
@@ -383,7 +517,15 @@ mod tests {
         let replacement = Workspace::open(&project)?;
         assert_eq!(replacement.stage(&|| false)?.stamp(), original.stamp());
         assert!(base
-            .restore(&replacement, &|| false)
+            .restore(&replacement, Some(&original), &|| false)
+            .is_err());
+        let candidate = Proposal {
+            base: base.clone(),
+            plan: proposal(),
+        };
+        assert!(candidate.check_targets(&replacement).is_err());
+        assert!(base
+            .restore(&replacement, None, &|| false)
             .is_err_and(|error| error.to_string() == "The implementation directory changed."));
         Ok(())
     }
@@ -399,14 +541,14 @@ mod tests {
         let review_bytes = serde_json::to_vec(&proposal())?;
         let plan = serde_json::from_slice(&review_bytes)?;
 
-        let first = base.replay_for_test(&workspace, &plan, &|| false)?;
+        let first = base.replay_for_test(&workspace, None, &plan, &|| false)?;
         let input = first.path().join("source.txt");
         assert_eq!(fs::read_to_string(&input)?, "proposed\n");
         fs::write(&input, "generated by test\n")?;
         drop(first);
         assert!(!input.try_exists()?);
 
-        let replay = base.replay_for_test(&workspace, &plan, &|| false)?;
+        let replay = base.replay_for_test(&workspace, None, &plan, &|| false)?;
         assert_eq!(
             fs::read_to_string(replay.path().join("source.txt"))?,
             "proposed\n"
@@ -422,7 +564,7 @@ mod tests {
         let workspace = Workspace::open(project.path())?;
         let (base, _) = Base::capture(&workspace, &|| false)?;
         assert!(base
-            .restore(&workspace, &|| true)
+            .restore(&workspace, None, &|| true)
             .is_err_and(|error| error.kind() == io::ErrorKind::Interrupted));
         Ok(())
     }

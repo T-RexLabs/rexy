@@ -507,3 +507,35 @@ The terminal uses a distinct protocol 7 method, `session.send_images`. An older 
 A native test that starts Seatbelt can fail under a second Seatbelt policy. Granting loopback access does not solve this. Rexy accepts an explicit request and a reason through `workspace.command`. The server records the scope on the immutable command row. The existing worker selects the launcher from that scope. Environment filtering, process group cleanup, time limits, output capture and resumption use the same path.
 
 The embedded Cedar policy keeps ordinary approvals and reusable grants confined. It blocks escalation in Restricted and when the host cannot grant unrestricted network access. Existing automatic review assumes offline execution. Only the operator can opt into independent review of eligible escalations in Trusted. The reviewer receives the actual file and network scope. A decision covers one invocation in the live workspace. It does not bind the contents of scripts or dependencies. The independent verifier and its evidence rules are unchanged.
+
+## Set delegation policy once and admit one group per user message
+
+Rexy can identify independent work while it plans. A user should be able to describe the result without selecting worker flags. Starting extra model calls can consume quota and expose workspace content. A launch prompt for every request interrupted explicitly delegated work. Auto now permits eligible proposals by default. Ask restores group review, Manual requires an instruction and Off blocks new assignments. A saved session preference overrides the user configuration. The workspace cannot change the user default or worker count.
+
+The server shares five workers across sessions by default. The separate admission limit remains four assignments per message. The first model input explains how a plan enables delegation. This keeps full tool schemas out of ordinary initial requests and gives the model the information it needs before it reports a missing capability. The model judges the benefit. The server checks the saved request, plan, assignments and file scopes before it admits any child.
+
+The decision applies to a single saved model response. An earlier dispatch for the same owner message blocks another group, including after a decline or restart. This can leave part of a group unstarted after an interruption. A new request can propose work again. Ordinary startup excludes earlier child jobs, even when a new group activates the workers. Resuming queued work requires an explicit server option.
+
+The existing session preferences, turn records and action history supply the decision inputs. No schema or verification contract changes are needed. Child runs use bounded workers. Their results still need review, and applying a private patch requires separate operator approval.
+
+## Keep the original workspace for concurrent implementation
+
+The parent can change unrelated files while a child prepares a private patch. Rebuilding the child's input from the live directory made the first parent edit invalidate all further reads. The server now retains the original filtered tree before admission can start the child. Each tool uses a fresh copy checked against the saved digest. Checks can change their disposable copy without changing the saved input.
+
+The server holds at most 16 original trees across sessions to limit temporary storage. The registry lock protects only the map. A reader keeps its tree alive until it releases its reference. Failed admissions release the original immediately. A completed, cancelled or suspended run without a lease or pending activation releases it after settlement. Recovery without the temporary tree still requires the original filtered contents and directory identity.
+
+For new assignments, approval checks the directory identity, protected paths and all target files under the edit lock. It compares contents, executable flags and absence for additions. A conflict blocks the complete patch before the first write. The operator still approves the exact proposal digest. Older assignments retain the full workspace check. A successful child check covers only the private input and patch. The parent remains responsible for integration and verification.
+
+## Keep an answer on the original request
+
+An answer to a pending question supplies a decision for an existing request. Sending it as a new prompt can replace the task. Rendering it as an advisory finding can cause a second request for the same decision.
+
+The session owner answers a specific open question. The store checks the owner and question and reserves the answer ID in the same transaction. The existing inbox delivers it once at a worker boundary. Model context presents that record as `user_answer` with the question sequence. A finding with the same JSON stays advisory. An answer cannot approve access, commands, edits or delegation.
+
+The stored event kind and schema are unchanged. Existing answers use the new label in newly assembled context. Saved model inputs retain their original contents for replay.
+
+## Preserve the request when a delegated result arrives
+
+The first explorer result could leave the parent without an owner source. The next wait for a sibling then failed. Taking the latest user message unconditionally could associate an old report with a different request.
+
+The store traces an imported result through its consumed inbox entry and the current child and parent attempts. It uses the original delegation source only when it matches the owner message at the delivery boundary. Mixed deliveries still fail closed. The report text supplies no authority. The wait still checks the lease, actor and assignment. This uses the existing schema and leaves saved turns unchanged.

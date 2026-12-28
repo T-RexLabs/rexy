@@ -92,6 +92,7 @@ pub(crate) struct Server {
 }
 
 pub(crate) struct WorkspaceContext {
+    pub(crate) delegation: crate::delegation::Policy,
     pub(crate) memory: MemoryStore,
     pub(crate) history: crate::workspace_history::History,
     pub(crate) identity: String,
@@ -354,10 +355,7 @@ impl Server {
             Call::SessionUsage { session } => self.usage(&session),
             Call::SessionRoadmap { session, source } => {
                 self.require_owner(&session)?;
-                let roadmap =
-                    harness_runtime::worker::session_roadmap(&self.store, &session, source)
-                        .map_err(|_| rpc_error(-32603, "Cannot read the saved work roadmap"))?;
-                Ok(json!({ "roadmap": roadmap }))
+                self.task_roadmap(&session, source)
             }
             Call::SessionRename { session, title } => {
                 self.require_owner(&session)?;
@@ -398,6 +396,23 @@ impl Server {
                     self.worker.unpark();
                 }
                 Ok(json!({"message_id": message_id, "added": added}))
+            }
+            Call::Answer {
+                session,
+                question,
+                text,
+            } => {
+                self.require_owner(&session)?;
+                validate_prompt(&text)?;
+                let added = self
+                    .store
+                    .answer_question(&session, ACTOR, question, &text, super::now_ms())
+                    .map_err(|error| store_error(&error))?;
+                if !added {
+                    return Err(rpc_error(-32004, "This question is no longer open."));
+                }
+                self.worker.unpark();
+                Ok(json!({"added": true}))
             }
             Call::Send {
                 session,
@@ -478,6 +493,7 @@ impl Server {
             call @ (Call::AccessDecide { .. }
             | Call::SessionMode { .. }
             | Call::KnowledgeInit { .. }
+            | Call::SessionDelegation { .. }
             | Call::SessionVerification { .. }
             | Call::ModelSelect { .. }) => self.session_policy(call),
             Call::Initialize { .. }
@@ -500,6 +516,27 @@ impl Server {
                 } else {
                     Err(rpc_error(-32007, "The access request has ended."))
                 }
+            }
+            Call::SessionDelegation { session, mode } => {
+                self.require_review_session(&session)?;
+                if let Some(mode) = mode {
+                    self.store
+                        .set_session_preference(
+                            &session,
+                            ACTOR,
+                            crate::mode::DELEGATION,
+                            mode.name(),
+                        )
+                        .map_err(|error| match error {
+                            Error::RetryBusy => rpc_error(
+                                -32006,
+                                "Finish or pause this turn before changing delegation.",
+                            ),
+                            _ => store_error(&error),
+                        })?;
+                }
+                let mode = self.delegation_mode(&session)?;
+                Ok(json!({"mode":mode}))
             }
             Call::SessionVerification { session, enabled } => {
                 self.require_owner(&session)?;
@@ -1672,6 +1709,152 @@ impl Server {
         })
     }
 
+    fn pending_question(
+        &self,
+        session: &str,
+        more: bool,
+    ) -> Result<Option<rexy_protocol::Question>, RemoteError> {
+        if more {
+            return Ok(None);
+        }
+        Ok(self
+            .store
+            .pending_question(session)
+            .map_err(|error| store_error(&error))?
+            .map(|question| rexy_protocol::Question {
+                sequence: question.sequence,
+                text: question.text,
+                choices: question
+                    .choices
+                    .and_then(|raw| serde_json::from_str(&raw).ok())
+                    .unwrap_or_default(),
+                blocking: question.blocking,
+            }))
+    }
+
+    fn delegation_mode(&self, session: &str) -> Result<rexy_protocol::DelegationMode, RemoteError> {
+        self.workspace
+            .delegation
+            .mode(&self.store, session)
+            .map_err(|error| store_error(&error))
+    }
+
+    fn child_reviews(
+        &self,
+        session: &str,
+        more: bool,
+    ) -> Result<Vec<rexy_protocol::ChildReview>, RemoteError> {
+        if more
+            || !self
+                .store
+                .current_request_has_children(session)
+                .map_err(|error| store_error(&error))?
+        {
+            return Ok(Vec::new());
+        }
+        let Some((source, _)) = self
+            .store
+            .latest_user_message(session)
+            .map_err(|error| store_error(&error))?
+        else {
+            return Ok(Vec::new());
+        };
+        let children = self
+            .store
+            .children_for_request(session, ACTOR, source)
+            .map_err(|error| store_error(&error))?;
+        let mut reviews = Vec::new();
+        for child in children {
+            let proposal_attempt = self.pending_patch(session, &child)?;
+            let running = child.status == harness_store::GoalStatus::Running;
+            if running || child.suspension.is_some() || proposal_attempt.is_some() {
+                reviews.push(rexy_protocol::ChildReview {
+                    running,
+                    parent_goal: child.parent_goal,
+                    parent_attempt: child.parent_attempt,
+                    child_goal: child.goal_id,
+                    assignment: child.assignment,
+                    suspension: child.suspension,
+                    proposal_attempt,
+                });
+            }
+        }
+        Ok(reviews)
+    }
+
+    // The edit ledger records the decision. A saved proposal alone can also
+    // represent a patch already applied or rejected in another terminal.
+    fn pending_patch(
+        &self,
+        session: &str,
+        child: &harness_store::ChildStatus,
+    ) -> Result<Option<i64>, RemoteError> {
+        let Some(attempt) = child.proposal_attempt else {
+            return Ok(None);
+        };
+        let Some(digest) = child
+            .proposal_payload
+            .as_deref()
+            .and_then(|id| id.strip_prefix("sha256:"))
+        else {
+            return Ok(None);
+        };
+        let parent = ParentLink {
+            session: session.into(),
+            goal_id: child.parent_goal,
+            attempt: child.parent_attempt,
+        };
+        let state = self
+            .edits
+            .proposal_state(&parent, (child.goal_id, attempt), digest)
+            .map_err(|error| edit_error(&error))?;
+        Ok((state == rexy_protocol::EditState::Pending).then_some(attempt))
+    }
+
+    fn task_roadmap(&self, session: &str, source: Option<i64>) -> Result<Value, RemoteError> {
+        let mut roadmap = harness_runtime::worker::session_roadmap(&self.store, session, source)
+            .map_err(|_| rpc_error(-32603, "Cannot read the saved work roadmap"))?;
+        if let Some(goal) = &mut roadmap {
+            if let Some(owner) = goal["source"].as_i64() {
+                if let Some(plan) = self
+                    .store
+                    .initial_work_plan(session, owner)
+                    .map_err(|error| store_error(&error))?
+                {
+                    let response: Value = serde_json::from_slice(&plan)
+                        .map_err(|_| rpc_error(-32603, "Invalid saved plan"))?;
+                    goal["steps"] = response["content"]["progress"]["intent"]["steps"].clone();
+                }
+                let children = self
+                    .store
+                    .children_for_request(session, ACTOR, owner)
+                    .map_err(|error| store_error(&error))?;
+                let related: Vec<_> = children
+                    .iter()
+                    .map(|child| {
+                        json!({
+                            "id": child.goal_id,
+                            "assignment": child.assignment,
+                            "status": child.status,
+                            "suspension": child.suspension,
+                        })
+                    })
+                    .collect();
+                goal["agents"] = json!(related);
+            }
+        }
+        Ok(json!({"roadmap":roadmap}))
+    }
+
+    fn pending_suggestion(&self, more: bool) -> Result<Option<i64>, RemoteError> {
+        if more || !self.workspace.local_improvement_review {
+            return Ok(None);
+        }
+        self.commands
+            .pending_suggestion()
+            .map_err(|error| command_error(&error))
+    }
+
     fn event_page(
         &mut self,
         session: &str,
@@ -1703,7 +1886,16 @@ impl Server {
             .conversation_view(session, after, through)
             .map_err(|error| store_error(&error))?;
         let (title, fallback_title) = self.read_session_titles(session)?;
+        let child_reviews = self.child_reviews(session, more)?;
         Ok(EventPage {
+            question: self.pending_question(session, more)?,
+            suspended_children: child_reviews
+                .iter()
+                .filter(|child| child.suspension.is_some())
+                .count(),
+            child_reviews,
+            delegation: Some(self.delegation_mode(session)?),
+            verification: Some(crate::mode::verification_requested(&self.store, session)),
             work_goal: if more { None } else { self.work_goal(session) },
             updates: saved.updates,
             sandbox: (!more).then(|| self.workspace.readiness.info()),
@@ -1718,13 +1910,7 @@ impl Server {
             mode: Some(
                 crate::mode::get(&self.store, session).map_err(|error| store_error(&error))?,
             ),
-            improvement_suggestion: if self.workspace.local_improvement_review && !more {
-                self.commands
-                    .pending_suggestion()
-                    .map_err(|error| command_error(&error))?
-            } else {
-                None
-            },
+            improvement_suggestion: self.pending_suggestion(more)?,
             activity: Some(crate::activity::page(
                 &self.store,
                 session,
@@ -1811,7 +1997,8 @@ impl Server {
                 if event.kind == EventKind::ToolIntent {
                     tool_calls.extend(crate::activity::dispatch(&self.store, session, &event)?);
                 }
-                if let Some(record) = crate::activity::project(&self.store, session, &event, item)?
+                if let Some(record) =
+                    crate::activity::project(&self.store, &self.edits, session, &event, item)?
                 {
                     records.push(record);
                 }
@@ -1919,11 +2106,15 @@ impl Server {
                 for instruction in &mut thread.steering {
                     instruction.text = thread_preview(&instruction.text);
                 }
-                Ok(json!({
+                let mut detail = json!({
                     "status": thread.child.status,
                     "steering": thread.steering,
                     "reply": thread.child.reply.as_deref().map(thread_preview),
-                }))
+                });
+                if let Some(reason) = thread.child.suspension {
+                    detail["suspension"] = json!(reason);
+                }
+                Ok(detail)
             }
             Call::ChildCancel {
                 session,
@@ -2079,13 +2270,28 @@ impl Server {
         }
     }
 
-    fn project_finding(&self, digest: &str) -> Result<Option<EventItem>, RemoteError> {
+    fn project_finding(
+        &self,
+        event: &harness_store::Event,
+    ) -> Result<Option<EventItem>, RemoteError> {
         let bytes = self
             .store
-            .payload(digest)
+            .payload(&event.payload_digest)
             .map_err(|error| store_error(&error))?;
         let value: Value = serde_json::from_slice(&bytes)
             .map_err(|_| rpc_error(-32002, "Invalid saved finding"))?;
+        if let (Some(text), Some(sequence)) = (
+            value["user_answer"].as_str(),
+            value["question_sequence"].as_i64(),
+        ) {
+            let id = format!("answer:{sequence}");
+            if event.actor.as_deref() == Some(ACTOR) && event.message_id.as_ref() == Some(&id) {
+                return Ok(Some(EventItem::User {
+                    message_id: id,
+                    text: text.into(),
+                }));
+            }
+        }
         if value.get("command_completion").is_some() || value.get("command_quiet").is_some() {
             // The Commands panel already projects this command from its ledger.
             return Ok(None);
@@ -2228,7 +2434,7 @@ impl Server {
                 }
             }
             EventKind::RelatedFinding => {
-                let Some(item) = self.project_finding(&event.payload_digest)? else {
+                let Some(item) = self.project_finding(event)? else {
                     return Ok(None);
                 };
                 item

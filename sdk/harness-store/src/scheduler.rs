@@ -105,6 +105,18 @@ impl ClaimScope {
 }
 
 impl Store {
+    /// Restrict this connection's child claims to goals admitted after this call.
+    /// Hosts can start workers without opting into recovery of earlier assignments.
+    ///
+    /// # Errors
+    /// Returns an error if the latest goal cannot be read.
+    pub fn skip_existing_children(&mut self) -> Result<(), Error> {
+        self.child_claim_floor =
+            self.connection
+                .query_row("SELECT max(id) FROM goals", [], |row| row.get(0))?;
+        Ok(())
+    }
+
     /// Reports whether a worker has claimed this session at least once.
     ///
     /// # Errors
@@ -112,6 +124,21 @@ impl Store {
     pub fn session_has_run(&self, session: &str) -> Result<bool, Error> {
         Ok(self.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM runs WHERE session_id = ?1)",
+            [session],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// True once a run ended and no lease or pending activation needs its inputs.
+    /// A session that has not been admitted yet still needs the prepared inputs.
+    ///
+    /// # Errors
+    /// Returns an error if the scheduler state cannot be read.
+    pub fn session_finished_running(&self, session: &str) -> Result<bool, Error> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM runs WHERE session_id = ?1 AND ended_at_ms IS NOT NULL)
+             AND NOT EXISTS(SELECT 1 FROM runs WHERE session_id = ?1 AND status = 'leased')
+             AND NOT EXISTS(SELECT 1 FROM activations WHERE session_id = ?1 AND status = 'pending')",
             [session],
             |row| row.get(0),
         )?)
@@ -212,6 +239,7 @@ impl Store {
         duration_ms: i64,
     ) -> Result<Option<Lease>, Error> {
         let expires_at_ms = lease_expiry(now_ms, duration_ms)?;
+        let floor = self.child_claim_floor;
         let transaction = self.write()?;
         let contract = scope.child_contract();
         let activation: Option<(i64, String, i64, String)> = transaction
@@ -228,6 +256,7 @@ impl Store {
                      WHERE c.session_id = a.session_id AND
                          (?3 IS NULL OR (g.kind = ?3 AND g.contract_id = ?4 AND g.contract_digest = ?5
                                      AND g.current_attempt = 1))
+                         AND (NOT ?2 OR ?7 IS NULL OR g.id > ?7)
                          AND (NOT ?6 OR g.status = 'cancelling')
                  ))
                  ORDER BY a.ready_at_ms, a.session_id LIMIT 1",
@@ -238,6 +267,7 @@ impl Store {
                     contract.map(|(_, pin)| pin.id),
                     contract.map(|(_, pin)| pin.digest),
                     cancellation_only,
+                    floor,
                 ],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )

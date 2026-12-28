@@ -7,7 +7,6 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
-import tempfile
 import threading
 
 import native_provider
@@ -85,7 +84,12 @@ class Provider(BaseHTTPRequestHandler):
                     assert "workspace_edit" in names and "workspace_apply_patch" in names
                     assert "web_search" not in names
                     if len(self.server.requests) == 6:
-                        assert body["tools"] == self.server.requests[4]["tools"]
+                        initial = self.server.requests[4]["tools"]
+                        added = {"subagent_spawn", "subagent_implement"}
+                        assert added.isdisjoint(tool["function"]["name"] for tool in initial)
+                        assert added <= names
+                        assert [tool for tool in body["tools"]
+                                if tool["function"]["name"] not in added] == initial
                 elif model == "fixed-fixture":
                     assert "workspace_edit" in names and "web_search" in names
 
@@ -220,5 +224,5 @@ if __name__ == "__main__":
     if args.root:
         run(args.root.resolve(), args.client.resolve(), args.server.resolve())
     else:
-        with tempfile.TemporaryDirectory(prefix="rexy-routing-") as directory:
+        with TERMINAL.supervisor_directory("rexy-routing-") as directory:
             run(Path(directory) / "fixture", args.client.resolve(), args.server.resolve())
