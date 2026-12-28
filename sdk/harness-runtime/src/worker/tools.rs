@@ -83,6 +83,9 @@ impl Run<'_, '_> {
                 name: &tool.name,
                 version: &tool.version,
             };
+            if !self.gateway.tool_allowed(self.store, session, pin.name) {
+                continue;
+            }
             let Some(adapter) = self.gateway.approved_turn_adapter(pin) else {
                 return Ok(None);
             };

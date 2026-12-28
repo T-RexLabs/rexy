@@ -487,6 +487,76 @@ impl Server {
         }
     }
 
+    fn change_mode(
+        &mut self,
+        session: &str,
+        mode: rexy_protocol::WorkspaceMode,
+    ) -> Result<Value, RemoteError> {
+        use rexy_protocol::WorkspaceMode;
+        self.require_owner(session)?;
+        let current =
+            crate::mode::get(&self.store, session).map_err(|error| store_error(&error))?;
+        // Never reinterpret a queued or recovered proposal as permission to write.
+        if current == WorkspaceMode::Review {
+            if mode != current {
+                return Err(rpc_error(
+                    -32006,
+                    "Review conversations cannot switch modes. Start a new conversation.",
+                ));
+            }
+            return encode(current);
+        }
+        if mode == WorkspaceMode::Review {
+            self.require_review_session(session)?;
+            if current != WorkspaceMode::Plan
+                || self
+                    .store
+                    .worker_pause_requested(session)
+                    .map_err(|error| store_error(&error))?
+                || !self
+                    .store
+                    .queued_messages(session, ACTOR, 1)
+                    .map_err(|error| store_error(&error))?
+                    .is_empty()
+                || !self
+                    .edits
+                    .list(session)
+                    .map_err(|error| edit_error(&error))?
+                    .is_empty()
+            {
+                return Err(rpc_error(
+                    -32006,
+                    "Start Review from an idle Plan conversation without prior edits.",
+                ));
+            }
+        }
+        if mode != rexy_protocol::WorkspaceMode::Work {
+            let commands = self
+                .commands
+                .list(session)
+                .map_err(|error| command_error(&error))?;
+            if commands.iter().any(|command| {
+                matches!(
+                    command.state,
+                    rexy_protocol::CommandState::Approved | rexy_protocol::CommandState::Running
+                )
+            }) {
+                return Err(rpc_error(
+                    -32006,
+                    "Cancel or finish approved commands before switching to a read-only mode.",
+                ));
+            }
+        }
+        crate::mode::set(&mut self.store, session, mode).map_err(|error| match error {
+            Error::RetryBusy => rpc_error(
+                -32006,
+                "Finish or pause the current turn before switching modes.",
+            ),
+            _ => store_error(&error),
+        })?;
+        encode(mode)
+    }
+
     fn session_policy(&mut self, call: Call) -> Result<Value, RemoteError> {
         match call {
             Call::AccessDecide {
@@ -514,32 +584,7 @@ impl Server {
                     .init(&self.store, &session)
                     .map_err(|code| rpc_error(-32006, crate::knowledge::init_error_message(code)))
             }
-            Call::SessionMode { session, mode } => {
-                self.require_owner(&session)?;
-                if mode != rexy_protocol::WorkspaceMode::Work {
-                    let commands = self
-                        .commands
-                        .list(&session)
-                        .map_err(|error| command_error(&error))?;
-                    if commands.iter().any(|command| {
-                        matches!(
-                            command.state,
-                            rexy_protocol::CommandState::Approved
-                                | rexy_protocol::CommandState::Running
-                        )
-                    }) {
-                        return Err(rpc_error(-32006, "Cancel or finish approved commands before switching to a read-only mode."));
-                    }
-                }
-                crate::mode::set(&mut self.store, &session, mode).map_err(|error| match error {
-                    Error::RetryBusy => rpc_error(
-                        -32006,
-                        "Finish or pause the current turn before switching modes.",
-                    ),
-                    _ => store_error(&error),
-                })?;
-                encode(mode)
-            }
+            Call::SessionMode { session, mode } => self.change_mode(&session, mode),
             Call::ModelSelect {
                 session,
                 model,
@@ -730,8 +775,11 @@ impl Server {
                 approve,
             } => {
                 self.require_review_session(&session)?;
-                if approve && !crate::mode::writable(&self.store, &session) {
-                    return Err(rpc_error(-32006, "Switch to Work mode to apply an edit."));
+                if approve && !crate::mode::edits_allowed(&self.store, &session) {
+                    return Err(rpc_error(
+                        -32006,
+                        "An edit decision requires Work or Review mode.",
+                    ));
                 }
                 let accepted = self
                     .edits

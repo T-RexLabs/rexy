@@ -16,7 +16,7 @@ mod store;
 
 use crate::workspace::{self, Apply, Image, Patch, Workspace};
 use harness_runtime::gateway::{Capability, Gateway, Outcome, TurnContext, TurnTool};
-use rexy_protocol::{EditState, EditSummary};
+use rexy_protocol::{EditState, EditSummary, WorkspaceMode};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -688,7 +688,12 @@ struct Propose {
 }
 
 impl Propose {
-    fn prepare(&self, context: &TurnContext<'_>, arguments: &Value) -> Result<i64, &'static str> {
+    fn prepare(
+        &self,
+        context: &TurnContext<'_>,
+        arguments: &Value,
+        review: bool,
+    ) -> Result<i64, &'static str> {
         if let Some(id) = self
             .edits
             .ledger
@@ -698,7 +703,12 @@ impl Propose {
             return Ok(id);
         }
         if self.capability == PATCH_PIN {
-            let plan = patch::Arguments::parse(arguments)?.plan(&self.edits.workspace)?;
+            let args = patch::Arguments::parse(arguments)?;
+            let plan = if review {
+                args.private_plan(&self.edits.workspace)?
+            } else {
+                args.plan(&self.edits.workspace)?
+            };
             return self
                 .edits
                 .ledger
@@ -709,7 +719,7 @@ impl Propose {
         let patch = if self.capability == REPLACE_PIN {
             replace::Arguments::parse(arguments)?.patch(&self.edits.workspace)?
         } else {
-            self.whole_file_patch(arguments)?
+            self.whole_file_patch(arguments, review)?
         };
         self.edits
             .ledger
@@ -718,7 +728,7 @@ impl Propose {
             .ok_or("edit_request_limit")
     }
 
-    fn whole_file_patch(&self, arguments: &Value) -> Result<Patch, &'static str> {
+    fn whole_file_patch(&self, arguments: &Value, review: bool) -> Result<Patch, &'static str> {
         let args = Arguments::parse(arguments)?;
         let before = self
             .edits
@@ -728,7 +738,7 @@ impl Propose {
         let revision = before
             .as_ref()
             .map(|file| workspace::text_revision(&file.text));
-        if args.preview == Some(false) && args.revision != revision {
+        if (review || args.preview == Some(false)) && args.revision != revision {
             return Err("edit_revision_changed");
         }
         let executable = before.as_ref().is_some_and(|file| file.executable);
@@ -745,9 +755,13 @@ impl Propose {
 }
 
 impl Propose {
-    fn outcome(&self, session: &str, id: i64) -> Outcome {
+    fn outcome(&self, session: &str, id: i64, review: bool) -> Outcome {
         match self.edits.ledger.get(session, id) {
             Ok(Some(edit)) => match edit.state {
+                EditState::Pending if review => Outcome::Succeeded(json!({
+                    "edit_id": id, "state": "pending", "approval_required": true,
+                    "review_instructions": "Review the proposed diff in Changes. Only the operator can apply it."
+                })),
                 EditState::Pending => pending(id),
                 EditState::Applied => Outcome::Succeeded(json!({
                     "edit_id": id, "state": "applied", "path": edit.plan.label(),
@@ -767,7 +781,7 @@ impl Propose {
 
 impl TurnTool for Propose {
     fn available_for(&self, store: &harness_store::Store, session: &str) -> bool {
-        crate::mode::writable(store, session)
+        crate::mode::edits_allowed(store, session)
     }
 
     fn capability(&self) -> Capability<'_> {
@@ -846,22 +860,26 @@ impl TurnTool for Propose {
     }
 
     fn execute(&mut self, context: &TurnContext<'_>, arguments: &Value) -> Outcome {
+        let review = match crate::mode::get(context.store(), context.session) {
+            Ok(WorkspaceMode::Review) => true,
+            Ok(WorkspaceMode::Work) => false,
+            _ => return Outcome::Failed("turn_tool_unavailable"),
+        };
+        let immediate = arguments.get("preview").and_then(Value::as_bool) == Some(false);
         if self.capability != PATCH_PIN
-            && arguments.get("preview").and_then(Value::as_bool) == Some(false)
+            && (review || immediate)
             && !arguments["path"]
                 .as_str()
                 .is_some_and(workspace::automatic_write_path)
         {
             return Outcome::Failed("edit_path_protected");
         }
-        let id = match self.prepare(context, arguments) {
+        let id = match self.prepare(context, arguments, review) {
             Ok(id) => id,
             Err(error) => return Outcome::Failed(error),
         };
-        // Calls saved before Work mode was introduced retain review semantics.
-        if arguments.get("preview").and_then(Value::as_bool) == Some(false)
-            && !context.pause_requested()
-        {
+        // A model-controlled preview flag cannot authorize a Review write.
+        if !review && immediate && !context.pause_requested() {
             let Ok(Some(edit)) = self.edits.ledger.get(context.session, id) else {
                 return Outcome::Unknown("edit_storage");
             };
@@ -873,12 +891,16 @@ impl TurnTool for Propose {
                 return Outcome::Unknown("edit_interrupted");
             }
         }
-        self.outcome(context.session, id)
+        self.outcome(context.session, id, review)
     }
 
     fn reconcile(&mut self, context: &TurnContext<'_>) -> Option<Outcome> {
         match self.edits.ledger.find_action(context.action_id) {
-            Ok(Some(id)) => Some(self.outcome(context.session, id)),
+            Ok(Some(id)) => Some(self.outcome(
+                context.session,
+                id,
+                !crate::mode::writable(context.store(), context.session),
+            )),
             Ok(None) => Some(Outcome::Failed("edit_request_interrupted")),
             Err(_) => None,
         }

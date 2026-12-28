@@ -6100,3 +6100,97 @@ fn a_finding_arriving_during_a_model_call_reaches_the_next_tool_followup() -> Re
         .any(|record| record.kind == "related_finding"));
     Ok(())
 }
+
+#[test]
+fn review_stages_even_direct_writes_and_binds_decisions_across_restart() -> Result<()> {
+    use rexy_protocol::{EditState, WorkspaceMode};
+    use sha2::{Digest, Sha256};
+
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start(root.path(), 0)?;
+    let project = root.path().join("project");
+    let file = project.join("page.css");
+    let original = "h1 { margin: 0; }\n";
+    fs::write(&file, original)?;
+    let switch = |mode| Call::SessionMode {
+        session: "review".into(),
+        mode,
+    };
+    server.open("review")?;
+    assert!(server.call(&switch(WorkspaceMode::Review)).is_err());
+    server.call(&switch(WorkspaceMode::Plan))?;
+    server.call(&switch(WorkspaceMode::Review))?;
+    let mut cursor = 0;
+    for (index, request) in [
+        r#":exec {"argv":["touch","bypass"]}"#,
+        r#":edit {"path":".rexy/private","content":"new","preview":true}"#,
+        r#":edit {"path":"page.css","content":"changed","preview":true}"#,
+        r#":edit {"path":"new.css","content":"created","preview":false}"#,
+    ]
+    .iter()
+    .enumerate()
+    {
+        server.send("review", &format!("review-{index}"), request)?;
+        cursor = server.until("review", cursor, |_, events| ended(events))?.0;
+    }
+    let history = server.history("review", cursor)?;
+    assert_eq!(history.edits.len(), 1);
+    let creation = &history.edits[0];
+    assert_eq!(creation.state, EditState::Pending);
+    assert!(history.commands.is_empty());
+    assert!(!project.join("bypass").exists());
+    assert!(!project.join("new.css").exists());
+    assert_eq!(fs::read_to_string(&file)?, original);
+    let decision = |digest: &str, approve| Call::EditDecide {
+        session: "review".into(),
+        id: creation.id,
+        digest: digest.into(),
+        approve,
+    };
+    assert!(server.call(&decision("wrong", true)).is_err());
+    assert!(!project.join("new.css").exists());
+    server.call(&decision(&creation.digest, false))?;
+    assert!(server.call(&decision(&creation.digest, true)).is_err());
+    assert!(!project.join("new.css").exists());
+
+    let replace = format!(
+        ":replace {}",
+        json!({
+            "path": "page.css", "revision":format!("{:x}", Sha256::digest(original.as_bytes())),
+            "expected_text":"margin: 0", "replacement":"margin: 8px", "preview":false
+        })
+    );
+    server.send("review", "replace", &replace)?;
+    cursor = server.until("review", cursor, |_, events| ended(events))?.0;
+    drop(server);
+    let mut server = Server::start(root.path(), 0)?;
+    server.open("review")?;
+    let history = server.history("review", cursor)?;
+    assert_eq!(history.mode, Some(WorkspaceMode::Review));
+    assert!(server.call(&switch(WorkspaceMode::Work)).is_err());
+    assert!(server.call(&switch(WorkspaceMode::Plan)).is_err());
+    assert_eq!(fs::read_to_string(&file)?, original);
+    let edit = &history.edits[0];
+    assert_eq!(edit.state, EditState::Pending);
+    let diff = server.call(&Call::EditDiff {
+        session: "review".into(),
+        id: edit.id,
+    })?;
+    assert!(diff
+        .as_str()
+        .is_some_and(|text| text.contains("+h1 { margin: 8px; }")));
+    let accept = Call::EditDecide {
+        session: "review".into(),
+        id: edit.id,
+        digest: edit.digest.clone(),
+        approve: true,
+    };
+    server.call(&accept)?;
+    server.call(&accept)?;
+    assert_eq!(fs::read_to_string(&file)?, "h1 { margin: 8px; }\n");
+    assert_eq!(
+        server.history("review", cursor)?.edits[0].state,
+        EditState::Applied
+    );
+    Ok(())
+}

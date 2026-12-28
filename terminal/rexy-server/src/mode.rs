@@ -9,6 +9,7 @@ pub(crate) fn get(store: &Store, session: &str) -> Result<WorkspaceMode, Error> 
         None | Some("work") => Ok(WorkspaceMode::Work),
         Some("read_only") => Ok(WorkspaceMode::ReadOnly),
         Some("plan") => Ok(WorkspaceMode::Plan),
+        Some("review") => Ok(WorkspaceMode::Review),
         Some(_) => Err(Error::InvalidInput("workspace mode")),
     }
 }
@@ -19,6 +20,25 @@ pub(crate) fn set(store: &mut Store, session: &str, mode: WorkspaceMode) -> Resu
 
 pub(crate) fn writable(store: &Store, session: &str) -> bool {
     get(store, session).is_ok_and(|mode| mode == WorkspaceMode::Work)
+}
+
+pub(crate) fn edits_allowed(store: &Store, session: &str) -> bool {
+    matches!(
+        get(store, session),
+        Ok(WorkspaceMode::Work | WorkspaceMode::Review)
+    )
+}
+
+/// Restrict both the offered tools and dispatch of saved calls, including extension tools.
+pub(crate) fn tool_allowed(store: &Store, session: &str, name: &str) -> bool {
+    match get(store, session) {
+        Ok(WorkspaceMode::Review) => crate::workspace_tools::PINS
+            .iter()
+            .chain(&crate::edits::PINS)
+            .any(|pin| pin.name == name),
+        Ok(_) => true,
+        Err(_) => false,
+    }
 }
 
 /// Whether the session asked for independent task verification in default Work.

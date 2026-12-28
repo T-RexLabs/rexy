@@ -338,6 +338,7 @@ fn serve_workspace(
                 .map_err(|error| error.to_string())?;
             knowledge::register(&mut gateway, &workspace, &worker_knowledge)
                 .map_err(|error| error.to_string())?;
+            gateway.set_session_tool_filter(crate::mode::tool_allowed);
             gateway.set_session_host_status_source(move |store, session| {
                 let mut status = worker_readiness.host_status(host_commands);
                 let mode = crate::mode::get(store, session).ok();

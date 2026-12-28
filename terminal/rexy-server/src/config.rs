@@ -482,12 +482,82 @@ impl Offline {
     }
 }
 
+/// Exercise the same read → grouped patch → operator decision path without a live provider.
+/// Only the first line contains typed input. The annotation and notes remain conversation data.
+fn offline_css(
+    request: &model::Request,
+    message: &model::Message,
+    specification: &str,
+) -> model::Content {
+    use serde_json::json;
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Move {
+        path: String,
+        selector: String,
+        x: i32,
+        y: i32,
+    }
+
+    let invalid = || model::Content::Reply {
+        text: "Choose an existing CSS file and one class, ID or element selector.".into(),
+    };
+    let Ok(input) = serde_json::from_str::<Move>(specification.lines().next().unwrap_or_default())
+    else {
+        return invalid();
+    };
+    let selector = input
+        .selector
+        .strip_prefix(['.', '#'])
+        .unwrap_or(&input.selector);
+    if selector.is_empty()
+        || !selector
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+        || !std::path::Path::new(&input.path)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("css"))
+        || input.path.chars().any(crate::review_character_is_hidden)
+        || !crate::workspace::automatic_write_path(&input.path)
+    {
+        return invalid();
+    }
+    let read = request.messages.iter().find(|entry| {
+        entry.sequence > message.sequence
+            && matches!(entry.kind.as_str(), "tool_result" | "tool_rejected")
+    });
+    let Some(read) = read else {
+        return offline_dispatch(
+            request,
+            message,
+            ("workspace.read", json!({"path": input.path, "count": 1})),
+        );
+    };
+    let Ok(result) = serde_json::from_str::<serde_json::Value>(&read.text) else {
+        return invalid();
+    };
+    let Some(revision) = result["revision"].as_str() else {
+        return model::Content::Reply {
+            text: offline_tool_reply(read),
+        };
+    };
+    let patch = format!(
+        "*** Begin Patch\n*** Update File: {}\n@@\n+\n+{} {{\n+  translate: {}px {}px;\n+}}\n*** End of File\n*** End Patch",
+        input.path, input.selector, input.x, input.y
+    );
+    let arguments = json!({"patch": patch, "revisions": {(input.path): revision}, "preview": true});
+    offline_dispatch(request, read, ("workspace.apply_patch", arguments))
+}
+
 fn offline_content(request: &model::Request, message: &model::Message) -> model::Content {
     use serde_json::json;
 
     let text = message.text.trim();
     if let Some(content) = offline_sub_agent_content(request, message, text) {
         return content;
+    }
+    if let Some(specification) = text.strip_prefix(":review-css ") {
+        return offline_css(request, message, specification);
     }
     let proposal = if let Some(replace) = text.strip_prefix(":replace ") {
         let Ok(mut arguments) = serde_json::from_str::<serde_json::Value>(replace) else {
@@ -825,6 +895,9 @@ fn offline_tool_reply(message: &model::Message) -> String {
         );
     }
     if let Some(id) = result["edit_id"].as_i64() {
+        if result["state"] == "pending" {
+            return format!("Edit #{id} is ready. Open Changes to review the diff.");
+        }
         return format!("Edit #{id} needs approval. Press F3 to review the diff.");
     }
     if let Some(id) = result["command_id"].as_i64() {

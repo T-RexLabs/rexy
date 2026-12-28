@@ -5382,3 +5382,74 @@ fn advisory_request_is_isolated_and_runs_alongside_its_parent() -> Result<(), Fa
     assert_eq!(children[0]["reply"], ADVICE);
     Ok(())
 }
+
+#[test]
+fn review_provider_can_only_inspect_and_stage_the_requested_patch() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("site");
+    fs::create_dir(&workspace)?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()),
+    )?;
+    let (_server, mut call) = connect(root.path(), &workspace, &config, false)?;
+    call("initialize", json!({"version": VERSION}))?;
+    call("session.open", json!({"session":"shared"}))?;
+    for mode in ["plan", "review"] {
+        call("session.mode", json!({"session":"shared","mode": mode}))?;
+    }
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"pin-1",
+        "text":"Propose a new hero heading and stylesheet for this web annotation. Move h1 by 8 CSS px."}),
+    )?;
+    let (socket, _, body) = read_provider_request(&listener)?;
+    let projection = model_projection(&body)?;
+    let tools = projection["turn_tools"].as_array().ok_or("Missing tools")?;
+    let mut names: Vec<_> = tools
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "workspace.apply_patch",
+            "workspace.edit",
+            "workspace.list",
+            "workspace.read",
+            "workspace.replace",
+            "workspace.search"
+        ]
+    );
+    let patch = "*** Begin Patch\n*** Add File: page.html\n+<h1>Title</h1>\n*** Add File: page.css\n+h1 { translate: 8px; }\n*** End Patch";
+    let proposal = json!({"finish":"turn_tools","calls":[{"name":"workspace.apply_patch",
+        "arguments":{"patch":patch,"revisions":{},"preview":false}}]});
+    write_openai_stream(socket, "openai-fixture", &proposal.to_string())?;
+    let (socket, _, request) = read_provider_request(&listener)?;
+    assert!(model_projection(&request)?
+        .to_string()
+        .contains("approval_required"));
+    write_openai_stream(socket, "openai-fixture", "Ready for review.")?;
+    let history = wait_for_reply(&mut call, "Ready for review.")?;
+    let edit = &history["edits"][0];
+    assert_eq!(edit["state"], "pending");
+    assert!(!workspace.join("page.css").exists());
+    assert!(!workspace.join("page.html").exists());
+    let diff = call("edit.diff", json!({"session":"shared","id":edit["id"]}))?;
+    let text = diff.as_str().ok_or("Missing diff")?;
+    assert!(text.contains("+++ b/page.css") && text.contains("+++ b/page.html"));
+    fs::write(workspace.join("page.css"), "newer")?;
+    call(
+        "edit.decide",
+        json!({"session":"shared","id":edit["id"],"digest":edit["digest"],"approve":true}),
+    )?;
+    let history = call("session.events", json!({"session":"shared","after":0}))?;
+    assert_eq!(history["edits"][0]["state"], "stale");
+    assert_eq!(fs::read_to_string(workspace.join("page.css"))?, "newer");
+    assert!(!workspace.join("page.html").exists());
+    Ok(())
+}

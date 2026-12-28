@@ -633,7 +633,10 @@ impl<'a> Gateway<'a> {
             } else {
                 exposure == Exposure::Extension
             };
-            if !eligible || !adapter.available_for(store, session) {
+            if !eligible
+                || !self.tool_allowed(store, session, pin.name)
+                || !adapter.available_for(store, session)
+            {
                 continue;
             }
             let arguments = adapter.argument_schema();
@@ -787,6 +790,10 @@ impl<'a> Gateway<'a> {
                 extension_tools: &[],
                 discovery_source: None,
             };
+            if !self.tool_allowed(store, lease.session(), call.call.name) {
+                *refusal = Some("turn_tool_unavailable");
+                continue;
+            }
             *refusal = self
                 .turn_policy
                 .as_mut()
@@ -905,6 +912,12 @@ impl<'a> Gateway<'a> {
             TurnStart::Existing(action) => return Ok(Dispatch::Recorded(action)),
             TurnStart::Dispatched { actor } => actor,
         };
+        if !self.tool_allowed(store, lease.session(), call.name) {
+            return record_outcome(Outcome::Failed("turn_tool_unavailable"), |record| {
+                store.record_turn_action_outcome(lease, call.id, record, clock())
+            })
+            .map(Dispatch::Recorded);
+        }
         let extension_tools = self.searchable_tools(store, lease.session(), grant)?;
         let tool = self
             .turn_tools

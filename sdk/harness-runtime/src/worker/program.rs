@@ -211,7 +211,8 @@ impl Reads<'_, '_, '_> {
         if matches!(
             exposure,
             gateway::Exposure::Hidden | gateway::Exposure::Discovery
-        ) || !adapter.available_for(store, session)
+        ) || !self.run.gateway.tool_allowed(store, session, &tool.name)
+            || !adapter.available_for(store, session)
             || (tool.deferred
                 && !(tool.program_deferred
                     && exposure == gateway::Exposure::Extension

@@ -122,6 +122,8 @@ pub enum WorkspaceMode {
     ReadOnly,
     /// Inspect and plan with a read-only workspace.
     Plan,
+    /// Opt-in, permanently restricted to workspace inspection and reviewed proposals.
+    Review,
 }
 
 impl WorkspaceMode {
@@ -132,6 +134,7 @@ impl WorkspaceMode {
             Self::Work => "work",
             Self::ReadOnly => "read_only",
             Self::Plan => "plan",
+            Self::Review => "review",
         }
     }
 
@@ -142,6 +145,7 @@ impl WorkspaceMode {
             Self::Work => "Work",
             Self::ReadOnly => "Read-only",
             Self::Plan => "Plan",
+            Self::Review => "Review",
         }
     }
 
@@ -152,6 +156,7 @@ impl WorkspaceMode {
             Self::Work => Self::ReadOnly,
             Self::ReadOnly => Self::Plan,
             Self::Plan => Self::Work,
+            Self::Review => Self::Review,
         }
     }
 }

@@ -182,6 +182,7 @@ pub enum ReplyGuard {
     Superseded,
 }
 
+type SessionToolFilter<'a> = dyn Fn(&Store, &str, &str) -> bool + 'a;
 type ReplyPolicy<'a> = dyn Fn(&crate::model::Request) -> ReplyGuard + 'a;
 
 /// Coordinates registered tool adapters and their durable dispatch records.
@@ -192,6 +193,7 @@ pub struct Gateway<'a> {
     reply_guard: Option<Box<ReplyPolicy<'a>>>,
     host_status: Option<Box<HostStatus<'a>>>,
     turn_policy: Option<Box<turn::TurnPolicy<'a>>>,
+    session_filter: Option<Box<SessionToolFilter<'a>>>,
 }
 
 impl<'a> Gateway<'a> {
@@ -233,6 +235,18 @@ impl<'a> Gateway<'a> {
         self.host_status
             .as_ref()
             .map(|status| status(store, session))
+    }
+
+    /// Restrict which pinned turn tools a session can see and dispatch.
+    /// The filter can only remove authority. Existing adapter checks and hooks still apply.
+    pub fn set_session_tool_filter(&mut self, filter: impl Fn(&Store, &str, &str) -> bool + 'a) {
+        self.session_filter = Some(Box::new(filter));
+    }
+
+    pub(crate) fn tool_allowed(&self, store: &Store, session: &str, name: &str) -> bool {
+        self.session_filter
+            .as_ref()
+            .is_none_or(|filter| filter(store, session, name))
     }
 
     /// Adds one host-owned tool adapter.

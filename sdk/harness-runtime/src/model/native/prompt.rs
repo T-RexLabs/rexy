@@ -146,13 +146,15 @@ pub(in crate::model) fn system<'a>(base: &'a str, request: &Request) -> Cow<'a, 
     let mode = state
         .as_ref()
         .and_then(|state| state["host"]["workspace_mode"].as_str());
-    let restricted = matches!(mode, Some("read_only" | "plan"));
+    let restricted = matches!(mode, Some("read_only" | "plan" | "review"));
     let developing = !restricted && development(request);
     let mut sections = vec![base];
     if request.turn_tools.iter().any(|tool| !tool.deferred) {
         sections.extend([
             "## Tools",
-            if restricted {
+            if mode == Some("review") {
+                "Use workspace.list, workspace.search and workspace.read to identify the relevant source. Stage the requested change with workspace.replace, workspace.edit or workspace.apply_patch. Supply current file revisions and preview=true. Every edit requires operator review, regardless of preview. Use one coherent patch for related files. Explain what you proposed and what remains unverified. Only the operator can apply a proposal."
+            } else if restricted {
                 RESTRICTED_TOOL_USE
             } else {
                 TOOL_USE
