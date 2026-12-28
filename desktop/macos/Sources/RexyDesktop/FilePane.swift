@@ -16,8 +16,22 @@ struct FilePane: View {
                 Button { treeOverride = !showTree } label: { Image(systemName: "sidebar.left") }
                     .disabled(model.root == nil || file == nil)
                     .help("Toggle file list")
-                Text(file?.lastPathComponent ?? model.root?.lastPathComponent ?? "Files")
-                    .lineLimit(1).truncationMode(.middle).help(file?.path ?? "")
+                if let file, let root = model.root, file.pathComponents.starts(with: root.pathComponents) {
+                    Menu {
+                        ForEach(file.deletingLastPathComponent().pathComponents.indices.dropFirst(root.pathComponents.count - 1), id: \.self) { i in
+                            Button(file.pathComponents[i]) {
+                                folder = URL(fileURLWithPath: NSString.path(withComponents: Array(file.pathComponents.prefix(i + 1))))
+                                treeOverride = true
+                            }
+                        }
+                    } label: {
+                        Text(file.pathComponents.dropFirst(root.pathComponents.count - 1).joined(separator: " › "))
+                            .lineLimit(1).truncationMode(.middle)
+                    }.menuStyle(.borderlessButton).tint(FlightDeck.text)
+                } else {
+                    Text(file?.lastPathComponent ?? model.root?.lastPathComponent ?? "Files")
+                        .lineLimit(1).truncationMode(.middle).help(file?.path ?? "")
+                }
                 if let file {
                     Button { NSWorkspace.shared.activateFileViewerSelecting([file]) } label: {
                         Image(systemName: "folder")
@@ -154,6 +168,16 @@ private struct DirectoryList: View {
 }
 
 struct TextPreview: View {
+    @EnvironmentObject private var model: DesktopModel
+    @State private var anchor: Int?
+    @State private var selection: ClosedRange<Int>?
+    @State private var search = ""
+    @State private var jump = ""
+    @State private var matches: [Int] = []
+    @State private var next = 0
+    @State private var symbols: [SourceIndex.Symbol] = []
+    @State private var finding = false
+    @FocusState private var inSearch: Bool
     let file: URL
     let diff: Bool
     @State private var source = ""
@@ -168,21 +192,57 @@ struct TextPreview: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            ScrollViewReader { reader in
+                VStack(spacing: 0) {
+                    actions(reader)
+                    if finding { findBar(reader) }
+                    sourceView
+                }
+                .onChange(of: model.lineRequest) { revealRequested(reader) }
+                .onChange(of: loading) { if !loading { revealRequested(reader) } }
+                .task(id: search) {
+                    next = 0
+                    matches = []
+                    try? await Task.sleep(for: .milliseconds(130))
+                    guard !Task.isCancelled else { return }
+                    let results = await SourceIndex.matches(search, in: lines)
+                    guard !Task.isCancelled else { return }
+                    matches = results
+                    if let first = results.first { go(first, reader) }
+                }
+            }
+            .onChange(of: model.diskRevision) { reload = UUID() }
+            footer
+        }
+        .task(id: ReadRequest(file: file, token: reload)) { await load() }
+    }
+
+    private var sourceView: some View {
             ScrollView(wraps ? .vertical : [.horizontal, .vertical]) {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(lines.indices, id: \.self) { i in
                         let line = lines[i]
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
                             if numbers {
-                                Text("\(i + 1)").foregroundStyle(FlightDeck.line)
-                                    .frame(width: 40, alignment: .trailing)
+                                Button {
+                                    select(i + 1, extending: NSEvent.modifierFlags.contains(.shift))
+                                } label: {
+                                    Text("\(i + 1)").foregroundStyle(selection?.contains(i + 1) == true ? FlightDeck.accent : FlightDeck.line)
+                                        .frame(width: 40, alignment: .trailing)
+                                }.buttonStyle(.plain).help("Select line · Shift-click for a range")
                             }
                             CodeLine(line: line, tokens: syntax?.lines[i])
                                 .fixedSize(horizontal: !wraps, vertical: true)
                         }
                         .padding(.vertical, 2)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(lineColor(line))
+                        .background(selection?.contains(i + 1) == true ? FlightDeck.active : lineColor(line))
+                        .id(i + 1)
+                        .contextMenu {
+                            Button("Select Line") { select(i + 1, extending: false) }
+                            Button("Extend Selection") { select(i + 1, extending: true) }
+                            Button("Ask Rexy About Line") { select(i + 1, extending: false); attachSelection() }
+                        }
                     }
                 }
                 .padding(.vertical, 12)
@@ -199,6 +259,10 @@ struct TextPreview: View {
                                            description: Text(problem))
                 }
             }
+    }
+
+    private var footer: some View {
+        VStack(spacing: 0) {
             Divider()
             HStack {
                 Label("Read only", systemImage: "lock")
@@ -238,7 +302,13 @@ struct TextPreview: View {
             .padding(.horizontal, 14)
             .frame(height: 36)
         }
-        .task(id: ReadRequest(file: file, token: reload)) {
+    }
+
+    private func load() async {
+            selection = nil
+            anchor = nil
+            search = ""
+            symbols = []
             source = ""
             lines = []
             syntax = nil
@@ -247,12 +317,13 @@ struct TextPreview: View {
             loading = true
             defer { if !Task.isCancelled { loading = false } }
             do {
-                let (text, content) = try await Task.detached {
+                let (text, content, found) = try await Task.detached {
                     let source = try Self.read(file)
                     let rows = source.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
-                    return (source, rows)
+                    return (source, rows, SourceIndex(rows).symbols)
                 }.value
                 guard !Task.isCancelled else { return }
+                symbols = found
                 source = text
                 lines = content
                 loading = false
@@ -261,7 +332,78 @@ struct TextPreview: View {
             } catch {
                 if !Task.isCancelled { problem = error.localizedDescription }
             }
+    }
+
+    private func select(_ line: Int, extending: Bool) {
+        if !extending || anchor == nil { anchor = line }
+        let start = anchor ?? line
+        selection = min(start, line)...max(start, line)
+    }
+
+    private func go(_ line: Int, _ reader: ScrollViewProxy) {
+        guard (1...max(1, lines.count)).contains(line) else { return }
+        select(line, extending: false)
+        reader.scrollTo(line, anchor: .center)
+    }
+
+    private func revealRequested(_ reader: ScrollViewProxy) {
+        guard let range = model.focusLines, !loading,
+              case .files(let active) = model.tabs.active.content, active == file else { return }
+        model.focusLines = nil
+        go(range.lowerBound, reader)
+        if range.upperBound <= lines.count { selection = range }
+    }
+
+    private func selectedText() -> String {
+        guard let selection, selection.lowerBound > 0, selection.upperBound <= lines.count else { return "" }
+        return lines[(selection.lowerBound - 1)..<selection.upperBound].joined(separator: "\n")
+    }
+
+    private func attachSelection() {
+        guard let root = model.root, let selection, file.pathComponents.starts(with: root.pathComponents),
+              model.sessionID != nil else { model.error = "Select lines inside an open project."; return }
+        let path = file.pathComponents.dropFirst(root.pathComponents.count).joined(separator: "/")
+        let pin = Annotation(tabID: model.tabs.active.id, file: file, path: path, lines: selection, excerpt: selectedText())
+        guard pin.text.utf8.count <= 3900 else { model.error = "Select a shorter excerpt."; return }
+        model.editor = pin
+    }
+
+    private func actions(_ reader: ScrollViewProxy) -> some View {
+        HStack {
+            Button { finding.toggle(); inSearch = finding } label: { Image(systemName: "magnifyingglass") }
+                .keyboardShortcut("f").help("Find in file")
+            TextField("Line", text: $jump).frame(width: 58)
+                .onSubmit { if let number = Int(jump) { go(number, reader) } }
+            Menu("Symbols") {
+                ForEach(symbols) { symbol in
+                    Button("\(symbol.name)  ·  \(symbol.id)") { go(symbol.id, reader) }
+                }
+            }.disabled(symbols.isEmpty).fixedSize()
+            Spacer()
+            if let selection {
+                Text("L\(selection.lowerBound)–\(selection.upperBound)").lineLimit(1)
+                Button { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(selectedText(), forType: .string) }
+                    label: { Image(systemName: "doc.on.doc") }.help("Copy selected lines")
+                Button("Ask Rexy") { attachSelection() }.disabled(model.busy)
+            }
         }
+        .padding(.horizontal, 12).frame(height: 34).controlSize(.small)
+    }
+
+    private func findBar(_ reader: ScrollViewProxy) -> some View {
+        HStack {
+            TextField("Find in file", text: $search).focused($inSearch)
+                .onSubmit { advance(1, reader) }.onExitCommand { finding = false; search = "" }
+            Text(matches.isEmpty ? "0" : "\(next + 1) / \(matches.count)")
+            Button { advance(-1, reader) } label: { Image(systemName: "chevron.up") }
+            Button { advance(1, reader) } label: { Image(systemName: "chevron.down") }
+        }.padding(8)
+    }
+
+    private func advance(_ direction: Int, _ reader: ScrollViewProxy) {
+        guard !matches.isEmpty else { return }
+        next = (next + direction + matches.count) % matches.count
+        go(matches[next], reader)
     }
 
     private struct ReadRequest: Equatable {

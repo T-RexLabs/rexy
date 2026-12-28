@@ -30,7 +30,7 @@ struct DiffReview: View {
                         ProgressView("Loading saved diff…")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if let diff = review.diff {
-                        DiffContent(diff: diff, path: current.path).id(current.digest)
+                        DiffContent(diff: diff, path: current.path, digest: current.digest).id(current.digest)
                     } else {
                         Spacer()
                     }
@@ -137,12 +137,15 @@ struct DiffReview: View {
                     Button("Next pending") { model.showEdits(next) }
                         .disabled(review.loading)
                 } else if edit.state == .applied {
-                    Button("Open preview") {
+                    Button("Preview…") {
                         if let tab = model.tabs.items.first(where: {
                             if case .browser = $0.content { return true }
                             return false
                         }) {
                             model.tabs.select(tab)
+                            if case .browser(let browser) = tab.content, browser.pageLoaded {
+                                browser.webView.reload()
+                            }
                         } else {
                             model.newBrowser()
                         }
@@ -171,32 +174,45 @@ extension EditState {
 private struct DiffContent: View {
     let diff: UnifiedDiff
     let path: String
+    let digest: String
+    @EnvironmentObject private var model: DesktopModel
+    @State private var split = false
+    @State private var pairs: [DiffPair]?
     @State private var syntax: Syntax?
     @State private var hunk = 0
 
     var body: some View {
         ScrollViewReader { reader in
             VStack(spacing: 0) {
-                if diff.hunks.count > 1 {
-                    HStack {
+                HStack {
+                    Picker("Diff layout", selection: $split) {
+                        Text("Unified").tag(false)
+                        Text("Split").tag(true)
+                    }
+                    .labelsHidden().pickerStyle(.segmented).fixedSize().disabled(pairs == nil)
+                    Spacer()
+                    if diff.hunks.count > 1 {
                         Text("Change \(hunk + 1) of \(diff.hunks.count)").monospacedDigit()
-                        Spacer()
                         Button { hunk -= 1 } label: { Image(systemName: "chevron.up") }
                             .disabled(hunk == 0).help("Previous change")
                         Button { hunk += 1 } label: { Image(systemName: "chevron.down") }
                             .disabled(hunk + 1 >= diff.hunks.count).help("Next change")
                     }
-                    .padding(8)
-                    .onChange(of: hunk) {
+                }
+                .padding(8)
+                .onChange(of: hunk) {
                         if diff.hunks.indices.contains(hunk) {
                             reader.scrollTo(diff.hunks[hunk], anchor: .topLeading)
                         }
                     }
-                }
-                lines
+                if split, let pairs { comparison(pairs) } else { lines }
             }
         }
         .task {
+            let raw = diff.lines
+            let aligned = await Task.detached(priority: .userInitiated) { DiffPair.align(raw) }.value
+            guard !Task.isCancelled else { return }
+            pairs = aligned
             let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
             let parsed = await Syntax.parseDiff(diff, extension: ext, binary: CodeLine.helper)
             if !Task.isCancelled { syntax = parsed }
@@ -209,6 +225,7 @@ private struct DiffContent: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(diff.lines) { line in
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            comment(line)
                             number(line.old)
                             number(line.new)
                             let rendered = visible(line.text)
@@ -228,6 +245,69 @@ private struct DiffContent: View {
             .defaultScrollAnchor(.topLeading)
         }
         .background(FlightDeck.background)
+    }
+
+    private func comparison(_ pairs: [DiffPair]) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                Text("Before").frame(maxWidth: .infinity)
+                Text("Proposed").frame(maxWidth: .infinity)
+            }.font(.caption).foregroundStyle(FlightDeck.muted).padding(.bottom, 6)
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(pairs) { pair in
+                        HStack(alignment: .top, spacing: 0) {
+                            cell(pair.before, after: false)
+                            cell(pair.after, after: true)
+                        }.id(pair.id)
+                    }
+                }
+                .font(.system(size: 12, design: .monospaced))
+            }
+        }
+        .background(FlightDeck.background)
+    }
+
+    private func cell(_ line: DiffLine?, after: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 3) {
+            if let line {
+                comment(line)
+                number(after ? line.new : line.old)
+                let rendered = visible(line.text)
+                CodeLine(line: rendered, tokens: rendered == line.text ? syntax?.lines[line.id] : nil)
+                    .foregroundStyle(foreground(line.style))
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Color.clear.frame(height: 1)
+            }
+        }
+        .padding(.vertical, 3)
+        .padding(.trailing, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(line.map { background($0.style) } ?? .clear)
+    }
+
+    @ViewBuilder private func comment(_ line: DiffLine) -> some View {
+        if let n = line.new ?? line.old {
+            let side = line.new == nil ? "Before" : "Proposed"
+            let location = "\(side) L\(n)"
+            let context = "Review \(path) · \(digest) · \(location)\n" + visible(line.text)
+            let saved = model.annotations.first { $0.context == context }
+            Button {
+                var note = saved ?? Annotation(tabID: model.tabs.active.id, control: context)
+                note.localLabel = "Review · \(location)"
+                model.editor = note
+            } label: {
+                Image(systemName: saved == nil ? "plus.bubble" : "bubble.left.fill")
+                    .foregroundStyle(saved == nil ? FlightDeck.muted : FlightDeck.accent)
+                    .frame(width: 22, height: 18).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(saved?.note ?? "Comment on \(location)")
+            .accessibilityLabel("Comment on \(location)")
+        } else {
+            Color.clear.frame(width: 22, height: 1)
+        }
     }
 
     // Render control characters explicitly so a bidi override cannot reverse the visible code.
