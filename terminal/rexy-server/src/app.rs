@@ -354,10 +354,7 @@ impl Server {
             Call::SessionUsage { session } => self.usage(&session),
             Call::SessionRoadmap { session, source } => {
                 self.require_owner(&session)?;
-                let roadmap =
-                    harness_runtime::worker::session_roadmap(&self.store, &session, source)
-                        .map_err(|_| rpc_error(-32603, "Cannot read the saved work roadmap"))?;
-                Ok(json!({ "roadmap": roadmap }))
+                self.task_roadmap(&session, source)
             }
             Call::SessionRename { session, title } => {
                 self.require_owner(&session)?;
@@ -1689,6 +1686,64 @@ impl Server {
         })
     }
 
+    fn suspended_children(&self, session: &str, more: bool) -> Result<usize, Error> {
+        if more || !self.store.current_request_has_children(session)? {
+            return Ok(0);
+        }
+        let Some((source, _)) = self.store.latest_user_message(session)? else {
+            return Ok(0);
+        };
+        let children = self.store.children_for_request(session, ACTOR, source)?;
+        Ok(children
+            .iter()
+            .filter(|child| child.suspension.is_some())
+            .count())
+    }
+
+    fn task_roadmap(&self, session: &str, source: Option<i64>) -> Result<Value, RemoteError> {
+        let mut roadmap = harness_runtime::worker::session_roadmap(&self.store, session, source)
+            .map_err(|_| rpc_error(-32603, "Cannot read the saved work roadmap"))?;
+        if let Some(goal) = &mut roadmap {
+            if let Some(owner) = goal["source"].as_i64() {
+                if let Some(plan) = self
+                    .store
+                    .initial_work_plan(session, owner)
+                    .map_err(|error| store_error(&error))?
+                {
+                    let response: Value = serde_json::from_slice(&plan)
+                        .map_err(|_| rpc_error(-32603, "Invalid saved plan"))?;
+                    goal["steps"] = response["content"]["progress"]["intent"]["steps"].clone();
+                }
+                let children = self
+                    .store
+                    .children_for_request(session, ACTOR, owner)
+                    .map_err(|error| store_error(&error))?;
+                let related: Vec<_> = children
+                    .iter()
+                    .map(|child| {
+                        json!({
+                            "id": child.goal_id,
+                            "assignment": child.assignment,
+                            "status": child.status,
+                            "suspension": child.suspension,
+                        })
+                    })
+                    .collect();
+                goal["agents"] = json!(related);
+            }
+        }
+        Ok(json!({"roadmap":roadmap}))
+    }
+
+    fn pending_suggestion(&self, more: bool) -> Result<Option<i64>, RemoteError> {
+        if more || !self.workspace.local_improvement_review {
+            return Ok(None);
+        }
+        self.commands
+            .pending_suggestion()
+            .map_err(|error| command_error(&error))
+    }
+
     fn event_page(
         &mut self,
         session: &str,
@@ -1721,6 +1776,14 @@ impl Server {
             .map_err(|error| store_error(&error))?;
         let (title, fallback_title) = self.read_session_titles(session)?;
         Ok(EventPage {
+            suspended_children: self
+                .suspended_children(session, more)
+                .map_err(|error| store_error(&error))?,
+            delegation: Some(
+                crate::mode::delegation(&self.store, session)
+                    .map_err(|error| store_error(&error))?,
+            ),
+            verification: Some(crate::mode::verification_requested(&self.store, session)),
             work_goal: if more { None } else { self.work_goal(session) },
             updates: saved.updates,
             sandbox: (!more).then(|| self.workspace.readiness.info()),
@@ -1735,13 +1798,7 @@ impl Server {
             mode: Some(
                 crate::mode::get(&self.store, session).map_err(|error| store_error(&error))?,
             ),
-            improvement_suggestion: if self.workspace.local_improvement_review && !more {
-                self.commands
-                    .pending_suggestion()
-                    .map_err(|error| command_error(&error))?
-            } else {
-                None
-            },
+            improvement_suggestion: self.pending_suggestion(more)?,
             activity: Some(crate::activity::page(
                 &self.store,
                 session,
@@ -1937,11 +1994,15 @@ impl Server {
                 for instruction in &mut thread.steering {
                     instruction.text = thread_preview(&instruction.text);
                 }
-                Ok(json!({
+                let mut detail = json!({
                     "status": thread.child.status,
                     "steering": thread.steering,
                     "reply": thread.child.reply.as_deref().map(thread_preview),
-                }))
+                });
+                if let Some(reason) = thread.child.suspension {
+                    detail["suspension"] = json!(reason);
+                }
+                Ok(detail)
             }
             Call::ChildCancel {
                 session,

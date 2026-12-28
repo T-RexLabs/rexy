@@ -1076,6 +1076,15 @@ pub struct WorkGoal {
 /// The result of scanning a page, including events hidden from the client.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct EventPage {
+    /// Number of suspended child runs for the latest request.
+    #[serde(default)]
+    pub suspended_children: usize,
+    /// Current sub-agent policy when supported by the server.
+    #[serde(default)]
+    pub delegation: Option<DelegationMode>,
+    /// Session preference for independent task verification.
+    #[serde(default)]
+    pub verification: Option<bool>,
     /// Current roadmap on the last page, when tracking multi-task work.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_goal: Option<WorkGoal>,
