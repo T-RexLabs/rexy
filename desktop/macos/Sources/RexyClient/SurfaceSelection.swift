@@ -15,7 +15,9 @@ public struct SurfaceSelection: Sendable, Equatable {
     public private(set) var bounds: CGRect
     public let isRegion: Bool
     public private(set) var offset: CGSize
-    let sourceFrame: CGRect
+    public let sourceFrame: CGRect
+    public var localLabel: String?
+    public private(set) var proposedSize: CGSize?
     private let sourceSize: CGSize
     private var viewport: CGSize
 
@@ -73,6 +75,7 @@ public struct SurfaceSelection: Sendable, Equatable {
               CGRect(origin: .zero, size: windowSize).contains(control.frame) else { return nil }
         unit = .window
         tag = control.role
+        localLabel = control.localLabel
         sourceFrame = control.frame
         sourceSize = windowSize
         self.viewport = viewport
@@ -99,14 +102,57 @@ public struct SurfaceSelection: Sendable, Equatable {
     public func moved(by delta: CGSize) -> Self {
         guard !isRegion, delta.width.isFinite, delta.height.isFinite else { return self }
         var copy = self
-        let visible = bounds.intersection(CGRect(origin: .zero, size: viewport))
+        let visible = CGRect(origin: bounds.origin, size: destination.size).intersection(CGRect(origin: .zero, size: viewport))
         copy.offset.width = min(max(offset.width + delta.width, -visible.minX), viewport.width - visible.maxX)
         copy.offset.height = min(max(offset.height + delta.height, -visible.minY), viewport.height - visible.maxY)
         return copy
     }
 
     public var destination: CGRect {
-        bounds.offsetBy(dx: offset.width, dy: offset.height)
+        var rect = bounds.offsetBy(dx: offset.width, dy: offset.height)
+        if let proposedSize {
+            rect.size = CGRect(origin: .zero, size: proposedSize).scaled(from: sourceSize, to: viewport).size
+        }
+        return rect
+    }
+
+    public func corner(at point: CGPoint) -> Int? {
+        let rect = destination
+        guard !isRegion, min(rect.width, rect.height) >= 12 else { return nil }
+        return (0..<4).first { index in
+            let x = index % 2 == 0 ? rect.minX : rect.maxX
+            let y = index < 2 ? rect.minY : rect.maxY
+            return abs(point.x - x) <= 6 && abs(point.y - y) <= 6
+        }
+    }
+
+    public func resize(corner: Int, by delta: CGSize) -> Self {
+        guard !isRegion, delta.width.isFinite, delta.height.isFinite else { return self }
+        var copy = self
+        let rect = destination
+        let left = corner % 2 == 0
+        let top = corner < 2
+        let x1 = left ? min(rect.maxX - 6, max(0, rect.minX + delta.width)) : rect.minX
+        let y1 = top ? min(rect.maxY - 6, max(0, rect.minY + delta.height)) : rect.minY
+        let x2 = left ? rect.maxX : max(x1 + 6, min(viewport.width, rect.maxX + delta.width))
+        let y2 = top ? rect.maxY : max(y1 + 6, min(viewport.height, rect.maxY + delta.height))
+        copy.offset = CGSize(width: x1 - bounds.minX, height: y1 - bounds.minY)
+        copy.proposedSize = CGSize(width: (x2 - x1) * sourceSize.width / viewport.width,
+                                   height: (y2 - y1) * sourceSize.height / viewport.height)
+        return copy
+    }
+
+    public var sizeDescription: String {
+        guard let proposedSize else { return "" }
+        return " → \(Int(proposedSize.width.rounded())) × \(Int(proposedSize.height.rounded()))"
+    }
+
+    public func gap(to other: Self) -> CGSize {
+        let a = destination, b = other.destination
+        let x = max(0, max(a.minX - b.maxX, b.minX - a.maxX))
+        let y = max(0, max(a.minY - b.maxY, b.minY - a.maxY))
+        return CGSize(width: (x * sourceSize.width / viewport.width).rounded(),
+                      height: (y * sourceSize.height / viewport.height).rounded())
     }
 
     public func prefersTopPalette(in size: CGSize) -> Bool {
@@ -128,7 +174,7 @@ public struct SurfaceSelection: Sendable, Equatable {
             .map { String(format: "%.0f", $0) }.joined(separator: ", ")
         let size = "\(Int(sourceSize.width)) × \(Int(sourceSize.height))"
         let target = isRegion ? "region" : "<\(tag)>"
-        let move = isRegion ? "" : ". Proposed offset \(delta)"
+        let move = isRegion ? "" : ". Proposed offset \(delta)" + (proposedSize == nil ? "" : ". Proposed size" + sizeDescription)
         if unit == .window {
             return "Mac window \(tag) in \(size) pt · window x, y, width, height (\(frame))\(move) pt."
         }

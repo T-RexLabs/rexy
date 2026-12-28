@@ -62,6 +62,10 @@ extension AnnotationSurface {
         cancelLookup()
         issue = nil
         let moved = hypot(delta.width, delta.height) >= 4
+        if moved, tool == .select, let value = history.current, let corner = value.corner(at: start) {
+            history.record(value.resize(corner: corner, by: delta))
+            return
+        }
         if moved, tool == .select, let value = history.current, !value.isRegion,
            value.destination.contains(start) {
             history.record(value.moved(by: delta))

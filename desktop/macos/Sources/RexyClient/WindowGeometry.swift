@@ -55,6 +55,7 @@ public struct WindowGeometry: Equatable, Sendable {
 
 public struct WindowControl: Equatable, Sendable {
     public let role: String
+    public var localLabel: String? = nil
     public let frame: CGRect
     let depth: Int
 }

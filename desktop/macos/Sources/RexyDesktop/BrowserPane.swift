@@ -13,6 +13,9 @@ struct BrowserPane: View {
     let tabID: UUID
     @Bindable var browser: BrowserModel
     @FocusState private var addressFocused: Bool
+    @State private var inspecting = false
+    @State private var reference: NSImage?
+    @State private var compare = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -58,6 +61,9 @@ struct BrowserPane: View {
                         .background(FlightDeck.field)
                     }
                 } else if browser.picking {
+                    if browser.guides, let info = browser.layout, let target = browser.history.current, !target.isRegion {
+                        LayoutGuides(info: info, target: target)
+                    }
                     SelectionCanvas(tabID: tabID, surface: browser)
                 }
             }
@@ -70,7 +76,16 @@ struct BrowserPane: View {
         }
         .onAppear { addressFocused = !browser.pageLoaded && !browser.loading }
         .onChange(of: model.tabs.focusAddress) { addressFocused = true }
-        .onDisappear { browser.cancelLookup() }
+        .onDisappear { browser.cancelLookup(); if browser.previewing { browser.preview(nil) } }
+        .sheet(isPresented: $compare) {
+            VStack {
+                HStack {
+                    if let reference { Image(nsImage: reference).resizable().scaledToFit() }
+                    ComparisonSnapshot(browser: browser)
+                }
+                Button("Done") { compare = false }.keyboardShortcut(.cancelAction)
+            }.padding().frame(width: 840, height: 500)
+        }
     }
 
     private var addressBar: some View {
@@ -168,6 +183,13 @@ struct BrowserPane: View {
     private var footer: some View {
         HStack {
             Menu {
+                Button("Capture viewport for comparison") {
+                    browser.webView.takeSnapshot(with: nil) { image, _ in reference = image }
+                }
+                if reference != nil {
+                    Button("Compare with captured viewport") { compare = true }
+                    Button("Clear capture") { reference = nil }
+                }
                 Picker("Viewport", selection: $browser.width) {
                     ForEach(PreviewWidth.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
@@ -177,6 +199,18 @@ struct BrowserPane: View {
             .fixedSize()
             Spacer()
             if browser.picking, let selection = browser.history.current {
+                if let info = browser.layout, !selection.isRegion {
+                    Button { inspecting.toggle() } label: { Image(systemName: "ruler") }
+                        .buttonStyle(.plain).help("Inspect layout and navigate the DOM")
+                        .popover(isPresented: $inspecting) {
+                            LayoutDetails(browser: browser, info: info, selection: selection)
+                        }
+                    if selection.offset != .zero || selection.proposedSize != nil {
+                        Button(browser.previewing ? "Reset" : "Preview") {
+                            browser.preview(browser.previewing ? nil : selection)
+                        }.buttonStyle(.plain)
+                    }
+                }
                 Button {
                     edit(selection)
                 } label: {
@@ -217,5 +251,18 @@ struct BrowserPane: View {
     private func edit(_ selection: SurfaceSelection) {
         model.editor = Annotation(tabID: tabID, surfaceID: browser.surfaceID,
                                   selection: selection, origin: browser.webView.url)
+    }
+}
+
+private struct ComparisonSnapshot: View {
+    let browser: BrowserModel
+    @State private var snapshot: NSImage?
+    var body: some View {
+        Group {
+            if let snapshot { Image(nsImage: snapshot).resizable().scaledToFit() }
+            else { Text("Current viewport unavailable") }
+        }
+        .frame(maxWidth: .infinity)
+        .onAppear { browser.webView.takeSnapshot(with: nil) { image, _ in snapshot = image } }
     }
 }

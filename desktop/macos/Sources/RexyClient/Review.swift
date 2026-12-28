@@ -66,6 +66,9 @@ public enum ReviewRequest {
         guard selection.unit == .css else {
             throw ClientError("Use a configured provider to propose native Mac app changes.")
         }
+        guard selection.proposedSize == nil else {
+            throw ClientError("Use a configured provider for resizing. The offline example supports moves only.")
+        }
         let move = selection.sourceOffset
         guard !selection.isRegion, let x = Int32(exactly: move.width), let y = Int32(exactly: move.height),
               x != 0 || y != 0 else {

@@ -10,6 +10,7 @@ struct SelectionCanvas<Surface: AnnotationSurface>: View {
     @GestureState private var drag: DragGesture.Value?
     @FocusState private var focused: Bool
     @State private var cancelled = false
+    @State private var measuring = false
 
     var body: some View {
         GeometryReader { proxy in
@@ -17,9 +18,13 @@ struct SelectionCanvas<Surface: AnnotationSurface>: View {
                 Color.clear
                     .contentShape(Rectangle())
                     .gesture(gesture(in: proxy.size))
+                    .simultaneousGesture(TapGesture(count: 2).onEnded {
+                        if let current = surface.history.current { edit(current) }
+                    })
                     .onContinuousHover { phase in
                         guard drag == nil else { return }
                         if case .active(let point) = phase {
+                            measuring = NSEvent.modifierFlags.contains(.option)
                             surface.highlight(point, in: proxy.size)
                         } else {
                             surface.endHover()
@@ -105,6 +110,9 @@ struct SelectionCanvas<Surface: AnnotationSurface>: View {
     private var preview: SurfaceSelection? {
         let current = surface.history.current
         guard let drag, !cancelled, surface.tool == .select else { return current }
+        if let current, let corner = current.corner(at: drag.startLocation) {
+            return current.resize(corner: corner, by: drag.translation)
+        }
         if let current, !current.isRegion, current.destination.contains(drag.startLocation) {
             return current.moved(by: drag.translation)
         }
@@ -130,7 +138,15 @@ struct SelectionCanvas<Surface: AnnotationSurface>: View {
                 box(hover.bounds, color: FlightDeck.working.opacity(0.7))
             }
             if let value = preview {
-                if value.offset != .zero {
+                if measuring, let hover = surface.hover, hover.bounds != value.bounds {
+                    let gap = value.gap(to: hover)
+                    Text("↔ \(Int(gap.width))   ↕ \(Int(gap.height)) \(value.unit.rawValue)")
+                        .font(.caption.monospaced()).padding(5)
+                        .background(FlightDeck.background, in: RoundedRectangle(cornerRadius: 4))
+                        .offset(x: max(0, min(hover.bounds.minX, size.width - 156)),
+                                y: max(0, min(hover.bounds.midY, size.height - 30)))
+                }
+                if value.offset != .zero || value.proposedSize != nil {
                     box(value.bounds, color: FlightDeck.working, dashed: true)
                 }
                 box(value.destination, color: FlightDeck.accent)
@@ -145,7 +161,7 @@ struct SelectionCanvas<Surface: AnnotationSurface>: View {
                     }
                 }
                 let move = value.offset == .zero ? "" : "  Δ \(value.delta) \(value.unit.rawValue)"
-                Text(value.tag + move)
+                Text(value.tag + move + value.sizeDescription)
                     .font(.caption.monospaced().bold())
                     .lineLimit(1)
                     .padding(5)
@@ -163,7 +179,7 @@ struct SelectionCanvas<Surface: AnnotationSurface>: View {
     private func box(_ rect: CGRect, color: Color, dashed: Bool = false) -> some View {
         Rectangle()
             .fill(color.opacity(dashed ? 0.08 : 0.025))
-            .overlay(Rectangle().stroke(color, style: StrokeStyle(lineWidth: 1.5, dash: dashed ? [5, 4] : [])))
+            .overlay(Rectangle().stroke(color, style: StrokeStyle(lineWidth: 1.25, dash: dashed ? [5, 4] : [])))
             .frame(width: rect.width, height: rect.height)
             .offset(x: rect.minX, y: rect.minY)
     }
@@ -182,7 +198,7 @@ struct SelectionCanvas<Surface: AnnotationSurface>: View {
         .help("Add note to selection")
         .accessibilityLabel("Add note to selection")
         .position(x: max(16, min(rect.maxX, size.width - 16)),
-                  y: max(16, min(rect.maxY, size.height - 16)))
+                  y: max(16, min(rect.maxY + 22, size.height - 16)))
     }
 
     private func pins(in size: CGSize) -> some View {

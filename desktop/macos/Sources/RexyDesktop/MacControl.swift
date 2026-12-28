@@ -81,6 +81,7 @@ enum MacControl {
         var queue = [(window, 0)]
         var cursor = 0
         var elements = [WindowControl]()
+        let titles = UserDefaults.standard.bool(forKey: "desktop.inspectControlTitles")
         let containers: Set<String> = ["AXWindow", "AXGroup", "AXScrollArea", "AXWebArea", "AXSplitGroup"]
         while cursor < queue.count && ContinuousClock.now < deadline {
             guard !Task.isCancelled else { return nil }
@@ -89,7 +90,11 @@ enum MacControl {
             AXUIElementSetMessagingTimeout(node, 0.2)
             guard belongs(node, to: pid), let role = role(of: node) else { continue }
             if depth > 0, !containers.contains(role), let rect = frame(of: node),
-               let control = geometry.control(role: role, screenFrame: rect, depth: depth) {
+               var control = geometry.control(role: role, screenFrame: rect, depth: depth) {
+                if titles, ["AXButton", "AXCheckBox", "AXRadioButton"].contains(role),
+                   let name = attribute(node, kAXTitleAttribute) as? String, !name.isEmpty {
+                    control.localLabel = String(name.prefix(64))
+                }
                 elements.append(control)
             }
             guard depth < 16, queue.count < 600 else { continue }

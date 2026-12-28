@@ -67,7 +67,14 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     }
     private(set) var surfaceID = UUID()
     private(set) var hover: SurfaceSelection?
-    var history = SelectionHistory()
+    var layout: ElementLayout?
+    var previewing = false
+    var guides = false
+    var history = SelectionHistory() {
+        didSet {
+            if previewing && history.current != oldValue.current { preview(nil) }
+        }
+    }
     private var lookup = UUID()
     @ObservationIgnored private var hoverID = UUID()
     @ObservationIgnored private var hoverBusy = false
@@ -243,6 +250,9 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
 
     func invalidateSurface() {
         cancelLookup()
+        layout = nil
+        guides = false
+        if previewing { preview(nil); previewing = false }
         history = SelectionHistory()
         surfaceID = UUID()
     }
@@ -270,7 +280,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
         }
         hoverBusy = true
         let request = hoverID
-        inspect(at: point, in: viewport, region: nil) { [weak self] value in
+        inspectPoint(point, in: viewport, region: nil, details: false) { [weak self] value in
             guard let self, self.hoverID == request else { return }
             self.hoverBusy = false
             if self.hover != value { self.hover = value }
@@ -289,15 +299,20 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
         Annotation(tabID: tabID, surfaceID: surfaceID, selection: selection, origin: webView.url)
     }
 
-    /// The isolated world returns only geometry and the local tag. No message handler is exposed.
+    /// Hover returns only geometry. A deliberate selection also enables local layout inspection.
     func inspect(at point: CGPoint, in size: CGSize, region: CGRect?,
                          completion: @escaping (SurfaceSelection?) -> Void) {
+        inspectPoint(point, in: size, region: region, details: region == nil, completion: completion)
+    }
+
+    private func inspectPoint(_ point: CGPoint, in size: CGSize, region: CGRect?, details: Bool,
+                              completion: @escaping (SurfaceSelection?) -> Void) {
         guard !closed, size.width > 0, size.height > 0 else {
             completion(nil)
             return
         }
         let token = lookup
-        let script = """
+        let script = details ? "const node = document.elementFromPoint(x * innerWidth, y * innerHeight);\n" + Self.describeElement : """
         if (area) return ["region", 0, 0, 0, 0, innerWidth, innerHeight]
         const node = document.elementFromPoint(x * innerWidth, y * innerHeight)
         if (!node) return null
@@ -307,6 +322,10 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
         let arguments: [String: Any] = ["x": point.x / size.width, "y": point.y / size.height, "area": region != nil]
         webView.callAsyncJavaScript(script, arguments: arguments, in: nil, in: .defaultClient) { [weak self] result in
             guard let self, self.lookup == token, self.picking, !self.closed else { return }
+            if details, case .success(let value) = result {
+                completion(self.decodeTarget(value, size: size))
+                return
+            }
             guard case .success(let value) = result, let fields = value as? [Any],
                   fields.count == 7, let tag = fields.first as? String,
                   let values = Array(fields.dropFirst()) as? [NSNumber] else {

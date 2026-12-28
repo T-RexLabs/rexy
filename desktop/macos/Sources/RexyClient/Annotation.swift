@@ -38,6 +38,7 @@ public struct Annotation: Identifiable, Sendable {
         self.tabID = tabID
         self.surfaceID = surfaceID
         self.selection = selection
+        localLabel = selection.localLabel
         // Never include routes, credentials, query parameters, titles, or page text.
         if let origin, let host = origin.host, let scheme = origin.scheme,
            ["http", "https"].contains(scheme) {
@@ -52,6 +53,7 @@ public struct Annotation: Identifiable, Sendable {
         self.tabID = tabID
         self.surfaceID = surfaceID
         self.selection = selection
+        localLabel = selection.localLabel
         // Never attach a window title, screen origin, image, accessible name or value.
         if let bundleID, bundleID.range(of: "^[a-zA-Z0-9._-]{1,160}\\z", options: .regularExpression) != nil {
             context = "\(bundleID) · \(selection.summary)"

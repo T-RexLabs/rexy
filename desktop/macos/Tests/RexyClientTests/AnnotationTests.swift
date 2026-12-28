@@ -79,3 +79,23 @@ final class AnnotationTests: XCTestCase {
         XCTAssertThrowsError(try Prompt(Annotation.message("", with: [web])))
     }
 }
+
+extension AnnotationTests {
+    func testResizeKeepsSourceAndLabelPrivate() throws {
+        let view = CGSize(width: 300, height: 200)
+        var first = try XCTUnwrap(SurfaceSelection(tag: "h1", geometry: [100, 100, 200, 80, 600, 400],
+                                                   viewport: view, offset: .zero))
+        first.localLabel = "Local headline"
+        let corner = try XCTUnwrap(first.corner(at: CGPoint(x: 50, y: 50)))
+        let next = first.resize(corner: corner, by: CGSize(width: -15, height: 5))
+        XCTAssertEqual(first.sourceFrame, next.sourceFrame)
+        XCTAssertEqual(next.proposedSize, CGSize(width: 230, height: 70))
+        XCTAssertEqual(next.resized(to: CGSize(width: 600, height: 400)).destination.size, next.proposedSize)
+        XCTAssertThrowsError(try ReviewRequest.offlineMove(message: "", path: "x.css", selector: "h1", selection: next))
+        var pin = Annotation(tabID: UUID(), surfaceID: UUID(), selection: next, origin: nil)
+        XCTAssertTrue(pin.label.contains("Local headline"))
+        XCTAssertFalse(pin.text.contains("Local headline"))
+        pin.includeLabel = true
+        XCTAssertTrue(pin.text.contains("Local headline"))
+    }
+}
