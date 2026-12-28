@@ -7,11 +7,14 @@ import WebKit
 @MainActor
 enum DesktopScreenshots {
     static func run(_ model: DesktopModel) async {
-        guard let path = ProcessInfo.processInfo.environment["REXY_SCREENSHOT_DIR"] else { return }
+        guard CommandLine.arguments.count >= 2 else { exit(1) }
+        let path = CommandLine.arguments.last!
         do {
             NSApp.activate()
             try await waitFor { NSApp.windows.contains { $0.isVisible && $0.frame.width >= 970 } }
             guard let window = NSApp.windows.first(where: { $0.isVisible && $0.frame.width >= 970 }) else { throw ClientError("Missing workspace window") }
+            window.minSize = NSSize(width: 1440, height: 900)
+            window.setFrame(NSRect(x: 0, y: 0, width: 1440, height: 900), display: true)
             let directory = URL(fileURLWithPath: path)
             let root = Bundle.main.bundleURL.deletingLastPathComponent()
             let project = root.appendingPathComponent("Fieldwork")
@@ -56,6 +59,9 @@ enum DesktopScreenshots {
         try await capture.save("02-browser")
         model.tabs.show(.files(project.appendingPathComponent("site.css")))
         try await capture.save("03-files")
+        model.layout = .workspace
+        try await capture.save("03-files-expanded")
+        model.layout = .split
         model.tabs.show(.app)
         try await capture.save("04-app-window")
         try await nativeSample(model, capture: capture)
@@ -76,19 +82,35 @@ enum DesktopScreenshots {
         dialog.icon = NSImage(systemSymbolName: "map.fill", accessibilityDescription: "Map")
         dialog.messageText = "Export this route?"
         dialog.informativeText = "Save a copy of the trail, waypoints and elevation data as a GPX file."
-        let button = dialog.addButton(withTitle: "Export Route")
+        let button = NSButton(checkboxWithTitle: "Include waypoints", target: nil, action: nil)
+        let elevation = NSButton(checkboxWithTitle: "Include elevation data", target: nil, action: nil)
+        let photos = NSButton(checkboxWithTitle: "Include photo locations", target: nil, action: nil)
+        button.state = .on
+        elevation.state = .on
+        let settings = NSStackView(views: [button, elevation, photos])
+        settings.orientation = .vertical
+        settings.alignment = .leading
+        settings.spacing = 12
+        settings.frame.size = NSSize(width: 265, height: 92)
+        dialog.accessoryView = settings
+        dialog.addButton(withTitle: "Export Route")
         dialog.addButton(withTitle: "Cancel")
         dialog.layout()
-        dialog.window.orderFront(nil)
+        dialog.window.makeKeyAndOrderFront(nil)
         try await Task.sleep(for: .milliseconds(450))
-        guard let view = dialog.window.contentView, let image = bitmap(view)?.cgImage,
+        let sample = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        defer { try? FileManager.default.removeItem(at: sample) }
+        try capture.snapshot(dialog.window, to: sample)
+        guard let view = dialog.window.contentView?.superview,
+              let image = NSImage(contentsOf: sample)?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+                ?? bitmap(view)?.cgImage,
               let geometry = WindowGeometry(view.bounds) else { throw ClientError("Missing dialog") }
         let frame = button.convert(button.bounds, to: view)
         let rect = view.isFlipped ? frame : CGRect(x: frame.minX, y: view.bounds.height - frame.maxY,
                                                    width: frame.width, height: frame.height)
         dialog.window.orderOut(nil)
-        guard let target = geometry.control(role: "AXButton", screenFrame: rect, depth: 1) else {
-            throw ClientError("Missing export button")
+        guard let target = geometry.control(role: "AXCheckBox", screenFrame: rect, depth: 1) else {
+            throw ClientError("Missing waypoint control")
         }
         let app = model.tabs.appWindow
         let stream = WindowCapture()
@@ -99,10 +121,10 @@ enum DesktopScreenshots {
         try await waitFor { !app.inspecting }
         app.annotate()
         let center = CGPoint(x: rect.midX, y: rect.midY)
-        app.pick(start: center, delta: CGSize(width: 0, height: -8), in: view.bounds.size) { _ in }
+        app.pick(start: center, delta: CGSize(width: 12, height: 0), in: view.bounds.size) { _ in }
         if let selection = app.history.current {
             var note = app.annotation(tabID: model.tabs.active.id, selection: selection)
-            note.note = "Add a little more space between Export Route and Cancel."
+            note.note = "Indent the export options 12 points to the right."
             model.attach(note)
         }
         try await capture.save("05-native-annotation")
@@ -139,12 +161,18 @@ private struct DesktopScreenshotsWriter {
         if let data = DesktopScreenshots.bitmap(view.superview ?? view)?.representation(using: .png, properties: [:]) {
             try data.write(to: directory.appendingPathComponent(name + "-view.png"))
         }
+        try snapshot(window, to: url)
+        print("Captured \(name) · \(window.frame.size)")
+    }
+
+    func snapshot(_ window: NSWindow, to url: URL) throws {
+        guard window.isVisible, window.windowNumber > 0 else { throw ClientError("Missing window") }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
         process.arguments = ["-x", "-o", "-l\(window.windowNumber)", url.path]
         try process.run()
         process.waitUntilExit()
-        print("Captured \(name) · \(window.frame.size) · status \(process.terminationStatus)")
+
     }
 }
 #endif

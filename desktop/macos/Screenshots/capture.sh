@@ -14,5 +14,9 @@ mv "$tmp/RexyDesktop" "$tmp/Rexy.app/Contents/MacOS/"
 codesign --force --sign - "$tmp/Rexy.app"
 python3 -m http.server 38471 --bind 127.0.0.1 --directory "$tmp/Fieldwork" &
 server=$!
-export REXY_SCREENSHOT_DIR="$output"
-"$tmp/Rexy.app/Contents/MacOS/RexyDesktop"
+open -n -W --stdout "$tmp/log" --stderr "$tmp/error" "$tmp/Rexy.app" --args "$output"
+cat "$tmp/log"
+if [[ ! -s "$output/07-review.png" ]]; then
+    tail -40 "$tmp/error"
+    exit 1
+fi
