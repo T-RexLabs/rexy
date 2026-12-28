@@ -556,8 +556,8 @@ impl Store {
         Ok(true)
     }
 
-    /// Records a bounded wait for one child of the saved model input's owner source.
-    /// An exact replay keeps the original deadline rather than extending it.
+    /// Adds a child of the saved model input's owner source to the wait.
+    /// Siblings and replays share the first call's deadline.
     ///
     /// # Errors
     /// Returns an error for an invalid lease, target, or conflicting wait.
@@ -588,8 +588,11 @@ impl Store {
             .ok_or(Error::GoalUnavailable)?;
         let deadline = now_ms.saturating_add(WAIT_MS);
         transaction.execute(
-            "INSERT INTO child_waits VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT (session_id, input_sequence) DO NOTHING",
+            "INSERT INTO child_waits (session_id, input_sequence, child_goal, child_attempt, deadline_ms)
+             VALUES (?1, ?2, ?3, ?4, COALESCE((
+                 SELECT MIN(deadline_ms) FROM child_waits WHERE session_id = ?1 AND input_sequence = ?2
+             ), ?5))
+             ON CONFLICT (session_id, input_sequence, child_goal) DO NOTHING",
             params![session, input_sequence, child_goal, child_attempt, deadline],
         )?;
         let deadline = transaction
@@ -605,8 +608,8 @@ impl Store {
         Ok(deadline)
     }
 
-    /// Releases the lease if the just-handled turn is waiting for an imported child result.
-    /// The result transaction can advance the timeout activation; no polling is needed.
+    /// Releases the lease while any requested child result still needs to be imported.
+    /// Each result can advance the timeout activation so the worker can import it.
     ///
     /// # Errors
     /// Returns an error if the lease is stale or the store cannot suspend the run.
@@ -630,11 +633,11 @@ impl Store {
         require_lease(&transaction, lease, now_ms)?;
         let Some((deadline, arrived)) = transaction
             .query_row(
-                "SELECT w.deadline_ms, EXISTS (
+                "SELECT MIN(w.deadline_ms), MAX(EXISTS (
                      SELECT 1 FROM child_results r JOIN inbox i ON i.ordinal = r.inbox_ordinal
                      WHERE r.child_goal = w.child_goal AND r.child_attempt = w.child_attempt
                        AND i.session_id = w.session_id
-                 )
+                 ))
                  FROM child_waits w JOIN model_turns t USING (session_id, input_sequence)
                  WHERE w.session_id = ?1 AND w.input_sequence = ?2 AND w.deadline_ms > ?3
                    AND t.handled = 1 AND t.followup = 1 AND t.suppressed = 0
@@ -646,7 +649,8 @@ impl Store {
                        SELECT 1 FROM child_results r JOIN inbox i ON i.ordinal = r.inbox_ordinal
                        WHERE r.child_goal = w.child_goal AND r.child_attempt = w.child_attempt
                          AND i.session_id = w.session_id AND i.consumed_sequence IS NOT NULL
-                   )",
+                   )
+                 GROUP BY w.session_id, w.input_sequence",
                 params![lease.session(), input_sequence, now_ms],
                 |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?)),
             )

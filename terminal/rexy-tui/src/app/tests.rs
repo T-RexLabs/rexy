@@ -2908,7 +2908,7 @@ fn scheduled_child_wait_does_not_turn_into_a_failure() -> io::Result<()> {
     }));
     assert_eq!(
         app.pending_label().as_deref(),
-        Some("Waiting for sub-agent · 1 question")
+        Some("Waiting for sub-agent results · 1 question")
     );
     Ok(())
 }

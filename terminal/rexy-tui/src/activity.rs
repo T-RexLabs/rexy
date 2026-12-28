@@ -658,6 +658,7 @@ impl Turn<'_> {
             .into_iter()
             .map(|(name, amount)| match name {
                 "ask_user" => count(amount, "question", "questions"),
+                "subagent.wait" => count(amount, "wait request", "wait requests"),
                 "subagent.spawn" => count(amount, "advisory request", "advisory requests"),
                 "subagent.implement" => count(amount, "patch request", "patch requests"),
                 "subagent.explore" => count(amount, "explorer request", "explorer requests"),
@@ -761,6 +762,7 @@ fn issue_counts(tools: &[Tool<'_>]) -> Vec<(String, Tone)> {
 fn tool_label(name: &str) -> &str {
     match name {
         "ask_user" => "Asked a question",
+        "subagent.wait" => "Wait for sub-agent results",
         "subagent.spawn" => "Advisory request",
         "subagent.implement" => "Private patch request",
         "subagent.explore" => "Explorer request",
@@ -790,6 +792,7 @@ fn tool_label(name: &str) -> &str {
 
 fn active_tool_label(name: &str) -> String {
     match name {
+        "subagent.wait" => "Waiting for sub-agent results".into(),
         "workspace.list" | "workspace.read" => "Reading workspace".into(),
         "workspace.search" => "Searching workspace".into(),
         "knowledge.discover" | "knowledge.list" => "Listing knowledge notes".into(),

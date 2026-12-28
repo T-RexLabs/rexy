@@ -765,7 +765,9 @@ If a callback fails, Rexy discards the changes it requested, turns off that call
 
 ## Archive a workspace
 
-Schema 47 adds two indexes for verification history. Upgrading from schema 46 scans the event table and adds index entries only for verification events. Earlier databases also need the session recovery, catalog and history indexes from schema 46. This can delay the first open and increases disk use. If you need to return to an older server, archive the stopped workspace before the upgrade. Older servers cannot open schema 47.
+Schema 48 lets a parent wait for several sub-agents in one turn. It preserves existing waits and their deadlines. If you need to return to an older server, archive the stopped workspace before the upgrade. Older servers cannot open schema 48.
+
+Schema 47 adds two indexes for verification history. Upgrading from schema 46 scans the event table and adds index entries only for verification events. Earlier databases also need the session recovery, catalog and history indexes from schema 46. This can delay the first open and increases disk use.
 
 Rexy keeps previous sessions until you manage the state files. Check the size of each workspace and the time it takes to list and open sessions. Review storage when either exceeds your local budget. The [storage benchmark](development.md#session-storage) uses repeated text. Large tool results can use much more space at the same event count.
 
@@ -850,7 +852,7 @@ For a direct request, start the first line with `Use sub-agents to`, for example
 
 One user message permits one group of up to four assignments. A decline applies to the whole group. Sub-agents cannot delegate further. They use the server's startup connection and model unless you select a separate Explorer model. They consume model quota. The parent supplies the question and explicit context. Keep secrets out of both. Advisory sub-agents have no tools.
 
-The parent handles questions for the group. **Waiting for sub-agent** means the parent will resume when the assignment reports back or the wait expires. You can still answer a pending question. If an assignment stops, Rexy shows the reason with the parent reply. Use **Inspect suspended sub-agents** in Ctrl+P for details.
+The parent handles questions for the group. **Waiting for sub-agent results** means the parent has paused until the requested results arrive, you send a message or the wait expires. You can still answer a pending question. If an assignment stops, Rexy shows the reason with the parent reply. Use **Inspect suspended sub-agents** in Ctrl+P for details.
 
 A normal launch allows advice and, in Work mode without tool-call hooks, private patch proposals. Earlier assignments stay queued after a restart. Use `rexy --standalone --sub-agents` to resume eligible work and select roles explicitly. On a shared server, pass the flags to the server. With `--sub-agents`, the default role is advice only. Add `--implementation-sub-agents` for private patches. Use `--sub-agent-workers N` to override the configured pool size for this server. These flags keep the session policy for new requests.
 
@@ -884,7 +886,7 @@ For a pending proposal, open **Review patch** or select **Review sub-agent patch
 
 Opening history or restarting the server does not apply a previously delivered proposal. For older proposals, `/inspect-sub-agent-proposal GOAL ATTEMPT SUB_AGENT SUB_AGENT_ATTEMPT` shows the saved diff from the owning parent session. Older assignments without a file scope still require the original workspace contents.
 
-The parent can wait for one sub-agent from the current user message. Rexy releases the parent worker while it waits. The parent resumes when the result arrives, when you steer the parent, or after 30 seconds. A restart preserves the original deadline. A timeout leaves the sub-agent running.
+The parent can wait for one or more sub-agents assigned to the current user message. Rexy releases the parent worker while it waits. Each result can arrive separately. The parent model resumes after all requested results arrive, when you steer the parent or after 30 seconds from the first wait in the turn. A restart preserves the original deadline. A timeout leaves unfinished sub-agents running.
 
 The parent model can queue short steering instructions for an open sub-agent it delegated for the current user message. A sub-agent can receive up to four instructions of 1,024 UTF-8 bytes each. Steering doesn't interrupt a provider call or change the sub-agent's permissions. If steering is accepted before the result is finalized, the result must come from a turn that includes that instruction.
 

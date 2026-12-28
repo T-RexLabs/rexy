@@ -569,3 +569,9 @@ A large successful private patch could also exhaust the next request budget beca
 A successful private patch is useful for further tests. It can become obsolete when a replacement fails. The implementation worker checks the final requested patch against the saved tool outcome before delivering a proposal. A failed or rejected replacement withholds the earlier draft. A failed check blocks delivery for its exact patch until that check succeeds. The parent receives the reason and can take over. This decision uses recorded calls and results. The wording of the child reply grants no authority.
 
 An automatically applied patch changes the workspace under the parent’s edit permission. The owning session can inspect and reverse it through the ordinary edit history. Pending proposals and operator decisions keep their separate review path. The reverse edit needs its own approval and the workspace must still match every file in the patch. No change to goal verification, contract identity or the database schema is required.
+
+## Share one deadline across waits in a model turn
+
+A parent can request two independent results in the same response. Schema 47 treated the second goal as a conflicting replay. Schema 48 keeps one wait per model input and child goal. The store still checks the owner message, parent attempt and child attempt. Each additional call uses the first wait’s deadline. Replaying a call cannot change its target attempt or extend the wait.
+
+The worker imports available results before it checks the outstanding waits. It releases its lease and schedules the next wake in one transaction. If any requested result arrived after inbox import, the worker wakes immediately to collect it. The model resumes when all requested results have been imported, the deadline expires or a new owner message interrupts the wait. This uses the existing tool arguments and does not change the number of agents allowed to start.

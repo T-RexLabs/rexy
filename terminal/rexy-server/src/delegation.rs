@@ -462,7 +462,7 @@ impl TurnTool for Wait {
     }
 
     fn description(&self) -> &'static str {
-        "Wait for one active sub-agent using its spawn receipt goal ID. Resume on result or after 30 seconds. Check host.delegation.suspended first. For suspended assignments complete what you can within scope, then report any gap and its cause. Never ask the user to retrieve an internal report."
+        "Use one subagent.wait call per active goal ID from spawn receipts. Send calls together to wait for several results. Resume when all requested results arrive, the user sends a message or the shared 30-second limit expires. Check host.delegation.suspended first. For suspended assignments complete what you can within scope, then report any gap and its cause. Never ask the user to retrieve an internal report."
     }
 
     fn argument_schema(&self) -> Value {

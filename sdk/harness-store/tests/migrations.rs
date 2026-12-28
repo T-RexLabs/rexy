@@ -89,7 +89,7 @@ fn upgrade_v1_preserves_the_event_log_and_delivery_positions(
 
     let direct = Connection::open(&path)?;
     let version = direct.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
-    assert_eq!(version, 47);
+    assert_eq!(version, 48);
     let runs = upgraded.run_timings("s")?;
     assert_eq!(runs[0].ready_at_ms, None);
     assert_eq!(runs[1].ready_at_ms, Some(25));
@@ -108,7 +108,7 @@ fn upgrades_existing_tags_when_the_previous_build_recorded_version_16(
     drop(metadata);
 
     let upgraded = Store::open(&path)?;
-    assert_eq!(upgraded.schema_version()?, 47);
+    assert_eq!(upgraded.schema_version()?, 48);
     assert_eq!(upgraded.session_tags("owner")?["session"], ["review"]);
     assert!(upgraded.session_tags("another-owner")?.is_empty());
     Ok(())
@@ -393,7 +393,7 @@ fn schema_thirty_pending_prompts_remain_immediately_deliverable(
     )?;
     drop(previous);
     let mut store = Store::open(&path)?;
-    assert_eq!(store.schema_version()?, 47);
+    assert_eq!(store.schema_version()?, 48);
     assert!(!store.queued_messages("session", "owner", 32)?[0].deferred);
     assert!(store.user_message_pending("session")?);
     store.activate("session", 2)?;
@@ -528,7 +528,7 @@ fn both_schema_40_layouts_resume_owner_delivery() -> Result<(), Box<dyn std::err
         for _ in 0..2 {
             let store = Store::open(&path)?;
             assert_eq!(store.model_delivery_owner_source("session", 0, 1)?, None);
-            assert_eq!(store.schema_version()?, 47);
+            assert_eq!(store.schema_version()?, 48);
         }
 
         let direct = Connection::open(&path)?;
@@ -559,7 +559,7 @@ fn schema_41_adds_no_wait_to_an_existing_turn() -> Result<(), Box<dyn std::error
     drop(previous);
 
     let upgraded = Store::open(&path)?;
-    assert_eq!(upgraded.schema_version()?, 47);
+    assert_eq!(upgraded.schema_version()?, 48);
     let turn = upgraded.latest_model_turn("session")?.ok_or("lost turn")?;
     assert_eq!(turn.input_sequence, 1);
     assert_eq!(turn.output_sequence, None);
@@ -567,6 +567,42 @@ fn schema_41_adds_no_wait_to_an_existing_turn() -> Result<(), Box<dyn std::error
     let db = Connection::open(path)?;
     let waits: i64 = db.query_row("SELECT count(*) FROM child_waits", [], |row| row.get(0))?;
     assert_eq!(waits, 0);
+    Ok(())
+}
+
+#[test]
+fn schema_47_keeps_the_wait_target_and_original_deadline() -> Result<(), Box<dyn std::error::Error>>
+{
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("previous.db");
+    let previous = previous_schema(&path, 47)?;
+    previous.execute_batch(
+        "INSERT INTO sessions(id, owner) VALUES ('child','owner');
+         INSERT INTO payload_records (digest,bytes) VALUES ('input',x'7b7d');
+         INSERT INTO runs(id,session_id,token,started_at_ms,expires_at_ms,ended_at_ms,status)
+         VALUES (1,'session','token',1,20,15,'suspended');
+         INSERT INTO events(session_id,sequence,schema_version,run_id,kind,payload_digest,at_ms)
+         VALUES ('session',1,1,1,'model_input','input',2);
+         INSERT INTO model_turns(session_id,input_sequence,source_through) VALUES ('session',1,0);
+         INSERT INTO requests VALUES (1,'session','owner','fixture','root','input',1),
+                                     (2,'child','owner','fixture','task','input',2);
+         INSERT INTO goals (id,request_id,kind,contract_id,contract_digest,status) VALUES
+               (1,1,'case','check','pinned','active'), (2,2,'case','check','pinned','active');
+         INSERT INTO child_sessions VALUES ('child',2,1,1);
+         INSERT INTO child_waits VALUES ('session',1,2,1,30005);",
+    )?;
+    drop(previous);
+
+    let upgraded = Store::open(&path)?;
+    assert_eq!(upgraded.schema_version()?, 48);
+    let db = Connection::open(path)?;
+    let deadline: i64 = db.query_row(
+        "SELECT deadline_ms FROM child_waits WHERE session_id='session' AND input_sequence=1
+           AND child_goal=2 AND child_attempt=1",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(deadline, 30_005);
     Ok(())
 }
 
@@ -602,7 +638,7 @@ fn session_indexes_preserve_recovery_and_activity_across_upgrade(
     drop(previous);
 
     let mut store = Store::open(&path)?;
-    assert_eq!(store.schema_version()?, 47);
+    assert_eq!(store.schema_version()?, 48);
     assert_eq!(store.resume_events("session", 9, 5)?, [1, 2, 4, 5, 8, 9]);
     assert_eq!(store.resume_events("session", 3, 8)?, [1, 2]);
     let catalog = store.session_details("owner")?;
@@ -637,7 +673,7 @@ fn verification_history_survives_schema_46_upgrade() -> Result<(), Box<dyn std::
 
     for _ in 0..2 {
         let store = Store::open(&path)?;
-        assert_eq!(store.schema_version()?, 47);
+        assert_eq!(store.schema_version()?, 48);
         assert_eq!(store.event_payload("session", 1)?, b"{}");
     }
     Ok(())

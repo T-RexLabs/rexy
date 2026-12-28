@@ -276,6 +276,55 @@ fn independent_tasks_start_together_only_after_authorization() -> Result<(), Fai
 }
 
 #[test]
+fn one_turn_waits_for_both_delegated_reports() -> Result<(), Failure> {
+    let (_root, listener, _server, mut call) = session_fixture()?;
+    propose(
+        &mut call,
+        &listener,
+        "pair",
+        "Use sub-agents to build a record manager",
+        &plan(),
+    )?;
+    let mut children = Vec::new();
+    let mut parent = None;
+    for _ in 0..3 {
+        let (socket, _, body) = read_provider_request(&listener)?;
+        if body.to_string().contains("child_goal_id") {
+            parent = Some((socket, body));
+        } else {
+            children.push((socket, body));
+        }
+    }
+    let (socket, body) = parent.ok_or("Missing parent request")?;
+    let tasks = call("session.children", json!({"session":"shared"}))?;
+    let waits: Vec<_> = tasks.as_array().ok_or("Missing tasks")?.iter().map(|task| {
+        json!({"name":"subagent.wait","arguments":{"sub_agent_goal_id":task["goal_id"]}})
+    }).collect();
+    assert_eq!(waits.len(), 2);
+    assert_eq!(children.len(), 2);
+    write_fixture_reply(socket, &body, &json!({"finish":"turn_tools","calls":waits}))?;
+
+    let reports = ["First independent report.", "Second independent report."];
+    for (index, (worker, request)) in children.into_iter().enumerate() {
+        wait_for_suspensions(&mut call, "subagent_wait", index + 1)?;
+        write_fixture_reply(
+            worker,
+            &request,
+            &json!({"finish":"reply","text":reports[index]}),
+        )?;
+    }
+    let (parent, _, body) = read_provider_request(&listener)?;
+    let input = model_projection(&body)?.to_string();
+    assert!(!input.contains("sub_agent_wait_unavailable"), "{input}");
+    for report in reports {
+        assert!(input.contains(report), "{input}");
+    }
+    write_openai_stream(parent, "openai-fixture", "Both reports received.")?;
+    wait_for_reply(&mut call, "Both reports received.")?;
+    Ok(())
+}
+
+#[test]
 fn conflicting_implementation_scopes_cannot_dispatch() -> Result<(), Failure> {
     let (_root, listener, _server, mut call) = session_fixture()?;
     let mut proposal = plan();

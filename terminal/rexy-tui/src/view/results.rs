@@ -99,7 +99,7 @@ pub(super) fn with_history(
     }
     let title = match (&result.choices, &app.phase) {
         (Some(Panel::Answer { .. }), crate::app::Phase::WaitingForAgent) => {
-            "Question · Waiting for sub-agent"
+            "Question · Waiting for sub-agent results"
         }
         (Some(Panel::Answer { .. }), crate::app::Phase::Running) => "Question · Working",
         (Some(Panel::Answer { .. }), _) => "Question · Waiting for your answer",

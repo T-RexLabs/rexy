@@ -283,7 +283,7 @@ impl Phase {
             Self::Ready => "Ready",
             Self::Starting => "Starting…",
             Self::Queued => "Queued",
-            Self::WaitingForAgent => "Waiting for sub-agent",
+            Self::WaitingForAgent => "Waiting for sub-agent results",
             Self::Running => "Working",
             Self::Pausing => "Pausing",
             Self::Paused => "Paused",
