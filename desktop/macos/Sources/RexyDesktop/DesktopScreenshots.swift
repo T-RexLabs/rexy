@@ -7,13 +7,11 @@ import WebKit
 @MainActor
 enum DesktopScreenshots {
     static func run(_ model: DesktopModel) async {
-        guard CommandLine.arguments.count >= 2 else { exit(1) }
-        let path = CommandLine.arguments.last!
+        guard let path = ProcessInfo.processInfo.environment["REXY_SCREENSHOT_DIR"] else { return }
         do {
             NSApp.activate()
             try await waitFor { NSApp.windows.contains { $0.isVisible && $0.frame.width >= 970 } }
             guard let window = NSApp.windows.first(where: { $0.isVisible && $0.frame.width >= 970 }) else { throw ClientError("Missing workspace window") }
-            window.minSize = NSSize(width: 1440, height: 900)
             window.setFrame(NSRect(x: 0, y: 0, width: 1440, height: 900), display: true)
             let directory = URL(fileURLWithPath: path)
             let root = Bundle.main.bundleURL.deletingLastPathComponent()
@@ -172,7 +170,6 @@ private struct DesktopScreenshotsWriter {
         process.arguments = ["-x", "-o", "-l\(window.windowNumber)", url.path]
         try process.run()
         process.waitUntilExit()
-
     }
 }
 #endif
