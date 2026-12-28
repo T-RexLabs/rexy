@@ -107,7 +107,7 @@ struct ChangesPane: View {
         }
         .disabled(model.sending)
         .padding(16)
-        .background(FlightDeck.panel, in: RoundedRectangle(cornerRadius: 12))
+        .background(FlightDeck.panel, in: RoundedRectangle(cornerRadius: 8))
     }
 }
 
@@ -139,7 +139,7 @@ struct AnnotationEditor: View {
                 .textFieldStyle(.plain)
                 .focused($focused)
                 .padding(12)
-                .background(FlightDeck.background, in: RoundedRectangle(cornerRadius: 10))
+                .background(FlightDeck.background, in: RoundedRectangle(cornerRadius: 6))
             let draftBytes = projectedBytes
             if draftBytes > 4096 {
                 Text("This draft is \(draftBytes - 4096) bytes over the send limit. You can save the note and shorten it later.")

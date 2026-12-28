@@ -24,7 +24,7 @@ struct RexyDesktopApp: App {
                 #endif
         }
         .defaultSize(width: 1380, height: 860)
-        .windowToolbarStyle(.unifiedCompact)
+        .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("Open Project Offline…") { model.chooseProject(offline: true) }
@@ -103,58 +103,40 @@ struct RexyDesktopApp: App {
 
 private struct WorkspaceWindow: View {
     @EnvironmentObject private var model: DesktopModel
-    @State private var visibility = NavigationSplitViewVisibility.all
-    @State private var previousVisibility = NavigationSplitViewVisibility.all
+    @State private var sidebarVisible = true
     @State private var query = ""
     @State private var expanded = true
     @FocusState private var searching: Bool
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $visibility) {
-            sidebar.navigationSplitViewColumnWidth(min: 185, ideal: 235, max: 310)
-        } detail: {
-            HSplitView {
-                if model.layout != .workspace {
-                    ConversationView().frame(minWidth: 320, idealWidth: 435)
-                }
-                if model.layout != .chat {
-                    InspectorWorkspace(tabs: model.tabs)
-                        .frame(minWidth: 415, idealWidth: 710)
-                }
+        HSplitView {
+            if sidebarVisible && model.layout != .workspace {
+                sidebar.frame(minWidth: 184, idealWidth: 235, maxWidth: 300)
             }
-            .navigationTitle(model.root?.lastPathComponent ?? "Rexy Desktop")
-            .toolbar {
-                if model.tabs.appWindow.active {
-                    Button {
-                        model.tabs.appWindow.stop()
-                    } label: {
-                        Label("Stop Window Sharing", systemImage: "stop.circle.fill")
-                            .foregroundStyle(FlightDeck.warning)
-                            .labelStyle(.titleAndIcon)
+            if model.layout != .workspace {
+                ConversationView().frame(minWidth: 320, idealWidth: 435)
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        if !sidebarVisible { windowControls }
                     }
-                    .help("Stop sharing the app window and clear its preview")
-                }
-                Button {
-                    model.layout = model.layout == .split ? .chat : .split
-                } label: { Label("Toggle panels", systemImage: "sidebar.right") }
+            }
+            if model.layout != .chat {
+                InspectorWorkspace(tabs: model.tabs)
+                    .frame(minWidth: 415, idealWidth: 710)
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        if model.layout == .workspace { windowControls }
+                    }
             }
         }
+        .ignoresSafeArea(.container, edges: .top)
+        .background(FlightDeck.field)
         .onDisappear { model.tabs.appWindow.stop() }
-        .onChange(of: model.layout) { old, new in
-            if new == .workspace {
-                previousVisibility = visibility
-                visibility = .detailOnly
-            } else if old == .workspace {
-                visibility = previousVisibility
-            }
-        }
         .onChange(of: model.root) {
             query = ""
             expanded = true
         }
         .onChange(of: model.searchRequest) {
             if model.layout == .workspace { model.layout = .split }
-            visibility = .all
+            sidebarVisible = true
             expanded = true
             searching = true
         }
@@ -172,8 +154,32 @@ private struct WorkspaceWindow: View {
         }
     }
 
+    private var windowControls: some View {
+        HStack {
+            Spacer(minLength: 78)
+            if model.tabs.appWindow.active {
+                Button { model.tabs.appWindow.stop() } label: {
+                    Label("Stop", systemImage: "stop.circle.fill").foregroundStyle(FlightDeck.warning)
+                }
+                .help("Stop sharing the app window and clear its preview")
+            }
+            Button {
+                if model.layout == .workspace {
+                    sidebarVisible = true
+                    model.layout = .split
+                } else { sidebarVisible.toggle() }
+            } label: { Image(systemName: "sidebar.left").frame(width: 26, height: 30) }
+                .buttonStyle(.plain).help("Toggle sidebar")
+                .accessibilityLabel("Toggle sidebar")
+        }
+        .foregroundStyle(FlightDeck.muted)
+        .frame(height: 40).padding(.trailing, 8)
+        .background(TitleDragArea())
+    }
+
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 14) {
+            windowControls
             Button {
                 model.select(UUID().uuidString)
             } label: {
@@ -188,7 +194,7 @@ private struct WorkspaceWindow: View {
             .padding(.horizontal, 9)
             HStack {
                 Image(systemName: "magnifyingglass")
-                TextField("Search conversations", text: $query)
+                TextField("Search", text: $query, prompt: Text("Search").foregroundColor(FlightDeck.muted))
                     .focused($searching).textFieldStyle(.plain)
                     .onChange(of: query) { expanded = true }
                     .onExitCommand {
@@ -249,7 +255,7 @@ private struct WorkspaceWindow: View {
                 .padding(.horizontal, 9)
         }
         .buttonStyle(.plain)
-        .padding(.vertical, 16)
+        .padding(.bottom, 16)
         .padding(.horizontal, 10)
         .background(LinearGradient(colors: [FlightDeck.panel, FlightDeck.field],
                                    startPoint: .topLeading, endPoint: .bottomTrailing))
@@ -288,11 +294,19 @@ private struct WorkspaceWindow: View {
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: 34)
-                .background(active ? FlightDeck.selection : .clear, in: RoundedRectangle(cornerRadius: 7))
+                .background(active ? FlightDeck.selection.opacity(0.55) : .clear, in: RoundedRectangle(cornerRadius: 6))
                 .contentShape(Rectangle())
             }
             .accessibilityAddTraits(active ? .isSelected : [])
             .help(session.name)
         }
     }
+}
+
+struct TitleDragArea: NSViewRepresentable {
+    final class DragView: NSView {
+        override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+    }
+    func makeNSView(context: Context) -> NSView { DragView() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
 }

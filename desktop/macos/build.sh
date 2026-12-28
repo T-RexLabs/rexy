@@ -6,15 +6,22 @@ root="$(cd ../.. && pwd)"
 app="$root/build/Rexy.app"
 
 (cd "$root" && cargo build --locked -p rexy-server)
+cargo build --locked --release --manifest-path Highlight/Cargo.toml
 swift build --product RexyDesktop
 bin="$(swift build --show-bin-path)"
 
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers"
 cp "$bin/RexyDesktop" "$app/Contents/MacOS/"
 cp "${CARGO_TARGET_DIR:-$root/target}/debug/rexy-server" "$app/Contents/Helpers/"
+cp "${CARGO_TARGET_DIR:-$PWD/Highlight/target}/release/rexy-highlight" "$app/Contents/Helpers/"
+mkdir -p "$app/Contents/Resources" "$root/build/Rexy.iconset"
+cat Sources/RexyDesktop/{FlightDeck,RexyMark}.swift Icon.swift > "$root/build/icon.swift"
+swift "$root/build/icon.swift" "$root/build/Rexy.iconset"
+iconutil -c icns "$root/build/Rexy.iconset" -o "$app/Contents/Resources/Rexy.icns"
 cp Info.plist "$app/Contents/"
 plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - "$app/Contents/Helpers/rexy-server"
+codesign --force --sign - "$app/Contents/Helpers/rexy-highlight"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 printf 'Built %s\n' "$app"

@@ -56,7 +56,7 @@ struct ProposalSheet: View {
                 }
                 .padding(12)
                 .frame(height: 155)
-                .background(FlightDeck.background, in: RoundedRectangle(cornerRadius: 10))
+                .background(FlightDeck.background, in: RoundedRectangle(cornerRadius: 6))
             case .failure(let error):
                 Text(error.localizedDescription).foregroundStyle(FlightDeck.warning)
             }

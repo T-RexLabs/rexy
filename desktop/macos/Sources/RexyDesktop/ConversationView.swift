@@ -33,7 +33,7 @@ struct ConversationView: View {
                     .help("Toggle workspace")
                 }
                 .padding(.horizontal, 18)
-                .frame(height: 52)
+                .frame(height: 50).background(TitleDragArea())
                 Divider()
                 transcript
                 if model.review.pending > 0 {
@@ -46,7 +46,7 @@ struct ConversationView: View {
                         }
                         .padding(12)
                         .foregroundStyle(FlightDeck.accent)
-                        .background(FlightDeck.panel, in: RoundedRectangle(cornerRadius: 10))
+                        .background(FlightDeck.panel, in: RoundedRectangle(cornerRadius: 6))
                     }
                     .buttonStyle(.plain)
                     .padding(.horizontal, 16)
@@ -59,8 +59,7 @@ struct ConversationView: View {
 
     private var welcome: some View {
         VStack(spacing: 16) {
-            RexyMark().fill(style: FillStyle(eoFill: true)).frame(width: 52, height: 48)
-                .foregroundStyle(FlightDeck.accent)
+            RexyAvatar(scale: 2)
             Text("Rexy Desktop").font(.title.bold())
             Text("Open a folder to start a conversation. Try a local page in the browser alongside it.")
                 .multilineTextAlignment(.center)
@@ -80,7 +79,7 @@ struct ConversationView: View {
     private var transcript: some View {
         ScrollViewReader { reader in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 20) {
+                LazyVStack(alignment: .leading, spacing: 26) {
                     if model.transcript.messages.isEmpty {
                         Text(model.offline ? "Send hello to test the local server." : "Ask Rexy about this project.")
                             .foregroundStyle(FlightDeck.muted)
@@ -93,7 +92,8 @@ struct ConversationView: View {
                     }
                     Color.clear.frame(height: 1).id("end")
                 }
-                .padding(20)
+                .padding(24)
+                .lineSpacing(4)
                 .font(.system(size: 15))
                 .textSelection(.enabled)
             }
@@ -121,8 +121,10 @@ struct ConversationView: View {
                     Text(verbatim: event.text ?? "")
                 }
             }
-                .padding(13)
-                .background(FlightDeck.panel, in: RoundedRectangle(cornerRadius: 15))
+                .padding(.vertical, 12).padding(.horizontal, 16)
+                .background(FlightDeck.panel, in: UnevenRoundedRectangle(
+                    topLeadingRadius: 14, bottomLeadingRadius: 14,
+                    bottomTrailingRadius: 4, topTrailingRadius: 14))
                 .padding(.leading, 32)
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .contextMenu { copyMessage(event) }
@@ -137,19 +139,27 @@ struct ConversationView: View {
                         Image(systemName: "chevron.right")
                     }
                     .padding(10)
-                    .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: 8))
+                    .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(.plain)
             }
         case "assistant":
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    RexyMark().fill(style: FillStyle(eoFill: true)).frame(width: 24, height: 22)
+                    RexyAvatar()
                     Text("Rexy")
                 }
                 .font(.headline)
-                .foregroundStyle(FlightDeck.accent)
-                Text(event.text ?? "")
+                .foregroundStyle(FlightDeck.text)
+                AssistantText(text: event.text ?? "")
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(event.text ?? "", forType: .string)
+                } label: { Image(systemName: "square.on.square").font(.callout) }
+                .buttonStyle(.plain)
+                .foregroundStyle(FlightDeck.muted)
+                .help("Copy response")
+                .accessibilityLabel("Copy response")
             }
             .contextMenu { copyMessage(event) }
         case "tool":
@@ -178,18 +188,19 @@ struct ConversationView: View {
                     if model.annotations.count == 1, let pin = model.annotations.first {
                         HStack(spacing: 8) {
                             Button { model.editor = pin } label: {
-                                Label(pin.note.isEmpty ? pin.label : pin.note, systemImage: "pin.fill")
+                                Label(pin.note.isEmpty ? pin.label : pin.note, systemImage: "viewfinder")
                                     .lineLimit(1)
                             }
                             .help(pin.text)
-                            Spacer(minLength: 0)
                             Button { model.remove(pin) } label: { Image(systemName: "xmark") }
                                 .accessibilityLabel("Remove annotation")
                                 .help("Remove annotation")
                         }
-                        .padding(8)
+                        .padding(.horizontal, 8).padding(.vertical, 5)
                         .foregroundStyle(FlightDeck.accent)
-                        .background(FlightDeck.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
+                        .background(FlightDeck.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
+                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(FlightDeck.accent.opacity(0.38))
+                            .allowsHitTesting(false))
                     } else {
                         HStack {
                             Menu {
@@ -199,7 +210,7 @@ struct ConversationView: View {
                                     }
                                 }
                             } label: {
-                                Label("\(model.annotations.count) attached notes", systemImage: "pin.fill")
+                                Label("\(model.annotations.count) attached notes", systemImage: "viewfinder")
                             }
                             .menuStyle(.borderlessButton).fixedSize()
                             Spacer()
@@ -208,7 +219,9 @@ struct ConversationView: View {
                         .foregroundStyle(FlightDeck.accent)
                     }
                 }
-                TextField("Ask Rexy or describe a change…", text: $model.draft, axis: .vertical)
+                TextField("Message", text: $model.draft,
+                          prompt: Text("Ask Rexy or describe a change…").foregroundColor(FlightDeck.muted.opacity(0.85)),
+                          axis: .vertical)
                     .focused($composing)
                     .onChange(of: model.composerRequest) { composing = true }
                     .lineLimit(2...7)
@@ -233,9 +246,12 @@ struct ConversationView: View {
                             ProgressView().controlSize(.small).frame(width: 28, height: 28)
                                 .accessibilityLabel("Sending")
                         } else {
-                            Image(systemName: "arrow.up.circle.fill")
-                                .font(.system(size: 28))
-                                .foregroundStyle(canSend ? FlightDeck.accent : FlightDeck.muted)
+                            Image(systemName: "paperplane")
+                                .rotationEffect(.degrees(45))
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(FlightDeck.background)
+                                .frame(width: 30, height: 30)
+                                .background(canSend ? FlightDeck.accent : FlightDeck.muted, in: Circle())
                         }
                     }
                     .keyboardShortcut(.return, modifiers: .command)
@@ -248,7 +264,9 @@ struct ConversationView: View {
             .buttonStyle(.plain)
             .disabled(model.sending || model.review.deciding)
             .padding(14)
-            .background(FlightDeck.composer, in: RoundedRectangle(cornerRadius: 16))
+            .background(FlightDeck.composer.opacity(0.72), in: RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14)
+                .strokeBorder(FlightDeck.line.opacity(composing ? 0.85 : 0.44)).allowsHitTesting(false))
             HStack {
                 Label(model.review.enabled ? "Review" : "Plan", systemImage: "shield")
                 if !model.annotations.isEmpty {
@@ -270,19 +288,5 @@ struct ConversationView: View {
             .foregroundStyle(FlightDeck.muted)
         }
         .padding(16)
-    }
-}
-
-private struct RexyMark: Shape {
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        let outline = [(9,2),(22,2),(22,4),(25,4),(25,13),(21,13),(21,11),(19,11),
-                       (19,13),(16,13),(16,11),(14,11),(14,15),(23,15),(23,17),(12,17),
-                       (12,20),(8,20),(8,23),(3,23),(3,20),(1,20),(1,9),(4,9),(4,6),(9,6)]
-        path.addLines(outline.map { CGPoint(x: $0.0, y: $0.1) })
-        path.closeSubpath()
-        path.addRect(CGRect(x: 12, y: 5, width: 3, height: 3))
-        path.addRect(CGRect(x: 21, y: 6, width: 2, height: 2))
-        return path.applying(CGAffineTransform(scaleX: rect.width / 26, y: rect.height / 24))
     }
 }

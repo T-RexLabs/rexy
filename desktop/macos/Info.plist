@@ -6,6 +6,8 @@
     <string>RexyDesktop</string>
     <key>CFBundleIdentifier</key>
     <string>com.t-rexlabs.rexy.desktop</string>
+    <key>CFBundleIconFile</key>
+    <string>Rexy</string>
     <key>CFBundleName</key>
     <string>Rexy</string>
     <key>CFBundleVersion</key>

@@ -82,9 +82,12 @@ struct BrowserPane: View {
                 .help(browser.loading ? "Stop loading" : "Reload")
                 .accessibilityLabel(browser.loading ? "Stop loading" : "Reload")
             HStack {
-                Image(systemName: "globe").foregroundStyle(FlightDeck.muted)
+                Image(systemName: !addressFocused && browser.webView.hasOnlySecureContent &&
+                      browser.webView.url?.scheme == "https" && browser.address == browser.webView.url?.absoluteString
+                      ? "lock" : "globe").foregroundStyle(FlightDeck.muted)
                 TextField("Website address", text: $browser.address)
                     .focused($addressFocused)
+                    .multilineTextAlignment(addressFocused ? .leading : .center)
                     .textFieldStyle(.plain)
                     .onSubmit { browser.navigate() }
                     .onExitCommand {
@@ -93,12 +96,13 @@ struct BrowserPane: View {
                         addressFocused = false
                     }
                 Button { browser.navigate() } label: { Image(systemName: "arrow.right.circle") }
-                    .help("Go")
+                    .opacity(addressFocused ? 1 : 0)
+                    .allowsHitTesting(addressFocused).help("Go")
             }
             .padding(8)
-            .background(FlightDeck.panel, in: RoundedRectangle(cornerRadius: 8))
+            .background(FlightDeck.background, in: RoundedRectangle(cornerRadius: 6))
             .overlay {
-                RoundedRectangle(cornerRadius: 8)
+                RoundedRectangle(cornerRadius: 6)
                     .stroke(addressFocused ? FlightDeck.working : .clear)
                     .allowsHitTesting(false)
             }
@@ -106,20 +110,22 @@ struct BrowserPane: View {
                 addressFocused = false
                 browser.picking.toggle()
             } label: {
-                Label(browser.picking ? "Done" : "Annotate",
-                      systemImage: browser.picking ? "checkmark" : "cursorarrow.rays")
+                Label("Annotate", systemImage: "cursorarrow")
                     .fixedSize()
                     .padding(8)
-                    .foregroundStyle(browser.picking ? FlightDeck.background : FlightDeck.text)
-                    .background(browser.picking ? FlightDeck.accent : FlightDeck.panel,
-                                in: RoundedRectangle(cornerRadius: 8))
+                    .foregroundStyle(browser.picking ? FlightDeck.accent : FlightDeck.text)
+                    .background(browser.picking ? FlightDeck.accent.opacity(0.1) : FlightDeck.panel,
+                                in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(
+                        browser.picking ? FlightDeck.accent.opacity(0.42) : .clear))
             }
+            .help(browser.picking ? "Exit annotation mode" : "Annotate page")
             .disabled(!browser.pageLoaded)
             .accessibilityAddTraits(browser.picking ? .isSelected : [])
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 14)
-        .frame(height: 52)
+        .frame(height: 46)
     }
 
     private var footer: some View {

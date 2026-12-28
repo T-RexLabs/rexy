@@ -33,7 +33,9 @@ jobs:
           save-if: false
       - name: Build the development app and test its bundled server
         run: |
+          cargo test --locked --release --manifest-path desktop/macos/Highlight/Cargo.toml
           desktop/macos/build.sh
+          export REXY_TEST_HIGHLIGHT="$PWD/build/Rexy.app/Contents/Helpers/rexy-highlight"
           REXY_TEST_SERVER="$PWD/build/Rexy.app/Contents/Helpers/rexy-server" swift test --package-path desktop/macos
       - name: Capture the offline desktop workspace
         timeout-minutes: 4

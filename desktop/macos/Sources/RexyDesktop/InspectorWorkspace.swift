@@ -50,7 +50,7 @@ struct InspectorWorkspace: View {
             }
             .padding(.leading, 8)
             .padding(.trailing, 16)
-            .frame(height: 44)
+            .frame(height: 50).background(TitleDragArea())
             Divider()
             content.id(tabs.active.id)
         }
@@ -63,7 +63,7 @@ struct InspectorWorkspace: View {
             Button { tabs.select(tab) } label: {
                 HStack(spacing: 6) {
                     Image(systemName: tab.symbol)
-                        .foregroundStyle(selected ? FlightDeck.accent : FlightDeck.muted)
+                        .foregroundStyle(selected ? FlightDeck.text : FlightDeck.muted)
                     Text(tab.title).lineLimit(1).truncationMode(.middle)
                         .frame(maxWidth: 125)
                     if case .changes = tab.content, model.review.pending > 0 || !model.annotations.isEmpty {
@@ -85,7 +85,7 @@ struct InspectorWorkspace: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(selected ? FlightDeck.text : FlightDeck.muted)
-        .background(selected ? FlightDeck.selection : .clear, in: RoundedRectangle(cornerRadius: 8))
+        .background(selected ? FlightDeck.selection.opacity(0.55) : .clear, in: RoundedRectangle(cornerRadius: 6))
         .contextMenu {
             Button("Close Tab") { tabs.close(tab) }
             if case .browser(let browser) = tab.content, let url = browser.webView.url,

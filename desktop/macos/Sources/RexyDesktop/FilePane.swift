@@ -157,6 +157,7 @@ struct TextPreview: View {
     let file: URL
     let diff: Bool
     @State private var lines: [String] = []
+    @State private var syntax: Syntax?
     @State private var wraps = true
     @State private var loading = true
     @State private var reload = UUID()
@@ -172,7 +173,7 @@ struct TextPreview: View {
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
                             Text("\(i + 1)").foregroundStyle(FlightDeck.line)
                                 .frame(width: 40, alignment: .trailing)
-                            Text(verbatim: line).textSelection(.enabled)
+                            CodeLine(line: line, tokens: syntax?.lines[i])
                                 .fixedSize(horizontal: !wraps, vertical: true)
                         }
                         .padding(.vertical, 2)
@@ -197,6 +198,10 @@ struct TextPreview: View {
             Divider()
             HStack {
                 Label("Read only", systemImage: "lock")
+                if syntax != nil, let language = Syntax.languages[file.pathExtension.lowercased()] {
+                    Text(language).foregroundStyle(FlightDeck.working)
+                        .help("Highlighted locally with Tree-sitter")
+                }
                 Spacer()
                 Button { reload = UUID() } label: { Image(systemName: "arrow.clockwise") }
                     .buttonStyle(.plain)
@@ -231,13 +236,21 @@ struct TextPreview: View {
         }
         .task(id: ReadRequest(file: file, token: reload)) {
             lines = []
+            syntax = nil
             copied = false
             problem = nil
             loading = true
             defer { if !Task.isCancelled { loading = false } }
             do {
-                let content = try await Task.detached { try Self.read(file).components(separatedBy: "\n") }.value
-                if !Task.isCancelled { lines = content }
+                let (text, content) = try await Task.detached {
+                    let source = try Self.read(file)
+                    return (source, source.utf8.split(separator: 10, omittingEmptySubsequences: false).map { String(decoding: $0, as: UTF8.self) })
+                }.value
+                guard !Task.isCancelled else { return }
+                lines = content
+                loading = false
+                let parsed = await Syntax.parse(text, extension: file.pathExtension.lowercased(), binary: CodeLine.helper)
+                if !Task.isCancelled { syntax = parsed }
             } catch {
                 if !Task.isCancelled { problem = error.localizedDescription }
             }

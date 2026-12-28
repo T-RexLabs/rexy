@@ -1,0 +1,111 @@
+import RexyClient
+import SwiftUI
+
+struct CodeLine: View {
+    let line: String
+    let tokens: [Syntax.Token]?
+
+    static let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/rexy-highlight")
+
+    var body: some View {
+        Text(colored).textSelection(.enabled)
+    }
+
+    private var colored: AttributedString {
+        var result = AttributedString(line)
+        guard let tokens else { return result }
+        let bytes = line.utf8
+        for token in tokens {
+            guard token.bytes.upperBound <= bytes.count,
+                  let a = AttributedString.Index(bytes.index(bytes.startIndex, offsetBy: token.bytes.lowerBound), within: result),
+                  let b = AttributedString.Index(bytes.index(bytes.startIndex, offsetBy: token.bytes.upperBound), within: result)
+            else { continue }
+            result[a..<b].foregroundColor = Self.color(token.role)
+        }
+        return result
+    }
+
+    private static func color(_ role: String) -> Color {
+        switch role {
+        case "comment": FlightDeck.muted
+        case "keyword", "tag", "operator": FlightDeck.accent
+        case "string": FlightDeck.success
+        case "constant", "number", "boolean": FlightDeck.warning
+        case "constructor", "type", "function": FlightDeck.working
+        case "property", "attribute", "module": FlightDeck.inlineCode
+        case "punctuation": FlightDeck.muted
+        default: FlightDeck.emphasis
+        }
+    }
+}
+
+struct AssistantText: View {
+    let text: String
+
+    var body: some View {
+        let sections = text.components(separatedBy: "```")
+        ForEach(sections.indices, id: \.self) { i in
+            if i.isMultiple(of: 2) {
+                if !sections[i].isEmpty {
+                    Text(inline(sections[i].trimmingCharacters(in: .newlines)))
+                }
+            } else if let end = sections[i].firstIndex(of: "\n") {
+                let language = String(sections[i][..<end]).lowercased()
+                let source = String(sections[i][sections[i].index(after: end)...])
+                FencedCode(language: language, source: source)
+            } else {
+                Text(verbatim: sections[i]).monospaced()
+            }
+        }
+    }
+
+    private func inline(_ text: String) -> AttributedString {
+        let parts = text.components(separatedBy: "`")
+        guard parts.count > 1, parts.count % 2 == 1 else { return AttributedString(text) }
+        var result = AttributedString()
+        for (index, part) in parts.enumerated() {
+            var run = AttributedString(part)
+            if !index.isMultiple(of: 2) {
+                run.font = Font.system(size: 14, design: .monospaced)
+                run.foregroundColor = FlightDeck.inlineCode
+                run.backgroundColor = FlightDeck.field
+            }
+            result += run
+        }
+        return result
+    }
+}
+
+private struct FencedCode: View {
+    let language: String
+    let source: String
+    @State private var syntax: Syntax?
+
+    var body: some View {
+        let ext = ["javascript": "js", "typescript": "ts", "python": "py",
+                   "rust": "rs", "shell": "sh"][language] ?? language
+        let lines = source.components(separatedBy: "\n")
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(Syntax.languages[ext] ?? language).lineLimit(1)
+                Spacer()
+                Button("Copy code") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(source, forType: .string)
+                }.buttonStyle(.plain)
+            }
+            .font(.caption).foregroundStyle(FlightDeck.muted)
+            Divider()
+            ForEach(lines.indices, id: \.self) { i in
+                CodeLine(line: lines[i], tokens: syntax?.lines[i]).font(.callout.monospaced())
+            }
+        }
+        .padding(10)
+        .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: 6))
+        .task(id: [ext, source]) {
+            syntax = nil
+            let parsed = await Syntax.parse(source, extension: ext, binary: CodeLine.helper)
+            if !Task.isCancelled { syntax = parsed }
+        }
+    }
+}

@@ -135,6 +135,15 @@ struct SelectionCanvas<Surface: AnnotationSurface>: View {
                 }
                 box(value.destination, color: FlightDeck.accent)
                 let rect = value.destination
+                if rect.width >= 12, rect.height >= 12 {
+                    ForEach(0..<4, id: \.self) { i in
+                        Rectangle().fill(FlightDeck.text)
+                            .overlay(Rectangle().strokeBorder(FlightDeck.accent, lineWidth: 1.5))
+                            .frame(width: 7, height: 7)
+                            .position(x: i % 2 == 0 ? rect.minX : rect.maxX,
+                                      y: i < 2 ? rect.minY : rect.maxY)
+                    }
+                }
                 let move = value.offset == .zero ? "" : "  Δ \(value.delta) \(value.unit.rawValue)"
                 Text(value.tag + move)
                     .font(.caption.monospaced().bold())
@@ -146,15 +155,15 @@ struct SelectionCanvas<Surface: AnnotationSurface>: View {
                     .frame(maxWidth: min(230, size.width), alignment: .leading)
                     .clipped()
                     .offset(x: max(0, min(rect.minX, size.width - 230)),
-                            y: rect.minY >= 25 ? rect.minY - 25 : min(rect.maxY + 3, max(0, size.height - 25)))
+                            y: rect.minY >= 30 ? rect.minY - 30 : min(rect.maxY + 3, max(0, size.height - 25)))
             }
         }
     }
 
     private func box(_ rect: CGRect, color: Color, dashed: Bool = false) -> some View {
         Rectangle()
-            .fill(color.opacity(0.12))
-            .overlay(Rectangle().stroke(color, style: StrokeStyle(lineWidth: 2, dash: dashed ? [5, 4] : [])))
+            .fill(color.opacity(dashed ? 0.08 : 0.025))
+            .overlay(Rectangle().stroke(color, style: StrokeStyle(lineWidth: 1.5, dash: dashed ? [5, 4] : [])))
             .frame(width: rect.width, height: rect.height)
             .offset(x: rect.minX, y: rect.minY)
     }
@@ -184,13 +193,14 @@ struct SelectionCanvas<Surface: AnnotationSurface>: View {
                         .frame(width: 24, height: 24)
                         .foregroundStyle(FlightDeck.background)
                         .background(FlightDeck.accent, in: Circle())
+                        .overlay(Circle().strokeBorder(FlightDeck.text.opacity(0.65)))
                         .shadow(radius: 3)
                 }
                 .help(pin.note.isEmpty ? pin.context : pin.note)
                 .accessibilityLabel("Edit note \(index + 1), \(pin.label)")
                 .buttonStyle(.plain)
                 .position(x: max(12, min(frame.maxX, size.width - 12)),
-                          y: max(12, min(frame.minY, size.height - 12)))
+                          y: max(12, min(frame.minY >= 32 ? frame.minY - 20 : frame.minY + 16, size.height - 12)))
             }
         }
     }
@@ -231,8 +241,9 @@ struct AnnotationPalette<Surface: AnnotationSurface>: View {
         .buttonStyle(.plain)
         .frame(height: 32)
         .padding(6)
-        .background(FlightDeck.panel, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(FlightDeck.line.opacity(0.55)))
+        .font(.system(size: 15))
+        .background(FlightDeck.field.opacity(0.97), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(FlightDeck.line.opacity(0.55)))
         .shadow(color: .black.opacity(0.32), radius: 8, y: 3)
     }
 }
