@@ -88,6 +88,7 @@ private struct WorkspaceWindow: View {
     @State private var sidebarWidth: CGFloat?
     @State private var chatWidth: CGFloat?
     @State private var query = ""
+    @State private var archive = false
     @FocusState private var searching: Bool
 
     var body: some View {
@@ -200,8 +201,7 @@ private struct WorkspaceWindow: View {
                         searching = false
                     }
                     .onSubmit {
-                        if let first = matches.first {
-                            model.select(first.id)
+                        if model.openFirstMatch(query, archived: archive) {
                             searching = false
                         }
                     }
@@ -223,7 +223,7 @@ private struct WorkspaceWindow: View {
             }
             .foregroundStyle(FlightDeck.muted)
             .padding(.horizontal, 9)
-            ProjectSidebar(query: query)
+            ProjectSidebar(query: query, archive: $archive)
             Hairline()
             SettingsLink { Label("Settings", systemImage: "gearshape") }
                 .padding(.horizontal, 9)
@@ -248,10 +248,6 @@ private struct WorkspaceWindow: View {
         .help("Open project")
     }
 
-    private var matches: [Session] {
-        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return term.isEmpty ? model.sessions : model.sessions.filter { $0.name.localizedStandardContains(term) }
-    }
 
 
 }

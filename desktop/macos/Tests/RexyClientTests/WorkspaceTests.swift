@@ -87,6 +87,12 @@ final class WorkspaceTests: XCTestCase {
         let page = try await reopened.events(session, after: 0)
         XCTAssertEqual(page.mode, "plan")
         XCTAssertTrue(page.events.contains { $0.messageId == prompt.id })
+        try await reopened.rename(session, title: "Offline review")
+        let updated = try await reopened.sessions()
+        XCTAssertEqual(updated.first?.title, "Offline review")
+        try await reopened.enterReview(session)
+        let reviewing = try await reopened.events(session, after: page.through)
+        XCTAssertEqual(reviewing.mode, "review")
         await reopened.close()
     }
 

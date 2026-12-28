@@ -4,6 +4,21 @@ import SwiftUI
 extension DesktopModel {
     static var historyKey: String { "desktop.projectIndex.v1" }
 
+    var sortedProjects: [URL] {
+        recent.sorted { projects[$0.path]?.favorite == true && projects[$1.path]?.favorite != true }
+    }
+
+    func openFirstMatch(_ query: String, archived: Bool) -> Bool {
+        guard !busy else { return false }
+        for url in sortedProjects {
+            guard let item = projects[url.path], !item.collapsed || !query.isEmpty,
+                  let row = item.visible(search: query, archive: archived).first else { continue }
+            openHistory(url, id: row.id)
+            return true
+        }
+        return false
+    }
+
     func recordHistory() {
         guard let root, let sessionID else { return }
         let key = root.path
@@ -41,12 +56,13 @@ extension DesktopModel {
 struct ProjectSidebar: View {
     @EnvironmentObject private var model: DesktopModel
     let query: String
-    @State private var archive = false
+    @Binding var archive: Bool
+    @State private var renameProject: URL?
     @State private var renameID: String?
     @State private var name = ""
 
     var body: some View {
-        let urls = model.recent.sorted { model.projects[$0.path]?.favorite == true && model.projects[$1.path]?.favorite != true }
+        let urls = model.sortedProjects
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 4) {
                 if urls.isEmpty {
@@ -61,6 +77,15 @@ struct ProjectSidebar: View {
                 }
             }
         }
+        .alert("Rename project in sidebar", isPresented: Binding(get: { renameProject != nil },
+            set: { if !$0 { renameProject = nil } }), presenting: renameProject) { url in
+            TextField("Project name", text: $name)
+            Button("Rename") {
+                let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                model.projects[url.path]?.projectName = title.isEmpty ? nil : String(title.prefix(80))
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in Text("Leave this blank to use the folder name. The folder stays in place.") }
         .alert("Rename conversation", isPresented: Binding(get: { renameID != nil },
             set: { if !$0 { renameID = nil } }), presenting: renameID) { id in
             TextField("Title", text: $name)
@@ -86,6 +111,10 @@ struct ProjectSidebar: View {
         }
         .padding(9)
         .contextMenu {
+            Button("Rename in Sidebar…") {
+                name = item.projectName ?? url.lastPathComponent
+                renameProject = url
+            }
             Button(item.favorite ? "Unpin Project" : "Pin Project") { model.projects[url.path]?.favorite.toggle() }
             Button("Open Offline") { model.openProject(url, offline: true) }
             Button("Open with Provider…") { model.setupProvider(for: url) }
