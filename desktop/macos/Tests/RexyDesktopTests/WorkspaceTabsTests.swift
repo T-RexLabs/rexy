@@ -284,3 +284,27 @@ final class WorkspaceTabsTests: XCTestCase {
         }
     }
 }
+
+extension WorkspaceTabsTests {
+    @MainActor
+    func testReorderReopenAndRestoreWithoutNavigation() throws {
+        _ = NSApplication.shared
+        let tabs = WorkspaceTabs()
+        defer { tabs.shutDown() }
+        let browser = tabs.active
+        guard case .browser(let web) = browser.content else { return XCTFail() }
+        web.address = "https://example.org/page?secret=yes#token"
+        tabs.reorder(browser.id, to: tabs.items[2].id)
+        XCTAssertEqual(tabs.items[2].id, browser.id)
+        let file = tabs.items[0]
+        tabs.close(file)
+        tabs.reopen()
+        XCTAssertEqual(tabs.active.title, "Files")
+        let root = URL(fileURLWithPath: "/tmp")
+        let entry = SavedTab(browser, root: root)
+        XCTAssertEqual(entry.value, "https://example.org/page")
+        tabs.restore([entry], root: root)
+        guard case .browser(let restored) = tabs.active.content else { return XCTFail() }
+        XCTAssertNil(restored.webView.url)
+    }
+}

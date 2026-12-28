@@ -332,7 +332,17 @@ final class DesktopModel: ObservableObject {
         throw ClientError("Build the app bundle or set REXY_DESKTOP_SERVER to the matching executable.")
     }
 
+    private func tabKey(_ id: String) -> String {
+        "desktop.tabs." + (root?.path ?? "") + "." + (provider?.rawValue ?? (offline ? "offline" : "configured")) + "." + id
+    }
+
+    func saveTabs() {
+        guard let root, let sessionID else { return }
+        tabs.save(key: tabKey(sessionID), root: root)
+    }
+
     private func reset() {
+        saveTabs()
         root = nil
         sessions = []
         sessionID = nil
@@ -362,6 +372,7 @@ final class DesktopModel: ObservableObject {
                 let initial = try await prepare(workspace, offline: offline, session: id)
                 stream?.cancel()
                 editor = nil
+                saveTabs()
                 if let sessionID {
                     drafts[sessionID] = Draft(text: draft, annotations: annotations, tabs: tabs, pending: pending)
                 }
@@ -386,6 +397,7 @@ final class DesktopModel: ObservableObject {
         annotations = saved?.annotations ?? []
         tabs.appWindow.stop()
         tabs = saved?.tabs ?? WorkspaceTabs()
+        if saved == nil, let root { tabs.restore(key: tabKey(id), root: root) }
         sessionID = id
         recordHistory()
         stream = Task { [weak self] in

@@ -3,29 +3,19 @@ import SwiftUI
 struct InspectorWorkspace: View {
     @EnvironmentObject private var model: DesktopModel
     let tabs: WorkspaceTabs
+    @State private var hovered: UUID?
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 4) {
-                        ForEach(tabs.items) { tab in tabButton(tab) }
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                    HStack {
-                        tabButton(tabs.active)
-                        Menu {
-                            ForEach(tabs.items) { tab in
-                                Button { tabs.select(tab) } label: {
-                                    Label(tab.title, systemImage: tab.id == tabs.active.id ? "checkmark" : tab.symbol)
-                                }
-                            }
-                        } label: {
-                            Label("\(tabs.items.count) tabs", systemImage: "square.on.square")
+                ScrollViewReader { reader in
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 4) {
+                            ForEach(tabs.items) { tab in tabButton(tab).id(tab.id) }
                         }
-                        .menuStyle(.borderlessButton).tint(FlightDeck.muted).fixedSize()
-                        .help("Switch workspace tabs")
                     }
+                    .scrollIndicators(.hidden)
+                    .onChange(of: tabs.active.id, initial: true) { reader.scrollTo(tabs.active.id) }
                 }
                 Spacer(minLength: 0)
                 Menu {
@@ -62,10 +52,14 @@ struct InspectorWorkspace: View {
         return HStack(spacing: 5) {
             Button { tabs.select(tab) } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: tab.symbol)
-                        .foregroundStyle(selected ? FlightDeck.text : FlightDeck.muted)
+                    if case .browser(let browser) = tab.content, let icon = browser.favicon {
+                        Image(nsImage: icon).resizable().frame(width: 14, height: 14)
+                    } else {
+                        Image(systemName: tab.symbol)
+                            .foregroundStyle(tab.symbol == "atom" ? FlightDeck.working : selected ? FlightDeck.text : FlightDeck.muted)
+                    }
                     Text(tab.title).lineLimit(1).truncationMode(.middle)
-                        .frame(maxWidth: 125)
+                        .fixedSize().frame(maxWidth: 140).clipped()
                     if case .changes = tab.content, model.review.pending > 0 || !model.annotations.isEmpty {
                         Text("\(model.review.pending > 0 ? model.review.pending : model.annotations.count)").foregroundStyle(FlightDeck.accent)
                     }
@@ -80,12 +74,27 @@ struct InspectorWorkspace: View {
             Button { tabs.close(tab) } label: {
                 Image(systemName: "xmark").font(.caption2).frame(width: 20, height: 28)
             }
+            .opacity(selected || hovered == tab.id ? 1 : 0)
+            .allowsHitTesting(selected || hovered == tab.id)
             .help("Close \(tab.title)")
             .accessibilityLabel("Close \(tab.title)")
         }
         .buttonStyle(.plain)
         .foregroundStyle(selected ? FlightDeck.text : FlightDeck.muted)
         .background(selected ? FlightDeck.active : .clear, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
+        .onHover { inside in
+            if inside { hovered = tab.id } else if hovered == tab.id { hovered = nil }
+        }
+        .overlay(MiddleClick { tabs.close(tab) })
+        .simultaneousGesture(TapGesture(count: 2).onEnded {
+            model.layout = model.layout == .workspace ? .split : .workspace
+        })
+        .draggable(tab.id.uuidString)
+        .dropDestination(for: String.self) { values, _ in
+            guard let first = values.first, let id = UUID(uuidString: first) else { return false }
+            tabs.reorder(id, to: tab.id)
+            return true
+        }
         .contextMenu {
             Button("Close Tab") { tabs.close(tab) }
             if case .browser(let browser) = tab.content, let url = browser.webView.url,

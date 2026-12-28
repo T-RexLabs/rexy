@@ -36,6 +36,9 @@ struct RexyDesktopApp: App {
                     .keyboardShortcut("n")
                     .disabled(model.root == nil || model.connecting || model.sending)
                 Divider()
+                Button("Reopen Closed Tab") { model.revealWorkspace(); model.tabs.reopen() }
+                    .keyboardShortcut("t", modifiers: [.command, .shift])
+                    .disabled(!model.tabs.canReopen)
                 Button("New Browser Tab") { model.newBrowser() }.keyboardShortcut("t")
                 Button("Open File…") { model.chooseFile() }.keyboardShortcut("o", modifiers: [.command, .shift])
                 Button("Close Workspace Tab") { model.tabs.close(model.tabs.active) }
@@ -143,7 +146,9 @@ private struct WorkspaceWindow: View {
         }
         .ignoresSafeArea(.container, edges: .top)
         .background(FlightDeck.field)
-        .onDisappear { model.tabs.appWindow.stop() }
+        .onDisappear { model.saveTabs(); model.tabs.appWindow.stop() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in model.saveTabs() }
+        .onChange(of: model.tabs.active.id) { model.saveTabs() }
         .onChange(of: model.root) {
             query = ""
         }

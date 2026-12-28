@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import RexyClient
 
 enum LayoutMode { case split, chat, workspace }
 
@@ -35,7 +36,16 @@ struct WorkspaceTab: Identifiable {
     var symbol: String {
         switch content {
         case .browser: "globe"
-        case .files: "doc.text"
+        case .files(let url):
+            switch url?.pathExtension.lowercased() {
+            case "swift": "swift"
+            case "js", "ts", "tsx", "jsx": "atom"
+            case "json": "curlybraces"
+            case "css": "paintpalette"
+            case "html": "chevron.left.forwardslash.chevron.right"
+            case "rs", "go", "py": "terminal"
+            default: "doc.text"
+            }
         case .app: "macwindow"
         case .changes: "arrow.triangle.branch"
         }
@@ -52,6 +62,53 @@ final class WorkspaceTabs {
     private let store = WKWebsiteDataStore.nonPersistent()
     var focusAddress = UUID()
     var patch: URL?
+    private enum Closed { case browser(String), file(URL?), app, changes }
+    private var closed: [Closed] = []
+    var canReopen: Bool { !closed.isEmpty }
+
+    func reorder(_ source: UUID, to target: UUID) {
+        guard source != target, let from = items.firstIndex(where: { $0.id == source }),
+              let to = items.firstIndex(where: { $0.id == target }) else { return }
+        let moved = items.remove(at: from)
+        items.insert(moved, at: to)
+    }
+
+    func reopen() {
+        guard let content = closed.popLast() else { return }
+        switch content {
+        case .browser(let address):
+            newBrowser(URL(string: address).flatMap { BrowserModel.allowed($0) ? $0 : nil })
+        case .file(let url): show(.files(url))
+        case .app: show(.app)
+        case .changes: show(.changes)
+        }
+    }
+
+    func restore(_ entries: [SavedTab], root: URL) {
+        var next: [WorkspaceTab] = []
+        var selection: WorkspaceTab?
+        for entry in entries.prefix(32) {
+            let tab: WorkspaceTab
+            switch entry.kind {
+            case "browser":
+                let browser = BrowserModel(store: store)
+                if let address = entry.value { browser.address = address }
+                tab = WorkspaceTab(content: .browser(browser))
+                routeLinks(browser, from: tab.id)
+            case "file":
+                tab = WorkspaceTab(content: .files(entry.value.flatMap { WorkspaceReference.file($0, root: root) }))
+            case "app": tab = WorkspaceTab(content: .app)
+            case "changes": tab = WorkspaceTab(content: .changes)
+            default: continue
+            }
+            next.append(tab)
+            if entry.selected { selection = tab }
+        }
+        guard let selected = selection ?? next.first else { return }
+        shutDown()
+        items = next
+        active = selected
+    }
 
     init() {
         let browser = BrowserModel(store: store)
@@ -122,7 +179,15 @@ final class WorkspaceTabs {
 
     func close(_ tab: WorkspaceTab) {
         guard let index = items.firstIndex(where: { $0.id == tab.id }) else { return }
-        if case .browser(let browser) = tab.content { browser.close() }
+        switch tab.content {
+        case .browser(let browser):
+            closed.append(.browser(browser.webView.url?.absoluteString ?? browser.address))
+            browser.close()
+        case .files(let url): closed.append(.file(url))
+        case .changes: closed.append(.changes)
+        case .app: closed.append(.app)
+        }
+        if closed.count > 16 { closed.removeFirst() }
         if case .changes = tab.content { patch = nil }
         if case .app = tab.content { appWindow.stop() }
         items.remove(at: index)

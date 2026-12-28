@@ -28,6 +28,19 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     let webView: WKWebView
     var address = "http://localhost:3000"
     var title = "Browser"
+    var favicon: NSImage?
+    var progress: Double = 0
+    var suggestions: [String] = UserDefaults.standard.stringArray(forKey: "desktop.origins") ?? []
+    private var progressObservation: NSKeyValueObservation?
+
+    var displayAddress: String {
+        guard let url = webView.url, url.absoluteString == address, Self.allowed(url) else { return address }
+        let host = url.host ?? ""
+        if url.path == "/" || url.path.isEmpty, url.query == nil && url.fragment == nil {
+            return host + (url.port.map { ":\($0)" } ?? "")
+        }
+        return address
+    }
     var issue: String?
     var pageLoaded = false
     var loading = false
@@ -69,6 +82,12 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
         webView = WKWebView(frame: .zero, configuration: config)
         super.init()
         webView.navigationDelegate = self
+        progressObservation = webView.observe(\.estimatedProgress, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                guard let self, !self.closed else { return }
+                self.progress = self.webView.estimatedProgress
+            }
+        }
         urlObservation = webView.observe(\.url, options: [.new]) { [weak self] _, _ in
             Task { @MainActor [weak self] in
                 guard let self, !self.closed, self.pageLoaded, let url = self.webView.url,
@@ -90,6 +109,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     func close() {
         closed = true
         picking = false
+        progressObservation?.invalidate()
         urlObservation?.invalidate()
         urlObservation = nil
         titleObservation?.invalidate()
@@ -145,17 +165,49 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         picking = false
         pageLoaded = false
+        favicon = nil
         loading = true
         issue = nil
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         address = webView.url?.absoluteString ?? address
+        if let url = webView.url, Self.allowed(url),
+           var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            parts.query = nil
+            parts.fragment = nil
+            parts.path = ""
+            if let origin = parts.string {
+                suggestions = Array(([origin] + suggestions.filter { $0 != origin }).prefix(12))
+                UserDefaults.standard.set(suggestions, forKey: "desktop.origins")
+            }
+            loadIcon(url)
+        }
         updateTitle()
         pageLoaded = true
         loading = false
         canGoBack = webView.canGoBack
         canGoForward = webView.canGoForward
+    }
+
+    private func loadIcon(_ url: URL) {
+        let script = """
+        const link = document.querySelector('link[rel~="icon"]')
+        if (!link || new URL(link.href).origin !== location.origin) return null
+        const img = new Image()
+        img.src = link.href
+        await img.decode()
+        const canvas = document.createElement('canvas')
+        canvas.width = canvas.height = 32
+        canvas.getContext('2d').drawImage(img, 0, 0, 32, 32)
+        return canvas.toDataURL().split(',')[1]
+        """
+        webView.callAsyncJavaScript(script, arguments: [:], in: nil, in: .defaultClient) { [weak self] result in
+            guard let self, !self.closed, self.webView.url == url,
+                  case .success(let raw) = result, let value = raw as? String,
+                  let bytes = Data(base64Encoded: value) else { return }
+            self.favicon = NSImage(data: bytes)
+        }
     }
 
     private func updateTitle() {

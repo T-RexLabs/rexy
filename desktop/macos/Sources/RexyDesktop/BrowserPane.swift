@@ -17,6 +17,9 @@ struct BrowserPane: View {
     var body: some View {
         VStack(spacing: 0) {
             addressBar
+                .overlay(alignment: .bottomLeading) {
+                    if browser.loading { ProgressView(value: browser.progress).progressViewStyle(.linear) }
+                }
             if let issue = browser.issue {
                 HStack {
                     Text(issue).lineLimit(2)
@@ -89,17 +92,47 @@ struct BrowserPane: View {
                 TextField("Website address", text: $browser.address)
                     .font(FlightDeck.TypeScale.secondary)
                     .focused($addressFocused)
+                    .opacity(addressFocused ? 1 : 0.001)
+                    .overlay {
+                        if !addressFocused {
+                            Text(verbatim: browser.displayAddress).font(.body).lineLimit(1)
+                                .truncationMode(.middle).allowsHitTesting(false)
+                        }
+                    }
                     .multilineTextAlignment(addressFocused ? .leading : .center)
                     .textFieldStyle(.plain)
-                    .onSubmit { browser.navigate() }
+                    .onSubmit { addressFocused = false; browser.navigate() }
+                    .onKeyPress(.tab) {
+                        guard !browser.address.isEmpty,
+                              let match = browser.suggestions.first(where: { $0.localizedCaseInsensitiveContains(browser.address) })
+                        else { return .ignored }
+                        browser.address = match
+                        return .handled
+                    }
                     .onExitCommand {
                         if let url = browser.webView.url { browser.address = url.absoluteString }
                         browser.issue = nil
                         addressFocused = false
                     }
-                Button { browser.navigate() } label: { Image(systemName: "arrow.right.circle") }
-                    .opacity(addressFocused ? 1 : 0)
-                    .allowsHitTesting(addressFocused).help("Go")
+                Menu {
+                    if let url = browser.webView.url, BrowserModel.allowed(url) {
+                        Button("Copy Address") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(url.absoluteString, forType: .string)
+                        }
+                        Button("Open in Default Browser") { NSWorkspace.shared.open(url) }
+                    }
+                    Divider()
+                    ForEach(browser.suggestions, id: \.self) { origin in
+                        Button(origin) { browser.address = origin; browser.navigate() }
+                    }
+                    Button("Clear Recent Sites") {
+                        browser.suggestions = []
+                        UserDefaults.standard.removeObject(forKey: "desktop.origins")
+                    }
+                } label: { Image(systemName: "ellipsis") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().tint(FlightDeck.muted)
+                .accessibilityLabel("Browser actions and recent sites")
             }
             .padding(8)
             .background(FlightDeck.background, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
