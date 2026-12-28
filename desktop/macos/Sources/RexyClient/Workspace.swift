@@ -76,12 +76,12 @@ public actor Workspace {
         return try await connection.call("model.catalog.snapshot", Request(session: session, refresh: refresh))
     }
 
-    public func selectModel(_ model: ModelCatalog.Entry, in session: String) async throws -> ModelCatalog {
+    public func selectModel(_ model: ModelCatalog.Entry, in session: String, effort: String? = nil) async throws -> ModelCatalog {
         struct Result: Decodable { let model: String }
         guard ready.contains(session), !model.id.isEmpty else { throw ClientError("Choose an available model.") }
-        let receipt: Result = try await connection.call("model.select", [
-            "session": session, "model": model.id, "connection": model.connection
-        ])
+        var request = ["session": session, "model": model.id, "connection": model.connection]
+        request["reasoning_effort"] = effort
+        let receipt: Result = try await connection.call("model.select", request)
         guard receipt.model == model.id else { throw ClientError("Rexy did not confirm the selected model.") }
         return try await catalog(session)
     }

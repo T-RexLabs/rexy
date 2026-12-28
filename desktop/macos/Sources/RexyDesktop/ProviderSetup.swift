@@ -4,13 +4,13 @@ import SwiftUI
 
 /// The harness owns browser credentials. Only desktop API keys belong in this Keychain service.
 enum ProviderKeys {
-    private static func query(_ provider: Provider) -> [String: Any] {
+    private static func query(_ provider: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: "com.t-rexlabs.rexy.desktop.providers",
-         kSecAttrAccount as String: provider.rawValue]
+         kSecAttrAccount as String: provider]
     }
 
-    static func read(_ provider: Provider) throws -> String {
+    static func read(_ provider: String) throws -> String {
         var request = query(provider)
         request[kSecReturnData as String] = true
         var item: CFTypeRef?
@@ -22,7 +22,7 @@ enum ProviderKeys {
         return value
     }
 
-    static func save(_ value: String, for provider: Provider) throws {
+    static func save(_ value: String, for provider: String) throws {
         let request = query(provider)
         let attributes: [String: Any] = [
             kSecValueData as String: Data(value.utf8),
@@ -35,7 +35,7 @@ enum ProviderKeys {
         guard status == errSecSuccess else { throw ClientError("Unlock Keychain and try saving the key again.") }
     }
 
-    static func remove(_ provider: Provider) throws {
+    static func remove(_ provider: String) throws {
         let result = SecItemDelete(query(provider) as CFDictionary)
         guard result == errSecSuccess || result == errSecItemNotFound else {
             throw ClientError("Couldn’t remove the key. Unlock Keychain and try again.")
@@ -48,6 +48,12 @@ struct ProviderSetup: View {
     @Environment(\.dismiss) private var dismiss
     @State private var provider = Provider.chatgpt
     @State private var key = ""
+    @State private var account: String?
+    @State private var signOut = false
+    @State private var name = ""
+    @State private var names: [String] = []
+    private var connection: String { (try? ProviderProfile.connectionName(provider, name: name)) ?? "invalid" }
+    private var namesKey: String { "connections." + provider.rawValue }
     @State private var models: [ProviderModel] = []
     @State private var selected = ""
     @State private var issue: String?
@@ -72,10 +78,23 @@ struct ProviderSetup: View {
             }
             .labelsHidden().pickerStyle(.segmented)
             .disabled(operation != nil)
-            .onChange(of: provider, initial: true) { reset() }
+            .onAppear { provider = model.preferredProvider }
+            .onChange(of: provider, initial: true) {
+                names = UserDefaults.standard.stringArray(forKey: namesKey) ?? []
+                let prior = model.providerTarget.flatMap { model.projects[$0.path]?.connection }
+                name = names.first { provider.rawValue + "-" + $0 == prior } ?? ""
+                reset()
+            }
+            .task(id: provider) { await updateIdentity() }
             VStack(alignment: .leading, spacing: 12) {
                 if provider == .chatgpt {
-                    Text("Use your ChatGPT subscription").font(.headline)
+                    if let account {
+                        HStack {
+                            Label(account, systemImage: "person.crop.circle.badge.checkmark").lineLimit(1)
+                            Spacer()
+                            Button("Sign out…") { signOut = true }
+                        }
+                    } else { Text("Use your ChatGPT subscription").font(.headline) }
                     Text("Continue in your browser or reuse Rexy’s default ChatGPT sign-in. Your account determines which models are available.")
                         .foregroundStyle(FlightDeck.muted)
                     HStack {
@@ -83,7 +102,14 @@ struct ProviderSetup: View {
                         Button("Use existing sign-in") { discover(login: false) }
                     }
                 } else {
-                    Text("\(provider.name) API key").font(.headline)
+                    HStack {
+                        TextField("Connection name (optional)", text: $name)
+                            .onChange(of: name) { reset() }
+                        Menu("Saved") {
+                            Button("Default") { name = "" }
+                            ForEach(names, id: \.self) { savedName in Button(savedName) { name = savedName } }
+                        }.fixedSize()
+                    }
                     if saved {
                         HStack {
                             Toggle("Use saved key", isOn: $useSaved)
@@ -99,12 +125,13 @@ struct ProviderSetup: View {
                     }
                     Text("API usage is billed separately. Rexy checks the key with \(provider.name) and saves it to this Mac’s Keychain when you continue.")
                         .foregroundStyle(FlightDeck.muted)
-                    Button("Load models") { discover(login: false) }
+                    Button(models.isEmpty ? "Test connection & load models" : "Refresh models") { discover(login: false) }
                         .disabled(!useSaved && key.isEmpty)
                 }
                 if !models.isEmpty {
-                    Divider()
-                    Picker("Model", selection: $selected) {
+                    Label("Connected · \(models.count) models", systemImage: "checkmark.circle")
+                        .foregroundStyle(FlightDeck.success)
+                    Picker("Default model", selection: $selected) {
                         ForEach(models) { entry in
                             Text(entry.label == entry.id ? entry.id : "\(entry.label) · \(entry.id)").tag(entry.id)
                         }
@@ -140,11 +167,24 @@ struct ProviderSetup: View {
         .foregroundStyle(FlightDeck.text)
         .interactiveDismissDisabled(operation != nil)
         .onDisappear { operation?.cancel(); key = ""; verified = nil }
+        .confirmationDialog("Sign out of Rexy’s shared default ChatGPT account?", isPresented: $signOut) {
+            Button("Sign out", role: .destructive) {
+                perform("Signing out…", saving: true) {
+                    let profile = try ProviderProfile(provider: .chatgpt, config: DesktopModel.support())
+                    try await profile.signOut(binary: model.serverURL())
+                    invalidate()
+                    account = nil
+                    issue = "Signed out locally. Check connected apps in ChatGPT to confirm revocation."
+                }
+            }
+        } message: { Text("This also affects the terminal and other sessions using this sign-in.") }
         .confirmationDialog("Forget this \(provider.name) API key?", isPresented: $forgetting) {
             Button("Forget Key", role: .destructive) {
                 perform("Removing key…", saving: true) {
-                    let choice = provider
-                    try await Task.detached { try ProviderKeys.remove(choice) }.value
+                    let slot = connection
+                    try await Task.detached { try ProviderKeys.remove(slot) }.value
+                    names.removeAll { $0 == name.lowercased() }
+                    UserDefaults.standard.set(names, forKey: namesKey)
                     UserDefaults.standard.removeObject(forKey: preference)
                     reset()
                 }
@@ -152,7 +192,14 @@ struct ProviderSetup: View {
         } message: { Text("This removes the saved key from Keychain. An open workspace will keep its connection until closed.") }
     }
 
-    private var preference: String { "desktop.model." + provider.rawValue }
+    private var preference: String { "desktop.model." + connection }
+
+    private func updateIdentity() async {
+        guard provider == .chatgpt else { return }
+        guard let profile = try? ProviderProfile(provider: .chatgpt, config: DesktopModel.support()) else { return }
+        let result = try? await profile.account(binary: model.serverURL())
+        if !Task.isCancelled { account = result }
+    }
 
     private func invalidate() {
         issue = nil
@@ -188,11 +235,15 @@ struct ProviderSetup: View {
             let binary = try model.serverURL()
             let choice = provider
             var secret = key
-            if useSaved { secret = try await Task.detached { try ProviderKeys.read(choice) }.value }
-            let config = try DesktopModel.support().appendingPathComponent("Providers/" + choice.rawValue)
-            let profile = try ProviderProfile(provider: choice, config: config, apiKey: secret)
+            let slot = try ProviderProfile.connectionName(choice, name: name)
+            if useSaved { secret = try await Task.detached { try ProviderKeys.read(slot) }.value }
+            let config = try DesktopModel.support().appendingPathComponent("Providers/" + slot)
+            let profile = try ProviderProfile(provider: choice, config: config, apiKey: secret, name: name)
             try Task.checkCancellation()
-            if login { try await profile.login(binary: binary) }
+            if login {
+                try await profile.login(binary: binary)
+                await updateIdentity()
+            }
             status = "Checking available models…"
             let list = try await profile.models(binary: binary)
             try Task.checkCancellation()
@@ -209,9 +260,14 @@ struct ProviderSetup: View {
             try await verified.configure(binary: model.serverURL(), model: selected)
             if provider != .chatgpt && !useSaved {
                 let value = key.trimmingCharacters(in: .whitespacesAndNewlines)
-                let choice = provider
-                try await Task.detached { try ProviderKeys.save(value, for: choice) }.value
+                let slot = verified.connection
+                try await Task.detached { try ProviderKeys.save(value, for: slot) }.value
+                if !name.isEmpty && !names.contains(name.lowercased()) {
+                    names.append(name.lowercased())
+                    UserDefaults.standard.set(names, forKey: namesKey)
+                }
             }
+            UserDefaults.standard.set(provider.rawValue, forKey: "lastProvider")
             UserDefaults.standard.set(selected, forKey: preference)
             model.pendingProfile = DesktopModel.Setup(profile: verified, selected: selected, models: models)
             dismiss()

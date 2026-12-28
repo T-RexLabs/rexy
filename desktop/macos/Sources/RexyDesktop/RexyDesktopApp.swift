@@ -78,30 +78,7 @@ struct RexyDesktopApp: App {
                 }.keyboardShortcut("i", modifiers: [.command, .shift])
             }
         }
-        Settings {
-            VStack(alignment: .leading, spacing: 18) {
-                HStack {
-                    Text("Flight Deck").font(.headline)
-                    Spacer()
-                    ForEach([FlightDeck.accent, FlightDeck.working, FlightDeck.success,
-                             FlightDeck.warning, FlightDeck.error], id: \.self) { color in
-                        Circle().fill(color).frame(width: 18, height: 18)
-                    }
-                }
-                Divider()
-                Text("Annotation shortcuts").font(.headline)
-                Text("V   Select and move     C   Comment     R   Draw region")
-                Text("Arrows   Nudge     Shift + arrows   Nudge by 10")
-                Text("Return   Add note     Esc   Cancel")
-                Text("Shortcuts apply when the annotation canvas has focus.")
-                    .foregroundStyle(FlightDeck.muted)
-            }
-            .padding(FlightDeck.Spacing.transcript)
-            .frame(width: 420)
-            .background(FlightDeck.panel)
-            .foregroundStyle(FlightDeck.text)
-            .preferredColorScheme(.dark)
-        }
+        Settings { DesktopSettings().environmentObject(model) }
     }
 }
 

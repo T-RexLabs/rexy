@@ -1,0 +1,118 @@
+import ApplicationServices
+import RexyClient
+import SwiftUI
+
+struct DesktopSettings: View {
+    @EnvironmentObject private var model: DesktopModel
+    @State private var section = "General"
+    @State private var setup = false
+    @AppStorage("desktop.inspectControlTitles") private var controlTitles = false
+    @AppStorage("desktop.saveTabs") private var restore = true
+    @AppStorage("desktop.bodySize") private var bodySize = 16.0
+    @AppStorage("desktop.home") private var homepage = "http://localhost:3000"
+    @AppStorage("desktop.originsEnabled") private var origins = true
+    @AppStorage("desktop.showGuides") private var guides = false
+    @AppStorage("desktop.showNumbers") private var numbers = true
+    @AppStorage("desktop.wrap") private var wrap = true
+    private let sections = ["General", "Appearance", "Providers", "Models", "Workspace", "Browser",
+                            "Annotations", "Permissions", "Keyboard Shortcuts", "Advanced"]
+
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack { RexyAvatar(); Text("Rexy").font(.headline) }.padding(9)
+                ForEach(sections, id: \.self) { name in
+                    Button { section = name } label: {
+                        Text(name).padding(7).frame(maxWidth: .infinity, alignment: .leading)
+                            .background(name == section ? FlightDeck.active : .clear,
+                                        in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }
+                Spacer()
+            }.padding(12).frame(width: 184).background(FlightDeck.panel)
+            VStack(alignment: .leading, spacing: 20) {
+                Text(section).font(.title2.bold())
+                Hairline()
+                content
+                Spacer()
+            }.padding(24).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(width: 668, height: 504)
+        .background(FlightDeck.field).foregroundStyle(FlightDeck.text)
+        .preferredColorScheme(.dark).tint(FlightDeck.accent)
+        .sheet(isPresented: $setup, onDismiss: model.finishSetup) {
+            ProviderSetup().environmentObject(model)
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch section {
+        case "General":
+            Toggle("Restore workspace tabs when reopening a chat", isOn: $restore)
+            Text("Web pages wait for you to navigate. Window sharing always requires a fresh selection.")
+        case "Appearance":
+            HStack {
+                Text("Flight Deck")
+                Spacer()
+                ForEach([FlightDeck.accent, FlightDeck.working, FlightDeck.success,
+                         FlightDeck.warning, FlightDeck.error], id: \.self) { color in
+                    Circle().fill(color).frame(width: 18, height: 18)
+                }
+            }
+            Slider(value: $bodySize, in: 13...22, step: 1) { Text("Conversation text") }
+            Text("Preview · \(Int(bodySize)) pt").font(.system(size: bodySize))
+        case "Providers":
+            Label(model.activeConnection ?? (model.offline ? "Offline" : "Rexy configuration"), systemImage: "network")
+            Text("Test the connection, change your default model, manage saved keys or sign out of ChatGPT.")
+            Button("Manage Connections…") {
+                model.providerTarget = model.root
+                setup = true
+            }.disabled(model.busy || model.showingProviders)
+            ForEach(Provider.allCases, id: \.self) { provider in
+                if let id = UserDefaults.standard.string(forKey: "desktop.model." + provider.rawValue) {
+                    Text("\(provider.name) · \(id)").lineLimit(1)
+                }
+            }
+        case "Models":
+            Text("Current conversation")
+            ModelMenu().frame(maxWidth: 350)
+            Text("Choose reasoning effort in the model menu when the selected connection advertises it.")
+        case "Workspace":
+            Toggle("Show file line numbers", isOn: $numbers)
+            Toggle("Wrap long lines by default", isOn: $wrap)
+            Text("Drag a divider to resize. Double-click it to restore the default width.")
+        case "Browser":
+            TextField("New tab address", text: $homepage)
+            Toggle("Remember recent site origins", isOn: $origins)
+            Button("Clear Recent Sites") {
+                UserDefaults.standard.removeObject(forKey: "desktop.origins")
+                for tab in model.tabs.items {
+                    if case .browser(let browser) = tab.content { browser.suggestions = [] }
+                }
+            }
+        case "Annotations":
+            Toggle("Show layout guides on selection", isOn: $guides)
+            Toggle("Read titles of buttons, checkboxes and radio buttons", isOn: $controlTitles)
+            Text("Applies to the next frozen window. Titles stay local unless you include one in a note. Secure fields are excluded.")
+        case "Permissions":
+            Text(AXIsProcessTrusted() ? "Accessibility access granted" : "Accessibility access unavailable")
+            Button("Open Accessibility Settings") { openPrivacy("Privacy_Accessibility") }
+            Button("Open Screen Recording Settings") { openPrivacy("Privacy_ScreenCapture") }
+        case "Keyboard Shortcuts":
+            Text("⌘ N   New chat       ⌘ K   Search\n⌘ T   New tab      ⇧ ⌘ T   Reopen tab\n⌘ L   Address       ⌘ Return   Send\nV   Move     C   Comment     R   Region\nArrows   Nudge     Shift + arrows   Nudge by 10\nReturn   Add note      Esc   Cancel").lineSpacing(10)
+        default:
+            Text("Private local Rexy server · Protocol 7")
+            Button("Show Desktop Data in Finder") {
+                if let url = try? DesktopModel.support() { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            }
+            Button("Reset text size and browser address") { bodySize = 16; homepage = "http://localhost:3000" }
+        }
+    }
+
+    private func openPrivacy(_ name: String) {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?" + name) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+}

@@ -17,6 +17,11 @@ final class DesktopModel: ObservableObject {
     @Published private(set) var refreshing = false
     @Published var showingProviders = false
     var providerTarget: URL?
+    var preferredProvider: Provider {
+        let saved = providerTarget.flatMap { projects[$0.path]?.provider }
+        return Provider(rawValue: saved ?? UserDefaults.standard.string(forKey: "lastProvider") ?? "") ?? .chatgpt
+    }
+    var activeConnection: String? { activeProfile?.connection }
     struct Setup {
         let profile: ProviderProfile
         let selected: String
@@ -165,7 +170,7 @@ final class DesktopModel: ObservableObject {
         defer { pendingProfile = nil; providerTarget = nil; historyTarget = nil }
         guard let setup = pendingProfile else { return }
         if let providerTarget {
-            let requested = projects[providerTarget.path]?.provider == setup.profile.provider.rawValue ? historyTarget : nil
+            let requested = projects[providerTarget.path]?.connection == setup.profile.connection ? historyTarget : nil
             openProject(providerTarget, offline: false, setup: setup, requested: requested)
         } else {
             chooseProject(offline: false, setup: setup)
@@ -188,7 +193,7 @@ final class DesktopModel: ObservableObject {
     func openProject(_ url: URL, offline: Bool, setup: Setup? = nil, requested: String? = nil) {
         guard !busy else { return }
         let reconnect = url.standardizedFileURL == root?.standardizedFileURL &&
-            self.offline == offline && provider == setup?.profile.provider
+            self.offline == offline && activeConnection == setup?.profile.connection
         if reconnect && setup == nil && sessionID != nil { return }
         guard confirmDiscard() else { return }
         tabs.cancelLookup()
@@ -200,7 +205,7 @@ final class DesktopModel: ObservableObject {
             do {
                 let binary = try serverURL()
                 var state = try Self.support().appendingPathComponent("Sessions", isDirectory: true)
-                if let setup { state.appendPathComponent(setup.profile.provider.rawValue, isDirectory: true) }
+                if let setup { state.appendPathComponent(setup.profile.connection, isDirectory: true) }
                 // Two servers cannot own the same project database. Release that lock only
                 // for a reconnect, and restore the old session if the replacement fails.
                 if reconnect {
@@ -294,6 +299,13 @@ final class DesktopModel: ObservableObject {
         Task {
             defer { refreshing = false }
             do {
+                if let profile = activeProfile {
+                    let list = try await profile.models(binary: serverURL())
+                    guard self.workspace === workspace, self.sessionID == sessionID else { return }
+                    providerModels = list
+                    catalog = try await workspace.catalog(sessionID)
+                    return
+                }
                 for step in 0..<90 {
                     let result = try await workspace.catalog(sessionID, refresh: step == 0 ? true : nil)
                     guard self.workspace === workspace, self.sessionID == sessionID else { return }
@@ -308,12 +320,12 @@ final class DesktopModel: ObservableObject {
         }
     }
 
-    func chooseModel(_ entry: ModelCatalog.Entry) {
+    func chooseModel(_ entry: ModelCatalog.Entry, effort: String? = nil) {
         guard let workspace, let sessionID, !offline, !busy, !refreshing, modelOptions.contains(entry) else { return }
         changingModel = true
         Task {
             defer { changingModel = false }
-            do { catalog = try await workspace.selectModel(entry, in: sessionID) }
+            do { catalog = try await workspace.selectModel(entry, in: sessionID, effort: effort) }
             catch {
                 catalog = try? await workspace.catalog(sessionID)
                 self.error = error.localizedDescription
@@ -337,7 +349,7 @@ final class DesktopModel: ObservableObject {
     }
 
     private func tabKey(_ id: String) -> String {
-        "desktop.tabs." + (root?.path ?? "") + "." + (provider?.rawValue ?? (offline ? "offline" : "configured")) + "." + id
+        "desktop.tabs." + (root?.path ?? "") + "." + (activeConnection ?? (offline ? "offline" : "configured")) + "." + id
     }
 
     func saveTabs() {

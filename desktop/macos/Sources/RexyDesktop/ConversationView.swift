@@ -6,6 +6,7 @@ struct ConversationView: View {
     @EnvironmentObject private var model: DesktopModel
 
     @FocusState private var composing: Bool
+    @AppStorage("desktop.bodySize") private var bodySize = 16.0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -105,7 +106,7 @@ struct ConversationView: View {
                 }
                 .padding(FlightDeck.Spacing.transcript)
                 .lineSpacing(4)
-                .font(FlightDeck.TypeScale.body)
+                .font(.system(size: bodySize))
                 .textSelection(.enabled)
             }
             .task(id: ScrollTarget(last: model.transcript.messages.last?.sequence,
@@ -202,7 +203,7 @@ struct ConversationView: View {
                     .lineLimit(2...8)
                     .onPasteCommand(of: [.image]) { _ in model.pasteImage() }
                     .textFieldStyle(.plain)
-                    .font(FlightDeck.TypeScale.body)
+                    .font(.system(size: bodySize))
                 HStack {
                     Menu {
                         if !model.offline {

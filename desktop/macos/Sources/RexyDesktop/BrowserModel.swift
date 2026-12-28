@@ -26,7 +26,7 @@ enum PreviewWidth: String, CaseIterable {
 @Observable
 final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     let webView: WKWebView
-    var address = "http://localhost:3000"
+    var address = UserDefaults.standard.string(forKey: "desktop.home") ?? "http://localhost:3000"
     var title = "Browser"
     var favicon: NSImage?
     var progress: Double = 0
@@ -184,7 +184,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
             parts.query = nil
             parts.fragment = nil
             parts.path = ""
-            if let origin = parts.string {
+            if let origin = parts.string, UserDefaults.standard.object(forKey: "desktop.originsEnabled") as? Bool != false {
                 suggestions = Array(([origin] + suggestions.filter { $0 != origin }).prefix(12))
                 UserDefaults.standard.set(suggestions, forKey: "desktop.origins")
             }
@@ -251,7 +251,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     func invalidateSurface() {
         cancelLookup()
         layout = nil
-        guides = false
+        guides = UserDefaults.standard.bool(forKey: "desktop.showGuides")
         if previewing { preview(nil); previewing = false }
         history = SelectionHistory()
         surfaceID = UUID()

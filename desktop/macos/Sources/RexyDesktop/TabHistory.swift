@@ -31,6 +31,7 @@ struct SavedTab: Codable, Equatable {
 
 extension WorkspaceTabs {
     func save(key: String, root: URL) {
+        guard UserDefaults.standard.object(forKey: "desktop.saveTabs") as? Bool != false else { return }
         let entries = items.prefix(32).map { tab in
             var saved = SavedTab(tab, root: root)
             saved.selected = tab.id == active.id
@@ -40,7 +41,8 @@ extension WorkspaceTabs {
     }
 
     func restore(key: String, root: URL) {
-        guard let data = UserDefaults.standard.data(forKey: key),
+        guard UserDefaults.standard.object(forKey: "desktop.saveTabs") as? Bool != false,
+              let data = UserDefaults.standard.data(forKey: key),
               let entries = try? JSONDecoder().decode([SavedTab].self, from: data), !entries.isEmpty else { return }
         restore(entries, root: root)
     }

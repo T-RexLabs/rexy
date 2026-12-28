@@ -30,7 +30,16 @@ struct ModelMenu: View {
                     .disabled(!choices.selectable || model.refreshing)
                 }
             }
-            if !model.offline && model.provider == nil {
+            if let choices = model.catalog?.choices,
+               let entry = model.modelOptions.first(where: { $0.id == choices.current && $0.connection == choices.currentConnection }),
+               let levels = entry.reasoningEfforts, !levels.isEmpty {
+                Menu("Reasoning · " + (choices.currentEffort ?? "default")) {
+                    ForEach(["default"] + levels, id: \.self) { effort in
+                        Button(effort.capitalized) { model.chooseModel(entry, effort: effort) }
+                    }
+                }
+            }
+            if !model.offline {
                 Button(model.refreshing ? "Refreshing…" : "Refresh Available Models") { model.refreshModels() }
                     .disabled(model.refreshing)
                 Divider()

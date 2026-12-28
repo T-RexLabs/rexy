@@ -159,7 +159,8 @@ struct TextPreview: View {
     @State private var source = ""
     @State private var lines: [String] = []
     @State private var syntax: Syntax?
-    @State private var wraps = true
+    @State private var wraps = UserDefaults.standard.object(forKey: "desktop.wrap") as? Bool ?? true
+    @AppStorage("desktop.showNumbers") private var numbers = true
     @State private var loading = true
     @State private var reload = UUID()
     @State private var copied = false
@@ -172,8 +173,10 @@ struct TextPreview: View {
                     ForEach(lines.indices, id: \.self) { i in
                         let line = lines[i]
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Text("\(i + 1)").foregroundStyle(FlightDeck.line)
-                                .frame(width: 40, alignment: .trailing)
+                            if numbers {
+                                Text("\(i + 1)").foregroundStyle(FlightDeck.line)
+                                    .frame(width: 40, alignment: .trailing)
+                            }
                             CodeLine(line: line, tokens: syntax?.lines[i])
                                 .fixedSize(horizontal: !wraps, vertical: true)
                         }

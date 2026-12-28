@@ -8,6 +8,7 @@ extension DesktopModel {
         guard let root, let sessionID else { return }
         let key = root.path
         var item = projects[key] ?? ProjectHistory()
+        item.connection = activeConnection
         item.record(sessions, active: sessionID, provider: offline ? "offline" : provider?.rawValue ?? "configured")
         if projects[key] != item { projects[key] = item }
     }

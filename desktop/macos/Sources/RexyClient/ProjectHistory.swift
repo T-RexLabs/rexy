@@ -20,6 +20,7 @@ public struct ProjectHistory: Codable, Equatable, Sendable {
     public var pinned: Set<String> = []
     public var archived: Set<String> = []
     public var hidden: Set<String> = []
+    public var connection: String?
     public var provider: String?
     public var projectName: String?
     public var favorite = false

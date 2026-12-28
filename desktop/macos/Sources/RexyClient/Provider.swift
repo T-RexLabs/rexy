@@ -19,10 +19,12 @@ public struct ProviderModel: Decodable, Identifiable, Sendable {
 
 public struct ProviderProfile: Sendable {
     public let provider: Provider
+    public let connection: String
     private let config: URL
     private let key: String
 
-    public init(provider: Provider, config: URL, apiKey: String = "") throws {
+    public init(provider: Provider, config: URL, apiKey: String = "", name: String = "") throws {
+        connection = try Self.connectionName(provider, name: name)
         self.provider = provider
         self.config = config
         key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -32,6 +34,32 @@ public struct ProviderProfile: Sendable {
                 throw ClientError("Enter a single API key without spaces or line breaks.")
             }
         }
+    }
+
+    public static func connectionName(_ provider: Provider, name: String) throws -> String {
+        if name.isEmpty { return provider.rawValue }
+        guard provider != .chatgpt, name.range(of: "^[a-zA-Z0-9_-]{1,40}\\z", options: .regularExpression) != nil else {
+            throw ClientError("Use up to 40 letters, numbers, dashes or underscores for the connection name.")
+        }
+        return provider.rawValue + "-" + name.lowercased()
+    }
+
+    public func account(binary: URL) async throws -> String? {
+        guard provider == .chatgpt else { return nil }
+        let data = try await run(binary, ["accounts"], timeout: 10, failure: "Rexy couldn’t read the account vault.")
+        for line in String(decoding: data, as: UTF8.self).components(separatedBy: "\n") {
+            let fields = line.components(separatedBy: "\t")
+            if fields.count == 3, fields[0] == "default", fields[2] == "signed in" {
+                return fields[1].isEmpty ? "Default account" : fields[1]
+            }
+        }
+        return nil
+    }
+
+    public func signOut(binary: URL) async throws {
+        guard provider == .chatgpt else { throw ClientError("API keys are managed in Keychain.") }
+        _ = try await run(binary, ["logout", "--account", "default"], timeout: 40,
+                          failure: "Couldn’t sign out. Check Rexy’s account vault.")
     }
 
     // Only the explicit “Use Rexy configuration” path inherits custom endpoints and credentials.
@@ -84,9 +112,11 @@ public struct ProviderProfile: Sendable {
 public struct ModelCatalog: Decodable, Sendable {
     public struct Entry: Decodable, Hashable, Sendable {
         public let id, label, connection, provider: String
+        public let reasoningEfforts: [String]?
     }
     public struct Choices: Decodable, Sendable {
         public let current, currentConnection: String
+        public let currentEffort: String?
         public let models: [Entry]
         public let selectable: Bool
         public let notice: String?
@@ -95,7 +125,11 @@ public struct ModelCatalog: Decodable, Sendable {
         guard let current = choices.models.first(where: { $0.connection == choices.currentConnection }) else {
             return []
         }
-        return models.map { Entry(id: $0.id, label: $0.label, connection: current.connection, provider: current.provider) }
+        return models.map { model in
+            let row = choices.models.first { $0.id == model.id && $0.connection == current.connection }
+            return Entry(id: model.id, label: model.label, connection: current.connection,
+                         provider: current.provider, reasoningEfforts: row?.reasoningEfforts)
+        }
     }
 
     public let choices: Choices

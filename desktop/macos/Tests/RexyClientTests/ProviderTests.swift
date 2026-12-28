@@ -29,6 +29,8 @@ final class ProviderTests: XCTestCase {
         let stub = #"""
         #!/bin/sh
         case "$*" in
+          'accounts') printf 'default\tuser@example.invalid\tsigned in\n' ;;
+          'logout --account default') exit 0 ;;
           'login --account default') exit 0 ;;
           'setup-models --provider chatgpt') echo null ;;
           'setup-models --provider openai') echo '[{"id":"test","label":"Test"},{"id":"test","label":"duplicate"}]' ;;
@@ -39,6 +41,11 @@ final class ProviderTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
         let chat = try ProviderProfile(provider: .chatgpt, config: dir)
         try await chat.login(binary: binary)
+        let account = try await chat.account(binary: binary)
+        XCTAssertEqual(account, "user@example.invalid")
+        try await chat.signOut(binary: binary)
+        XCTAssertThrowsError(try ProviderProfile.connectionName(.openai, name: "../key"))
+        XCTAssertEqual(try ProviderProfile.connectionName(.openai, name: "Team"), "openai-team")
         do {
             _ = try await chat.models(binary: binary)
             XCTFail("Missing sign-in")

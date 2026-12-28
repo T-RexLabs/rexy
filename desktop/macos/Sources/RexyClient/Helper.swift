@@ -12,6 +12,7 @@ enum Helper {
         let stdout = Pipe()
         let stdin = Pipe()
         process.standardOutput = stdout
+        if arguments.first == "setup-models" { process.standardError = stdout }
         process.standardInput = stdin
         let task = Task.detached(priority: .userInitiated) {
             guard !Task.isCancelled else { throw CancellationError() }
@@ -39,7 +40,15 @@ enum Helper {
             }
             process.waitUntilExit()
             try Task.checkCancellation()
-            guard process.terminationStatus == 0 else { throw ClientError(failure) }
+            guard process.terminationStatus == 0 else {
+                if arguments.first == "setup-models" {
+                    let detail = String(decoding: result, as: UTF8.self)
+                    if detail.contains("rejected the API key") { throw ClientError("The provider rejected the key. Replace it and retry.") }
+                    if detail.contains("rate limiting") { throw ClientError("Rate limit reached. Check the provider’s usage limits before retrying.") }
+                    if detail.contains("could not reach") { throw ClientError("Couldn’t reach the provider. Check your network connection.") }
+                }
+                throw ClientError(failure)
+            }
             return result
         }
         return try await withTaskCancellationHandler {
