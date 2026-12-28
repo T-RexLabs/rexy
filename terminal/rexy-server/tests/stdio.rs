@@ -742,6 +742,27 @@ fn unnamed_sessions_use_the_same_short_label_in_the_catalog_and_history() -> Res
     let catalog = reopened.call(&Call::SessionCatalog)?;
     assert_eq!(catalog[0]["title"], "Session picker UX");
     assert_eq!(catalog[0]["session"], "main");
+
+    for (session, subject) in [("alpha", "Review indexing"), ("beta", "Check pagination")] {
+        reopened.open(session)?;
+        reopened.send(session, "subject", subject)?;
+        reopened.until(session, 0, |_, events| ended(events))?;
+    }
+    reopened.open("empty")?;
+    let catalog = reopened.call(&Call::SessionCatalog)?;
+    let sessions = catalog.as_array().ok_or("missing catalog")?;
+    for (session, expected) in [
+        ("main", None),
+        ("alpha", Some("Review indexing")),
+        ("beta", Some("Check pagination")),
+        ("empty", None),
+    ] {
+        let entry = sessions
+            .iter()
+            .find(|entry| entry["session"] == session)
+            .ok_or("missing session")?;
+        assert_eq!(entry["fallback_title"].as_str(), expected);
+    }
     Ok(())
 }
 

@@ -807,11 +807,23 @@ impl Server {
             .store
             .session_tags(ACTOR)
             .map_err(|error| store_error(&error))?;
+        // Returning the statement to the cache between rows can force a recompile.
+        let mut titles = self
+            .store
+            .session_title_reader()
+            .map_err(|error| store_error(&error))?;
         let catalog = sessions
             .into_iter()
             .filter(|session| require_id(&session.id).is_ok())
             .map(|session| {
-                let fallback_title = self.fallback_title(&session.id, session.title.as_deref())?;
+                let fallback_title = if session.title.is_some() {
+                    None
+                } else {
+                    let inputs = titles
+                        .inputs(&session.id)
+                        .map_err(|error| store_error(&error))?;
+                    crate::session_title::fallback(&inputs)
+                };
                 Ok(SessionSummary {
                     tags: tags.remove(&session.id).unwrap_or_default(),
                     session: session.id,
@@ -825,21 +837,6 @@ impl Server {
         encode(catalog)
     }
 
-    fn fallback_title(
-        &self,
-        session: &str,
-        saved: Option<&str>,
-    ) -> Result<Option<String>, RemoteError> {
-        if saved.is_some() {
-            return Ok(None);
-        }
-        let inputs = self
-            .store
-            .session_title_inputs(session)
-            .map_err(|error| store_error(&error))?;
-        Ok(crate::session_title::fallback(&inputs))
-    }
-
     fn read_session_titles(
         &self,
         session: &str,
@@ -848,8 +845,14 @@ impl Server {
             .store
             .session_title(session)
             .map_err(|error| store_error(&error))?;
-        let fallback = self.fallback_title(session, saved.as_deref())?;
-        Ok((saved, fallback))
+        if saved.is_some() {
+            return Ok((saved, None));
+        }
+        let inputs = self
+            .store
+            .session_title_inputs(session)
+            .map_err(|error| store_error(&error))?;
+        Ok((None, crate::session_title::fallback(&inputs)))
     }
 
     fn session_tag(

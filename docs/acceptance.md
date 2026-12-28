@@ -179,6 +179,12 @@ Upgrading a separate 500,009-event database preserved all rows in 41 application
 
 In a read-only trial with `gpt-6.2-sol` on ChatGPT and the OpenAI API, each build used three calls per account to find and read the correct release code. After appending 50,000 synthetic internal events and restarting, both builds recovered the original catalog, prompt, reply and search result. This checks recovery of a real model reply in a synthetic history.
 
+### Fallback titles in the session catalog
+
+On macOS arm64 with Rust 1.89.0 and bundled SQLite 3.54.1, a replay of the title query for 1,001 sessions counted 1,001 statement recompilations when the caller returned the statement to the cache after each session. Keeping the statement for the loop reduced that count to one. The prompt excerpts matched.
+
+Each offline release build read the same catalog seven times. The fixture had one seed session and four delivered prompts per synthetic session. With 1,000 untitled synthetic sessions the median fell from 33.25 ms at `73aeae4` to 5.17 ms. With 5,000 it fell from 170.51 ms to 27.48 ms. With explicit titles for all sessions in the larger fixture, the medians were 13.43 ms and 13.73 ms. All catalog responses matched. In an isolated 110 × 35 terminal, the session picker displayed both distinct fallback titles.
+
 ### Workspace file search
 
 The original literal search made 65,560 interruption checks to find one match after 65,536 short lines. The same file took 537 checks with batched polling. Literal scans check at least every 128 lines and at the next line boundary after approximately 8 KiB. Regex scans still check each line. A cancellation test stops each scan before it can record the next match. A separate test checks a resumed regex search across CRLF lines, including a blank line, Unicode text and context before the cursor.

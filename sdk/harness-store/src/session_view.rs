@@ -13,6 +13,20 @@ pub struct SessionDetails {
     pub activity_ms: Option<i64>,
 }
 
+/// A prepared prompt lookup for a sequence of session titles.
+pub struct SessionTitleReader<'a>(rusqlite::CachedStatement<'a>);
+
+impl SessionTitleReader<'_> {
+    /// Reads bounded excerpts of the first four delivered prompts in inbox order.
+    ///
+    /// # Errors
+    /// Returns a storage error if a prompt cannot be read.
+    pub fn inputs(&mut self, session: &str) -> Result<Vec<Vec<u8>>, Error> {
+        let rows = self.0.query_map([session], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
 /// Display projection for a page of conversation events.
 pub struct ConversationView {
     /// The last delivery included in a recorded model request.
@@ -72,14 +86,21 @@ impl Store {
     /// # Errors
     /// Returns a storage error if the prompt excerpts cannot be read.
     pub fn session_title_inputs(&self, session: &str) -> Result<Vec<Vec<u8>>, Error> {
-        let mut statement = self.connection.prepare_cached(
+        self.session_title_reader()?.inputs(session)
+    }
+
+    /// Keeps the title query prepared across catalog entries.
+    ///
+    /// # Errors
+    /// Returns a storage error if the statement cannot be prepared.
+    pub fn session_title_reader(&self) -> Result<SessionTitleReader<'_>, Error> {
+        let statement = self.connection.prepare_cached(
             "SELECT substr(p.bytes, 1, 512) FROM deliverable_inbox i
              JOIN payloads p ON p.digest = i.payload_digest
              WHERE i.session_id = ?1 AND i.kind = 'message' AND i.consumed_sequence IS NOT NULL
              ORDER BY i.ordinal LIMIT 4",
         )?;
-        let rows = statement.query_map([session], |row| row.get(0))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(SessionTitleReader(statement))
     }
 
     /// Saves a title on a session owned by the actor.
