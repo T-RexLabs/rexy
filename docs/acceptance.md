@@ -212,6 +212,14 @@ Thirteen additional offline searches produced identical saved result bytes acros
 
 In read-only trials with `gpt-6.2-sol` on ChatGPT and the OpenAI API, each build used two model calls per account. Both builds sent identical initial requests per account, saved the same single match on line 450,001 and returned its release code. This checks retrieval on synthetic files. The timings above measure local search only.
 
+### Workspace response size
+
+At `73aeae4`, fitting 500 strings with Unicode and escaped quotes into 24 KiB required 122,010 item encodings. Counting the item bytes and separators before checking the full response again required 663 encodings. Both retained 81 items. The search test checks the cursor, the size of each page and whether one more match could fit.
+
+On macOS arm64, the median time from saved tool intent to result over eleven offline `:list` calls fell from 17 ms to 3 ms for a directory with 499 filenames of 240 bytes and one short name. With 10-byte names it remained 1 ms. The saved results matched for all four name lengths. The offline terminal showed the limit notice for a truncated list.
+
+A separate release-mode Rust test measured only response fitting. For 100 matches with 300-byte lines and ten lines of context on each side, the median of eleven runs fell from 12.58 ms to 0.33 ms. The nine list and search fixtures produced identical serialized results across builds.
+
 ### Command evidence and workspace limits
 
 In two macOS host sessions a foreground `sleep 65` produced no output. Previously the model waited for completion. At 60 seconds the automatic command returned a running result and the approved command sent one quiet notice. Each process finished once without a retry. The first approved run exposed an `Invalid saved finding` error when reading the notice. The corrected event reader returned the notice and the later completion. A shorter fixture checked that releasing the caller did not extend the deadline.
