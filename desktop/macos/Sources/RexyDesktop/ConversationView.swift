@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import RexyClient
 
 struct ConversationView: View {
@@ -187,51 +188,21 @@ struct ConversationView: View {
         let canSend = (1...4096).contains(bytes)
         return VStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 10) {
-                if !model.annotations.isEmpty {
-                    if model.annotations.count == 1, let pin = model.annotations.first {
-                        HStack(spacing: 8) {
-                            Button { model.editor = pin } label: {
-                                Label(pin.note.isEmpty ? pin.label : pin.note, systemImage: "viewfinder")
-                                    .lineLimit(1)
-                            }
-                            .help(pin.text)
-                            Button { model.remove(pin) } label: { Image(systemName: "xmark") }
-                                .accessibilityLabel("Remove annotation")
-                                .help("Remove annotation")
-                        }
-                        .padding(.horizontal, 8).padding(.vertical, 5)
-                        .foregroundStyle(FlightDeck.accent)
-                        .background(FlightDeck.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
-                        .overlay(RoundedRectangle(cornerRadius: FlightDeck.Radius.compact).strokeBorder(FlightDeck.accent.opacity(0.38))
-                            .allowsHitTesting(false))
-                    } else {
-                        HStack {
-                            Menu {
-                                ForEach(Array(model.annotations.enumerated()), id: \.element.id) { index, pin in
-                                    Button("\(index + 1) · \(String((pin.note.isEmpty ? pin.label : pin.note).prefix(70)))") {
-                                        model.editor = pin
-                                    }
-                                }
-                            } label: {
-                                Label("\(model.annotations.count) attached notes", systemImage: "viewfinder")
-                            }
-                            .menuStyle(.borderlessButton).tint(FlightDeck.muted).fixedSize()
-                            Spacer()
-                            Button("Review all") { model.showNotes() }
-                        }
-                        .foregroundStyle(FlightDeck.accent)
-                    }
-                }
+                if !model.annotations.isEmpty { AttachmentStrip() }
                 TextField("Message", text: $model.draft,
                           prompt: Text("Ask Rexy or describe a change…").foregroundColor(FlightDeck.muted.opacity(0.85)),
                           axis: .vertical)
                     .focused($composing)
                     .onChange(of: model.composerRequest) { composing = true }
-                    .lineLimit(2...7)
+                    .lineLimit(2...8)
+                    .onPasteCommand(of: [.image]) { _ in model.pasteImage() }
                     .textFieldStyle(.plain)
                     .font(FlightDeck.TypeScale.body)
                 HStack {
                     Menu {
+                        Button("Attach Project Files…") { model.pickAttachments() }
+                        Button("Paste Image") { model.pasteImage() }
+                        Divider()
                         Button("New Browser Tab") { model.newBrowser() }
                         Button("Open App Window") {
                             model.revealWorkspace()
@@ -244,6 +215,14 @@ struct ConversationView: View {
                     .menuStyle(.borderlessButton).tint(FlightDeck.muted).menuIndicator(.hidden).fixedSize()
                     ModelMenu()
                     Spacer()
+                    if model.generating {
+                        Button { model.stopGeneration() } label: {
+                            Image(systemName: "stop.fill").frame(width: 30, height: 30)
+                                .foregroundStyle(FlightDeck.background)
+                                .background(FlightDeck.accent, in: Circle())
+                        }
+                        .help("Stop generation").accessibilityLabel("Stop generation")
+                    } else {
                     Button { model.send() } label: {
                         if model.sending {
                             ProgressView().controlSize(.small).frame(width: 28, height: 28)
@@ -261,10 +240,12 @@ struct ConversationView: View {
                     .disabled(!canSend || model.sending)
                     .help(bytes > 4096 ? "Shorten your message to send" : "Send message (⌘ Return)")
                     .accessibilityLabel("Send message")
+                    }
                 }
                 .foregroundStyle(FlightDeck.muted)
             }
             .buttonStyle(.plain)
+            .dropDestination(for: URL.self) { urls, _ in model.attachFiles(urls) }
             .disabled(model.busy)
             .padding(FlightDeck.Spacing.panel)
             .background(FlightDeck.composer.opacity(0.72), in: RoundedRectangle(cornerRadius: FlightDeck.Radius.composer))

@@ -33,6 +33,9 @@ final class DesktopModel: ObservableObject {
     }
     @Published var error: String?
     @Published var draft = ""
+    @Published private(set) var generating = false
+    @Published var focusLines: ClosedRange<Int>?
+    @Published var lineRequest = UUID()
     @Published var annotations: [Annotation] = []
     @Published var editor: Annotation?
     @Published var review = ReviewModel()
@@ -317,6 +320,7 @@ final class DesktopModel: ObservableObject {
         root = nil
         sessions = []
         sessionID = nil
+        generating = false
         transcript = Transcript()
         review = ReviewModel()
         proposing = false
@@ -356,6 +360,7 @@ final class DesktopModel: ObservableObject {
         catalog = initial.catalog
         error = nil
         sessionID = nil
+        generating = false
         transcript = Transcript()
         review = ReviewModel()
         proposing = false
@@ -375,6 +380,8 @@ final class DesktopModel: ObservableObject {
                     guard page.mode == "plan" || page.mode == "review" else {
                         throw ClientError("This conversation is outside Plan or Review mode.")
                     }
+                    let running = page.paused != true && (page.draft != nil || page.activity?.work != nil || (page.conversation?.waiting ?? 0) > 0)
+                    if self?.generating != running { self?.generating = running }
                     if self?.transcript.cursor != page.through || self?.transcript.draft != page.draft {
                         self?.transcript.receive(page)
                     }
@@ -420,6 +427,16 @@ final class DesktopModel: ObservableObject {
         await review.decide(snapshot, approve: approve, on: workspace)
     }
 
+    func stopGeneration() {
+        guard let workspace, let sessionID else { return }
+        Task {
+            do {
+                _ = try await workspace.interrupt(sessionID)
+                if self.sessionID == sessionID { generating = false }
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
     func send(proposal: Prompt? = nil) {
         guard let workspace, let sessionID, !busy else { return }
         guard offline || catalog != nil else {
@@ -428,8 +445,9 @@ final class DesktopModel: ObservableObject {
         }
         let prompt: Prompt
         do {
-            let input = try proposal ?? Prompt(message)
-            if let pending, pending.text == input.text {
+            let images = annotations.compactMap(\.image)
+            let input = try Prompt(proposal?.text ?? message, images: images)
+            if let pending, pending.text == input.text, pending.images == images {
                 prompt = pending
             } else {
                 prompt = input

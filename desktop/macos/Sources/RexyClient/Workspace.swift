@@ -120,12 +120,24 @@ public actor Workspace {
             guard mode == "review" else { throw ClientError("Review mode was not confirmed.") }
             reviewing.insert(id)
         }
-        let receipt: Admission = try await connection.call("session.send", [
-            "session": id, "message_id": prompt.id, "text": prompt.text
-        ])
+        struct Message: Encodable {
+            let session: String
+            let message_id: String
+            let text: String
+            let images: [String]?
+        }
+        let method = prompt.images.isEmpty ? "session.send" : "session.send_images"
+        let input = Message(session: id, message_id: prompt.id, text: prompt.text,
+                            images: prompt.images.isEmpty ? nil : prompt.images)
+        let receipt: Admission = try await connection.call(method, input)
         guard receipt.messageId == prompt.id else {
             throw ClientError("Message admission could not be confirmed.")
         }
+    }
+
+    public func interrupt(_ session: String) async throws -> Bool {
+        let receipt: Receipt = try await connection.call("session.interrupt", ["session": session])
+        return receipt.accepted
     }
 
     public func events(_ id: String, after cursor: Int64) async throws -> EventPage {

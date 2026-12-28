@@ -28,3 +28,22 @@ final class ConversationTests: XCTestCase {
         XCTAssertEqual(WorkspaceReference.link("src/Hero.tsx")?.scheme, "rexy-file")
     }
 }
+
+extension ConversationTests {
+    func testImageOrderAndLimits() throws {
+        let image = Annotation(tabID: UUID(), image: "private", label: "personal")
+        let text = Annotation.message("Review", with: [image, image])
+        XCTAssertEqual(text, "Review\n\n[Image #1]\n\n[Image #2]")
+        XCTAssertThrowsError(try Prompt(text, images: Array(repeating: "test", count: 9)))
+        XCTAssertThrowsError(try Prompt(text, images: [String(repeating: "a", count: 3_932_161)]))
+    }
+}
+
+extension ConversationTests {
+    func testActiveRequestIsNoLongerQueued() throws {
+        let page = try JSONDecoder().decode(EventPage.self, from: Data("""
+        {"conversation":{"waiting":0},"activity":{"work":{"step":"waiting_for_model"}},"events":[],"more":false,"through":1}
+        """.utf8))
+        XCTAssertNotNil(page.activity?.work)
+    }
+}

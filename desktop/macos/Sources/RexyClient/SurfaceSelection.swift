@@ -15,7 +15,7 @@ public struct SurfaceSelection: Sendable, Equatable {
     public private(set) var bounds: CGRect
     public let isRegion: Bool
     public private(set) var offset: CGSize
-    private let sourceFrame: CGRect
+    let sourceFrame: CGRect
     private let sourceSize: CGSize
     private var viewport: CGSize
 

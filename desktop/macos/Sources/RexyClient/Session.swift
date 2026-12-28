@@ -24,6 +24,14 @@ public struct Event: Decodable, Identifiable, Sendable {
 }
 
 public struct EventPage: Decodable, Sendable {
+    public struct Conversation: Decodable, Sendable { public let waiting: Int }
+    public let conversation: Conversation?
+    public struct Activity: Decodable, Sendable { public struct Work: Decodable, Sendable {}
+        public let work: Work?
+    }
+    public let activity: Activity?
+    public let paused: Bool?
+    public let contextWindowTokens: Int?
     public let through: Int64
     public let more: Bool
     public let events: [Event]
@@ -57,7 +65,12 @@ public struct Prompt: Sendable {
     public let id: String
     public let text: String
 
-    public init(_ text: String) throws {
+    public let images: [String]
+    public init(_ text: String, images: [String] = []) throws {
+        guard images.count <= 8, images.reduce(0, { $0 + $1.utf8.count }) <= 3_932_160 else {
+            throw ClientError("Attach at most eight images totaling 3.75 MiB after encoding.")
+        }
+        self.images = images
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.utf8.count <= 4096 else {
             throw ClientError("Enter a message between 1 and 4,096 UTF-8 bytes.")

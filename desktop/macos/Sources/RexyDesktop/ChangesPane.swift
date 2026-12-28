@@ -134,6 +134,9 @@ struct AnnotationEditor: View {
                 .font(.title2.bold()).foregroundStyle(FlightDeck.accent)
             Text(annotation.context).font(.body.monospaced()).textSelection(.enabled)
                 .foregroundStyle(FlightDeck.muted)
+            if annotation.localLabel != nil && annotation.selection != nil {
+                Toggle("Include this label in the message", isOn: $annotation.includeLabel)
+            }
             TextField("What should change?", text: $annotation.note, axis: .vertical)
                 .lineLimit(4...9)
                 .textFieldStyle(.plain)
