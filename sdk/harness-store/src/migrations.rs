@@ -5,7 +5,7 @@ pub(crate) const EXECUTION_SCHEMA_VERSION: i64 = 30;
 
 const GOAL_SOURCE_REPAIR: i64 = 41;
 
-const MIGRATIONS: [(i64, &str); 46] = [
+const MIGRATIONS: [(i64, &str); 47] = [
     (1, include_str!("../migrations/001_sessions.sql")),
     (2, include_str!("../migrations/002_actions.sql")),
     (3, include_str!("../migrations/003_worker.sql")),
@@ -85,6 +85,10 @@ const MIGRATIONS: [(i64, &str); 46] = [
     ),
     (45, include_str!("../migrations/045_message_images.sql")),
     (46, include_str!("../migrations/046_session_lookups.sql")),
+    (
+        47,
+        include_str!("../migrations/047_verification_history.sql"),
+    ),
 ];
 const SCHEMA_VERSION: i64 = MIGRATIONS[MIGRATIONS.len() - 1].0;
 

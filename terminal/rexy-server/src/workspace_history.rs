@@ -348,7 +348,13 @@ impl ReadRecords<'_> {
             ""
         };
         let record = if self.record.is_some() { by_id } else { "" };
-        format!("{select}{session}{record} ORDER BY {order} LIMIT ?5")
+        // An equality predicate lets SQLite select a partial index for the requested kind.
+        let filter = match (kind, self.kind) {
+            (HistoryRecord::Event, Some("verification")) => " AND e.kind = 'verification'",
+            (HistoryRecord::Event, Some("message" | "model_output")) => " AND e.kind = ?4",
+            _ => "",
+        };
+        format!("{select}{session}{record}{filter} ORDER BY {order} LIMIT ?5")
     }
 }
 
@@ -361,7 +367,6 @@ const EVENTS: &str = "
     FROM events e JOIN sessions s ON s.id = e.session_id JOIN payloads p ON p.digest = e.payload_digest
     WHERE s.owner = ?1
       AND e.kind IN ('message', 'model_output', 'verification')
-      AND (?4 IS NULL OR ?4 = 'event' OR e.kind = ?4)
       AND NOT EXISTS (SELECT 1 FROM model_turns t WHERE t.session_id = e.session_id
                       AND t.output_sequence = e.sequence AND t.suppressed = 1)
       AND (?3 IS NOT NULL OR trim(excerpt, char(9,10,11,12,13,32)) <> '')";
@@ -631,6 +636,52 @@ mod tests {
         let combined = history.search("owner", &query)?;
         assert!(combined.partial);
         assert_eq!(json!(combined.findings), json!(events.findings));
+        Ok(())
+    }
+
+    #[test]
+    fn verification_search_skips_newer_messages() -> Result<(), Failure> {
+        use rusqlite::StatementStatus;
+
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("history.sqlite3");
+        Store::open(&path)?.open_session("main", "owner")?;
+        let db = Connection::open(path)?;
+        db.execute_batch(
+            "INSERT INTO payload_records(digest, bytes) VALUES ('data', x'6869');
+             INSERT INTO runs(id, session_id, token, started_at_ms, expires_at_ms, ended_at_ms, status)
+                 VALUES (1, 'main', 'token', 1, 100, 90, 'succeeded');
+             INSERT INTO events(session_id, sequence, schema_version, run_id, kind, at_ms, payload_digest)
+                 VALUES ('main', 1, 1, 1, 'verification', 1, 'data'),
+                        ('main', 2, 1, 1, 'verification', 1, 'data');",
+        )?;
+
+        let search = |session| -> Result<i32, Failure> {
+            let request = ReadRecords {
+                actor: "owner",
+                session,
+                record: None,
+                kind: Some("verification"),
+            };
+            let mut statement = db.prepare(&request.sql(HistoryRecord::Event))?;
+            let records = statement
+                .query(request.params())?
+                .mapped(|row| row.get::<_, i64>(1))
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            assert_eq!(records, [2, 1]);
+            Ok(statement.get_status(StatementStatus::VmStep))
+        };
+        let scopes = [None, Some("main")];
+        let before = scopes.map(search);
+        db.execute_batch(
+            "WITH RECURSIVE n(i) AS (VALUES(3) UNION ALL SELECT i+1 FROM n WHERE i < 2050)
+             INSERT INTO events(session_id, sequence, schema_version, run_id, kind, at_ms, payload_digest)
+                 SELECT 'main', i, 1, 1, 'message', i, 'data' FROM n;",
+        )?;
+        for (scope, steps) in scopes.into_iter().zip(before) {
+            let after = search(scope)?;
+            assert!(after <= steps? + 100, "{scope:?} used {after} steps");
+        }
         Ok(())
     }
 

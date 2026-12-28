@@ -164,6 +164,22 @@ At `73aeae4` each insert into the in-memory full-text index committed separately
 
 A separate comparison used 69 searches over mixed-language messages, including ties in event time and a session owned by another user. Both builds returned the same 512 findings across the queries, with identical order, excerpts, references and partial results. The other owner's messages stayed private. The unreadable-ledger test checks that an unrestricted search still returns the available events in order and marks the result partial.
 
+### Sparse verification history
+
+On macOS arm64 with Rust 1.89.0 and SQLite 3.54.1, the query at `9fca127` scanned newer messages to find old verification events. With ten verification events among 100,000 synthetic events, a direct equality filter alone still used over 400,000 SQLite virtual machine steps. Two partial indexes reduced that to under 700 for both scopes. A broader index on kind and time slowed the unrestricted SQL lookup from about 0.3 ms to 93 ms on this fixture.
+
+The offline release comparison used 500,000 synthetic events in one session plus ten seed events. With 50 verification events and the remaining synthetic events all messages, the medians of seven `workspace.history.search` requests were as follows.
+
+| Search | Schema 46 | Schema 47 |
+|---|---:|---:|
+| Verification across the workspace | 78.91 ms | 1.05 ms |
+| Verification in one session | 104.77 ms | 0.98 ms |
+| Unrestricted across the workspace | 3.24 ms | 3.27 ms |
+
+The indexes added 8,192 bytes to that database. The median time to insert the synthetic events in one transaction rose from 1,418 to 1,446 ms over three runs per build. With 20,000 verification events in 100,000 synthetic events, upgrading added 704,512 bytes. These batches do not measure interactive writes. In one upgrade with 500,010 events all 41 application tables matched. Integrity and foreign key checks passed. The previous server rejected schema 47 and reopened a restore of the pre-upgrade archive.
+
+The two release builds produced identical results for 345 mixed-language searches, including equal timestamps, scoped searches, another owner and verification errors. In a separate read-only trial with `gpt-6.2-sol` on ChatGPT and the OpenAI API, each build used three model calls per account. Both builds found the same synthetic verification record behind 100,000 newer messages and read its release code. The timings above measure local search only.
+
 ### Session recovery and catalog indexes
 
 The [offline benchmark](development.md#session-storage) compared release builds with the same scoped history queries on macOS arm64. The fixture used 501 sessions, 1,000 messages in each synthetic session, an inbox row for every tenth message and 50,000 internal events after the original reply. Each lookup is the median of seven calls after restore. Archive and restore ran once per build.

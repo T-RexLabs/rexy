@@ -110,10 +110,15 @@ def measure_history(call, session):
 
     commands_ms, commands = measure(lambda: search(kind="command"), 7)
     require(not commands["findings"] and not commands["partial"], "unexpected command history")
+    verification_ms, workspace = measure(lambda: search(kind="verification"), 7)
+    session_verification_ms, local = measure(lambda: search(kind="verification", session=session), 7)
+    for result in (workspace, local):
+        require(not result["findings"] and not result["partial"], "unexpected verification history")
     search_ms, results = measure(search, 7)
     require(results["findings"], "missing workspace history")
     return dict(session_search_ms=scoped_ms, event_read_ms=read_ms,
-                command_search_ms=commands_ms, workspace_search_ms=search_ms)
+                command_search_ms=commands_ms, workspace_search_ms=search_ms,
+                verification_search_ms=verification_ms, session_verification_search_ms=session_verification_ms)
 
 
 def benchmark(binary, sessions, events, internal_events=0, inbox_every=0):

@@ -516,6 +516,12 @@ The workspace search index orders eligible events by time. The query still check
 
 The indexes increase storage, write work and archive verification time. The [measurements](acceptance.md#session-recovery-and-catalog-indexes) cover these costs. The existing migration transaction creates the indexes and checks references before commit. Older servers require a pre-upgrade archive.
 
+## Limit verification history indexes to verification events
+
+A search for a rare verification event can inspect every newer message before it reaches the first match. Schema 47 indexes only events whose kind is `verification`. The workspace lookup uses time order. The session lookup first selects the session, then uses time order. Both use the implicit rowid for ties. A single time index still left SQLite scanning unrelated event kinds for scoped searches.
+
+Direct kind filters allow SQLite to select these indexes. The existing time index still serves unrestricted searches, including the terminal's `/search-history` command. The new indexes do not include verification errors or change verdicts, evidence, ownership checks, suppression or result limits. The [measurements](acceptance.md#sparse-verification-history) include write and storage costs.
+
 ## Set delegation policy once and admit one group per user message
 
 Rexy can identify independent work while it plans. A user should be able to describe the result without selecting worker flags. Starting extra model calls can consume quota and expose workspace content. A launch prompt for every request interrupted explicitly delegated work. Auto now permits eligible proposals by default. Ask restores group review, Manual requires an instruction and Off blocks new assignments. A saved session preference overrides the user configuration. The workspace cannot change the user default or worker count.
