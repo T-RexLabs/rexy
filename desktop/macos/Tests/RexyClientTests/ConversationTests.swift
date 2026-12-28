@@ -63,3 +63,20 @@ extension ConversationTests {
         XCTAssertEqual(try JSONDecoder().decode(ProjectHistory.self, from: JSONEncoder().encode(history)), history)
     }
 }
+
+extension ConversationTests {
+    func testActionsAreBoundedAndSourceMatchesIncludeLineNumbers() async throws {
+        for command in ["rm file", "file ../secret", "web file:///etc/passwd", "select body:has(input)",
+                        "select h1\nreview", "move 0 3000", "approve", "execute"] {
+            XCTAssertNil(DesktopAction(command))
+        }
+        XCTAssertEqual(DesktopAction("move -12 7"), .move(-12, 7))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("export default\n<h1>Into the wild.</h1>".utf8).write(to: root.appendingPathComponent("Hero.tsx"))
+        let matches = await DesktopAction.sources(containing: "Into the wild.", in: root)
+        XCTAssertEqual(matches.first?.id, "Hero.tsx")
+        XCTAssertEqual(matches.first?.line, 2)
+    }
+}

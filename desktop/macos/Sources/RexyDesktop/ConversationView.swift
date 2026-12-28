@@ -188,6 +188,11 @@ struct ConversationView: View {
         let canSend = (1...4096).contains(bytes)
         return VStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 10) {
+                if model.suggestActions && !model.offline {
+                    Button { model.suggestActions = false } label: {
+                        Label("Request workspace actions ×", systemImage: "macwindow").font(.caption)
+                    }.help(DesktopAction.instructions)
+                }
                 if !model.annotations.isEmpty { AttachmentStrip() }
                 TextField("Message", text: $model.draft,
                           prompt: Text("Ask Rexy or describe a change…").foregroundColor(FlightDeck.muted.opacity(0.85)),
@@ -200,6 +205,9 @@ struct ConversationView: View {
                     .font(FlightDeck.TypeScale.body)
                 HStack {
                     Menu {
+                        if !model.offline {
+                            Toggle("Ask Rexy for workspace actions", isOn: $model.suggestActions)
+                        }
                         Button("Attach Project Files…") { model.pickAttachments() }
                         Button("Paste Image") { model.pasteImage() }
                         Divider()

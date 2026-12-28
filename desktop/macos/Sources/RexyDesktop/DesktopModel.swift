@@ -34,6 +34,8 @@ final class DesktopModel: ObservableObject {
     @Published var error: String?
     @Published var draft = ""
     @Published private(set) var generating = false
+    @Published var sourceQuery: SourceQuery?
+    @Published var suggestActions = false
     @Published var focusLines: ClosedRange<Int>?
     @Published var lineRequest = UUID()
     @Published var annotations: [Annotation] = []
@@ -78,7 +80,9 @@ final class DesktopModel: ObservableObject {
     }
 
     var message: String {
-        Annotation.message(draft, with: annotations)
+        let text = Annotation.message(draft, with: annotations)
+        guard suggestActions, !offline, !text.isEmpty else { return text }
+        return text + "\n" + DesktopAction.instructions
     }
 
     private func confirmDiscard() -> Bool {

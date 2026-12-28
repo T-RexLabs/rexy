@@ -65,7 +65,13 @@ struct AssistantText: View {
             } else if let end = sections[i].firstIndex(of: "\n") {
                 let language = String(sections[i][..<end]).lowercased()
                 let source = String(sections[i][sections[i].index(after: end)...])
-                FencedCode(language: language, source: source)
+                if language == "rexy", let action = DesktopAction(source) {
+                    Button { model.execute(action) } label: {
+                        Label(action.title, systemImage: "arrow.up.forward.app")
+                            .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .buttonStyle(.bordered).help("Run this proposed workspace action")
+                } else { FencedCode(language: language, source: source) }
             } else {
                 Text(verbatim: sections[i]).monospaced()
             }

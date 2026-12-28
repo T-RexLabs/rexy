@@ -200,6 +200,10 @@ struct BrowserPane: View {
             Spacer()
             if browser.picking, let selection = browser.history.current {
                 if let info = browser.layout, !selection.isRegion {
+                    if let label = selection.localLabel {
+                        Button { model.execute(.find(label)) } label: { Image(systemName: "doc.text.magnifyingglass") }
+                            .buttonStyle(.plain).help("Find this text in project source")
+                    }
                     Button { inspecting.toggle() } label: { Image(systemName: "ruler") }
                         .buttonStyle(.plain).help("Inspect layout and navigate the DOM")
                         .popover(isPresented: $inspecting) {

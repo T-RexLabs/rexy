@@ -160,6 +160,7 @@ private struct WorkspaceWindow: View {
         .sheet(isPresented: $model.showingProviders, onDismiss: model.finishSetup) {
             ProviderSetup().environmentObject(model)
         }
+        .sheet(item: $model.sourceQuery) { query in SourceResults(query: query).environmentObject(model) }
         .sheet(isPresented: $model.proposing) { ProposalSheet() }
         .sheet(item: $model.editor) { annotation in
             AnnotationEditor(annotation: annotation)
