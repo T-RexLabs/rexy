@@ -2,46 +2,6 @@ import ApplicationServices
 import SwiftUI
 import RexyClient
 
-private enum MacControl {
-    static func sample() throws -> String {
-        guard AXIsProcessTrusted(), let point = CGEvent(source: nil)?.location else {
-            throw ClientError("Accessibility access or the pointer is unavailable.")
-        }
-        let system = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(system, 0.4)
-        var object: AXUIElement?
-        let status = AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &object)
-        guard status == .success, let element = object else {
-            throw ClientError("No accessible control found. Try a visible control in another app.")
-        }
-
-        // Intentionally omit titles, values, identifiers and screenshots from the capture.
-        let role = attribute(element, kAXRoleAttribute) as? String ?? "Unknown"
-        guard let origin = attribute(element, kAXPositionAttribute),
-              let dimensions = attribute(element, kAXSizeAttribute),
-              CFGetTypeID(origin) == AXValueGetTypeID(),
-              CFGetTypeID(dimensions) == AXValueGetTypeID() else {
-            throw ClientError("The selected control does not expose its frame.")
-        }
-        var position = CGPoint.zero
-        var size = CGSize.zero
-        guard AXValueGetValue(origin as! AXValue, .cgPoint, &position),
-              AXValueGetValue(dimensions as! AXValue, .cgSize, &size) else {
-            throw ClientError("The control moved or its frame became unavailable.")
-        }
-        let frame = String(format: "%.0f, %.0f, %.0f, %.0f", position.x, position.y, size.width, size.height)
-        return "Mac control \(role.prefix(64)) · screen x, y, width, height (\(frame)) pt."
-    }
-
-    private static func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
-        var result: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, key as CFString, &result) == .success else {
-            return nil
-        }
-        return result
-    }
-}
-
 struct MacPicker: View {
     @EnvironmentObject private var model: DesktopModel
     let tabID: UUID

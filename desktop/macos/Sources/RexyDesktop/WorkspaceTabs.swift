@@ -40,6 +40,7 @@ struct WorkspaceTab: Identifiable {
 final class WorkspaceTabs {
     private(set) var items: [WorkspaceTab] = []
     private(set) var active: WorkspaceTab
+    let appWindow = MacWindowModel()
     private let store = WKWebsiteDataStore.nonPersistent()
     var focusAddress = UUID()
     var patch: URL?
@@ -100,12 +101,14 @@ final class WorkspaceTabs {
 
     func cancelLookup() {
         if case .browser(let browser) = active.content { browser.cancelLookup() }
+        if case .app = active.content { appWindow.cancelLookup() }
     }
 
     func close(_ tab: WorkspaceTab) {
         guard let index = items.firstIndex(where: { $0.id == tab.id }) else { return }
         if case .browser(let browser) = tab.content { browser.close() }
         if case .changes = tab.content { patch = nil }
+        if case .app = tab.content { appWindow.stop() }
         items.remove(at: index)
         if items.isEmpty {
             newBrowser()
@@ -115,6 +118,7 @@ final class WorkspaceTabs {
     }
 
     func shutDown() {
+        appWindow.stop()
         for tab in items {
             if case .browser(let browser) = tab.content { browser.close() }
         }

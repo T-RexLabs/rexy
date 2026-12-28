@@ -10,16 +10,16 @@ final class AnnotationTests: XCTestCase {
 
     func testRegionClipsReverseDragInScaledViewport() throws {
         let area = CGRect(x: 200, y: 120, width: -250, height: -80)
-        let region = try XCTUnwrap(WebSelection(region: area, viewport: size, cssSize: CGSize(width: 1200, height: 800)))
+        let region = try XCTUnwrap(SurfaceSelection(region: area, viewport: size, sourceSize: CGSize(width: 1200, height: 800)))
         XCTAssertEqual(region.bounds, CGRect(x: 0, y: 40, width: 200, height: 80))
         XCTAssertTrue(region.summary.contains("(0, 80, 400, 160) CSS px"))
         XCTAssertFalse(region.summary.contains("offset"))
-        XCTAssertNil(WebSelection(region: CGRect(x: 0, y: 0, width: 4, height: 6), viewport: size, cssSize: size))
+        XCTAssertNil(SurfaceSelection(region: CGRect(x: 0, y: 0, width: 4, height: 6), viewport: size, sourceSize: size))
         XCTAssertEqual(region.moved(by: size), region)
     }
 
     func testMoveClampsAtEdgeAndNewEditDropsRedo() throws {
-        let first = try XCTUnwrap(WebSelection(tag: "nav", geometry: [100, 100, 200, 80, 600, 400],
+        let first = try XCTUnwrap(SurfaceSelection(tag: "nav", geometry: [100, 100, 200, 80, 600, 400],
                                                viewport: size, offset: .zero))
         var history = SelectionHistory()
         history.record(first)
@@ -37,8 +37,8 @@ final class AnnotationTests: XCTestCase {
     }
 
     func testNotesPreserveOrderAndStripPrivateURLComponents() throws {
-        let region = try XCTUnwrap(WebSelection(region: CGRect(x: 12, y: 24, width: 36, height: 48),
-                                                viewport: size, cssSize: size))
+        let region = try XCTUnwrap(SurfaceSelection(region: CGRect(x: 12, y: 24, width: 36, height: 48),
+                                                viewport: size, sourceSize: size))
         var web = Annotation(tabID: UUID(), surfaceID: UUID(), selection: region,
                              origin: URL(string: "https://user:secret@example.com:8443/private?token=a#hash"))
         web.note = "Align with header"

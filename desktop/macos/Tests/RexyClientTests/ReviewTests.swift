@@ -49,7 +49,7 @@ final class ReviewTests: XCTestCase {
     private func exerciseReview(_ server: Workspace, file: URL, initial: String) async throws {
         let session = UUID().uuidString
         try await server.open(session)
-        let move = try XCTUnwrap(WebSelection(tag: "h1", geometry: [100, 120, 400, 60, 1200, 800],
+        let move = try XCTUnwrap(SurfaceSelection(tag: "h1", geometry: [100, 120, 400, 60, 1200, 800],
                                                viewport: CGSize(width: 600, height: 400),
                                                offset: CGSize(width: -15, height: 20)))
         let pin = Annotation(tabID: UUID(), surfaceID: UUID(), selection: move, origin: nil)

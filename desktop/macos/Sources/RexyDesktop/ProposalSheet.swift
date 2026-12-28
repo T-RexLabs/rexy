@@ -12,7 +12,7 @@ struct ProposalSheet: View {
     private var request: Result<Prompt, Error> {
         Result {
             if model.offline {
-                guard model.annotations.count == 1, let move = model.annotations.first?.selection else {
+                guard model.annotations.count == 1, let move = model.annotations.first?.selection, move.unit == .css else {
                     throw ClientError("Offline proposals support one web move. Use a configured provider for other notes.")
                 }
                 return try ReviewRequest.offlineMove(message: model.message, path: path, selector: selector,

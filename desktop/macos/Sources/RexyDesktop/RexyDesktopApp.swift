@@ -53,6 +53,10 @@ struct RexyDesktopApp: App {
                 Button("Next Tab") { model.tabs.cycle(1) }.keyboardShortcut(.tab, modifiers: .control)
                 Button("Previous Tab") { model.tabs.cycle(-1) }
                     .keyboardShortcut(.tab, modifiers: [.control, .shift])
+                Button("Open App Window") {
+                    model.revealWorkspace()
+                    model.tabs.show(.app)
+                }.keyboardShortcut("a", modifiers: [.command, .shift])
                 Button("Review Annotations") {
                     model.revealWorkspace()
                     model.tabs.show(.changes)
@@ -108,11 +112,22 @@ private struct WorkspaceWindow: View {
             }
             .navigationTitle(model.root?.lastPathComponent ?? "Rexy Desktop")
             .toolbar {
+                if model.tabs.appWindow.active {
+                    Button {
+                        model.tabs.appWindow.stop()
+                    } label: {
+                        Label("Stop Window Sharing", systemImage: "stop.circle.fill")
+                            .foregroundStyle(FlightDeck.warning)
+                            .labelStyle(.titleAndIcon)
+                    }
+                    .help("Stop sharing the app window and clear its preview")
+                }
                 Button {
                     model.layout = model.layout == .split ? .chat : .split
                 } label: { Label("Toggle panels", systemImage: "sidebar.right") }
             }
         }
+        .onDisappear { model.tabs.appWindow.stop() }
         .onChange(of: model.layout) { old, new in
             if new == .workspace {
                 previousVisibility = visibility

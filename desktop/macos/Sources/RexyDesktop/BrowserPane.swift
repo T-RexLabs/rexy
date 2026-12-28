@@ -52,7 +52,7 @@ struct BrowserPane: View {
                         .background(FlightDeck.field)
                     }
                 } else if browser.picking {
-                    SelectionCanvas(tabID: tabID, browser: browser)
+                    SelectionCanvas(tabID: tabID, surface: browser)
                 }
             }
             .clipped()
@@ -145,7 +145,7 @@ struct BrowserPane: View {
         .frame(height: 36)
     }
 
-    private func edit(_ selection: WebSelection) {
+    private func edit(_ selection: SurfaceSelection) {
         model.editor = Annotation(tabID: tabID, surfaceID: browser.surfaceID,
                                   selection: selection, origin: browser.webView.url)
     }

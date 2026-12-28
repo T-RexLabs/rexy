@@ -181,6 +181,7 @@ final class DesktopModel: ObservableObject {
         guard id != sessionID else { return }
         stream?.cancel()
         tabs.cancelLookup()
+        tabs.appWindow.stop()
         editor = nil
         if let sessionID {
             drafts[sessionID] = Draft(text: draft, annotations: annotations, tabs: tabs, pending: pending)
@@ -202,6 +203,7 @@ final class DesktopModel: ObservableObject {
         pending = saved?.pending
         draft = saved?.text ?? ""
         annotations = saved?.annotations ?? []
+        tabs.appWindow.stop()
         tabs = saved?.tabs ?? WorkspaceTabs()
         do {
             try await server.open(id)

@@ -3,15 +3,21 @@ import CoreGraphics
 #endif
 import Foundation
 
-/// WebKit reports CSS pixels. The overlay and pointer use local view points.
-public struct WebSelection: Sendable, Equatable {
+/// A selection remembers both its source coordinates and the preview it was drawn on.
+public struct SurfaceSelection: Sendable, Equatable {
+    public enum Unit: String, Sendable {
+        case css = "CSS px"
+        case window = "pt"
+    }
+
+    public let unit: Unit
     public let tag: String
-    public let bounds: CGRect
+    public private(set) var bounds: CGRect
     public let isRegion: Bool
     public private(set) var offset: CGSize
-    private let cssFrame: CGRect
-    private let cssSize: CGSize
-    private let viewport: CGSize
+    private let sourceFrame: CGRect
+    private let sourceSize: CGSize
+    private var viewport: CGSize
 
     public init?(tag: String, geometry: [CGFloat], viewport: CGSize, offset: CGSize) {
         guard tag.range(of: "^[a-z][a-z0-9-]{0,40}\\z", options: .regularExpression) != nil,
@@ -28,32 +34,58 @@ public struct WebSelection: Sendable, Equatable {
                           width: geometry[2] * xScale, height: geometry[3] * yScale)
         guard rect.intersects(CGRect(origin: .zero, size: viewport)) else { return nil }
 
+        unit = .css
         self.tag = tag
         self.viewport = viewport
         self.offset = offset
         bounds = rect
-        cssFrame = CGRect(x: geometry[0], y: geometry[1], width: geometry[2], height: geometry[3])
-        cssSize = CGSize(width: geometry[4], height: geometry[5])
+        sourceFrame = CGRect(x: geometry[0], y: geometry[1], width: geometry[2], height: geometry[3])
+        sourceSize = CGSize(width: geometry[4], height: geometry[5])
         isRegion = false
     }
 
     /// Normalize reverse drags and clip them before converting to the page's coordinate system.
-    public init?(region: CGRect, viewport: CGSize, cssSize: CGSize) {
+    public init?(region: CGRect, viewport: CGSize, sourceSize: CGSize, unit: Unit = .css) {
         let clipped = region.standardized.intersection(CGRect(origin: .zero, size: viewport))
         guard clipped.width >= 5, clipped.height >= 5,
               viewport.width.isFinite, viewport.height.isFinite,
-              cssSize.width >= 1, cssSize.width < 100_000_000,
-              cssSize.height >= 1, cssSize.height < 100_000_000 else { return nil }
-        let x = cssSize.width / viewport.width
-        let y = cssSize.height / viewport.height
+              sourceSize.width >= 1, sourceSize.width < 100_000_000,
+              sourceSize.height >= 1, sourceSize.height < 100_000_000 else { return nil }
+        let x = sourceSize.width / viewport.width
+        let y = sourceSize.height / viewport.height
         self.viewport = viewport
-        self.cssSize = cssSize
-        cssFrame = CGRect(x: clipped.minX * x, y: clipped.minY * y,
+        self.sourceSize = sourceSize
+        sourceFrame = CGRect(x: clipped.minX * x, y: clipped.minY * y,
                           width: clipped.width * x, height: clipped.height * y)
+        self.unit = unit
         tag = "Region"
         bounds = clipped
         offset = .zero
         isRegion = true
+    }
+
+    /// Window control frames are already in top-left window points, independent of backing scale.
+    public init?(control: WindowControl, windowSize: CGSize, viewport: CGSize) {
+        guard windowSize.isUsable, viewport.isUsable,
+              CGRect(origin: .zero, size: windowSize).contains(control.frame) else { return nil }
+        unit = .window
+        tag = control.role
+        sourceFrame = control.frame
+        sourceSize = windowSize
+        self.viewport = viewport
+        bounds = control.frame.scaled(from: windowSize, to: viewport)
+        offset = .zero
+        isRegion = false
+    }
+
+    public func resized(to size: CGSize) -> Self {
+        guard size.isUsable, viewport != size else { return self }
+        var copy = self
+        copy.bounds = sourceFrame.scaled(from: sourceSize, to: size)
+        copy.offset = CGSize(width: offset.width * size.width / viewport.width,
+                             height: offset.height * size.height / viewport.height)
+        copy.viewport = size
+        return copy
     }
 
     public func moved(by delta: CGSize) -> Self {
@@ -69,36 +101,45 @@ public struct WebSelection: Sendable, Equatable {
         bounds.offsetBy(dx: offset.width, dy: offset.height)
     }
 
-    public var cssOffset: CGSize {
-        CGSize(width: (offset.width * cssSize.width / viewport.width).rounded(),
-               height: (offset.height * cssSize.height / viewport.height).rounded())
+    public var sourceOffset: CGSize {
+        CGSize(width: (offset.width * sourceSize.width / viewport.width).rounded(),
+               height: (offset.height * sourceSize.height / viewport.height).rounded())
     }
 
     public var delta: String {
-        String(format: "(%.0f, %.0f)", cssOffset.width, cssOffset.height)
+        String(format: "(%.0f, %.0f)", sourceOffset.width, sourceOffset.height)
     }
 
     public var summary: String {
-        let frame = [cssFrame.minX, cssFrame.minY, cssFrame.width, cssFrame.height]
+        let frame = [sourceFrame.minX, sourceFrame.minY, sourceFrame.width, sourceFrame.height]
             .map { String(format: "%.0f", $0) }.joined(separator: ", ")
-        let size = "\(Int(cssSize.width)) × \(Int(cssSize.height))"
+        let size = "\(Int(sourceSize.width)) × \(Int(sourceSize.height))"
         let target = isRegion ? "region" : "<\(tag)>"
         let move = isRegion ? "" : ". Proposed offset \(delta)"
+        if unit == .window {
+            return "Mac window \(tag) in \(size) pt · window x, y, width, height (\(frame))\(move) pt."
+        }
         return "Web \(target) in \(size) · x, y, width, height (\(frame))\(move) CSS px."
     }
 }
 
 /// One history per frozen viewport. A new gesture discards the old redo branch.
 public struct SelectionHistory {
-    public private(set) var current: WebSelection?
-    private var previous: [WebSelection?] = []
-    private var next: [WebSelection?] = []
+    public private(set) var current: SurfaceSelection?
+    private var previous: [SurfaceSelection?] = []
+    private var next: [SurfaceSelection?] = []
     public var canUndo: Bool { !previous.isEmpty }
     public var canRedo: Bool { !next.isEmpty }
 
     public init() {}
 
-    public mutating func record(_ selection: WebSelection) {
+    public mutating func resize(to size: CGSize) {
+        current = current?.resized(to: size)
+        previous = previous.map { $0?.resized(to: size) }
+        next = next.map { $0?.resized(to: size) }
+    }
+
+    public mutating func record(_ selection: SurfaceSelection) {
         guard selection != current else { return }
         previous.append(current)
         if previous.count > 100 { previous.removeFirst() }

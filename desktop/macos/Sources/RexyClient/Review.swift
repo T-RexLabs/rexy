@@ -43,12 +43,15 @@ public enum ReviewRequest {
     }
 
     /// The offline adapter can propose a single CSS translation, using a fresh read of the selected file.
-    public static func offlineMove(message: String, path: String, selector: String, selection: WebSelection) throws -> Prompt {
+    public static func offlineMove(message: String, path: String, selector: String, selection: SurfaceSelection) throws -> Prompt {
         guard path.lowercased().hasSuffix(".css"), !path.hasPrefix("/"), !path.split(separator: "/").contains(".."),
               selector.range(of: "^[.#]?[a-zA-Z_][a-zA-Z0-9_-]*\\z", options: .regularExpression) != nil else {
             throw ClientError("Choose a project stylesheet and enter one class, ID or tag, such as .headline.")
         }
-        let move = selection.cssOffset
+        guard selection.unit == .css else {
+            throw ClientError("Use a configured provider to propose native Mac app changes.")
+        }
+        let move = selection.sourceOffset
         guard !selection.isRegion, let x = Int32(exactly: move.width), let y = Int32(exactly: move.height),
               x != 0 || y != 0 else {
             throw ClientError("Drag an element in Annotate mode and attach the move first.")

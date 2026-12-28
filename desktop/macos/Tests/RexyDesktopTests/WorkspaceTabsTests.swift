@@ -75,7 +75,7 @@ final class WorkspaceTabsTests: XCTestCase {
         browser.zoom = 90
         XCTAssertNotEqual(browser.surfaceID, surface)
         browser.tool = .region
-        var region: WebSelection?
+        var region: SurfaceSelection?
         browser.pick(start: point, delta: drag, in: size) { region = $0 }
         try await waitFor { region != nil || browser.issue != nil }
         XCTAssertEqual(region?.isRegion, true)
@@ -119,8 +119,11 @@ final class WorkspaceTabsTests: XCTestCase {
             model.attach(Annotation(tabID: tab, control: label))
         }
         let firstMessage = model.message
+        let capture = WindowCapture()
+        model.tabs.appWindow.connect(capture)
         let second = UUID().uuidString
         model.select(second)
+        XCTAssertNil(capture.receive)
         try await waitFor { !model.connecting }
         XCTAssertEqual(model.sessionID, second)
         XCTAssertTrue(model.message.isEmpty)
@@ -174,7 +177,7 @@ final class WorkspaceTabsTests: XCTestCase {
     private func exerciseDecisions(_ server: Workspace, project: URL, file: URL) async throws {
         let model = DesktopModel()
         await model.resume(server, root: project)
-        let value = try XCTUnwrap(WebSelection(tag: "h1", geometry: [20, 20, 40, 40, 600, 400],
+        let value = try XCTUnwrap(SurfaceSelection(tag: "h1", geometry: [20, 20, 40, 40, 600, 400],
                                                viewport: CGSize(width: 600, height: 400),
                                                offset: CGSize(width: 10, height: 12)))
         var first: ReviewedEdit?

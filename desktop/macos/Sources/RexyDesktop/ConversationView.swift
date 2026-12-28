@@ -181,7 +181,7 @@ struct ConversationView: View {
                 HStack {
                     Menu {
                         Button("New Browser Tab") { model.newBrowser() }
-                        Button("Inspect Mac Control") {
+                        Button("Open App Window") {
                             model.revealWorkspace()
                             model.tabs.show(.app)
                         }

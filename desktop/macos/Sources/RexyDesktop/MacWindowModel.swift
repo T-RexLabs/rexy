@@ -1,0 +1,163 @@
+import Observation
+import AppKit
+import ApplicationServices
+import RexyClient
+import ScreenCaptureKit
+
+@MainActor
+@Observable
+final class MacWindowModel: AnnotationSurface {
+    private var capture: WindowCapture?
+    private(set) var choices = [SCWindow]()
+    private(set) var source: WindowSource?
+    private(set) var frame: WindowFrame?
+    @ObservationIgnored private var latest: WindowFrame?
+    private(set) var frozen = false
+    private(set) var surfaceID = UUID()
+    private(set) var hover: SurfaceSelection?
+    private(set) var inspecting = false
+    private(set) var controls: WindowControls?
+    @ObservationIgnored private var inspection: Task<Void, Never>?
+    var history = SelectionHistory()
+    var issue: String?
+    var picking = false {
+        didSet { cancelLookup() }
+    }
+    var tool = PickTool.select {
+        didSet { cancelLookup() }
+    }
+
+    var active: Bool { capture != nil }
+    var missedTarget: String { "No unique control here. Press R to draw a region." }
+
+    func choose() {
+        let session = WindowCapture()
+        connect(session)
+        session.choose()
+    }
+
+    func connect(_ session: WindowCapture) {
+        stop()
+        capture = session
+        session.receive = { [weak self, weak session] event in
+            guard let self, let session, self.capture === session else { return }
+            switch event {
+            case .choices(let list):
+                self.choices = list
+            case .sharing(let source):
+                self.choices = []
+                self.source = source
+            case .frame(let next):
+                self.latest = next
+                if !self.frozen { self.frame = next }
+            case .ended(let reason):
+                self.stop()
+                self.issue = reason
+            }
+        }
+    }
+
+    func share(_ window: SCWindow) {
+        guard choices.contains(where: { $0 === window }) else { return }
+        capture?.start(window, filter: SCContentFilter(desktopIndependentWindow: window))
+    }
+
+    func stop() {
+        capture?.stop()
+        capture = nil
+        choices = []
+        source = nil
+        latest = nil
+        resume()
+    }
+
+    func resume() {
+        inspection?.cancel()
+        inspection = nil
+        inspecting = false
+        controls = nil
+        frame = latest
+        frozen = false
+        surfaceID = UUID()
+        picking = false
+        history = SelectionHistory()
+        issue = nil
+        tool = .select
+    }
+
+    func annotate() {
+        freeze()
+        picking = frozen
+    }
+
+    func freeze(trusted: Bool = AXIsProcessTrusted(),
+                snapshot: @escaping @Sendable (pid_t, WindowGeometry) -> WindowControls? = {
+                    MacControl.snapshot(pid: $0, geometry: $1)
+                }) {
+        guard !frozen, let frame, let source else { return }
+        frozen = true
+        tool = .region
+        guard trusted, frame.canMatchControls else { return }
+        let id = surfaceID
+        let geometry = frame.geometry
+        let pid = source.pid
+        inspecting = true
+        inspection = Task.detached(priority: .userInitiated) { [weak self] in
+            let result = snapshot(pid, geometry)
+            guard !Task.isCancelled else { return }
+            await self?.finishInspection(result, for: id)
+        }
+    }
+
+    private func finishInspection(_ result: WindowControls?, for id: UUID) {
+        guard surfaceID == id, frozen else { return }
+        inspecting = false
+        guard let result, result.geometry == frame?.geometry else { return }
+        controls = result
+        if history.current == nil, tool == .region { tool = .select }
+    }
+
+    func enableControls() {
+        let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+        guard AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary) else {
+            issue = "Allow Accessibility in System Settings → Privacy & Security, then resume and annotate again."
+            return
+        }
+        // Never project a newly queried AX tree onto an older still.
+        resume()
+        annotate()
+    }
+
+    func sizeChanged(_ size: CGSize) {
+        cancelLookup()
+        history.resize(to: size)
+    }
+
+    func cancelLookup() { hover = nil }
+
+    func highlight(_ point: CGPoint, in viewport: CGSize) {
+        guard picking, tool != .region else { return }
+        hover = controls?.hit(point, in: viewport)
+    }
+
+    func inspect(at point: CGPoint, in size: CGSize, region: CGRect?,
+                 completion: @escaping (SurfaceSelection?) -> Void) {
+        guard frozen, let frame else { return }
+        if let region {
+            completion(SurfaceSelection(region: region, viewport: size,
+                                        sourceSize: frame.geometry.screen.size, unit: .window))
+        } else if let control = controls?.hit(point, in: size) {
+            completion(control)
+        } else if tool == .comment {
+            let mark = CGRect(x: point.x - 10, y: point.y - 10, width: 20, height: 20)
+            completion(SurfaceSelection(region: mark, viewport: size,
+                                        sourceSize: frame.geometry.screen.size, unit: .window))
+        } else {
+            completion(nil)
+        }
+    }
+
+    func annotation(tabID: UUID, selection: SurfaceSelection) -> Annotation {
+        Annotation(tabID: tabID, surfaceID: surfaceID, selection: selection, bundleID: source?.bundleID)
+    }
+}

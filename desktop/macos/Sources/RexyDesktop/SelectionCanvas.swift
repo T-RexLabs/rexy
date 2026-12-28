@@ -1,10 +1,11 @@
 import RexyClient
 import SwiftUI
 
-struct SelectionCanvas: View {
+@MainActor
+struct SelectionCanvas<Surface: AnnotationSurface>: View {
     @EnvironmentObject private var model: DesktopModel
     let tabID: UUID
-    let browser: BrowserModel
+    let surface: Surface
     @GestureState private var drag: DragGesture.Value?
     @FocusState private var focused: Bool
     @State private var cancelled = false
@@ -18,7 +19,7 @@ struct SelectionCanvas: View {
                     .onContinuousHover { phase in
                         guard drag == nil else { return }
                         if case .active(let point) = phase {
-                            browser.highlight(point, in: proxy.size)
+                            surface.highlight(point, in: proxy.size)
                         }
                     }
                     .focusable()
@@ -33,12 +34,13 @@ struct SelectionCanvas: View {
                 }
                 pins(in: proxy.size)
                 palette
+                    .scaleEffect(min(1, proxy.size.width / 245), anchor: .bottom)
                     .padding(.bottom, 14)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             }
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
             .onAppear { focused = true }
-            .onChange(of: proxy.size) { browser.invalidateSurface() }
+            .onChange(of: proxy.size) { surface.sizeChanged(proxy.size) }
             .onChange(of: drag == nil) { if drag == nil { cancelled = false } }
         }
     }
@@ -49,19 +51,19 @@ struct SelectionCanvas: View {
         case .escape:
             if drag != nil {
                 cancelled = true
-                browser.cancelLookup()
+                surface.cancelLookup()
             } else {
-                browser.picking = false
+                surface.picking = false
             }
-        case "v": browser.tool = .select
-        case "c": browser.tool = .comment
-        case "r": browser.tool = .region
-        case .leftArrow: browser.nudge(CGSize(width: -1, height: 0))
-        case .rightArrow: browser.nudge(CGSize(width: 1, height: 0))
-        case .upArrow: browser.nudge(CGSize(width: 0, height: -1))
-        case .downArrow: browser.nudge(CGSize(width: 0, height: 1))
+        case "v": surface.tool = .select
+        case "c": surface.tool = .comment
+        case "r": surface.tool = .region
+        case .leftArrow: surface.nudge(CGSize(width: -1, height: 0))
+        case .rightArrow: surface.nudge(CGSize(width: 1, height: 0))
+        case .upArrow: surface.nudge(CGSize(width: 0, height: -1))
+        case .downArrow: surface.nudge(CGSize(width: 0, height: 1))
         case .return:
-            if let value = browser.history.current { edit(value) }
+            if let value = surface.history.current { edit(value) }
         default: return .ignored
         }
         return .handled
@@ -73,31 +75,30 @@ struct SelectionCanvas: View {
             .onChanged { _ in focused = true }
             .onEnded { value in
                 guard !cancelled else { return }
-                browser.pick(start: value.startLocation, delta: value.translation, in: size, comment: edit)
+                surface.pick(start: value.startLocation, delta: value.translation, in: size, comment: edit)
             }
     }
 
-    private func edit(_ value: WebSelection) {
-        model.editor = Annotation(tabID: tabID, surfaceID: browser.surfaceID,
-                                  selection: value, origin: browser.webView.url)
+    private func edit(_ value: SurfaceSelection) {
+        model.editor = surface.annotation(tabID: tabID, selection: value)
     }
 
-    private var preview: WebSelection? {
-        let current = browser.history.current
-        guard let drag, !cancelled, browser.tool == .select else { return current }
+    private var preview: SurfaceSelection? {
+        let current = surface.history.current
+        guard let drag, !cancelled, surface.tool == .select else { return current }
         if let current, !current.isRegion, current.destination.contains(drag.startLocation) {
             return current.moved(by: drag.translation)
         }
-        return browser.hover?.moved(by: drag.translation)
+        return surface.hover?.moved(by: drag.translation)
     }
 
     @ViewBuilder
     private func outlines(in size: CGSize) -> some View {
-        if let drag, browser.tool == .region, !cancelled {
+        if let drag, surface.tool == .region, !cancelled {
             box(CGRect(origin: drag.startLocation, size: drag.translation).standardized,
                 color: FlightDeck.working, dashed: true)
         } else {
-            if drag == nil, let hover = browser.hover, hover.bounds != preview?.bounds {
+            if drag == nil, let hover = surface.hover, hover.bounds != preview?.bounds {
                 box(hover.bounds, color: FlightDeck.working.opacity(0.7))
             }
             if let value = preview {
@@ -106,7 +107,7 @@ struct SelectionCanvas: View {
                 }
                 box(value.destination, color: FlightDeck.accent)
                 let rect = value.destination
-                let move = value.offset == .zero ? "" : "  Δ \(value.delta) px"
+                let move = value.offset == .zero ? "" : "  Δ \(value.delta) \(value.unit.rawValue)"
                 Text(value.tag + move)
                     .font(.caption.monospaced().bold())
                     .padding(5)
@@ -126,7 +127,7 @@ struct SelectionCanvas: View {
             .offset(x: rect.minX, y: rect.minY)
     }
 
-    private func noteButton(for value: WebSelection, in size: CGSize) -> some View {
+    private func noteButton(for value: SurfaceSelection, in size: CGSize) -> some View {
         let rect = value.destination
         return Button { edit(value) } label: {
             Image(systemName: "plus.bubble.fill")
@@ -145,7 +146,7 @@ struct SelectionCanvas: View {
 
     private func pins(in size: CGSize) -> some View {
         ForEach(Array(model.annotations.enumerated()), id: \.element.id) { index, pin in
-            if pin.surfaceID == browser.surfaceID, let frame = pin.selection?.destination {
+            if pin.surfaceID == surface.surfaceID, let frame = pin.selection?.resized(to: size).destination {
                 Button { model.editor = pin } label: {
                     Text("\(index + 1)").font(.caption.bold())
                         .frame(width: 24, height: 24)
@@ -165,25 +166,25 @@ struct SelectionCanvas: View {
         HStack(spacing: 4) {
             ForEach(PickTool.allCases, id: \.self) { tool in
                 Button {
-                    browser.tool = tool
+                    surface.tool = tool
                     focused = true
                 } label: {
                     Image(systemName: tool.symbol)
                         .frame(width: 32, height: 30)
-                        .foregroundStyle(browser.tool == tool ? FlightDeck.background : FlightDeck.text)
-                        .background(browser.tool == tool ? FlightDeck.accent : .clear,
+                        .foregroundStyle(surface.tool == tool ? FlightDeck.background : FlightDeck.text)
+                        .background(surface.tool == tool ? FlightDeck.accent : .clear,
                                     in: RoundedRectangle(cornerRadius: 6))
                 }
                 .accessibilityLabel(tool.rawValue)
                 .help(tool.rawValue)
             }
             Divider()
-            Button { browser.undo() } label: { Image(systemName: "arrow.uturn.backward").frame(width: 28) }
-                .disabled(!browser.history.canUndo).help("Undo selection or move")
-            Button { browser.redo() } label: { Image(systemName: "arrow.uturn.forward").frame(width: 28) }
-                .disabled(!browser.history.canRedo).help("Redo selection or move")
+            Button { surface.undo() } label: { Image(systemName: "arrow.uturn.backward").frame(width: 28) }
+                .disabled(!surface.history.canUndo).help("Undo selection or move")
+            Button { surface.redo() } label: { Image(systemName: "arrow.uturn.forward").frame(width: 28) }
+                .disabled(!surface.history.canRedo).help("Redo selection or move")
             Divider()
-            Button { browser.picking = false } label: { Image(systemName: "xmark").frame(width: 28) }
+            Button { surface.picking = false } label: { Image(systemName: "xmark").frame(width: 28) }
                 .help("Exit annotation mode")
         }
         .buttonStyle(.plain)

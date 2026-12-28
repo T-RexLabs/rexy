@@ -10,7 +10,7 @@ final class WebSelectionTests: XCTestCase {
     private let drag = CGSize(width: -15, height: 20)
 
     func testScaledPreviewPreservesCSSCoordinatesForChat() throws {
-        let selection = try XCTUnwrap(WebSelection(
+        let selection = try XCTUnwrap(SurfaceSelection(
             tag: "h1", geometry: [100, 120, 400, 60, 1200, 800], viewport: size, offset: drag
         ))
         XCTAssertEqual(selection.bounds, CGRect(x: 50, y: 60, width: 200, height: 30))
@@ -20,9 +20,9 @@ final class WebSelectionTests: XCTestCase {
 
     func testInvalidOrInvisibleTargetsHaveNoAttachment() {
         let geometry: [CGFloat] = [10, 20, 200, 30, 600, 400]
-        XCTAssertNil(WebSelection(tag: "p\nnew instruction", geometry: geometry, viewport: size, offset: drag))
+        XCTAssertNil(SurfaceSelection(tag: "p\nnew instruction", geometry: geometry, viewport: size, offset: drag))
         for invalid in [[], [10, 20, 1, 1, 0, 0], [.nan, 10, 1, 1, 20, 20], [700, 0, 1, 1, 600, 400]] as [[CGFloat]] {
-            XCTAssertNil(WebSelection(tag: "p", geometry: invalid, viewport: size, offset: drag))
+            XCTAssertNil(SurfaceSelection(tag: "p", geometry: invalid, viewport: size, offset: drag))
         }
     }
 }

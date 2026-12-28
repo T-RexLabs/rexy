@@ -22,21 +22,9 @@ enum PreviewWidth: String, CaseIterable {
     }
 }
 
-enum PickTool: String, CaseIterable {
-    case select = "Select and move", comment = "Comment", region = "Draw region"
-
-    var symbol: String {
-        switch self {
-        case .select: "cursorarrow"
-        case .comment: "bubble.left"
-        case .region: "viewfinder"
-        }
-    }
-}
-
 @MainActor
 @Observable
-final class BrowserModel: NSObject, WKNavigationDelegate {
+final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     let webView: WKWebView
     var address = "http://localhost:3000"
     var title = "Browser"
@@ -65,8 +53,8 @@ final class BrowserModel: NSObject, WKNavigationDelegate {
         didSet { cancelLookup() }
     }
     private(set) var surfaceID = UUID()
-    private(set) var hover: WebSelection?
-    private(set) var history = SelectionHistory()
+    private(set) var hover: SurfaceSelection?
+    var history = SelectionHistory()
     private var lookup = UUID()
     private var hoverBusy = false
     private var closed = false
@@ -88,6 +76,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate {
 
     func close() {
         closed = true
+        picking = false
         titleObservation?.invalidate()
         titleObservation = nil
         openLink = nil
@@ -188,22 +177,6 @@ final class BrowserModel: NSObject, WKNavigationDelegate {
         hover = nil
     }
 
-    func undo() {
-        cancelLookup()
-        history.undo()
-    }
-
-    func redo() {
-        cancelLookup()
-        history.redo()
-    }
-
-    func nudge(_ delta: CGSize) {
-        guard let current = history.current else { return }
-        cancelLookup()
-        history.record(current.moved(by: delta))
-    }
-
     func highlight(_ point: CGPoint, in viewport: CGSize) {
         guard picking, !hoverBusy, tool != .region else { return }
         hoverBusy = true
@@ -213,36 +186,18 @@ final class BrowserModel: NSObject, WKNavigationDelegate {
         }
     }
 
-    func pick(start: CGPoint, delta: CGSize, in viewport: CGSize, comment: @escaping (WebSelection) -> Void) {
-        guard picking, !closed else { return }
-        cancelLookup()
-        issue = nil
-        let moved = hypot(delta.width, delta.height) >= 4
-        if moved, tool == .select, let value = history.current, !value.isRegion,
-           value.destination.contains(start) {
-            history.record(value.moved(by: delta))
-            return
-        }
-        let region = tool == .region ? CGRect(origin: start, size: delta) : nil
-        inspect(at: start, in: viewport, region: region) { [weak self] result in
-            guard let self else { return }
-            guard let result else {
-                self.issue = region == nil ? "Select a visible element." : "Draw a region at least 5 points wide and high."
-                return
-            }
-            if self.tool == .select && moved {
-                self.history.record(result.moved(by: delta))
-            } else {
-                self.history.record(result)
-            }
-            if self.tool != .select { comment(result) }
-        }
+    var missedTarget: String { "Select a visible element." }
+
+    func sizeChanged(_ size: CGSize) { invalidateSurface() }
+
+    func annotation(tabID: UUID, selection: SurfaceSelection) -> Annotation {
+        Annotation(tabID: tabID, surfaceID: surfaceID, selection: selection, origin: webView.url)
     }
 
     /// The isolated world returns only geometry and the local tag. No message handler is exposed.
-    private func inspect(at point: CGPoint, in size: CGSize, region: CGRect?,
-                         completion: @escaping (WebSelection?) -> Void) {
-        guard size.width > 0, size.height > 0 else {
+    func inspect(at point: CGPoint, in size: CGSize, region: CGRect?,
+                         completion: @escaping (SurfaceSelection?) -> Void) {
+        guard !closed, size.width > 0, size.height > 0 else {
             completion(nil)
             return
         }
@@ -266,9 +221,9 @@ final class BrowserModel: NSObject, WKNavigationDelegate {
             let numbers = values.map { CGFloat($0.doubleValue) }
             if let region {
                 let css = CGSize(width: numbers[4], height: numbers[5])
-                completion(WebSelection(region: region, viewport: size, cssSize: css))
+                completion(SurfaceSelection(region: region, viewport: size, sourceSize: css))
             } else {
-                completion(WebSelection(tag: tag, geometry: numbers, viewport: size, offset: .zero))
+                completion(SurfaceSelection(tag: tag, geometry: numbers, viewport: size, offset: .zero))
             }
         }
     }

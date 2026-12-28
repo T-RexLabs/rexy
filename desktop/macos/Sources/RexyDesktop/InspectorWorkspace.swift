@@ -90,7 +90,7 @@ struct InspectorWorkspace: View {
         switch tabs.active.content {
         case .browser(let browser): BrowserPane(tabID: tabs.active.id, browser: browser)
         case .files(let url): FilePane(file: url)
-        case .app: MacPicker(tabID: tabs.active.id)
+        case .app: MacWindowPane(tabID: tabs.active.id, window: tabs.appWindow)
         case .changes: ChangesPane(tabs: tabs)
         }
     }

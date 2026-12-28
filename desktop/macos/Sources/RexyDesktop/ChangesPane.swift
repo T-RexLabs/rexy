@@ -79,7 +79,7 @@ struct ChangesPane: View {
             }
             Text(pin.context).font(.body.monospaced()).textSelection(.enabled)
             if let value = pin.selection, value.offset != .zero {
-                Label("Proposed move \(value.delta) CSS px", systemImage: "arrow.up.and.down.and.arrow.left.and.right")
+                Label("Proposed move \(value.delta) \(value.unit.rawValue)", systemImage: "arrow.up.and.down.and.arrow.left.and.right")
                     .foregroundStyle(FlightDeck.working)
             }
             if !pin.note.isEmpty { Text(pin.note).textSelection(.enabled) }

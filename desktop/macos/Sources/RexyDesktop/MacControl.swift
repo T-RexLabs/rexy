@@ -1,0 +1,102 @@
+import ApplicationServices
+import Foundation
+import RexyClient
+
+enum MacControl {
+    static func sample() throws -> String {
+        guard AXIsProcessTrusted(), let point = CGEvent(source: nil)?.location else {
+            throw ClientError("Accessibility access or the pointer is unavailable.")
+        }
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.4)
+        var object: AXUIElement?
+        let status = AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &object)
+        guard status == .success, let element = object else {
+            throw ClientError("No accessible control found. Try a visible control in another app.")
+        }
+
+        // Intentionally omit titles, values, identifiers and screenshots from the capture.
+        guard belongs(element, to: nil), let role = role(of: element), let frame = frame(of: element),
+              WindowGeometry(frame)?.control(role: role, screenFrame: frame, depth: 0) != nil else {
+            throw ClientError("Choose a non-secure control in another app with an accessible frame.")
+        }
+        let bounds = String(format: "%.0f, %.0f, %.0f, %.0f", frame.minX, frame.minY, frame.width, frame.height)
+        return "Mac control \(role) · screen x, y, width, height (\(bounds)) pt."
+    }
+
+    private static func belongs(_ element: AXUIElement, to expected: pid_t?) -> Bool {
+        var pid: pid_t = 0
+        return AXUIElementGetPid(element, &pid) == .success && pid > 0 && pid != getpid()
+            && (expected == nil || expected == pid)
+    }
+
+    private static func role(of element: AXUIElement) -> String? {
+        guard let role = attribute(element, kAXRoleAttribute) as? String, role != "AXSecureTextField",
+              attribute(element, kAXSubroleAttribute) as? String != "AXSecureTextField" else { return nil }
+        return role
+    }
+
+    private static func frame(of element: AXUIElement) -> CGRect? {
+        guard let origin = attribute(element, kAXPositionAttribute),
+              let dimensions = attribute(element, kAXSizeAttribute),
+              CFGetTypeID(origin) == AXValueGetTypeID(),
+              CFGetTypeID(dimensions) == AXValueGetTypeID() else {
+            return nil
+        }
+        var position = CGPoint.zero
+        var size = CGSize.zero
+        guard AXValueGetValue(origin as! AXValue, .cgPoint, &position),
+              AXValueGetValue(dimensions as! AXValue, .cgSize, &size) else {
+            return nil
+        }
+        return CGRect(origin: position, size: size)
+    }
+
+    private static func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
+        var result: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, key as CFString, &result) == .success else {
+            return nil
+        }
+        return result
+    }
+
+    // Query only the chosen process. Global hit testing would select Rexy when it covers the window.
+    static func snapshot(pid: pid_t, geometry: WindowGeometry) -> WindowControls? {
+        guard pid > 0, pid != getpid(), AXIsProcessTrusted() else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.2)
+        guard let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement],
+              windows.count <= 100,
+              let index = geometry.uniqueMatch(windows.map { frame(of: $0) ?? .null }) else { return nil }
+        let window = windows[index]
+        guard belongs(window, to: pid) else { return nil }
+
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        var queue = [(window, 0)]
+        var cursor = 0
+        var elements = [WindowControl]()
+        let containers: Set<String> = ["AXWindow", "AXGroup", "AXScrollArea", "AXWebArea", "AXSplitGroup"]
+        while cursor < queue.count && ContinuousClock.now < deadline {
+            guard !Task.isCancelled else { return nil }
+            let (node, depth) = queue[cursor]
+            cursor += 1
+            AXUIElementSetMessagingTimeout(node, 0.2)
+            guard belongs(node, to: pid), let role = role(of: node) else { continue }
+            if depth > 0, !containers.contains(role), let rect = frame(of: node),
+               let control = geometry.control(role: role, screenFrame: rect, depth: depth) {
+                elements.append(control)
+            }
+            guard depth < 16, queue.count < 600 else { continue }
+            var children: CFArray?
+            if AXUIElementCopyAttributeValues(node, kAXChildrenAttribute as CFString, 0,
+                                               600 - queue.count, &children) == .success,
+               let values = children as? [AXUIElement] {
+                queue.append(contentsOf: values.map { ($0, depth + 1) })
+            }
+        }
+        guard !elements.isEmpty, let rect = frame(of: window), geometry.uniqueMatch([rect]) != nil else {
+            return nil
+        }
+        return WindowControls(geometry: geometry, elements: elements)
+    }
+}
