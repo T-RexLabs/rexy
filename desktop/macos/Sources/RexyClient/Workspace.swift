@@ -40,6 +40,8 @@ public actor Workspace {
     }
 
     private let connection: Connection
+    private let identity = UUID()
+    private var reviewing = Set<String>()
     private var ready = Set<String>()
 
     private init(connection: Connection) {
@@ -73,17 +75,30 @@ public actor Workspace {
         guard result.session == id else {
             throw ClientError("The server opened a different session.")
         }
-        // New Rust sessions default to Work. Never admit a desktop prompt until Plan is confirmed.
-        let mode: String = try await connection.call("session.mode", ["session": id, "mode": "plan"])
-        guard mode == "plan" else {
-            throw ClientError("This session is unavailable in Plan mode.")
+        let page = try await events(id, after: 0)
+        switch page.mode {
+        case "review":
+            reviewing.insert(id)
+        case "plan":
+            break
+        case "work":
+            let mode: String = try await connection.call("session.mode", ["session": id, "mode": "plan"])
+            guard mode == "plan" else { throw ClientError("Plan mode was not confirmed.") }
+        default:
+            throw ClientError("This conversation is unavailable in Plan or Review mode.")
         }
         ready.insert(id)
     }
 
-    public func send(_ prompt: Prompt, to id: String) async throws {
+    public func send(_ prompt: Prompt, to id: String, propose: Bool = false) async throws {
         guard ready.contains(id) else {
-            throw ClientError("Open the conversation in Plan mode before sending.")
+            throw ClientError("Open the conversation before sending.")
+        }
+        if propose {
+            // Review is a durable one-way transition. Older servers reject it before admission.
+            let mode: String = try await connection.call("session.mode", ["session": id, "mode": "review"])
+            guard mode == "review" else { throw ClientError("Review mode was not confirmed.") }
+            reviewing.insert(id)
         }
         let receipt: Admission = try await connection.call("session.send", [
             "session": id, "message_id": prompt.id, "text": prompt.text
@@ -97,8 +112,54 @@ public actor Workspace {
         try await connection.call("session.events", Events(session: id, after: cursor))
     }
 
+    private struct EditKey: Encodable {
+        let session: String
+        let id: Int64
+    }
+
+    private struct Decision: Encodable {
+        let session: String
+        let id: Int64
+        let digest: String
+        let approve: Bool
+    }
+
+    private struct Receipt: Decodable { let accepted: Bool }
+    private struct TaskPage: Decodable { let edits: [EditSummary] }
+
+    public func edits(_ session: String, source: Int64) async throws -> [EditSummary] {
+        struct Query: Encodable {
+            let session: String
+            let source: Int64
+        }
+        let result: TaskPage = try await connection.call("edit.task_list", Query(session: session, source: source))
+        return result.edits
+    }
+
+    public func review(_ session: String, edit: EditSummary) async throws -> ReviewedEdit {
+        guard reviewing.contains(session), !edit.digest.isEmpty else {
+            throw ClientError("Open the Review conversation before inspecting an edit.")
+        }
+        let key = EditKey(session: session, id: edit.id)
+        let diff: String = try await connection.call("edit.diff", key)
+        guard !diff.isEmpty else { throw ClientError("The diff is unavailable.") }
+        return ReviewedEdit(session: session, edit: edit, diff: diff, connection: identity)
+    }
+
+    public func decide(_ review: ReviewedEdit, approve: Bool) async throws {
+        guard reviewing.contains(review.session), review.connection == identity, review.edit.state == .pending else {
+            throw ClientError("Reopen the current pending diff before deciding.")
+        }
+        let input = Decision(session: review.session, id: review.edit.id,
+                             digest: review.edit.digest, approve: approve)
+        let receipt: Receipt = try await connection.call("edit.decide", input)
+        guard receipt.accepted else { throw ClientError("The decision was not accepted.") }
+        // Acceptance is not evidence that the file changed. Reload the server's edit state.
+    }
+
     public func close() async {
         ready.removeAll()
+        reviewing.removeAll()
         await connection.close()
     }
 }

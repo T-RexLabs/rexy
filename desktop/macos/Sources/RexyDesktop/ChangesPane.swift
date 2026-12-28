@@ -6,12 +6,23 @@ struct ChangesPane: View {
     @Bindable var tabs: WorkspaceTabs
 
     var body: some View {
+        @Bindable var review = model.review
         VStack(spacing: 0) {
             HStack {
-                Text(tabs.patch?.lastPathComponent ?? "Draft annotations").font(.headline).lineLimit(1)
+                if let patch = tabs.patch {
+                    Text(patch.lastPathComponent).font(.headline).lineLimit(1)
+                } else {
+                    Picker("Changes", selection: $review.section) {
+                        Text("Notes · \(model.annotations.count)").tag(ReviewModel.Section.notes)
+                        Text("Proposals · \(review.pending)").tag(ReviewModel.Section.edits)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 288)
+                }
                 Spacer()
                 if tabs.patch != nil {
-                    Button("Back to notes") { tabs.patch = nil }
+                    Button("Back") { tabs.patch = nil }
                 } else {
                     Button("Open Diff…") {
                         let panel = NSOpenPanel()
@@ -26,6 +37,8 @@ struct ChangesPane: View {
             Divider()
             if let patch = tabs.patch {
                 TextPreview(file: patch, diff: true)
+            } else if review.section == .edits {
+                DiffReview(review: review)
             } else if model.annotations.isEmpty {
                 ContentUnavailableView("No draft changes", systemImage: "arrow.triangle.branch",
                     description: Text("Attach a note from a browser or Mac control, or open a diff for read-only review."))
@@ -39,9 +52,14 @@ struct ChangesPane: View {
                     .padding(18)
                 }
                 Divider()
-                Label("Plan mode · Sending notes leaves project files unchanged.", systemImage: "shield")
-                    .foregroundStyle(FlightDeck.muted)
-                    .padding(12)
+                HStack {
+                    Label("Approval required", systemImage: "shield").foregroundStyle(FlightDeck.muted)
+                    Spacer()
+                    Button("Propose changes…") { model.proposing = true }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(model.sending || review.deciding || model.sessionID == nil)
+                }
+                .padding(12)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

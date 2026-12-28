@@ -147,6 +147,66 @@ final class WorkspaceTabsTests: XCTestCase {
     }
 
     @MainActor
+    func testAnnotationReviewTracksOnlyTheDisplayedDiff() async throws {
+        guard let path = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else {
+            throw XCTSkip("Set REXY_TEST_SERVER to the matching rexy-server executable.")
+        }
+        _ = NSApplication.shared
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let project = root.appendingPathComponent("Site")
+        try files.createDirectory(at: project, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let file = project.appendingPathComponent("hero.css")
+        try Data("h1 { margin: 0; }\n".utf8).write(to: file)
+        let server = try await Workspace.connect(binary: URL(fileURLWithPath: path), root: project,
+                                                 state: root.appendingPathComponent("state"), offline: true)
+        do {
+            try await exerciseDecisions(server, project: project, file: file)
+        } catch {
+            await server.close()
+            throw error
+        }
+        await server.close()
+    }
+
+    @MainActor
+    private func exerciseDecisions(_ server: Workspace, project: URL, file: URL) async throws {
+        let model = DesktopModel()
+        await model.resume(server, root: project)
+        let value = try XCTUnwrap(WebSelection(tag: "h1", geometry: [20, 20, 40, 40, 600, 400],
+                                               viewport: CGSize(width: 600, height: 400),
+                                               offset: CGSize(width: 10, height: 12)))
+        var first: ReviewedEdit?
+        for count in 1...2 {
+            model.attach(Annotation(tabID: model.tabs.active.id, surfaceID: UUID(), selection: value, origin: nil))
+            let prompt = try ReviewRequest.offlineMove(message: model.message, path: "hero.css",
+                                                        selector: "h1", selection: value)
+            model.send(proposal: prompt)
+            try await waitFor { !model.sending && model.review.pending == count && model.review.diff != nil }
+            XCTAssertTrue(model.annotations.isEmpty)
+            XCTAssertTrue(model.review.enabled)
+            XCTAssertEqual(model.review.section, .edits)
+            let current = try XCTUnwrap(model.review.displayed)
+            XCTAssertTrue(model.review.canDecide(current))
+            if count == 1 { first = current }
+        }
+        let previous = try XCTUnwrap(first)
+        let current = try XCTUnwrap(model.review.displayed)
+        XCTAssertNotEqual(previous.edit.id, current.edit.id)
+        XCTAssertFalse(model.review.canDecide(previous))
+        await model.decide(previous, approve: true)
+        await model.decide(current, approve: false)
+        XCTAssertEqual(model.review.current?.state, .rejected)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "h1 { margin: 0; }\n")
+        model.showEdits(previous.edit)
+        try await waitFor { model.review.canDecide(previous) }
+        await model.decide(previous, approve: true)
+        XCTAssertEqual(model.review.current?.state, .applied)
+        XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("translate: 10px 12px;"))
+    }
+
+    @MainActor
     private func waitFor(_ condition: () -> Bool) async throws {
         let clock = ContinuousClock()
         let deadline = clock.now + .seconds(12)

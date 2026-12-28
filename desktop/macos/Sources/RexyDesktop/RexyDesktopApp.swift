@@ -127,6 +127,7 @@ private struct WorkspaceWindow: View {
             expanded = true
             searching = true
         }
+        .sheet(isPresented: $model.proposing) { ProposalSheet() }
         .sheet(item: $model.editor) { annotation in
             AnnotationEditor(annotation: annotation)
         }

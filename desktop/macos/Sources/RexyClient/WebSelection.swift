@@ -69,9 +69,13 @@ public struct WebSelection: Sendable, Equatable {
         bounds.offsetBy(dx: offset.width, dy: offset.height)
     }
 
+    public var cssOffset: CGSize {
+        CGSize(width: (offset.width * cssSize.width / viewport.width).rounded(),
+               height: (offset.height * cssSize.height / viewport.height).rounded())
+    }
+
     public var delta: String {
-        String(format: "(%.0f, %.0f)", offset.width * cssSize.width / viewport.width,
-               offset.height * cssSize.height / viewport.height)
+        String(format: "(%.0f, %.0f)", cssOffset.width, cssOffset.height)
     }
 
     public var summary: String {

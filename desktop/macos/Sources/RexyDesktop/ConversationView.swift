@@ -35,6 +35,21 @@ struct ConversationView: View {
                 .frame(height: 52)
                 Divider()
                 transcript
+                if model.review.pending > 0 {
+                    Button { model.showEdits() } label: {
+                        HStack {
+                            Image(systemName: "arrow.triangle.branch")
+                            Text("Review changes · \(model.review.pending) pending")
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                        }
+                        .padding(12)
+                        .foregroundStyle(FlightDeck.accent)
+                        .background(FlightDeck.panel, in: RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 16)
+                }
                 composer
             }
         }
@@ -96,6 +111,21 @@ struct ConversationView: View {
                 .background(FlightDeck.panel, in: RoundedRectangle(cornerRadius: 15))
                 .padding(.leading, 32)
                 .frame(maxWidth: .infinity, alignment: .trailing)
+                .task(id: model.review.items.map(\.id)) { await model.linkEdits(event) }
+            ForEach(model.review.items.filter { model.review.sources[$0.id] == event.sequence }) { edit in
+                Button { model.showEdits(edit) } label: {
+                    HStack {
+                        Image(systemName: "doc.text")
+                        Text(edit.path).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Text(edit.state.label).foregroundStyle(edit.state.color)
+                        Image(systemName: "chevron.right")
+                    }
+                    .padding(10)
+                    .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+            }
         case "assistant":
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
@@ -175,11 +205,17 @@ struct ConversationView: View {
                 .foregroundStyle(FlightDeck.muted)
             }
             .buttonStyle(.plain)
-            .disabled(model.sending)
+            .disabled(model.sending || model.review.deciding)
             .padding(14)
             .background(FlightDeck.composer, in: RoundedRectangle(cornerRadius: 16))
             HStack {
-                Label("Plan", systemImage: "shield")
+                Label(model.review.enabled ? "Review" : "Plan", systemImage: "shield")
+                if !model.annotations.isEmpty {
+                    Button("Propose changes…") { model.proposing = true }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(FlightDeck.accent)
+                        .disabled(model.sending || model.review.deciding)
+                }
                 Spacer()
                 Text("\(model.message.utf8.count) / 4096 bytes")
                     .foregroundStyle(model.message.utf8.count > 4096 ? FlightDeck.warning : FlightDeck.muted)

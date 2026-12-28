@@ -15,6 +15,8 @@ final class DesktopModel: ObservableObject {
     @Published var draft = ""
     @Published var annotations: [Annotation] = []
     @Published var editor: Annotation?
+    @Published var review = ReviewModel()
+    @Published var proposing = false
     @Published var tabs = WorkspaceTabs()
     @Published var layout = LayoutMode.split
     @Published var searchRequest = UUID()
@@ -92,7 +94,7 @@ final class DesktopModel: ObservableObject {
     }
 
     func chooseProject(offline: Bool) {
-        guard !connecting, !sending else { return }
+        guard !connecting, !sending, !review.deciding else { return }
         let picker = NSOpenPanel()
         picker.canChooseFiles = false
         picker.canChooseDirectories = true
@@ -106,7 +108,7 @@ final class DesktopModel: ObservableObject {
     }
 
     func openProject(_ url: URL, offline: Bool) {
-        guard !sending, !connecting else { return }
+        guard !sending, !connecting, !review.deciding else { return }
         if url == root, self.offline == offline, sessionID != nil { return }
         guard confirmDiscard() else { return }
         connecting = true
@@ -161,6 +163,8 @@ final class DesktopModel: ObservableObject {
         sessions = []
         sessionID = nil
         transcript = Transcript()
+        review = ReviewModel()
+        proposing = false
         draft = ""
         editor = nil
         annotations = []
@@ -173,7 +177,7 @@ final class DesktopModel: ObservableObject {
     }
 
     func select(_ id: String) {
-        guard let workspace, !connecting, !sending else { return }
+        guard let workspace, !connecting, !sending, !review.deciding else { return }
         guard id != sessionID else { return }
         stream?.cancel()
         tabs.cancelLookup()
@@ -192,6 +196,8 @@ final class DesktopModel: ObservableObject {
         error = nil
         sessionID = nil
         transcript = Transcript()
+        review = ReviewModel()
+        proposing = false
         let saved = drafts.removeValue(forKey: id)
         pending = saved?.pending
         draft = saved?.text ?? ""
@@ -207,11 +213,14 @@ final class DesktopModel: ObservableObject {
                         guard let cursor = self?.transcript.cursor else { return }
                         let page = try await server.events(id, after: cursor)
                         try Task.checkCancellation()
-                        guard page.mode == "plan" else {
-                            throw ClientError("This conversation is no longer in Plan mode.")
+                        guard page.mode == "plan" || page.mode == "review" else {
+                            throw ClientError("This conversation is outside Plan or Review mode.")
                         }
                         if self?.transcript.cursor != page.through || self?.transcript.draft != page.draft {
                             self?.transcript.receive(page)
+                        }
+                        if let self {
+                            self.review.receive(page, messages: self.transcript.messages, session: id, on: server)
                         }
                         if !page.more {
                             try await Task.sleep(for: .milliseconds(500))
@@ -229,11 +238,30 @@ final class DesktopModel: ObservableObject {
         }
     }
 
-    func send() {
-        guard let workspace, let sessionID, !sending, !connecting else { return }
+    func showEdits(_ edit: EditSummary? = nil) {
+        guard let sessionID, let workspace else { return }
+        revealWorkspace()
+        tabs.patch = nil
+        tabs.show(.changes)
+        review.section = .edits
+        if let edit { review.select(edit, session: sessionID, on: workspace) }
+    }
+
+    func linkEdits(_ message: Event) async {
+        guard let sessionID, let workspace else { return }
+        await review.link(message, session: sessionID, on: workspace)
+    }
+
+    func decide(_ snapshot: ReviewedEdit, approve: Bool) async {
+        guard let workspace, snapshot.session == sessionID, !connecting, !sending else { return }
+        await review.decide(snapshot, approve: approve, on: workspace)
+    }
+
+    func send(proposal: Prompt? = nil) {
+        guard let workspace, let sessionID, !sending, !connecting, !review.deciding else { return }
         let prompt: Prompt
         do {
-            let input = try Prompt(message)
+            let input = try proposal ?? Prompt(message)
             if let pending, pending.text == input.text {
                 prompt = pending
             } else {
@@ -250,7 +278,11 @@ final class DesktopModel: ObservableObject {
         Task {
             defer { sending = false }
             do {
-                try await workspace.send(prompt, to: sessionID)
+                try await workspace.send(prompt, to: sessionID, propose: proposal != nil)
+                if proposal != nil {
+                    review.requested(prompt.id)
+                    showEdits()
+                }
                 pending = nil
                 draft = ""
                 annotations = []

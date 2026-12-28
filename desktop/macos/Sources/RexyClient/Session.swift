@@ -29,6 +29,7 @@ public struct EventPage: Decodable, Sendable {
     public let events: [Event]
     public let draft: String?
     public let mode: String?
+    public let edits: [EditSummary]?
     public let fallbackTitle: String?
 }
 

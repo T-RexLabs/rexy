@@ -1,0 +1,120 @@
+import Foundation
+import Observation
+import RexyClient
+
+/// Presentation state belongs to one open conversation. The ledger owns all decisions.
+@MainActor
+@Observable
+final class ReviewModel {
+    enum Section { case notes, edits }
+
+    var section = Section.notes
+    private(set) var enabled = false
+    private(set) var items: [EditSummary] = []
+    private(set) var selected: Int64?
+    private(set) var displayed: ReviewedEdit?
+    private(set) var diff: UnifiedDiff?
+    private(set) var deciding = false
+    private(set) var loading = false
+    private(set) var issue: String?
+    private(set) var waiting: String?
+    private(set) var sources: [Int64: Int64] = [:]
+    private var lookup = UUID()
+
+    var pending: Int { items.filter { $0.state == .pending }.count }
+    var current: EditSummary? { items.first { $0.id == selected } }
+
+    func requested(_ id: String) {
+        enabled = true
+        section = .edits
+        issue = nil
+        waiting = id
+    }
+
+    /// Edit states can change even when no new transcript event was recorded.
+    func receive(_ page: EventPage, messages: [Event], session: String, on server: Workspace) {
+        guard page.mode == "review" else { return }
+        if !enabled {
+            enabled = true
+            section = .edits
+        }
+        let latest = page.edits ?? []
+        if latest != items {
+            let previous = Set(items.map(\.id))
+            items = latest
+            if !deciding {
+                if let newEdit = latest.first(where: { !previous.contains($0.id) && $0.state == .pending }),
+                   waiting != nil || current == nil {
+                    select(newEdit, session: session, on: server)
+                } else if current == nil, let first = latest.first {
+                    select(first, session: session, on: server)
+                }
+            }
+        }
+        guard !page.more else { return }
+        if let waiting, let source = messages.first(where: { $0.messageId == waiting }),
+           messages.contains(where: { $0.sequence > source.sequence && ["assistant", "suspended"].contains($0.kind) }) {
+            self.waiting = nil
+        }
+    }
+
+    func link(_ message: Event, session: String, on server: Workspace) async {
+        guard enabled, !items.isEmpty else { return }
+        do {
+            let linked = try await server.edits(session, source: message.sequence)
+            for edit in linked where items.contains(where: { $0.id == edit.id && $0.digest == edit.digest }) {
+                sources[edit.id] = message.sequence
+            }
+        } catch {
+            // Attribution is optional. Do not infer it from the order of arriving proposals.
+        }
+    }
+
+    func select(_ edit: EditSummary, session: String, on server: Workspace) {
+        guard !deciding, items.contains(edit) else { return }
+        selected = edit.id
+        displayed = nil
+        diff = nil
+        issue = nil
+        loading = true
+        lookup = UUID()
+        let token = lookup
+        Task { [weak self] in
+            do {
+                let snapshot = try await server.review(session, edit: edit)
+                let parsed = await Task.detached { UnifiedDiff(snapshot.diff) }.value
+                guard let self, self.lookup == token else { return }
+                self.displayed = snapshot
+                self.diff = parsed
+                self.loading = false
+            } catch {
+                guard let self, self.lookup == token else { return }
+                self.issue = error.localizedDescription
+                self.loading = false
+            }
+        }
+    }
+
+    func canDecide(_ snapshot: ReviewedEdit) -> Bool {
+        !deciding && !loading && issue == nil && snapshot.edit.state == .pending
+            && snapshot.edit == current && snapshot.edit == displayed?.edit && diff != nil
+    }
+
+    func decide(_ snapshot: ReviewedEdit, approve: Bool, on server: Workspace) async {
+        guard canDecide(snapshot) else { return }
+        deciding = true
+        defer { deciding = false }
+        do {
+            try await server.decide(snapshot, approve: approve)
+            let page = try await server.events(snapshot.session, after: 0)
+            items = page.edits ?? []
+            guard page.mode == "review", let current, current.digest == snapshot.edit.digest,
+                  current.state != .pending else {
+                throw ClientError("No final edit status returned.")
+            }
+        } catch {
+            // A lost response can follow a successful write. Never replay a decision automatically.
+            issue = "Could not confirm the decision. Reload the diff and check its status. \(error.localizedDescription)"
+        }
+    }
+}

@@ -57,8 +57,8 @@ struct InspectorWorkspace: View {
                 HStack(spacing: 6) {
                     Image(systemName: tab.symbol)
                     Text(tab.title).lineLimit(1).frame(maxWidth: 140)
-                    if case .changes = tab.content, !model.annotations.isEmpty {
-                        Text("\(model.annotations.count)").foregroundStyle(FlightDeck.accent)
+                    if case .changes = tab.content, model.review.pending > 0 || !model.annotations.isEmpty {
+                        Text("\(model.review.pending > 0 ? model.review.pending : model.annotations.count)").foregroundStyle(FlightDeck.accent)
                     }
                 }
                 .padding(.leading, 9)
