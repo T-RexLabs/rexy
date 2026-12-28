@@ -61,8 +61,7 @@ struct ConversationView: View {
 
     private var welcome: some View {
         VStack(spacing: 16) {
-            RexyAvatar(scale: 2)
-            Text("Rexy Desktop").font(.title.bold())
+            RexyWordmark(large: true)
             Text("Sign in with ChatGPT, use an API key, or try a project offline.")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(FlightDeck.muted)
@@ -98,7 +97,7 @@ struct ConversationView: View {
                     }
                     if let draft = model.transcript.draft {
                         HStack(alignment: .top) {
-                            RexyAvatar()
+                            RexyWorkingMark()
                             Text(verbatim: draft).foregroundStyle(FlightDeck.muted)
                         }
                     }
@@ -160,11 +159,7 @@ struct ConversationView: View {
             }
         case "assistant":
             VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    RexyAvatar()
-                    Text("Rexy")
-                }
-                .font(.headline)
+                RexyWordmark()
                 .foregroundStyle(FlightDeck.text)
                 AssistantText(text: event.text ?? "")
                 ResponseActions(event: event, session: model.sessionID ?? "")

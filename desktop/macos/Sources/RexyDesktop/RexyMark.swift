@@ -26,3 +26,29 @@ struct RexyAvatar: View {
             .accessibilityHidden(true)
     }
 }
+
+struct RexyWordmark: View {
+    var large = false
+    var body: some View {
+        HStack(spacing: large ? 12 : 8) {
+            RexyAvatar(scale: large ? 1.5 : 1)
+            Text(large ? "Rexy Desktop" : "Rexy")
+                .font(.system(size: large ? 26 : 15, weight: .semibold))
+                .tracking(large ? -0.65 : -0.2)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// A static working indicator keeps the logo still during long streamed responses.
+struct RexyWorkingMark: View {
+    var body: some View {
+        RexyAvatar()
+            .overlay(alignment: .bottomTrailing) {
+                Circle().fill(FlightDeck.working).frame(width: 7, height: 7)
+                    .background(Circle().fill(FlightDeck.background).padding(-2))
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Rexy is responding")
+    }
+}

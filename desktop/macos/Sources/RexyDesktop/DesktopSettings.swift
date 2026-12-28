@@ -20,7 +20,7 @@ struct DesktopSettings: View {
     var body: some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
-                HStack { RexyAvatar(); Text("Rexy").font(.headline) }.padding(9)
+                RexyWordmark().padding(9)
                 ForEach(sections, id: \.self) { name in
                     Button { section = name } label: {
                         Text(name).padding(7).frame(maxWidth: .infinity, alignment: .leading)
@@ -28,6 +28,7 @@ struct DesktopSettings: View {
                                         in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
                             .contentShape(Rectangle())
                     }.buttonStyle(.plain)
+                    .accessibilityAddTraits(section == name ? .isSelected : [])
                 }
                 Spacer()
             }.padding(12).frame(width: 184).background(FlightDeck.panel)
