@@ -24,6 +24,14 @@ struct WorkspaceTab: Identifiable {
         }
     }
 
+    var location: String {
+        switch content {
+        case .browser(let browser): browser.webView.url?.host ?? title
+        case .files(let url): url?.path ?? title
+        default: title
+        }
+    }
+
     var symbol: String {
         switch content {
         case .browser: "globe"
@@ -86,6 +94,11 @@ final class WorkspaceTabs {
         let tab = existing ?? WorkspaceTab(content: content)
         if existing == nil { items.append(tab) }
         select(tab)
+    }
+
+    func closeToRight(of tab: WorkspaceTab) {
+        guard let index = items.firstIndex(where: { $0.id == tab.id }) else { return }
+        for item in items.dropFirst(index + 1).reversed() { close(item) }
     }
 
     func select(_ tab: WorkspaceTab) {

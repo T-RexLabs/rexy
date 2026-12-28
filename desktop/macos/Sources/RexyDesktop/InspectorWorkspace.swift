@@ -7,20 +7,27 @@ struct InspectorWorkspace: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                ScrollViewReader { reader in
-                    ScrollView(.horizontal) {
-                        HStack(spacing: 3) {
-                            ForEach(tabs.items) { tab in
-                                tabButton(tab).id(tab.id)
-                            }
-                        }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 4) {
+                        ForEach(tabs.items) { tab in tabButton(tab) }
                     }
-                    .frame(height: 32)
-                    .scrollIndicators(.hidden)
-                    .onChange(of: tabs.active.id, initial: true) {
-                        reader.scrollTo(tabs.active.id, anchor: .center)
+                    .fixedSize(horizontal: true, vertical: false)
+                    HStack {
+                        tabButton(tabs.active)
+                        Menu {
+                            ForEach(tabs.items) { tab in
+                                Button { tabs.select(tab) } label: {
+                                    Label(tab.title, systemImage: tab.id == tabs.active.id ? "checkmark" : tab.symbol)
+                                }
+                            }
+                        } label: {
+                            Label("\(tabs.items.count) tabs", systemImage: "square.on.square")
+                        }
+                        .menuStyle(.borderlessButton).fixedSize()
+                        .help("Switch workspace tabs")
                     }
                 }
+                Spacer(minLength: 0)
                 Menu {
                     Button("Browser Tab") { tabs.newBrowser() }
                     Button("Files") { tabs.show(.files(nil)) }
@@ -43,7 +50,7 @@ struct InspectorWorkspace: View {
             }
             .padding(.leading, 8)
             .padding(.trailing, 16)
-            .frame(height: 52)
+            .frame(height: 44)
             Divider()
             content.id(tabs.active.id)
         }
@@ -56,7 +63,9 @@ struct InspectorWorkspace: View {
             Button { tabs.select(tab) } label: {
                 HStack(spacing: 6) {
                     Image(systemName: tab.symbol)
-                    Text(tab.title).lineLimit(1).frame(maxWidth: 140)
+                        .foregroundStyle(selected ? FlightDeck.accent : FlightDeck.muted)
+                    Text(tab.title).lineLimit(1).truncationMode(.middle)
+                        .frame(maxWidth: 125)
                     if case .changes = tab.content, model.review.pending > 0 || !model.annotations.isEmpty {
                         Text("\(model.review.pending > 0 ? model.review.pending : model.annotations.count)").foregroundStyle(FlightDeck.accent)
                     }
@@ -65,8 +74,9 @@ struct InspectorWorkspace: View {
                 .frame(height: 32)
                 .contentShape(Rectangle())
             }
+            .accessibilityLabel(tab.title)
             .accessibilityAddTraits(selected ? .isSelected : [])
-            .help(tab.title)
+            .help(tab.location)
             Button { tabs.close(tab) } label: {
                 Image(systemName: "xmark").font(.caption2).frame(width: 20, height: 28)
             }
@@ -78,6 +88,12 @@ struct InspectorWorkspace: View {
         .background(selected ? FlightDeck.selection : .clear, in: RoundedRectangle(cornerRadius: 8))
         .contextMenu {
             Button("Close Tab") { tabs.close(tab) }
+            if case .browser(let browser) = tab.content, let url = browser.webView.url,
+               BrowserModel.allowed(url) {
+                Button("Open Address in New Tab") { tabs.newBrowser(url) }
+            }
+            Button("Close Tabs to the Right") { tabs.closeToRight(of: tab) }
+                .disabled(tabs.items.last?.id == tab.id)
             Button("Close Other Tabs") {
                 tabs.select(tab)
                 for other in tabs.items where other.id != tab.id { tabs.close(other) }

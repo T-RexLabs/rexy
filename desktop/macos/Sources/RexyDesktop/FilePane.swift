@@ -1,20 +1,31 @@
 import AppKit
+import RexyClient
 import SwiftUI
 
 struct FilePane: View {
     @EnvironmentObject private var model: DesktopModel
     let file: URL?
-    @State private var showTree = true
+    @State private var treeOverride: Bool?
+    @State private var compact = false
+    private var showTree: Bool { treeOverride ?? !compact }
     @State private var folder: URL?
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Button { showTree.toggle() } label: { Image(systemName: "sidebar.left") }
+                Button { treeOverride = !showTree } label: { Image(systemName: "sidebar.left") }
                     .disabled(model.root == nil || file == nil)
                     .help("Toggle file list")
                 Text(file?.lastPathComponent ?? model.root?.lastPathComponent ?? "Files")
-                    .lineLimit(1).help(file?.path ?? "")
+                    .lineLimit(1).truncationMode(.middle).help(file?.path ?? "")
+                if let file {
+                    Button { NSWorkspace.shared.activateFileViewerSelecting([file]) } label: {
+                        Image(systemName: "folder")
+                    }
+                    .buttonStyle(.plain)
+                    .help("Reveal in Finder")
+                    .accessibilityLabel("Reveal file in Finder")
+                }
                 Spacer()
                 Button("Open File…") { model.chooseFile() }
             }
@@ -23,13 +34,20 @@ struct FilePane: View {
             HSplitView {
                 if let root = model.root, showTree || file == nil {
                     DirectoryList(root: root, folder: $folder, file: file)
-                        .frame(minWidth: 140, idealWidth: 185, maxWidth: file == nil ? .infinity : 300)
+                        .frame(minWidth: 140, idealWidth: 185, maxWidth: file == nil ? .infinity : 225)
                 }
                 if let file {
                     TextPreview(file: file, diff: ["diff", "patch"].contains(file.pathExtension))
                 } else if model.root == nil {
                     ContentUnavailableView("Open a text file", systemImage: "doc.text",
                         description: Text("Open a project to browse its files."))
+                }
+            }
+        }
+        .background {
+            GeometryReader { proxy in
+                Color.clear.onChange(of: proxy.size.width < 600, initial: true) { _, narrow in
+                    compact = narrow
                 }
             }
         }
@@ -50,7 +68,13 @@ private struct DirectoryList: View {
     @Binding var folder: URL?
     let file: URL?
     @State private var entries: [Entry] = []
+    @State private var query = ""
+    @State private var listing = true
     @State private var issue: String?
+
+    private var matches: [Entry] {
+        query.isEmpty ? entries : entries.filter { $0.id.lastPathComponent.localizedStandardContains(query) }
+    }
 
     private struct Entry: Identifiable {
         let id: URL
@@ -64,10 +88,22 @@ private struct DirectoryList: View {
                     .lineLimit(1)
             }
             .disabled(folder == nil || folder?.standardizedFileURL.path == root.standardizedFileURL.path)
-            if let issue { Text(issue).foregroundStyle(FlightDeck.warning) }
+            TextField("Filter this folder", text: $query)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Filter files by name")
+            let results = matches
+            if let issue {
+                Text(issue).foregroundStyle(FlightDeck.warning)
+            } else if listing {
+                ProgressView().controlSize(.small)
+            } else if results.isEmpty {
+                Text(query.isEmpty ? "No visible files" : "No matches")
+                    .foregroundStyle(FlightDeck.muted)
+                if !query.isEmpty { Button("Clear filter") { query = "" } }
+            }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(entries) { entry in
+                    ForEach(results) { entry in
                         Button {
                             if entry.isDirectory { folder = entry.id }
                             else { model.tabs.show(.files(entry.id)) }
@@ -87,9 +123,12 @@ private struct DirectoryList: View {
         .buttonStyle(.plain)
         .padding(10)
         .task(id: folder) {
+            query = ""
             entries = []
             issue = nil
             guard let folder else { return }
+            listing = true
+            defer { if !Task.isCancelled { listing = false } }
             do {
                 let list = try await Task.detached { try Self.list(folder) }.value
                 if !Task.isCancelled { entries = list }
@@ -118,17 +157,23 @@ struct TextPreview: View {
     let file: URL
     let diff: Bool
     @State private var lines: [String] = []
+    @State private var wraps = false
+    @State private var loading = true
+    @State private var reload = UUID()
+    @State private var copied = false
+    @State private var problem: String?
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollView([.horizontal, .vertical]) {
+            ScrollView(wraps ? .vertical : [.horizontal, .vertical]) {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(lines.indices, id: \.self) { i in
                         let line = lines[i]
                         HStack(alignment: .firstTextBaseline, spacing: 14) {
                             Text("\(i + 1)").foregroundStyle(FlightDeck.line)
                                 .frame(width: 48, alignment: .trailing)
-                            Text(verbatim: line).textSelection(.enabled).fixedSize()
+                            Text(verbatim: line).textSelection(.enabled)
+                                .fixedSize(horizontal: !wraps, vertical: true)
                         }
                         .padding(.vertical, 2)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -140,27 +185,67 @@ struct TextPreview: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(FlightDeck.background)
+            .overlay {
+                if loading {
+                    ProgressView("Opening file…")
+                } else if let problem {
+                    ContentUnavailableView("Cannot preview file", systemImage: "doc.badge.ellipsis",
+                                           description: Text(problem))
+                }
+            }
             Divider()
             HStack {
                 Label("Read only", systemImage: "lock")
                 Spacer()
-                Text(diff ? "Unified diff" : "UTF-8")
+                Button { reload = UUID() } label: { Image(systemName: "arrow.clockwise") }
+                    .buttonStyle(.plain)
+                    .disabled(loading)
+                    .help("Reload from disk")
+                    .accessibilityLabel("Reload from disk")
+                Button { wraps.toggle() } label: {
+                    Image(systemName: "text.alignleft")
+                        .foregroundStyle(wraps ? FlightDeck.accent : FlightDeck.muted)
+                }
+                .buttonStyle(.plain)
+                .help(wraps ? "Disable line wrapping" : "Wrap long lines")
+                .accessibilityLabel("Wrap long lines")
+                .accessibilityValue(wraps ? "On" : "Off")
                 Button {
                     NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
-                } label: { Image(systemName: "doc.on.doc") }
-                .help("Copy text")
+                    copied = NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
+                } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc") }
+                .disabled(loading || problem != nil)
+                .help(copied ? "Copied" : "Copy text")
+                .accessibilityLabel(copied ? "Copied" : "Copy text")
+                .task(id: copied) {
+                    guard copied else { return }
+                    try? await Task.sleep(for: .seconds(2))
+                    if !Task.isCancelled { copied = false }
+                }
                 .buttonStyle(.plain)
             }
             .foregroundStyle(FlightDeck.muted)
             .padding(.horizontal, 14)
             .frame(height: 36)
         }
-        .task(id: file) {
+        .task(id: ReadRequest(file: file, token: reload)) {
             lines = []
-            let content = await Task.detached { Self.read(file).components(separatedBy: "\n") }.value
-            if !Task.isCancelled { lines = content }
+            copied = false
+            problem = nil
+            loading = true
+            defer { if !Task.isCancelled { loading = false } }
+            do {
+                let content = try await Task.detached { try Self.read(file).components(separatedBy: "\n") }.value
+                if !Task.isCancelled { lines = content }
+            } catch {
+                if !Task.isCancelled { problem = error.localizedDescription }
+            }
         }
+    }
+
+    private struct ReadRequest: Equatable {
+        let file: URL
+        let token: UUID
     }
 
     private func lineColor(_ line: String) -> Color {
@@ -171,21 +256,19 @@ struct TextPreview: View {
         return .clear
     }
 
-    nonisolated private static func read(_ url: URL) -> String {
-        do {
-            let resource = try url.resourceValues(forKeys: [.isRegularFileKey])
-            guard resource.isRegularFile == true else { return "Choose a regular file." }
-            let handle = try FileHandle(forReadingFrom: url)
-            defer { try? handle.close() }
-            let limit = 1_048_576
-            let data = try handle.read(upToCount: limit + 1) ?? Data()
-            guard data.count <= limit else { return "Choose a file up to 1 MiB." }
-            guard !data.contains(0), let text = String(data: data, encoding: .utf8) else {
-                return "This viewer supports UTF-8 text files."
-            }
-            return text
-        } catch {
-            return error.localizedDescription
+    nonisolated private static func read(_ url: URL) throws -> String {
+        let resource = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard resource.isRegularFile == true, resource.isSymbolicLink != true else {
+            throw ClientError("Choose a regular file.")
         }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let limit = 1_048_576
+        let data = try handle.read(upToCount: limit + 1) ?? Data()
+        guard data.count <= limit else { throw ClientError("Choose a file up to 1 MiB.") }
+        guard !data.contains(0), let text = String(data: data, encoding: .utf8) else {
+            throw ClientError("This viewer supports UTF-8 text files.")
+        }
+        return text
     }
 }

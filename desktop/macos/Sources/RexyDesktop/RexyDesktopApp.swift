@@ -53,8 +53,17 @@ struct RexyDesktopApp: App {
                         model.tabs.newBrowser()
                     }
                 }.keyboardShortcut("l")
-                Button("Next Tab") { model.tabs.cycle(1) }.keyboardShortcut(.tab, modifiers: .control)
-                Button("Previous Tab") { model.tabs.cycle(-1) }
+                Menu("Go to Tab") {
+                    ForEach(Array(model.tabs.items.prefix(9).enumerated()), id: \.element.id) { index, tab in
+                        Button(tab.title) {
+                            model.revealWorkspace()
+                            model.tabs.select(tab)
+                        }
+                        .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
+                    }
+                }
+                Button("Next Tab") { model.revealWorkspace(); model.tabs.cycle(1) }.keyboardShortcut(.tab, modifiers: .control)
+                Button("Previous Tab") { model.revealWorkspace(); model.tabs.cycle(-1) }
                     .keyboardShortcut(.tab, modifiers: [.control, .shift])
                 Button("Open App Window") {
                     model.revealWorkspace()

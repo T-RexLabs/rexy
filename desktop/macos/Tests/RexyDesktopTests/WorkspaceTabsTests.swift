@@ -6,6 +6,21 @@ import XCTest
 
 final class WorkspaceTabsTests: XCTestCase {
     @MainActor
+    func testClosingTabsOnTheRightReleasesCaptureAndSelectsSurvivor() async throws {
+        _ = NSApplication.shared
+        let tabs = WorkspaceTabs()
+        defer { tabs.shutDown() }
+        let first = tabs.active
+        tabs.show(.app)
+        let stream = WindowCapture()
+        tabs.appWindow.connect(stream)
+        tabs.closeToRight(of: first)
+        XCTAssertNil(stream.receive)
+        XCTAssertEqual(tabs.items.count, 1)
+        XCTAssertEqual(tabs.active.id, first.id)
+    }
+
+    @MainActor
     func testTabsPreserveWebViewsAndClosingLastTabLeavesAWorkingBrowser() async throws {
         _ = NSApplication.shared
         let tabs = WorkspaceTabs()
