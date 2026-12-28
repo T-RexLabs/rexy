@@ -11,6 +11,8 @@ cp -R ../../build/Rexy.app "$tmp/"
 swift build --product RexyDesktop -Xswiftc -DREXY_SCREENSHOTS
 cp "$(swift build --show-bin-path)/RexyDesktop" "$tmp/RexyDesktop"
 mv "$tmp/RexyDesktop" "$tmp/Rexy.app/Contents/MacOS/"
+# Isolate preferences so captures cannot show the developer’s project history.
+plutil -replace CFBundleIdentifier -string "dev.rexy.screenshots.$(uuidgen)" "$tmp/Rexy.app/Contents/Info.plist"
 codesign --force --sign - "$tmp/Rexy.app"
 python3 -m http.server 38471 --bind 127.0.0.1 --directory "$tmp/Fieldwork" &
 server=$!

@@ -17,9 +17,16 @@ final class DesktopModel: ObservableObject {
     @Published private(set) var refreshing = false
     @Published var showingProviders = false
     var providerTarget: URL?
+    #if REXY_SCREENSHOTS
+    var sampleProvider: Provider = .chatgpt
+    #endif
     var preferredProvider: Provider {
+        #if REXY_SCREENSHOTS
+        return sampleProvider
+        #else
         let saved = providerTarget.flatMap { projects[$0.path]?.provider }
         return Provider(rawValue: saved ?? UserDefaults.standard.string(forKey: "lastProvider") ?? "") ?? .chatgpt
+        #endif
     }
     var activeConnection: String? { activeProfile?.connection }
     struct Setup {

@@ -2,6 +2,7 @@
 import AppKit
 import RexyClient
 import WebKit
+import SwiftUI
 
 /// Only compiled for the offline screenshot build. Never enumerate or capture other apps.
 @MainActor
@@ -21,13 +22,23 @@ enum DesktopScreenshots {
                                                          state: root.appendingPathComponent("state"), offline: true)
             let capture = DesktopScreenshotsWriter(window: window, directory: directory)
             try await capture.save("01-welcome")
-            model.setupProvider(for: nil)
-            try await waitFor { window.attachedSheet?.isVisible == true }
-            if let sheet = window.attachedSheet {
-                try await DesktopScreenshotsWriter(window: sheet, directory: directory).save("01-provider")
+            for provider in [Provider.chatgpt, .openai] {
+                model.sampleProvider = provider
+                model.setupProvider(for: nil)
+                try await waitFor { window.attachedSheet?.isVisible == true }
+                if let sheet = window.attachedSheet {
+                    let name = provider == .chatgpt ? "01-provider" : "01-api-key"
+                    try await DesktopScreenshotsWriter(window: sheet, directory: directory).save(name)
+                }
+                model.showingProviders = false
+                try await waitFor { window.attachedSheet == nil }
             }
-            model.showingProviders = false
-            try await waitFor { window.attachedSheet == nil }
+            let settings = NSWindow(contentViewController: NSHostingController(
+                rootView: DesktopSettings().environmentObject(model)))
+            settings.title = "Rexy Settings"
+            settings.center()
+            try await DesktopScreenshotsWriter(window: settings, directory: directory).save("01-settings")
+            settings.orderOut(nil)
             await model.resume(workspace, root: project)
             try await waitFor { model.sessionID != nil }
             try await tour(model, project: project, capture: capture)

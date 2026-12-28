@@ -195,10 +195,12 @@ struct ProviderSetup: View {
     private var preference: String { "desktop.model." + connection }
 
     private func updateIdentity() async {
+        #if !REXY_SCREENSHOTS
         guard provider == .chatgpt else { return }
         guard let profile = try? ProviderProfile(provider: .chatgpt, config: DesktopModel.support()) else { return }
         let result = try? await profile.account(binary: model.serverURL())
         if !Task.isCancelled { account = result }
+        #endif
     }
 
     private func invalidate() {
