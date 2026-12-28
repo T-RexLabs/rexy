@@ -4,6 +4,7 @@ public struct Session: Decodable, Identifiable, Sendable {
     public let session: String
     public let title: String?
     public let fallbackTitle: String?
+    public let activityMs: Int64?
     public let preview: String?
     public var id: String { session }
 

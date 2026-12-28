@@ -108,7 +108,6 @@ private struct WorkspaceWindow: View {
     @State private var sidebarWidth: CGFloat?
     @State private var chatWidth: CGFloat?
     @State private var query = ""
-    @State private var expanded = true
     @FocusState private var searching: Bool
 
     var body: some View {
@@ -147,12 +146,10 @@ private struct WorkspaceWindow: View {
         .onDisappear { model.tabs.appWindow.stop() }
         .onChange(of: model.root) {
             query = ""
-            expanded = true
         }
         .onChange(of: model.searchRequest) {
             if model.layout == .workspace { model.layout = .split }
             sidebarVisible = true
-            expanded = true
             searching = true
         }
         .sheet(isPresented: $model.showingProviders, onDismiss: model.finishSetup) {
@@ -214,7 +211,6 @@ private struct WorkspaceWindow: View {
                 Image(systemName: "magnifyingglass")
                 TextField("Search", text: $query, prompt: Text("Search").foregroundColor(FlightDeck.muted))
                     .focused($searching).textFieldStyle(.plain)
-                    .onChange(of: query) { expanded = true }
                     .onExitCommand {
                         query = ""
                         searching = false
@@ -243,38 +239,8 @@ private struct WorkspaceWindow: View {
             }
             .foregroundStyle(FlightDeck.muted)
             .padding(.horizontal, 9)
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 4) {
-                    if let root = model.root {
-                        Button { expanded.toggle() } label: {
-                            Label(root.lastPathComponent, systemImage: expanded ? "folder" : "folder.fill")
-                                .font(.headline).lineLimit(1).padding(8)
-                        }
-                        .help(root.path)
-                        if expanded { conversations }
-                    } else {
-                        Button("Open project…") { model.chooseProject(offline: true) }
-                            .padding(9)
-                    }
-                    ForEach(model.recent.filter { $0 != model.root }, id: \.self) { url in
-                        Menu {
-                            Button("Open Offline") { model.openProject(url, offline: true) }
-                            Button("Open with Provider…") { model.setupProvider(for: url) }
-                            Button("Use Rexy Configuration") { model.openProject(url, offline: false) }
-                        } label: {
-                            Label(url.lastPathComponent, systemImage: "folder").lineLimit(1)
-                        }
-                        .menuStyle(.borderlessButton).tint(FlightDeck.muted).help(url.path)
-                        .padding(8)
-                    }
-                }
-            }
-            Divider()
-            Button { model.setupProvider(for: model.root) } label: {
-                Label("Providers", systemImage: "sparkles")
-            }
-            .disabled(model.busy)
-            .padding(.horizontal, 9)
+            ProjectSidebar(query: query)
+            Hairline()
             SettingsLink { Label("Settings", systemImage: "gearshape") }
                 .padding(.horizontal, 9)
         }
@@ -303,29 +269,7 @@ private struct WorkspaceWindow: View {
         return term.isEmpty ? model.sessions : model.sessions.filter { $0.name.localizedStandardContains(term) }
     }
 
-    @ViewBuilder
-    private var conversations: some View {
-        let results = matches
-        if results.isEmpty && !query.isEmpty {
-            Text("No matching conversations").foregroundStyle(FlightDeck.muted).padding(8)
-        }
-        ForEach(results) { session in
-            let active = model.sessionID == session.id
-            Button { model.select(session.id) } label: {
-                HStack(spacing: 10) {
-                    Circle().fill(active ? FlightDeck.accent : .clear).frame(width: 6, height: 6)
-                    Text(session.name).lineLimit(active ? 2 : 1)
-                        .foregroundStyle(active ? FlightDeck.text : FlightDeck.muted)
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: 34)
-                .background(active ? FlightDeck.active : .clear, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
-                .contentShape(Rectangle())
-            }
-            .accessibilityAddTraits(active ? .isSelected : [])
-            .help(session.name)
-        }
-    }
+
 }
 
 struct TitleDragArea: NSViewRepresentable {

@@ -195,3 +195,11 @@ public actor Workspace {
         await connection.close()
     }
 }
+
+extension Workspace {
+    public func rename(_ id: String, title: String) async throws {
+        struct Title: Decodable { let title: String }
+        let result: Title = try await connection.call("session.rename", ["session": id, "title": title])
+        guard !result.title.isEmpty else { throw ClientError("Rexy did not confirm the new title.") }
+    }
+}

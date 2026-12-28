@@ -5,7 +5,7 @@ import SwiftUI
 @MainActor
 final class DesktopModel: ObservableObject {
     @Published private(set) var root: URL?
-    @Published private(set) var sessions: [Session] = []
+    @Published var sessions: [Session] = [] { didSet { recordHistory() } }
     @Published private(set) var sessionID: String?
     @Published private(set) var transcript = Transcript()
     @Published private(set) var connecting = false
@@ -46,7 +46,21 @@ final class DesktopModel: ObservableObject {
     @Published var composerRequest = UUID()
     @Published var recent: [URL] = []
 
-    private var workspace: Workspace?
+    @Published var projects: [String: ProjectHistory] = [:] {
+        didSet {
+            if let data = try? JSONEncoder().encode(projects) { UserDefaults.standard.set(data, forKey: Self.historyKey) }
+        }
+    }
+    var historyTarget: String?
+    init() {
+        if let data = UserDefaults.standard.data(forKey: Self.historyKey),
+           let stored = try? JSONDecoder().decode([String: ProjectHistory].self, from: data) {
+            projects = stored
+            recent = stored.keys.sorted().map { URL(fileURLWithPath: $0, isDirectory: true) }
+        }
+    }
+
+    var workspace: Workspace?
     private var activeProfile: ProviderProfile?
     private var stream: Task<Void, Never>?
     private struct Draft {
@@ -60,7 +74,7 @@ final class DesktopModel: ObservableObject {
     private var pending: Prompt?
 
     var title: String {
-        sessions.first { $0.id == sessionID }?.name ?? "New conversation"
+        root.flatMap { projects[$0.path]?.rows.first { $0.id == sessionID }?.name } ?? "New conversation"
     }
 
     var message: String {
@@ -138,15 +152,17 @@ final class DesktopModel: ObservableObject {
 
     func setupProvider(for target: URL?) {
         guard !busy, !showingProviders else { return }
+        historyTarget = nil
         providerTarget = target
         showingProviders = true
     }
 
     func finishSetup() {
-        defer { pendingProfile = nil; providerTarget = nil }
+        defer { pendingProfile = nil; providerTarget = nil; historyTarget = nil }
         guard let setup = pendingProfile else { return }
         if let providerTarget {
-            openProject(providerTarget, offline: false, setup: setup)
+            let requested = projects[providerTarget.path]?.provider == setup.profile.provider.rawValue ? historyTarget : nil
+            openProject(providerTarget, offline: false, setup: setup, requested: requested)
         } else {
             chooseProject(offline: false, setup: setup)
         }
@@ -165,7 +181,7 @@ final class DesktopModel: ObservableObject {
         openProject(url, offline: offline, setup: setup)
     }
 
-    func openProject(_ url: URL, offline: Bool, setup: Setup? = nil) {
+    func openProject(_ url: URL, offline: Bool, setup: Setup? = nil, requested: String? = nil) {
         guard !busy else { return }
         let reconnect = url.standardizedFileURL == root?.standardizedFileURL &&
             self.offline == offline && provider == setup?.profile.provider
@@ -195,7 +211,7 @@ final class DesktopModel: ObservableObject {
                         binary: binary, root: url, state: state, offline: offline, profile: setup?.profile
                     )
                     candidate = server
-                    initial = try await prepare(server, offline: offline, selected: setup?.selected)
+                    initial = try await prepare(server, offline: offline, selected: requested == nil ? setup?.selected : nil, session: requested)
                 } catch {
                     await candidate?.close()
                     candidate = nil
@@ -256,7 +272,7 @@ final class DesktopModel: ObservableObject {
     private func install(_ server: Workspace, root url: URL, initial: Initial) {
         workspace = server
         root = url
-        recent.removeAll { $0 == url }
+        recent.removeAll { $0.path == url.path }
         recent.insert(url, at: 0)
         activate(initial, on: server)
     }
@@ -371,6 +387,7 @@ final class DesktopModel: ObservableObject {
         tabs.appWindow.stop()
         tabs = saved?.tabs ?? WorkspaceTabs()
         sessionID = id
+        recordHistory()
         stream = Task { [weak self] in
             while !Task.isCancelled {
                 do {
@@ -387,6 +404,10 @@ final class DesktopModel: ObservableObject {
                     }
                     if let self {
                         self.review.receive(page, messages: self.transcript.messages, session: id, on: server)
+                    }
+                    if page.events.contains(where: { $0.kind == "ended" || $0.kind == "assistant" }) {
+                        let refreshed = try? await server.sessions()
+                        if !Task.isCancelled, let refreshed { self?.sessions = refreshed }
                     }
                     if !page.more {
                         try await Task.sleep(for: .milliseconds(500))

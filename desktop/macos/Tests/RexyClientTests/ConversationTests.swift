@@ -47,3 +47,19 @@ extension ConversationTests {
         XCTAssertNotNil(page.activity?.work)
     }
 }
+
+extension ConversationTests {
+    func testPersistentVisibleProjectHistory() throws {
+        let sessions = try JSONDecoder().decode([Session].self, from: Data("""
+        [{"session":"a","preview":"first line\\nprivate","activityMs":1000},{"session":"b","title":"Next"}]
+        """.utf8))
+        var history = ProjectHistory()
+        history.record(sessions, active: "a", provider: "offline")
+        history.pinned.insert("b")
+        XCTAssertEqual(history.visible(search: "", archive: false).map(\.id), ["b","a"])
+        history.archived.insert("b")
+        XCTAssertEqual(history.visible(search: "fir", archive: false).first?.name, "first line")
+        XCTAssertEqual(history.rows.first?.age(at: Date(timeIntervalSince1970: 3601)), "1h")
+        XCTAssertEqual(try JSONDecoder().decode(ProjectHistory.self, from: JSONEncoder().encode(history)), history)
+    }
+}
