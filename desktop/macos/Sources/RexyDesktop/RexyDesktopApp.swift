@@ -105,29 +105,42 @@ struct RexyDesktopApp: App {
 private struct WorkspaceWindow: View {
     @EnvironmentObject private var model: DesktopModel
     @State private var sidebarVisible = true
+    @State private var sidebarWidth: CGFloat?
+    @State private var chatWidth: CGFloat?
     @State private var query = ""
     @State private var expanded = true
     @FocusState private var searching: Bool
 
     var body: some View {
-        HSplitView {
-            if sidebarVisible && model.layout != .workspace {
-                sidebar.frame(minWidth: 184, idealWidth: 235, maxWidth: 300)
-            }
-            if model.layout != .workspace {
-                VStack(spacing: 0) {
-                    if !sidebarVisible { windowControls }
-                    ConversationView()
+        GeometryReader { proxy in
+            let showsSidebar = sidebarVisible && model.layout != .workspace
+            let columns = WorkspaceColumns(width: proxy.size.width, showsSidebar: showsSidebar,
+                                           split: model.layout == .split, sidebarWidth: sidebarWidth,
+                                           chatWidth: chatWidth)
+            HStack(spacing: 0) {
+                if showsSidebar {
+                    sidebar.frame(width: columns.sidebar)
+                    WorkspaceDivider(name: "Sidebar width", width: columns.sidebar, preference: $sidebarWidth)
                 }
-                .frame(minWidth: 320, idealWidth: 435)
-            }
-            if model.layout != .chat {
-                VStack(spacing: 0) {
-                    if model.layout == .workspace { windowControls }
-                    InspectorWorkspace(tabs: model.tabs)
+                if model.layout != .workspace {
+                    VStack(spacing: 0) {
+                        if !sidebarVisible { windowControls }
+                        ConversationView()
+                    }
+                    .frame(width: columns.chat)
+                    if model.layout == .split {
+                        WorkspaceDivider(name: "Conversation width", width: columns.chat, preference: $chatWidth)
+                    }
                 }
-                .frame(minWidth: 415, idealWidth: 710)
+                if model.layout != .chat {
+                    VStack(spacing: 0) {
+                        if model.layout == .workspace { windowControls }
+                        InspectorWorkspace(tabs: model.tabs)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
             }
+            .frame(width: proxy.size.width, height: proxy.size.height)
         }
         .ignoresSafeArea(.container, edges: .top)
         .background(FlightDeck.field)
@@ -178,12 +191,12 @@ private struct WorkspaceWindow: View {
                 .accessibilityLabel("Toggle sidebar")
         }
         .foregroundStyle(FlightDeck.muted)
-        .frame(height: 40).padding(.trailing, 8)
+        .frame(height: 50).padding(.trailing, 8)
         .background(TitleDragArea())
     }
 
     private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             windowControls
             Button {
                 model.select(UUID().uuidString)

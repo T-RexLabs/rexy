@@ -22,7 +22,7 @@ The script builds the Swift app, Rexy server, task checker and local Tree-sitter
 5. Collect several notes across tabs. Click a numbered pin or select an attached note in the composer to edit it. **Changes** lists the text, original geometry and proposed offsets before submission. Open a source tab from the list or remove a note. **Open Diff** displays a local unified diff with additions and deletions highlighted. Choose **Propose changes** to start a review.
 6. In **Files**, browse the open folder or choose **Open File**. Files open in separate read-only tabs. Use the filename filter, reload and wrap controls to inspect source. Narrow panes hide the folder list until you toggle it. The browser skips hidden entries and symlinks. The viewer reads regular UTF-8 files up to 1 MiB. Viewing a file or patch never attaches its contents to chat.
 7. Choose **App Window** to bring a running Mac app into the workspace. See below for sharing permissions and controls.
-8. Switch conversations and return. The app keeps tabs and drafts in memory for the open project. Use the two-arrow control to expand the workspace or the sidebar control in chat to hide it. Closing a tab preserves its attached notes. Opening another project or quitting closes live tabs and clears unsent drafts.
+8. Switch conversations and return. The app keeps tabs and drafts in memory for the open project. Drag the column dividers to resize or double-click to reset. Use the two-arrow control to expand the workspace or the sidebar control in chat to hide it. Closing a tab preserves its attached notes. Opening another project or quitting closes live tabs and clears unsent drafts.
 
 ## Connect a provider
 

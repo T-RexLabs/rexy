@@ -51,6 +51,7 @@ struct BrowserPane: View {
                                 browser.navigate()
                             }
                         }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(FlightDeck.field)
                     }
                 } else if browser.picking {

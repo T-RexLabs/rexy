@@ -64,9 +64,14 @@ struct ConversationView: View {
             Text("Sign in with ChatGPT, use an API key, or try a project offline.")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(FlightDeck.muted)
-            Button("Connect Provider…") { model.setupProvider(for: nil) }
-                .buttonStyle(.borderedProminent)
-                .foregroundStyle(FlightDeck.background)
+            Button { model.setupProvider(for: nil) } label: {
+                Label("Connect Provider…", systemImage: "sparkles")
+                    .font(.headline)
+                    .padding(.horizontal, 15).padding(.vertical, 9)
+                    .foregroundStyle(FlightDeck.background)
+                    .background(FlightDeck.accent, in: RoundedRectangle(cornerRadius: 6))
+            }
+            .buttonStyle(.plain)
             Button("Open Project Offline…") { model.chooseProject(offline: true) }
             Button("Use Rexy Configuration…") { model.chooseProject(offline: false) }
             Text("Offline replies use Rexy’s local test provider.")
@@ -164,8 +169,13 @@ struct ConversationView: View {
             }
             .contextMenu { copyMessage(event) }
         case "tool":
-            Label(event.name ?? "Tool", systemImage: "wrench")
-                .foregroundStyle(FlightDeck.working)
+            let name = event.name ?? "Tool"
+            let titles = ["workspace.read": "Read file", "workspace.search": "Searched project",
+                          "workspace.list": "Listed files", "workspace.apply_patch": "Prepared patch",
+                          "workspace.edit": "Prepared edit", "workspace.replace": "Prepared replacement"]
+            Label(titles[name] ?? name, systemImage: "checklist")
+                .font(.callout).foregroundStyle(FlightDeck.muted)
+                .help(name)
         default:
             Text(event.detail ?? event.reason ?? "Session paused")
                 .foregroundStyle(FlightDeck.warning)

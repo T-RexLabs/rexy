@@ -109,13 +109,15 @@ final class WindowCapture {
         self.output = sink
         self.stream = stream
         receive?(.sharing(WindowSource(pid: app.processID, bundleID: app.bundleIdentifier, name: app.applicationName)))
-        stream.startCapture { [weak self, weak stream] error in
-            Task { @MainActor in
-                guard let self, self.receive != nil else {
-                    if error == nil { try? await stream?.stopCapture() }
-                    return
+        Task { @MainActor [weak self] in
+            guard self?.stream === stream else { return }
+            do {
+                try await stream.startCapture()
+                if self?.stream !== stream { try? await stream.stopCapture() }
+            } catch {
+                if self?.stream === stream {
+                    self?.receive?(.ended("Couldn’t start sharing. Choose the window again."))
                 }
-                if error != nil { self.receive?(.ended("Couldn’t start sharing. Choose the window again.")) }
             }
         }
     }

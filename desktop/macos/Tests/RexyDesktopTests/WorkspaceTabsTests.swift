@@ -5,6 +5,17 @@ import XCTest
 @testable import RexyDesktop
 
 final class WorkspaceTabsTests: XCTestCase {
+    func testDefaultAndConstrainedColumnWidths() {
+        let standard = WorkspaceColumns(width: 1440, showsSidebar: true, split: true, sidebarWidth: nil, chatWidth: nil)
+        XCTAssertEqual(standard.sidebar, 259)
+        XCTAssertEqual(standard.chat, 461)
+        let minimum = WorkspaceColumns(width: 970, showsSidebar: true, split: true, sidebarWidth: 310, chatWidth: 700)
+        XCTAssertEqual(minimum.chat, 320)
+        XCTAssertEqual(970 - minimum.sidebar - minimum.chat - 2, 415)
+        let hidden = WorkspaceColumns(width: 970, showsSidebar: false, split: false, sidebarWidth: 200, chatWidth: 400)
+        XCTAssertEqual(hidden.chat, 970)
+    }
+
     @MainActor
     func testClosingTabsOnTheRightReleasesCaptureAndSelectsSurvivor() async throws {
         _ = NSApplication.shared
