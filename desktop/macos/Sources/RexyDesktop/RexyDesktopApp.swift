@@ -88,7 +88,8 @@ struct RexyDesktopApp: App {
                 Divider()
                 Text("Annotation shortcuts").font(.headline)
                 Text("V   Select and move     C   Comment     R   Draw region")
-                Text("Arrows   Nudge     Return   Add note     Esc   Cancel")
+                Text("Arrows   Nudge     Shift + arrows   Nudge by 10")
+                Text("Return   Add note     Esc   Cancel")
                 Text("Shortcuts apply when the annotation canvas has focus.")
                     .foregroundStyle(FlightDeck.muted)
             }

@@ -8,6 +8,22 @@ import RexyClient
 final class AnnotationTests: XCTestCase {
     let size = CGSize(width: 600, height: 400)
 
+    func testFloatingToolsAvoidBottomSelectionAndRespectSideMargins() throws {
+        for (x, y, expected) in [(240, 340, true), (15, 340, false), (240, 20, false)] {
+            let frame = CGRect(x: x, y: y, width: 60, height: 30)
+            let area = try XCTUnwrap(SurfaceSelection(region: frame, viewport: size, sourceSize: size))
+            XCTAssertEqual(area.prefersTopPalette(in: size), expected)
+        }
+    }
+
+    func testNudgeMeasuresSourceUnitsEvenWhenResized() throws {
+        let web = try XCTUnwrap(SurfaceSelection(tag: "p", geometry: [100, 100, 40, 40, 1200, 800],
+                                                  viewport: size, offset: .zero))
+        let step = CGSize(width: 1, height: -1)
+        XCTAssertEqual(web.nudged(by: step).sourceOffset, step)
+        XCTAssertEqual(web.resized(to: CGSize(width: 300, height: 160)).nudged(by: step).sourceOffset, step)
+    }
+
     func testRegionClipsReverseDragInScaledViewport() throws {
         let area = CGRect(x: 200, y: 120, width: -250, height: -80)
         let region = try XCTUnwrap(SurfaceSelection(region: area, viewport: size, sourceSize: CGSize(width: 1200, height: 800)))

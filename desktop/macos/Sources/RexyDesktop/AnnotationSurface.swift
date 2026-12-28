@@ -4,6 +4,14 @@ import SwiftUI
 enum PickTool: String, CaseIterable {
     case select = "Select and move", comment = "Comment", region = "Draw region"
 
+    var shortcut: String {
+        switch self {
+        case .select: "V"
+        case .comment: "C"
+        case .region: "R"
+        }
+    }
+
     var symbol: String {
         switch self {
         case .select: "cursorarrow"
@@ -24,6 +32,7 @@ protocol AnnotationSurface: AnyObject {
     var missedTarget: String { get }
 
     func sizeChanged(_ size: CGSize)
+    func endHover()
     func cancelLookup()
     func highlight(_ point: CGPoint, in viewport: CGSize)
     func inspect(at point: CGPoint, in size: CGSize, region: CGRect?,
@@ -45,7 +54,7 @@ extension AnnotationSurface {
     func nudge(_ delta: CGSize) {
         guard let current = history.current else { return }
         cancelLookup()
-        history.record(current.moved(by: delta))
+        history.record(current.nudged(by: delta))
     }
 
     func pick(start: CGPoint, delta: CGSize, in viewport: CGSize, comment: @escaping (SurfaceSelection) -> Void) {

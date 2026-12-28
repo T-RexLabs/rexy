@@ -6,6 +6,7 @@ struct SelectionCanvas<Surface: AnnotationSurface>: View {
     @EnvironmentObject private var model: DesktopModel
     let tabID: UUID
     let surface: Surface
+    var floatingTools = true
     @GestureState private var drag: DragGesture.Value?
     @FocusState private var focused: Bool
     @State private var cancelled = false
@@ -20,6 +21,8 @@ struct SelectionCanvas<Surface: AnnotationSurface>: View {
                         guard drag == nil else { return }
                         if case .active(let point) = phase {
                             surface.highlight(point, in: proxy.size)
+                        } else {
+                            surface.endHover()
                         }
                     }
                     .focusable()
@@ -29,14 +32,21 @@ struct SelectionCanvas<Surface: AnnotationSurface>: View {
                     .accessibilityLabel("Annotation canvas")
                     .accessibilityHint("V to move, C to comment, R to mark a region, Escape to exit.")
                 outlines(in: proxy.size).allowsHitTesting(false)
-                if let value = preview, drag == nil {
+                if let value = preview, drag == nil,
+                   !model.annotations.contains(where: {
+                       $0.surfaceID == surface.surfaceID && $0.selection?.resized(to: proxy.size) == value
+                   }) {
                     noteButton(for: value, in: proxy.size)
                 }
                 pins(in: proxy.size)
-                palette
-                    .scaleEffect(min(1, proxy.size.width / 245), anchor: .bottom)
-                    .padding(.bottom, 14)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                if floatingTools {
+                    let toTop = surface.history.current?.prefersTopPalette(in: proxy.size) == true
+                    AnnotationPalette(surface: surface) { focused = true }
+                        .padding(.vertical, 12)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: toTop ? .top : .bottom)
+                        .opacity(drag == nil ? 1 : 0)
+                        .allowsHitTesting(drag == nil)
+                }
             }
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
             .onAppear { focused = true }
@@ -46,7 +56,16 @@ struct SelectionCanvas<Surface: AnnotationSurface>: View {
     }
 
     private func handle(_ key: KeyPress) -> KeyPress.Result {
+        if key.modifiers == .command && key.key == "z" {
+            surface.undo()
+            return .handled
+        }
+        if key.modifiers == [.command, .shift] && key.characters.lowercased() == "z" {
+            surface.redo()
+            return .handled
+        }
         guard key.modifiers.intersection([.command, .control, .option]).isEmpty else { return .ignored }
+        let step: CGFloat = key.modifiers.contains(.shift) ? 10 : 1
         switch key.key {
         case .escape:
             if drag != nil {
@@ -58,10 +77,10 @@ struct SelectionCanvas<Surface: AnnotationSurface>: View {
         case "v": surface.tool = .select
         case "c": surface.tool = .comment
         case "r": surface.tool = .region
-        case .leftArrow: surface.nudge(CGSize(width: -1, height: 0))
-        case .rightArrow: surface.nudge(CGSize(width: 1, height: 0))
-        case .upArrow: surface.nudge(CGSize(width: 0, height: -1))
-        case .downArrow: surface.nudge(CGSize(width: 0, height: 1))
+        case .leftArrow: surface.nudge(CGSize(width: -step, height: 0))
+        case .rightArrow: surface.nudge(CGSize(width: step, height: 0))
+        case .upArrow: surface.nudge(CGSize(width: 0, height: -step))
+        case .downArrow: surface.nudge(CGSize(width: 0, height: step))
         case .return:
             if let value = surface.history.current { edit(value) }
         default: return .ignored
@@ -95,8 +114,17 @@ struct SelectionCanvas<Surface: AnnotationSurface>: View {
     @ViewBuilder
     private func outlines(in size: CGSize) -> some View {
         if let drag, surface.tool == .region, !cancelled {
-            box(CGRect(origin: drag.startLocation, size: drag.translation).standardized,
-                color: FlightDeck.working, dashed: true)
+            let rect = CGRect(origin: drag.startLocation, size: drag.translation)
+                .standardized.intersection(CGRect(origin: .zero, size: size))
+            if !rect.isNull {
+                box(rect, color: FlightDeck.working, dashed: true)
+                Text("\(Int(rect.width)) × \(Int(rect.height)) preview pt")
+                    .font(.caption.monospaced().bold())
+                    .padding(5)
+                    .foregroundStyle(FlightDeck.background)
+                    .background(FlightDeck.working, in: RoundedRectangle(cornerRadius: 4))
+                    .offset(x: max(0, min(rect.minX, size.width - 175)), y: max(0, rect.minY - 25))
+            }
         } else {
             if drag == nil, let hover = surface.hover, hover.bounds != preview?.bounds {
                 box(hover.bounds, color: FlightDeck.working.opacity(0.7))
@@ -110,11 +138,15 @@ struct SelectionCanvas<Surface: AnnotationSurface>: View {
                 let move = value.offset == .zero ? "" : "  Δ \(value.delta) \(value.unit.rawValue)"
                 Text(value.tag + move)
                     .font(.caption.monospaced().bold())
+                    .lineLimit(1)
                     .padding(5)
                     .foregroundStyle(FlightDeck.background)
                     .background(FlightDeck.accent, in: RoundedRectangle(cornerRadius: 4))
-                    .offset(x: max(0, min(rect.minX, size.width - 170)),
-                            y: max(0, rect.minY - 23))
+                    .fixedSize()
+                    .frame(maxWidth: min(230, size.width), alignment: .leading)
+                    .clipped()
+                    .offset(x: max(0, min(rect.minX, size.width - 230)),
+                            y: rect.minY >= 25 ? rect.minY - 25 : min(rect.maxY + 3, max(0, size.height - 25)))
             }
         }
     }
@@ -155,6 +187,7 @@ struct SelectionCanvas<Surface: AnnotationSurface>: View {
                         .shadow(radius: 3)
                 }
                 .help(pin.note.isEmpty ? pin.context : pin.note)
+                .accessibilityLabel("Edit note \(index + 1), \(pin.label)")
                 .buttonStyle(.plain)
                 .position(x: max(12, min(frame.maxX, size.width - 12)),
                           y: max(12, min(frame.minY, size.height - 12)))
@@ -162,12 +195,19 @@ struct SelectionCanvas<Surface: AnnotationSurface>: View {
         }
     }
 
-    private var palette: some View {
+}
+
+@MainActor
+struct AnnotationPalette<Surface: AnnotationSurface>: View {
+    let surface: Surface
+    var focusCanvas: () -> Void = {}
+
+    var body: some View {
         HStack(spacing: 4) {
             ForEach(PickTool.allCases, id: \.self) { tool in
                 Button {
                     surface.tool = tool
-                    focused = true
+                    focusCanvas()
                 } label: {
                     Image(systemName: tool.symbol)
                         .frame(width: 32, height: 30)
@@ -176,13 +216,14 @@ struct SelectionCanvas<Surface: AnnotationSurface>: View {
                                     in: RoundedRectangle(cornerRadius: 6))
                 }
                 .accessibilityLabel(tool.rawValue)
-                .help(tool.rawValue)
+                .help("\(tool.rawValue) (\(tool.shortcut))")
+                .accessibilityAddTraits(surface.tool == tool ? .isSelected : [])
             }
             Divider()
-            Button { surface.undo() } label: { Image(systemName: "arrow.uturn.backward").frame(width: 28) }
-                .disabled(!surface.history.canUndo).help("Undo selection or move")
-            Button { surface.redo() } label: { Image(systemName: "arrow.uturn.forward").frame(width: 28) }
-                .disabled(!surface.history.canRedo).help("Redo selection or move")
+            Button { surface.undo(); focusCanvas() } label: { Image(systemName: "arrow.uturn.backward").frame(width: 28) }
+                .disabled(!surface.history.canUndo).help("Undo selection or move (⌘Z)")
+            Button { surface.redo(); focusCanvas() } label: { Image(systemName: "arrow.uturn.forward").frame(width: 28) }
+                .disabled(!surface.history.canRedo).help("Redo selection or move (⇧⌘Z)")
             Divider()
             Button { surface.picking = false } label: { Image(systemName: "xmark").frame(width: 28) }
                 .help("Exit annotation mode")

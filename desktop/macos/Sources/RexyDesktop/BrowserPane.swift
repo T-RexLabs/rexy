@@ -40,12 +40,14 @@ struct BrowserPane: View {
                             .background(FlightDeck.field)
                     } else {
                         ContentUnavailableView {
-                            Label("Open a website", systemImage: "globe")
+                            Label(browser.issue == nil ? "Open a website" : "Couldn’t open this page",
+                                  systemImage: browser.issue == nil ? "globe" : "exclamationmark.triangle")
                         } description: {
-                            Text("Enter a URL above or start a local server and open its address.")
+                            Text(browser.issue == nil ? "Enter a URL above or start a local server and open its address."
+                                 : "Check the address and that the server is running.")
                         } actions: {
-                            Button("Open localhost:3000") {
-                                browser.address = "http://localhost:3000"
+                            Button(browser.issue == nil ? "Open localhost:3000" : "Try Again") {
+                                if browser.issue == nil { browser.address = "http://localhost:3000" }
                                 browser.navigate()
                             }
                         }
@@ -73,21 +75,39 @@ struct BrowserPane: View {
                 .disabled(!browser.canGoBack).help("Back")
             Button { browser.webView.goForward() } label: { Image(systemName: "chevron.right") }
                 .disabled(!browser.canGoForward).help("Forward")
-            Button { browser.webView.reload() } label: { Image(systemName: "arrow.clockwise") }
-                .disabled(!browser.pageLoaded).help("Reload")
+            Button {
+                if browser.loading { browser.stopLoading() } else { browser.webView.reload() }
+            } label: { Image(systemName: browser.loading ? "xmark" : "arrow.clockwise") }
+                .disabled(!browser.loading && !browser.pageLoaded)
+                .help(browser.loading ? "Stop loading" : "Reload")
+                .accessibilityLabel(browser.loading ? "Stop loading" : "Reload")
             HStack {
                 Image(systemName: "globe").foregroundStyle(FlightDeck.muted)
                 TextField("Website address", text: $browser.address)
                     .focused($addressFocused)
                     .textFieldStyle(.plain)
                     .onSubmit { browser.navigate() }
+                    .onExitCommand {
+                        if let url = browser.webView.url { browser.address = url.absoluteString }
+                        browser.issue = nil
+                        addressFocused = false
+                    }
                 Button { browser.navigate() } label: { Image(systemName: "arrow.right.circle") }
                     .help("Go")
             }
             .padding(8)
             .background(FlightDeck.panel, in: RoundedRectangle(cornerRadius: 8))
-            Button { browser.picking.toggle() } label: {
-                Label("Annotate", systemImage: "cursorarrow.rays")
+            .overlay {
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(addressFocused ? FlightDeck.working : .clear)
+                    .allowsHitTesting(false)
+            }
+            Button {
+                addressFocused = false
+                browser.picking.toggle()
+            } label: {
+                Label(browser.picking ? "Done" : "Annotate",
+                      systemImage: browser.picking ? "checkmark" : "cursorarrow.rays")
                     .fixedSize()
                     .padding(8)
                     .foregroundStyle(browser.picking ? FlightDeck.background : FlightDeck.text)
@@ -124,11 +144,17 @@ struct BrowserPane: View {
             }
             Spacer()
             Menu("\(browser.zoom)%") {
+                Button("Reset to Actual Size") { browser.zoom = 100 }
+                    .keyboardShortcut("0")
+                    .disabled(browser.zoom == 100)
+                Divider()
                 Picker("Zoom", selection: $browser.zoom) {
                     ForEach([75, 90, 100, 110, 125, 150], id: \.self) { Text("\($0)%").tag($0) }
                 }
             }
             .fixedSize()
+            .help("Page zoom")
+            .accessibilityLabel("Page zoom, \(browser.zoom) percent")
             Button {
                 model.tabs.show(.changes)
             } label: {

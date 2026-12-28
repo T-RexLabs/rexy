@@ -73,6 +73,9 @@ final class WorkspaceTabsTests: XCTestCase {
 
         browser.picking = true
         let point = CGPoint(x: 40, y: 40)
+        browser.highlight(.zero, in: size)
+        browser.highlight(point, in: size)
+        try await waitFor { browser.hover?.tag == "button" }
         let drag = CGSize(width: 16, height: 12)
         browser.pick(start: point, delta: drag, in: size) { _ in XCTFail("Move opened the editor") }
         try await waitFor { browser.history.current != nil || browser.issue != nil }

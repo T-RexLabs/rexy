@@ -88,6 +88,11 @@ public struct SurfaceSelection: Sendable, Equatable {
         return copy
     }
 
+    public func nudged(by units: CGSize) -> Self {
+        moved(by: CGSize(width: units.width * viewport.width / sourceSize.width,
+                         height: units.height * viewport.height / sourceSize.height))
+    }
+
     public func moved(by delta: CGSize) -> Self {
         guard !isRegion, delta.width.isFinite, delta.height.isFinite else { return self }
         var copy = self
@@ -99,6 +104,11 @@ public struct SurfaceSelection: Sendable, Equatable {
 
     public var destination: CGRect {
         bounds.offsetBy(dx: offset.width, dy: offset.height)
+    }
+
+    public func prefersTopPalette(in size: CGSize) -> Bool {
+        let footprint = CGRect(x: (size.width - 240) / 2, y: size.height - 70, width: 240, height: 70)
+        return destination.intersects(footprint) && destination.minY > 70
     }
 
     public var sourceOffset: CGSize {

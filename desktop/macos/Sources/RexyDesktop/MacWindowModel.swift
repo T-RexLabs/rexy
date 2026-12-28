@@ -140,7 +140,8 @@ final class MacWindowModel: AnnotationSurface {
         history.resize(to: size)
     }
 
-    func cancelLookup() { hover = nil }
+    func endHover() { hover = nil }
+    func cancelLookup() { endHover() }
 
     func highlight(_ point: CGPoint, in viewport: CGSize) {
         guard picking, tool != .region else { return }

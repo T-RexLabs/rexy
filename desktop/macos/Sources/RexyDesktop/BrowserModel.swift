@@ -56,9 +56,11 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     private(set) var hover: SurfaceSelection?
     var history = SelectionHistory()
     private var lookup = UUID()
-    private var hoverBusy = false
+    @ObservationIgnored private var hoverBusy = false
+    @ObservationIgnored private var queuedHover: CGPoint?
     private var closed = false
     private var titleObservation: NSKeyValueObservation?
+    private var urlObservation: NSKeyValueObservation?
 
     init(store: WKWebsiteDataStore) {
         let config = WKWebViewConfiguration()
@@ -66,6 +68,16 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
         webView = WKWebView(frame: .zero, configuration: config)
         super.init()
         webView.navigationDelegate = self
+        urlObservation = webView.observe(\.url, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                guard let self, !self.closed, self.pageLoaded, let url = self.webView.url,
+                      self.address != url.absoluteString else { return }
+                self.address = url.absoluteString
+                self.picking = false
+                self.canGoBack = self.webView.canGoBack
+                self.canGoForward = self.webView.canGoForward
+            }
+        }
         // WebKit can deliver the first title after didFinish. Client-side routes can change it again.
         titleObservation = webView.observe(\.title, options: [.new]) { [weak self] _, _ in
             Task { @MainActor [weak self] in
@@ -77,6 +89,8 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     func close() {
         closed = true
         picking = false
+        urlObservation?.invalidate()
+        urlObservation = nil
         titleObservation?.invalidate()
         titleObservation = nil
         openLink = nil
@@ -89,6 +103,12 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
         guard let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
               let host = url.host, !host.isEmpty else { return false }
         return url.user == nil && url.password == nil
+    }
+
+    func stopLoading() {
+        webView.stopLoading()
+        loading = false
+        issue = nil
     }
 
     func navigate() {
@@ -153,7 +173,10 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     }
 
     private func failed(_ error: Error) {
-        guard (error as NSError).code != NSURLErrorCancelled else { return }
+        guard (error as NSError).code != NSURLErrorCancelled else {
+            if !webView.isLoading { loading = false }
+            return
+        }
         loading = false
         issue = error.localizedDescription
     }
@@ -174,15 +197,29 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     func cancelLookup() {
         lookup = UUID()
         hoverBusy = false
+        queuedHover = nil
         hover = nil
     }
 
+    func endHover() {
+        if hoverBusy { cancelLookup() } else { hover = nil }
+    }
+
     func highlight(_ point: CGPoint, in viewport: CGSize) {
-        guard picking, !hoverBusy, tool != .region else { return }
+        guard picking, tool != .region else { return }
+        guard !hoverBusy else {
+            queuedHover = point
+            return
+        }
         hoverBusy = true
         inspect(at: point, in: viewport, region: nil) { [weak self] value in
-            self?.hoverBusy = false
-            self?.hover = value
+            guard let self else { return }
+            self.hoverBusy = false
+            if self.hover != value { self.hover = value }
+            if let next = self.queuedHover {
+                self.queuedHover = nil
+                self.highlight(next, in: viewport)
+            }
         }
     }
 

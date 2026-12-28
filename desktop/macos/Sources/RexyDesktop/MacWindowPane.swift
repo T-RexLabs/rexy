@@ -24,6 +24,12 @@ struct MacWindowPane: View {
                 toolbar(source)
                 Divider()
                 preview(frame)
+                if window.picking {
+                    AnnotationPalette(surface: window)
+                        .padding(.bottom, 10)
+                        .frame(maxWidth: .infinity)
+                        .background(FlightDeck.background)
+                }
                 Divider()
                 footer
             } else if !window.choices.isEmpty {
@@ -125,7 +131,7 @@ struct MacWindowPane: View {
                     .resizable()
                     .allowsHitTesting(false)
                 if window.picking {
-                    SelectionCanvas(tabID: tabID, surface: window)
+                    SelectionCanvas(tabID: tabID, surface: window, floatingTools: false)
                         .onAppear { window.sizeChanged(size) }
                 }
             }
