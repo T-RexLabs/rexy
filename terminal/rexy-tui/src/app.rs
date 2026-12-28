@@ -188,6 +188,7 @@ pub(crate) struct Line {
     pub(crate) anchor: i64,
     pub(crate) metadata: MessageMetadata,
     pub(crate) edit: Option<Preview>,
+    pub(crate) delegated_edit: Option<i64>,
     pub(crate) command_expanded: Option<bool>,
     markdown: OnceCell<crate::markdown::Document>,
 }
@@ -226,6 +227,7 @@ impl Line {
             anchor,
             metadata,
             edit: None,
+            delegated_edit: None,
             markdown: OnceCell::new(),
             command_expanded: None,
         }
@@ -281,7 +283,7 @@ impl Phase {
             Self::Ready => "Ready",
             Self::Starting => "Starting…",
             Self::Queued => "Queued",
-            Self::WaitingForAgent => "Waiting for sub-agent",
+            Self::WaitingForAgent => "Waiting for sub-agent results",
             Self::Running => "Working",
             Self::Pausing => "Pausing",
             Self::Paused => "Paused",

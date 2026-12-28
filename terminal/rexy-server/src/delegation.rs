@@ -21,6 +21,7 @@ pub(crate) use gate::{offer, Gate};
 pub(crate) struct Policy {
     pub(crate) default_mode: rexy_protocol::DelegationMode,
     pub(crate) project: bool,
+    pub(crate) review_patches: bool,
 }
 
 impl Policy {
@@ -32,7 +33,7 @@ impl Policy {
         crate::mode::delegation(store, session, self.default_mode)
     }
 
-    pub(crate) fn status(self, store: &Store, session: &str) -> Value {
+    pub(crate) fn status(self, store: &Store, session: &str, edits: &crate::edits::Edits) -> Value {
         use rexy_protocol::DelegationMode;
         let mode = self.mode(store, session).unwrap_or(DelegationMode::Off);
         let guidance = match mode {
@@ -42,8 +43,19 @@ impl Policy {
         };
         let mut status =
             json!({"mode":mode, "project_requested":self.project, "guidance":guidance});
-        if let Ok(Some(stops)) = suspended_assignments(store, session) {
-            status["suspended"] = stops;
+        if let Ok(children) = current_children(store, session) {
+            let stopped: Vec<_> = children
+                .iter()
+                .filter_map(|child| {
+                    Some(json!({
+                        "goal_id": child.goal_id, "reason": child.suspension.as_ref()?
+                    }))
+                })
+                .collect();
+            if !stopped.is_empty() {
+                status["suspended"] = json!(stopped);
+            }
+            crate::implementation::patches::describe(store, session, edits, &children, &mut status);
         }
         status
     }
@@ -51,23 +63,23 @@ impl Policy {
 
 const GUIDANCE: &str = "Handle simple tasks alone. Manual needs a direct request or trusted directive. Otherwise record steps and acceptance in update_plan. Delegate only independent work with a clear benefit, in one batch of up to four. Ask requires approval. If declined, continue alone. Omit secrets. Resolve findings in the parent and combine duplicate owner decisions into one question.";
 
-/// Share only the current request's stopped assignments, without child transcripts.
-fn suspended_assignments(
+pub(crate) fn current_children(
     store: &Store,
     session: &str,
-) -> Result<Option<Value>, harness_store::Error> {
+) -> Result<Vec<harness_store::ChildStatus>, harness_store::Error> {
     if !store.current_request_has_children(session)? {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     let Some((source, _)) = store.latest_user_message(session)? else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
-    let stopped: Vec<_> = store
-        .children_for_request(session, crate::app::ACTOR, source)?
-        .into_iter()
-        .filter_map(|child| Some(json!({"goal_id": child.goal_id, "reason": child.suspension?})))
-        .collect();
-    Ok((!stopped.is_empty()).then(|| json!(stopped)))
+    store.children_for_request(session, crate::app::ACTOR, source)
+}
+
+pub(crate) fn overlapping_paths(left: &str, right: &str) -> bool {
+    let left = std::path::PathBuf::from(left.to_uppercase());
+    let right = std::path::PathBuf::from(right.to_uppercase());
+    left.starts_with(&right) || right.starts_with(&left)
 }
 
 pub(crate) fn files(arguments: &Value) -> Result<Vec<String>, &'static str> {
@@ -450,7 +462,7 @@ impl TurnTool for Wait {
     }
 
     fn description(&self) -> &'static str {
-        "Wait for one active sub-agent using its spawn receipt goal ID. Resume on result or after 30 seconds. Check host.delegation.suspended first. For suspended assignments complete what you can within scope, then report any gap and its cause. Never ask the user to retrieve an internal report."
+        "Use one subagent.wait call per active goal ID from spawn receipts. Send calls together to wait for several results. Resume when all requested results arrive, the user sends a message or the shared 30-second limit expires. Check host.delegation.suspended first. For suspended assignments complete what you can within scope, then report any gap and its cause. Never ask the user to retrieve an internal report."
     }
 
     fn argument_schema(&self) -> Value {

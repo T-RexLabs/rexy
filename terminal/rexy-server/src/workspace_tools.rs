@@ -608,13 +608,29 @@ fn text_read(page: &ReadPage, path: &str) -> Value {
     })
 }
 
+// The full page already failed. Discard at least one item, then keep every
+// prefix that might fit. The caller checks the exact envelope and cursor again.
+fn trim_oversized<T: Serialize>(items: &mut Vec<T>) -> Result<(), workspace::Error> {
+    items.pop().ok_or(workspace::Error::Unavailable)?;
+    let mut bytes = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        serde_json::to_writer(&mut bytes, item).map_err(|_| workspace::Error::Unavailable)?;
+        // There is one comma before each item except the first.
+        if bytes.len() + index > OUTPUT_BYTES {
+            items.truncate(index);
+            break;
+        }
+    }
+    Ok(())
+}
+
 fn fit<T: Serialize>(mut page: Page<T>) -> Result<Value, workspace::Error> {
     loop {
         let bytes = serde_json::to_vec(&page).map_err(|_| workspace::Error::Unavailable)?;
         if bytes.len() <= OUTPUT_BYTES {
             return serde_json::from_slice(&bytes).map_err(|_| workspace::Error::Unavailable);
         }
-        page.items.pop();
+        trim_oversized(&mut page.items)?;
         page.truncated = true;
     }
 }
@@ -625,7 +641,7 @@ fn fit_search(mut page: SearchPage) -> Result<Value, workspace::Error> {
         if bytes.len() <= OUTPUT_BYTES {
             return serde_json::from_slice(&bytes).map_err(|_| workspace::Error::Unavailable);
         }
-        page.items.pop();
+        trim_oversized(&mut page.items)?;
         page.truncated = true;
         page.next = page.items.last().map(workspace::SearchMatch::cursor);
         page.incomplete |= page.items.is_empty();
@@ -652,19 +668,77 @@ mod tests {
     }
 
     #[test]
+    fn dense_literal_search_checks_for_interruption_in_batches(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let text = format!("{}åland\r\n", "x\n".repeat(65_536));
+        std::fs::write(root.path().join("dense.txt"), text)?;
+        let workspace = Workspace::open(root.path())?;
+        let Arguments::Search { path, options } =
+            Kind::Search.parse(&json!({"path":"dense.txt","query":"åland"}))?
+        else {
+            return Err("expected search arguments".into());
+        };
+        let checks = Cell::new(0);
+        let page = workspace
+            .search(&path, &options, &|| {
+                checks.set(checks.get() + 1);
+                false
+            })
+            .map_err(workspace::Error::code)?;
+        assert_eq!(
+            json!(page)["items"],
+            json!([{"path":"dense.txt","line":65537,"text":"åland"}])
+        );
+        assert!(checks.get() < 1024, "{} interruption checks", checks.get());
+        Ok(())
+    }
+
+    #[test]
+    fn resumed_search_keeps_context_before_the_cursor() -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let text = "åland\r\n\r\nåland\r\nslut";
+        std::fs::write(root.path().join("names.txt"), text)?;
+        let workspace = Workspace::open(root.path())?;
+        let page = search_page(
+            &workspace,
+            &json!({"path":"names.txt","query":"^åland$","regex":true,"context":2,
+                    "after":{"path":"names.txt","line":1}}),
+        )?;
+        assert_eq!(
+            page["items"],
+            json!([{"path":"names.txt","line":3,"text":"åland",
+            "context":"1: åland\n2: \n3: åland\n4: slut\n",
+            "revision":workspace::text_revision(text)}])
+        );
+        Ok(())
+    }
+
+    #[test]
     fn search_continuation_preserves_every_match_across_output_and_hit_limits(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
         std::fs::create_dir(root.path().join("a"))?;
-        let contents = format!("needle {}\n", "x".repeat(240)).repeat(23);
+        let contents = format!("needle {}\n", "å\"\t".repeat(60)).repeat(23);
         std::fs::write(root.path().join("a/source.rs"), &contents)?;
         std::fs::write(root.path().join("a.rs"), &contents)?;
         let workspace = Workspace::open(root.path())?;
         let mut args = json!({"path":".","query":"needle","context":1});
         let mut observed = Vec::new();
+        let mut previous: Option<Value> = None;
         for _ in 0..46 {
             let page = search_page(&workspace, &args)?;
             assert_eq!(page["incomplete"], false);
+            assert!(fits(&page).map_err(workspace::Error::code)?);
+            if let Some(mut extended) = previous.take() {
+                let next = &page["items"][0];
+                extended["items"]
+                    .as_array_mut()
+                    .ok_or("items")?
+                    .push(next.clone());
+                extended["next"] = json!({"path":next["path"],"line":next["line"]});
+                assert!(!fits(&extended).map_err(workspace::Error::code)?);
+            }
             for item in page["items"].as_array().ok_or("missing items")? {
                 observed.push((
                     item["path"].as_str().ok_or("path")?.to_owned(),
@@ -676,6 +750,7 @@ mod tests {
                 break;
             }
             args["after"] = page["next"].clone();
+            previous = Some(page);
         }
         let expected: Vec<_> = ["a/source.rs", "a.rs"]
             .into_iter()
@@ -1030,6 +1105,35 @@ mod tests {
                 .err(),
             Some("workspace_search_context_must_be_0_to_10")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_listing_keeps_the_largest_prefix_without_encoding_every_suffix(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        struct Counted<'a>(&'a Cell<usize>, &'a str);
+        impl Serialize for Counted<'_> {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                self.0.set(self.0.get() + 1);
+                serializer.serialize_str(self.1)
+            }
+        }
+
+        let calls = Cell::new(0);
+        let name = "å\"".repeat(75);
+        let page = Page {
+            items: (0..500).map(|_| Counted(&calls, &name)).collect(),
+            truncated: false,
+        };
+        let mut result = fit(page).map_err(workspace::Error::code)?;
+        assert_eq!(result["truncated"], true);
+        assert!(fits(&result).map_err(workspace::Error::code)?);
+        result["items"]
+            .as_array_mut()
+            .ok_or("items")?
+            .push(json!(name));
+        assert!(!fits(&result).map_err(workspace::Error::code)?);
+        assert!(calls.get() < 2_000, "{} item encodings", calls.get());
         Ok(())
     }
 

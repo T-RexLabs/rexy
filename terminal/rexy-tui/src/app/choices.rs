@@ -47,6 +47,7 @@ impl Panel {
             Self::Setting(..) => "↑↓ Move  Enter Apply  Esc Back",
             Self::Children(children) => match children.get(index) {
                 Some(child) if child.can_review() => "Enter Inspect  P Review patch  Esc Back",
+                Some(child) if child.has_patch() => "Enter Inspect  P View patch  Esc Back",
                 Some(child) if child.can_cancel() => "Enter Inspect  C Cancel agent  Esc Back",
                 _ => "↑↓ Move  Enter Inspect  Esc Back",
             },

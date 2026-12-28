@@ -809,13 +809,23 @@ fn workspace_store(state: &Path) -> Result<harness_store::Store, Failure> {
 }
 
 fn session_fixture() -> Result<(tempfile::TempDir, TcpListener, Server, Call), Failure> {
+    session_with_settings("")
+}
+
+fn session_with_settings(
+    extra: &str,
+) -> Result<(tempfile::TempDir, TcpListener, Server, Call), Failure> {
     let root = tempfile::tempdir()?;
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     listener.set_nonblocking(true)?;
     let config = root.path().join("user.lua");
     fs::write(
         &config,
-        settings("openai", "chat/completions", listener.local_addr()?.port()),
+        settings("openai", "chat/completions", listener.local_addr()?.port()).replacen(
+            "return {",
+            &format!("return {{{extra}"),
+            1,
+        ),
     )?;
     let project = root.path().join("project");
     fs::create_dir(&project)?;

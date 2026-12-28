@@ -164,6 +164,7 @@ impl Args {
         let policy = crate::delegation::Policy {
             default_mode: defaults.mode,
             project: settings.project_delegation,
+            review_patches: defaults.review_patches,
         };
         let workers = self.sub_agent_workers.or(defaults.max_workers).unwrap_or(5);
         (policy, workers)

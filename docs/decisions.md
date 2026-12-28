@@ -508,6 +508,20 @@ A native test that starts Seatbelt can fail under a second Seatbelt policy. Gran
 
 The embedded Cedar policy keeps ordinary approvals and reusable grants confined. It blocks escalation in Restricted and when the host cannot grant unrestricted network access. Existing automatic review assumes offline execution. Only the operator can opt into independent review of eligible escalations in Trusted. The reviewer receives the actual file and network scope. A decision covers one invocation in the live workspace. It does not bind the contents of scripts or dependencies. The independent verifier and its evidence rules are unchanged.
 
+## Index saved sessions and workspace history
+
+Schema 46 adds SQLite indexes without rewriting session records. The catalog needs the largest timestamp even if a later record has an earlier timestamp. Preview and title queries need the first delivered prompts in inbox order. Recovery uses a separate sequence limit for the visible page, the latest delivery and the saved reply. Only inherited events require a lookup in the source session.
+
+The workspace search index orders eligible events by time. The query still checks ownership, suppression and nonempty text before applying the record limit. A persistent full-text index would duplicate searchable content and require synchronization when replies are suppressed. The full-text projection stays in memory.
+
+The indexes increase storage, write work and archive verification time. The [measurements](acceptance.md#session-recovery-and-catalog-indexes) cover these costs. The existing migration transaction creates the indexes and checks references before commit. Older servers require a pre-upgrade archive.
+
+## Limit verification history indexes to verification events
+
+A search for a rare verification event can inspect every newer message before it reaches the first match. Schema 47 indexes only events whose kind is `verification`. The workspace lookup uses time order. The session lookup first selects the session, then uses time order. Both use the implicit rowid for ties. A single time index still left SQLite scanning unrelated event kinds for scoped searches.
+
+Direct kind filters allow SQLite to select these indexes. The existing time index still serves unrestricted searches, including the terminal's `/search-history` command. The new indexes do not include verification errors or change verdicts, evidence, ownership checks, suppression or result limits. The [measurements](acceptance.md#sparse-verification-history) include write and storage costs.
+
 ## Set delegation policy once and admit one group per user message
 
 Rexy can identify independent work while it plans. A user should be able to describe the result without selecting worker flags. Starting extra model calls can consume quota and expose workspace content. A launch prompt for every request interrupted explicitly delegated work. Auto now permits eligible proposals by default. Ask restores group review, Manual requires an instruction and Off blocks new assignments. A saved session preference overrides the user configuration. The workspace cannot change the user default or worker count.
@@ -516,7 +530,7 @@ The server shares five workers across sessions by default. The separate admissio
 
 The decision applies to a single saved model response. An earlier dispatch for the same owner message blocks another group, including after a decline or restart. This can leave part of a group unstarted after an interruption. A new request can propose work again. Ordinary startup excludes earlier child jobs, even when a new group activates the workers. Resuming queued work requires an explicit server option.
 
-The existing session preferences, turn records and action history supply the decision inputs. No schema or verification contract changes are needed. Child runs use bounded workers. Their results still need review, and applying a private patch requires separate operator approval.
+The existing session preferences, turn records and action history supply the decision inputs. No schema or verification contract changes are needed. Child runs use bounded workers. The parent remains responsible for checking the result.
 
 ## Keep the original workspace for concurrent implementation
 
@@ -524,7 +538,7 @@ The parent can change unrelated files while a child prepares a private patch. Re
 
 The server holds at most 16 original trees across sessions to limit temporary storage. The registry lock protects only the map. A reader keeps its tree alive until it releases its reference. Failed admissions release the original immediately. A completed, cancelled or suspended run without a lease or pending activation releases it after settlement. Recovery without the temporary tree still requires the original filtered contents and directory identity.
 
-For new assignments, approval checks the directory identity, protected paths and all target files under the edit lock. It compares contents, executable flags and absence for additions. A conflict blocks the complete patch before the first write. The operator still approves the exact proposal digest. Older assignments retain the full workspace check. A successful child check covers only the private input and patch. The parent remains responsible for integration and verification.
+For new assignments, the parent checks the directory identity, protected paths and all target files under the edit lock. It compares contents, executable flags and absence for additions. A conflict blocks the complete patch before the first write. The decision binds the exact proposal digest. Older assignments retain the full workspace check. A successful child check covers only the private input and patch. The parent remains responsible for integration and verification.
 
 ## Keep an answer on the original request
 
@@ -539,3 +553,25 @@ The stored event kind and schema are unchanged. Existing answers use the new lab
 The first explorer result could leave the parent without an owner source. The next wait for a sibling then failed. Taking the latest user message unconditionally could associate an old report with a different request.
 
 The store traces an imported result through its consumed inbox entry and the current child and parent attempts. It uses the original delegation source only when it matches the owner message at the delivery boundary. Mixed deliveries still fail closed. The report text supplies no authority. The wait still checks the lease, actor and assignment. This uses the existing schema and leaves saved turns unchanged.
+
+## Apply delegated changes under the parent’s edit authority
+
+A parent with permission to edit recreated a frontend while a private patch for the same files waited for approval. This made the proposal obsolete. Work mode now reserves the assigned paths during the request and lets the parent apply a completed patch before its next model call. Children still write only to private copies. If a child stops without submitting a proposal, the parent can take over.
+
+The parent worker acts on newly imported results under its session lease after the inbox transaction commits. The assignment and the current user configuration must both allow automatic application. Older assignments default to manual review. The parent checks the request, attempts, provider selection, workspace and current edit permission. The edit ledger distinguishes automatic decisions from operator decisions. Both use the same lock, target checks and recovery path. Reading history cannot apply a patch. An interruption after import can leave a proposal for manual review.
+
+The user can require review with `delegation.review_patches = true`. A project cannot grant this authority. Command approvals and the verification contract are unchanged. The displayed patch state describes the workspace edit and does not change the child goal verdict.
+
+A large successful private patch could also exhaust the next request budget because the model output repeated the recorded tool arguments. For a single successful large patch, the implementation worker keeps the tool intent and result in context and omits the duplicate model output. The original events, limits and evidence stay intact.
+
+## Keep failed drafts private and make automatic edits reversible
+
+A successful private patch is useful for further tests. It can become obsolete when a replacement fails. The implementation worker checks the final requested patch against the saved tool outcome before delivering a proposal. A failed or rejected replacement withholds the earlier draft. A failed check blocks delivery for its exact patch until that check succeeds. The parent receives the reason and can take over. This decision uses recorded calls and results. The wording of the child reply grants no authority.
+
+An automatically applied patch changes the workspace under the parent’s edit permission. The owning session can inspect and reverse it through the ordinary edit history. Pending proposals and operator decisions keep their separate review path. The reverse edit needs its own approval and the workspace must still match every file in the patch. No change to goal verification, contract identity or the database schema is required.
+
+## Share one deadline across waits in a model turn
+
+A parent can request two independent results in the same response. Schema 47 treated the second goal as a conflicting replay. Schema 48 keeps one wait per model input and child goal. The store still checks the owner message, parent attempt and child attempt. Each additional call uses the first wait’s deadline. Replaying a call cannot change its target attempt or extend the wait.
+
+The worker imports available results before it checks the outstanding waits. It releases its lease and schedules the next wake in one transaction. If any requested result arrived after inbox import, the worker wakes immediately to collect it. The model resumes when all requested results have been imported, the deadline expires or a new owner message interrupts the wait. This uses the existing tool arguments and does not change the number of agents allowed to start.

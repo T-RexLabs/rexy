@@ -27,7 +27,7 @@ mod session_view;
 mod snapshots;
 pub use message_queue::QueuedMessage;
 pub use session_activity::ActiveWork;
-pub use session_view::{ConversationView, SessionDetails};
+pub use session_view::{ConversationView, SessionDetails, SessionTitleReader};
 mod routing;
 mod timers;
 mod tool_history;

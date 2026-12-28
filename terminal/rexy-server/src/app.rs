@@ -807,11 +807,23 @@ impl Server {
             .store
             .session_tags(ACTOR)
             .map_err(|error| store_error(&error))?;
+        // Returning the statement to the cache between rows can force a recompile.
+        let mut titles = self
+            .store
+            .session_title_reader()
+            .map_err(|error| store_error(&error))?;
         let catalog = sessions
             .into_iter()
             .filter(|session| require_id(&session.id).is_ok())
             .map(|session| {
-                let fallback_title = self.fallback_title(&session.id, session.title.as_deref())?;
+                let fallback_title = if session.title.is_some() {
+                    None
+                } else {
+                    let inputs = titles
+                        .inputs(&session.id)
+                        .map_err(|error| store_error(&error))?;
+                    crate::session_title::fallback(&inputs)
+                };
                 Ok(SessionSummary {
                     tags: tags.remove(&session.id).unwrap_or_default(),
                     session: session.id,
@@ -825,21 +837,6 @@ impl Server {
         encode(catalog)
     }
 
-    fn fallback_title(
-        &self,
-        session: &str,
-        saved: Option<&str>,
-    ) -> Result<Option<String>, RemoteError> {
-        if saved.is_some() {
-            return Ok(None);
-        }
-        let inputs = self
-            .store
-            .session_title_inputs(session)
-            .map_err(|error| store_error(&error))?;
-        Ok(crate::session_title::fallback(&inputs))
-    }
-
     fn read_session_titles(
         &self,
         session: &str,
@@ -848,8 +845,14 @@ impl Server {
             .store
             .session_title(session)
             .map_err(|error| store_error(&error))?;
-        let fallback = self.fallback_title(session, saved.as_deref())?;
-        Ok((saved, fallback))
+        if saved.is_some() {
+            return Ok((saved, None));
+        }
+        let inputs = self
+            .store
+            .session_title_inputs(session)
+            .map_err(|error| store_error(&error))?;
+        Ok((None, crate::session_title::fallback(&inputs)))
     }
 
     fn session_tag(
@@ -1742,6 +1745,7 @@ impl Server {
     fn child_reviews(
         &self,
         session: &str,
+        through: i64,
         more: bool,
     ) -> Result<Vec<rexy_protocol::ChildReview>, RemoteError> {
         if more
@@ -1765,7 +1769,13 @@ impl Server {
             .map_err(|error| store_error(&error))?;
         let mut reviews = Vec::new();
         for child in children {
-            let proposal_attempt = self.pending_patch(session, &child)?;
+            let proposal_attempt = if child.proposal_sequence.is_some_and(|seq| seq <= through)
+                && self.patch_state(session, &child)? == Some(rexy_protocol::EditState::Pending)
+            {
+                child.proposal_attempt
+            } else {
+                None
+            };
             let running = child.status == harness_store::GoalStatus::Running;
             if running || child.suspension.is_some() || proposal_attempt.is_some() {
                 reviews.push(rexy_protocol::ChildReview {
@@ -1782,33 +1792,13 @@ impl Server {
         Ok(reviews)
     }
 
-    // The edit ledger records the decision. A saved proposal alone can also
-    // represent a patch already applied or rejected in another terminal.
-    fn pending_patch(
+    fn patch_state(
         &self,
         session: &str,
         child: &harness_store::ChildStatus,
-    ) -> Result<Option<i64>, RemoteError> {
-        let Some(attempt) = child.proposal_attempt else {
-            return Ok(None);
-        };
-        let Some(digest) = child
-            .proposal_payload
-            .as_deref()
-            .and_then(|id| id.strip_prefix("sha256:"))
-        else {
-            return Ok(None);
-        };
-        let parent = ParentLink {
-            session: session.into(),
-            goal_id: child.parent_goal,
-            attempt: child.parent_attempt,
-        };
-        let state = self
-            .edits
-            .proposal_state(&parent, (child.goal_id, attempt), digest)
-            .map_err(|error| edit_error(&error))?;
-        Ok((state == rexy_protocol::EditState::Pending).then_some(attempt))
+    ) -> Result<Option<rexy_protocol::EditState>, RemoteError> {
+        crate::implementation::patches::state(&self.store, session, &self.edits, child)
+            .map_err(|error| edit_error(&*error))
     }
 
     fn task_roadmap(&self, session: &str, source: Option<i64>) -> Result<Value, RemoteError> {
@@ -1886,7 +1876,7 @@ impl Server {
             .conversation_view(session, after, through)
             .map_err(|error| store_error(&error))?;
         let (title, fallback_title) = self.read_session_titles(session)?;
-        let child_reviews = self.child_reviews(session, more)?;
+        let child_reviews = self.child_reviews(session, through, more)?;
         Ok(EventPage {
             question: self.pending_question(session, more)?,
             suspended_children: child_reviews
@@ -2003,8 +1993,11 @@ impl Server {
                     records.push(record);
                 }
             }
-            if let Some(projected) = projected {
+            if let Some(mut projected) = projected {
                 if matches!(projected.item, EventItem::SubAgentResult { .. }) {
+                    if origin.is_some() {
+                        projected.edit_diff_id = None;
+                    }
                     sub_agent_results.push(projected);
                 } else {
                     events.push(projected);
@@ -2052,9 +2045,20 @@ impl Server {
             } else {
                 None
             };
+            // The import commits before the edit ledger. Keep a transient
+            // pending or applying state out of the append-only transcript.
+            let integrating = if own.iter().any(|e| e.kind == EventKind::ChildResult) {
+                let through = own.last().map_or(after, |event| event.sequence);
+                self.store
+                    .pending_proposal_delivery(session, after, through)
+                    .map_err(|error| store_error(&error))?
+            } else {
+                None
+            };
+            let boundary = pending.into_iter().chain(integrating).min();
             events.extend(
                 own.into_iter()
-                    .take_while(|event| pending.is_none_or(|seq| event.sequence < seq))
+                    .take_while(|event| boundary.is_none_or(|seq| event.sequence < seq))
                     .map(|event| (None, event)),
             );
         }
@@ -2073,7 +2077,7 @@ impl Server {
                     (None, None) => self.store.recent_children(&session, ACTOR),
                     (Some(goal_id), Some(attempt)) => self.store.children_for_parent(
                         &ParentLink {
-                            session,
+                            session: session.clone(),
                             goal_id,
                             attempt,
                         },
@@ -2082,10 +2086,16 @@ impl Server {
                     _ => return Err(rpc_error(-32602, "Specify both goal and attempt")),
                 }
                 .map_err(|error| store_error(&error))?;
+                let mut rows = Vec::new();
                 for child in &mut children {
                     child.reply = child.reply.as_deref().map(preview_text);
+                    let mut row = encode(&*child)?;
+                    if let Some(state) = self.patch_state(&session, child)? {
+                        row["patch_state"] = json!(state);
+                    }
+                    rows.push(row);
                 }
-                encode(children)
+                Ok(Value::Array(rows))
             }
             Call::SubAgentThread {
                 session,
@@ -2111,6 +2121,12 @@ impl Server {
                     "steering": thread.steering,
                     "reply": thread.child.reply.as_deref().map(thread_preview),
                 });
+                if let Some(state) = self.patch_state(&parent.session, &thread.child)? {
+                    detail["patch_state"] = json!(state);
+                }
+                if let Some(issue) = thread.child.patch_issue {
+                    detail["patch_issue"] = json!(issue);
+                }
                 if let Some(reason) = thread.child.suspension {
                     detail["suspension"] = json!(reason);
                 }
@@ -2169,7 +2185,7 @@ impl Server {
                         (child_goal_id, child_attempt),
                         &bytes,
                         &digest,
-                        approve,
+                        crate::edits::ProposalDecision::Operator(approve),
                     )
                     .map_err(|error| edit_error(&*error))?
                     .ok_or_else(|| {
@@ -2200,8 +2216,8 @@ impl Server {
                     .ok_or_else(|| rpc_error(-32004, "Sub-agent proposal unavailable"))?;
                 let state = self
                     .edits
-                    .proposal_state(&parent, (child_goal_id, child_attempt), &digest)
-                    .map_err(|error| edit_error(&error))?;
+                    .patch_state(&parent, (child_goal_id, child_attempt), &bytes)
+                    .map_err(|error| edit_error(&*error))?;
                 Ok(json!({
                     "state": state,
                     "parent": parent,
@@ -2305,12 +2321,56 @@ impl Server {
         &self,
         session: &str,
         sequence: i64,
+        edit_id: &mut Option<i64>,
     ) -> Result<Option<EventItem>, RemoteError> {
         let result = self
             .store
             .imported_child_result(session, sequence)
             .map_err(|error| store_error(&error))?;
-        Ok(result.map(|result| EventItem::SubAgentResult {
+        let Some(mut result) = result else {
+            return Ok(None);
+        };
+        let parent = ParentLink {
+            session: session.into(),
+            goal_id: result.parent_goal,
+            attempt: result.parent_attempt,
+        };
+        if let Some(issue) = result.patch_issue {
+            result.status = issue;
+        } else if let Some(bytes) = self
+            .store
+            .implementation_proposal(&parent, ACTOR, result.child_goal, result.child_attempt)
+            .map_err(|error| store_error(&error))?
+        {
+            use rexy_protocol::EditState;
+            let state = self
+                .edits
+                .patch_state(&parent, (result.child_goal, result.child_attempt), &bytes)
+                .map_err(|error| edit_error(&*error))?;
+            // The private reply can ask for a decision that is already made.
+            // Keep the transcript factual even after review in another terminal.
+            result.reply = None;
+            if state == EditState::Applied {
+                if let Some((id, files)) = self
+                    .edits
+                    .applied_proposal(&parent, (result.child_goal, result.child_attempt), &bytes)
+                    .map_err(|error| edit_error(&error))?
+                {
+                    *edit_id = id;
+                    result.reply = Some(files);
+                }
+            }
+            result.status = match state {
+                EditState::Applied => "patch_applied",
+                EditState::Applying => "patch_applying",
+                EditState::Pending => "patch_submitted",
+                EditState::Rejected => "patch_rejected",
+                EditState::Stale => "patch_stale",
+                EditState::Interrupted => "patch_interrupted",
+            }
+            .into();
+        }
+        Ok(Some(EventItem::SubAgentResult {
             sub_agent_goal_id: result.child_goal,
             sub_agent_attempt: result.child_attempt,
             parent_goal_id: result.parent_goal,
@@ -2394,6 +2454,7 @@ impl Server {
         let mut generation = None;
         let mut operator_command = None;
         let mut edit_diff = None;
+        let mut proposal_edit_id = None;
         let item = match event.kind {
             EventKind::Request
             | EventKind::TaskQualificationStarted
@@ -2440,7 +2501,9 @@ impl Server {
                 item
             }
             EventKind::ChildResult => {
-                let Some(item) = self.project_sub_agent_result(session, event.sequence)? else {
+                let Some(item) =
+                    self.project_sub_agent_result(session, event.sequence, &mut proposal_edit_id)?
+                else {
                     return Ok(None);
                 };
                 item
@@ -2482,7 +2545,7 @@ impl Server {
             generation,
             turn_elapsed_ms: crate::activity::elapsed(&self.store, session, event, &item)?,
             edit_diff,
-            edit_diff_id,
+            edit_diff_id: edit_diff_id.or(proposal_edit_id),
             operator_command,
             item,
         }))

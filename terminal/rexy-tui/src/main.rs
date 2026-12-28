@@ -113,7 +113,7 @@ struct SubAgentOptions {
     /// Resume previous sub-agent assignments and select roles explicitly.
     #[arg(long, requires = "standalone")]
     sub_agents: bool,
-    /// Allow implementation sub-agents to prepare private patches for review.
+    /// Allow implementation sub-agents to prepare private patches for the parent.
     #[arg(long, requires = "sub_agents")]
     implementation_sub_agents: bool,
     /// Maximum number of sub-agents that can run concurrently (default: 5).

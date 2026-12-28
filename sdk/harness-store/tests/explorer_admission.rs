@@ -373,13 +373,77 @@ fn waiting_parent_releases_its_lease_and_wakes_on_result_after_restart() -> Test
     Ok(())
 }
 
+fn backend_request() -> Submission<'static> {
+    Submission {
+        session: "backend",
+        idempotency_key: "explore-backend",
+        ..request(b"backend")
+    }
+}
+
 #[test]
-fn wait_times_out_without_cancelling_the_explorer() -> TestResult {
+fn sibling_waits_share_a_deadline_and_resume_only_after_both_results() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("history.sqlite3");
+    let mut store = Store::open(&path)?;
+    let (parent, turn) = owner_turn(&mut store)?;
+    let first = store.submit_turn_explorer(&parent, turn, &request(b"frontend"), 4)?;
+    let frontend = store
+        .claim_next_in(ClaimScope::Explorer, 4, 100)?
+        .ok_or("frontend")?;
+    let second = store.submit_turn_explorer(&parent, turn, &backend_request(), 4)?;
+    let deadline = store.wait_for_turn_child(&parent, turn, "owner", first.goal_id, 5)?;
+    assert_eq!(deadline, 30_005);
+    for id in [second.goal_id, first.goal_id, second.goal_id] {
+        assert_eq!(
+            store.wait_for_turn_child(&parent, turn, "owner", id, 6)?,
+            deadline
+        );
+    }
+    store.record_model_response(&parent, turn, b"{}", false, 7)?;
+    store.finish_model_turn(&parent, turn, true, 8)?;
+
+    // The second result reaches the inbox between import and suspension.
+    let link = store.child_parent(second.goal_id)?.ok_or("parent link")?;
+    let backend = store
+        .claim_next_in(ClaimScope::Explorer, 9, 100)?
+        .ok_or("backend")?;
+    assert!(store.cancel_child(&link, "owner", second.goal_id, 10)?);
+    assert_eq!(store.finish_cancellations(&backend, 11)?, 1);
+    assert!(store.suspend_for_turn_child(&parent, turn, 12)?);
+    let parent = store
+        .claim_next_in(ClaimScope::Root, 13, 100)?
+        .ok_or("second result")?;
+    assert_eq!(
+        parent_result(&mut store, &parent)?["child_goal"],
+        second.goal_id
+    );
+    assert!(store.suspend_for_turn_child(&parent, turn, 21)?);
+    drop(store);
+
+    let mut store = Store::open(&path)?;
+    store.reconcile(22)?;
+    assert!(store.claim_next_in(ClaimScope::Root, 22, 100)?.is_none());
+    assert!(store.cancel_child(&link, "owner", first.goal_id, 23)?);
+    assert_eq!(store.finish_cancellations(&frontend, 24)?, 1);
+    let parent = store
+        .claim_next_in(ClaimScope::Root, 25, 100)?
+        .ok_or("first result")?;
+    assert_eq!(store.import_inbox(&parent, 26)?, 1);
+    assert!(!store.suspend_for_turn_child(&parent, turn, 27)?);
+    assert_eq!(store.import_inbox(&parent, 28)?, 0);
+    Ok(())
+}
+
+#[test]
+fn shared_wait_times_out_without_cancelling_either_explorer() -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path().join("history.sqlite3"))?;
     let (parent, turn) = owner_turn(&mut store)?;
     let explorer = store.submit_turn_explorer(&parent, turn, &request(b"scope"), 4)?;
+    let sibling = store.submit_turn_explorer(&parent, turn, &backend_request(), 4)?;
     let deadline = store.wait_for_turn_child(&parent, turn, "owner", explorer.goal_id, 5)?;
+    store.wait_for_turn_child(&parent, turn, "owner", sibling.goal_id, 6)?;
     store.record_model_response(&parent, turn, b"{}", false, 6)?;
     store.finish_model_turn(&parent, turn, true, 7)?;
     assert!(store.suspend_for_turn_child(&parent, turn, 8)?);
@@ -392,10 +456,12 @@ fn wait_times_out_without_cancelling_the_explorer() -> TestResult {
         .ok_or("timeout wake")?;
     assert_eq!(store.import_inbox(&parent, deadline)?, 0);
     assert!(!store.suspend_for_turn_child(&parent, turn, deadline)?);
-    assert_eq!(
-        store.goal(explorer.goal_id)?.ok_or("explorer goal")?.status,
-        GoalStatus::Queued
-    );
+    for id in [explorer.goal_id, sibling.goal_id] {
+        assert_eq!(
+            store.goal(id)?.ok_or("explorer goal")?.status,
+            GoalStatus::Queued
+        );
+    }
     Ok(())
 }
 
@@ -481,7 +547,7 @@ fn cancellation_wins_over_a_saved_explorer_reply() -> TestResult {
 }
 
 #[test]
-fn cancellation_rejects_another_owner_source_in_the_same_session() -> TestResult {
+fn waits_and_cancellation_reject_another_owner_source_in_the_same_session() -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path().join("history.sqlite3"))?;
     let (parent, first_turn) = owner_turn(&mut store)?;
@@ -512,6 +578,15 @@ fn cancellation_rejects_another_owner_source_in_the_same_session() -> TestResult
     let second = store.submit_turn_explorer(&parent, second_turn, &second_request, 10)?;
 
     assert!(matches!(
+        store.wait_for_turn_child(&parent, second_turn, "owner", first.goal_id, 11),
+        Err(Error::GoalUnavailable)
+    ));
+    assert!(matches!(
+        store.wait_for_turn_child(&parent, second_turn, "someone-else", second.goal_id, 11),
+        Err(Error::GoalUnavailable)
+    ));
+
+    assert!(matches!(
         store.cancel_turn_child(&parent, second_turn, "owner", first.goal_id, 11),
         Err(Error::GoalUnavailable)
     ));
@@ -537,7 +612,9 @@ fn an_imported_owner_message_interrupts_the_parent_wait() -> TestResult {
     let mut store = Store::open(dir.path().join("history.sqlite3"))?;
     let (parent, turn) = owner_turn(&mut store)?;
     let explorer = store.submit_turn_explorer(&parent, turn, &request(b"scope"), 4)?;
+    let sibling = store.submit_turn_explorer(&parent, turn, &backend_request(), 4)?;
     store.wait_for_turn_child(&parent, turn, "owner", explorer.goal_id, 5)?;
+    store.wait_for_turn_child(&parent, turn, "owner", sibling.goal_id, 6)?;
     store.record_model_response(&parent, turn, b"{}", false, 6)?;
     store.finish_model_turn(&parent, turn, true, 7)?;
     assert!(store.suspend_for_turn_child(&parent, turn, 8)?);
@@ -557,9 +634,11 @@ fn an_imported_owner_message_interrupts_the_parent_wait() -> TestResult {
         .ok_or("owner wake")?;
     assert_eq!(store.import_inbox(&parent, 12)?, 1);
     assert!(!store.suspend_for_turn_child(&parent, turn, 13)?);
-    assert_eq!(
-        store.goal(explorer.goal_id)?.ok_or("explorer goal")?.status,
-        GoalStatus::Queued
-    );
+    for id in [explorer.goal_id, sibling.goal_id] {
+        assert_eq!(
+            store.goal(id)?.ok_or("explorer goal")?.status,
+            GoalStatus::Queued
+        );
+    }
     Ok(())
 }

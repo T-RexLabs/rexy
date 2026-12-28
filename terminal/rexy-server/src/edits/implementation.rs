@@ -15,7 +15,7 @@ pub(crate) struct Base {
     stamp: String,
     // Legacy assignments require an exact workspace match even for approval.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    scoped: bool,
+    pub(super) scoped: bool,
 }
 
 /// A reviewable plan and the private workspace base it was prepared against.
@@ -40,7 +40,7 @@ impl Proposal {
     }
 
     /// Called under the live edit lock, before any approval or file write.
-    pub(super) fn check_targets(&self, workspace: &Workspace) -> Result<(), Failure> {
+    pub(crate) fn check_targets(&self, workspace: &Workspace) -> Result<(), Failure> {
         self.check_write_paths()?;
         if !self.base.scoped {
             self.base.restore(workspace, None, &|| false)?;
@@ -54,6 +54,10 @@ impl Proposal {
             );
         }
         Ok(())
+    }
+
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &str> {
+        self.plan.files().iter().map(|file| file.path.as_str())
     }
 
     pub(crate) fn snapshot_for_test(
@@ -279,8 +283,106 @@ mod tests {
             edits: &super::super::Edits,
             approve: bool,
         ) -> Result<Option<EditState>, Failure> {
-            edits.decide_proposal(&self.parent, (2, 1), &self.bytes, &self.digest, approve)
+            edits.decide_proposal(
+                &self.parent,
+                (2, 1),
+                &self.bytes,
+                &self.digest,
+                super::super::ProposalDecision::Operator(approve),
+            )
         }
+    }
+
+    #[test]
+    fn automatic_application_records_its_origin_and_survives_manual_replay() -> Result<(), Failure>
+    {
+        let review = Review::new(proposal())?;
+        let edits = review.edits()?;
+        let state = edits.decide_proposal(
+            &review.parent,
+            (2, 1),
+            &review.bytes,
+            &review.digest,
+            super::super::ProposalDecision::Automatic,
+        )?;
+        assert_eq!(state, Some(EditState::Applied));
+        let (_, edit) = edits.proposal_record(&review.parent, (2, 1), &review.digest)?;
+        let edit = edit.ok_or("missing automatic record")?;
+        assert!(edit.action.starts_with(super::super::AUTO_PROPOSAL_ACTION));
+        assert_eq!(edits.list(&review.parent.session)?[0].id, edit.id);
+        assert!(edits.diff(&review.parent.session, edit.id)?.is_some());
+        assert!(!edits.decide(&review.parent.session, edit.id, &edit.digest, false)?);
+        drop(edits);
+        let live = review.workspace.path().join("source.txt");
+        fs::write(&live, "external change")?;
+        let reopened = review.edits()?;
+        assert_eq!(review.decision(&reopened, true)?, Some(EditState::Applied));
+        assert_eq!(review.decision(&reopened, false)?, None);
+        assert_eq!(fs::read_to_string(live)?, "external change");
+        assert!(matches!(
+            reopened.revert(&review.parent.session, edit.id, &"1".repeat(32))?,
+            super::super::Revert::Changed(_)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn reversing_an_automatic_group_needs_review_and_rechecks_every_file() -> Result<(), Failure> {
+        use super::super::{ProposalDecision, Revert};
+        for changed in [false, true] {
+            let Plan::Single(original) = proposal() else {
+                return Err("Missing patch".into());
+            };
+            let added = Patch {
+                path: "added.txt".into(),
+                before: None,
+                after: Some(Image {
+                    text: "added".into(),
+                    executable: false,
+                }),
+            };
+            let review = Review::new(Plan::Group(vec![original, added]))?;
+            let edits = review.edits()?;
+            let session = &review.parent.session;
+            edits.decide_proposal(
+                &review.parent,
+                (2, 1),
+                &review.bytes,
+                &review.digest,
+                ProposalDecision::Automatic,
+            )?;
+            let id = edits.list(session)?[0].id;
+            let source = review.workspace.path().join("source.txt");
+            let added = review.workspace.path().join("added.txt");
+            assert!(matches!(
+                edits.revert("other", id, &"0".repeat(32))?,
+                Revert::Unavailable
+            ));
+            let Revert::Prepared(reverse) = edits.revert(session, id, &"0".repeat(32))? else {
+                return Err("No reverse diff".into());
+            };
+            assert_eq!(fs::read_to_string(&source)?, "proposed\n");
+            assert!(added.is_file());
+            let pending = edits
+                .ledger
+                .get(session, reverse)?
+                .ok_or("Missing reverse")?;
+            assert_eq!(pending.state, EditState::Pending);
+            if changed {
+                fs::write(&source, "later change")?;
+            }
+            assert!(edits.decide(session, reverse, &pending.digest, true)?);
+            assert_eq!(added.exists(), changed);
+            assert_eq!(
+                fs::read_to_string(source)?,
+                if changed {
+                    "later change"
+                } else {
+                    "original\n"
+                }
+            );
+        }
+        Ok(())
     }
 
     #[test]
@@ -294,7 +396,13 @@ mod tests {
             EditState::Pending
         );
         assert_eq!(
-            edits.decide_proposal(&review.parent, child, &review.bytes, "wrong", true)?,
+            edits.decide_proposal(
+                &review.parent,
+                child,
+                &review.bytes,
+                "wrong",
+                super::super::ProposalDecision::Operator(true)
+            )?,
             None
         );
         assert_eq!(fs::read_to_string(&live)?, "original\n");
@@ -339,6 +447,10 @@ mod tests {
             fs::create_dir(project.join("static"))?;
             fs::write(project.join(collision), "parent change")?;
             let edits = review.edits()?;
+            assert_eq!(
+                edits.patch_state(&review.parent, (2, 1), &review.bytes)?,
+                EditState::Stale
+            );
             assert!(review
                 .decision(&edits, true)
                 .is_err_and(|error| error.to_string().contains("patch target changed")));

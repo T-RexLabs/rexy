@@ -364,27 +364,21 @@ impl App {
                 preview,
                 ..
             } => {
-                let status = match status.as_str() {
-                    "needs_review" => "Needs review",
-                    "cancelled" => "Cancelled",
-                    "completed" => "Completed",
-                    "failed" => "Failed",
-                    _ => "Settled",
-                };
+                let status = child_result_label(&status);
                 let mut text = format!(
                     "Sub-agent #{sub_agent_goal_id} · attempt {sub_agent_attempt} · {status}"
                 );
+                if let Some(id) = event.edit_diff_id {
+                    use std::fmt::Write as _;
+                    let _ = write!(text, " · Edit #{id} · Alt+D");
+                }
                 if let Some(preview) = preview {
                     text.push('\n');
                     text.push_str(&preview);
                 }
-                self.transcript.push(Line::message(
-                    sequence,
-                    anchor,
-                    LineKind::Tool,
-                    text,
-                    metadata,
-                ));
+                let mut line = Line::message(sequence, anchor, LineKind::Tool, text, metadata);
+                line.delegated_edit = event.edit_diff_id;
+                self.transcript.push(line);
             }
             EventItem::Tool { name, outcome } => {
                 if let Some(command) = event.operator_command {
@@ -421,5 +415,23 @@ impl App {
         } else {
             self.scroll_draft.as_deref()
         }
+    }
+}
+
+fn child_result_label(status: &str) -> &'static str {
+    match status {
+        "needs_review" => "Needs review",
+        "patch_failed" => "Patch failed",
+        "check_failed" => "Check failed",
+        "patch_submitted" => "Patch submitted",
+        "patch_applied" => "Patch applied",
+        "patch_applying" => "Applying patch",
+        "patch_rejected" => "Patch rejected",
+        "patch_stale" => "Patch outdated",
+        "patch_interrupted" => "Check workspace",
+        "cancelled" => "Cancelled",
+        "completed" => "Completed",
+        "failed" => "Failed",
+        _ => "Settled",
     }
 }

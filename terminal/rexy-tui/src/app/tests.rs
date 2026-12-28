@@ -586,7 +586,9 @@ fn child_commands_target_the_current_session_and_selected_attempt() -> io::Resul
         serde_json::json!([
             {"parent_goal": 12, "parent_attempt": 3, "goal_id": 19, "status": "queued"},
             {"parent_goal": 12, "parent_attempt": 3, "goal_id": 18, "status": "needs_review", "reply": "Two entries"},
-            {"parent_goal": 12, "parent_attempt": 3, "goal_id": 17, "status": "needs_review", "proposal_attempt": 1}
+            {"parent_goal": 12, "parent_attempt": 3, "goal_id": 17, "status": "needs_review", "proposal_attempt": 1},
+            {"parent_goal": 12, "parent_attempt": 3, "goal_id": 16, "status": "needs_review", "proposal_attempt": 1, "patch_state":"applied","reply":"Ready for review."},
+            {"parent_goal": 12, "parent_attempt": 3, "goal_id": 15, "status": "needs_review", "proposal_attempt": 1, "patch_state":"stale"}
         ]),
     )?;
     let result = app
@@ -601,6 +603,9 @@ fn child_commands_target_the_current_session_and_selected_attempt() -> io::Resul
     assert_eq!(rows[0].0, "Sub-agent 19");
     assert!(rows[1].0.contains("Two entries"));
     assert!(rows[2].0.contains("Patch ready"));
+    assert_eq!(rows[3].0, "Sub-agent 16");
+    assert_eq!(rows[3].1, "Patch applied");
+    assert_eq!(rows[4].1, "Patch outdated");
     app.key(KeyCode::Down.into(), &connection)?;
     app.key(KeyCode::Enter.into(), &connection)?;
     assert!(matches!(
@@ -1127,6 +1132,48 @@ fn mixed_edit_preview_shows_both_colors_and_marks_omissions() -> io::Result<()> 
                 .contains("Alt+D")));
         }
     }
+    Ok(())
+}
+
+#[test]
+fn delegated_edit_links_fetch_the_last_visible_patch_or_the_clicked_patch() -> io::Result<()> {
+    use ratatui_core::{backend::TestBackend, terminal::Terminal};
+    use serde_json::json;
+
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("parent".into());
+    let result = |id, files| {
+        json!({"sequence":id,"kind":"sub_agent_result","sub_agent_goal_id":id,
+        "sub_agent_attempt":1,"parent_goal_id":1,"parent_attempt":1,
+        "status":"patch_applied","edit_diff_id":id,"preview":files})
+    };
+    app.events(
+        serde_json::from_value(json!({
+            "through":3,"more":false,"paused":false,"edits":[],"commands":[],"events":[],
+            "sub_agent_results":[result(2,"index.html · app.js"),result(3,"app.py")]
+        }))?,
+        &connection,
+    )?;
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).map_err(io::Error::other)?;
+    let mut viewport = Viewport::default();
+    terminal
+        .draw(|frame| viewport = crate::view::draw(frame, &app))
+        .map_err(io::Error::other)?;
+    app.viewport = viewport;
+    assert!(app.transcript[0].text.contains("index.html · app.js"));
+    let (x, y) = (0..24)
+        .flat_map(|y| (0..80).map(move |x| (x, y)))
+        .find(|&(x, y)| app.viewport.edit_at(x, y) == Some(2))
+        .ok_or_else(|| io::Error::other("Missing delegated diff link"))?;
+    app.click_transcript(x, y, &connection)?;
+    assert!(matches!(calls.try_recv(), Ok(Call::EditDiff { id: 2, .. })));
+    app.key(KeyCode::Esc.into(), &connection)?;
+    app.input(
+        Input::Key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::ALT)),
+        &connection,
+    )?;
+    assert!(matches!(calls.try_recv(), Ok(Call::EditDiff { id: 3, .. })));
     Ok(())
 }
 
@@ -2861,7 +2908,7 @@ fn scheduled_child_wait_does_not_turn_into_a_failure() -> io::Result<()> {
     }));
     assert_eq!(
         app.pending_label().as_deref(),
-        Some("Waiting for sub-agent · 1 question")
+        Some("Waiting for sub-agent results · 1 question")
     );
     Ok(())
 }

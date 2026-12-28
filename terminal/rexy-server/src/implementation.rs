@@ -18,6 +18,8 @@ use std::sync::{
     Arc,
 };
 
+mod delivery;
+pub(crate) mod patches;
 mod snapshots;
 mod tools;
 pub(crate) use tools::register;
@@ -57,6 +59,8 @@ struct Assignment {
     selection: Selection,
     generation: Option<[u8; 16]>,
     base: Base,
+    #[serde(default)]
+    auto_apply: bool,
 }
 
 impl Policy {
@@ -185,7 +189,7 @@ impl TurnTool for Spawn {
     }
 
     fn description(&self) -> &'static str {
-        "Delegate an independent private patch and configured checks. Use the same delegation rules as subagent.spawn. Only the operator can apply it."
+        "Delegate an independent private patch and configured checks. Use the same delegation rules as subagent.spawn. Keep assigned files exclusive. Wait for host.delegation.patches before integration. Never recreate pending or rejected changes."
     }
 
     fn argument_schema(&self) -> Value {
@@ -226,6 +230,7 @@ impl TurnTool for Spawn {
             context: brief.context,
             selection: policy.selection.clone(),
             generation: policy.generation,
+            auto_apply: !self.1.review_patches,
             base,
         };
         let Ok(payload) = serde_json::to_vec(&assignment) else {
@@ -295,6 +300,7 @@ impl Finalizer for Reply {
             Proposal::from_patch_result(patch, &assignment.base)
                 .map_err(|_| Error::SessionPolicyUnavailable)?;
         }
+        let issue = delivery::issue(store, lease.session(), patch.as_deref())?;
         if self.0.parent_session(store, goal)?.is_none() {
             return Err(Error::SessionPolicyUnavailable);
         }
@@ -302,7 +308,9 @@ impl Finalizer for Reply {
         if now >= deadline_ms {
             return Ok(false);
         }
-        if let Some(patch) = patch {
+        if let Some((code, detail)) = issue {
+            store.withhold_implementation_patch(lease, goal, code, &detail, now)?;
+        } else if let Some(patch) = patch {
             store.complete_implementation_reply(lease, goal, &patch, now)?;
         } else {
             store.complete_implementation_without_patch(lease, goal, now)?;

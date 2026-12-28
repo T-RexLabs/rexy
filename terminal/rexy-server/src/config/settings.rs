@@ -159,6 +159,8 @@ pub(super) struct DelegationSettings {
     #[serde(default)]
     pub(super) mode: rexy_protocol::DelegationMode,
     pub(super) max_workers: Option<u8>,
+    #[serde(default)]
+    pub(super) review_patches: bool,
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -1671,6 +1673,7 @@ mod tests {
             "max_workers = 17",
             "max_workers = 1.5",
             "mode = 'always'",
+            "review_patches = 'yes'",
             "workers = 4",
         ] {
             std::fs::write(&user, format!("return {{ delegation = {{ {invalid} }} }}"))?;

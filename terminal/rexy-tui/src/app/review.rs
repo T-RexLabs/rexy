@@ -103,8 +103,15 @@ impl App {
             .iter()
             .filter_map(|line| line.edit.as_ref())
             .find(|preview| preview.id == Some(id));
-        if let Some(preview) = preview {
-            let path = preview.patch.path().map(str::to_owned);
+        if preview.is_some()
+            || self
+                .transcript
+                .iter()
+                .any(|line| line.delegated_edit == Some(id))
+        {
+            let path = preview
+                .and_then(|item| item.patch.path())
+                .map(str::to_owned);
             let action = self.edits.open_applied(id, path);
             self.edit_action(action, connection)?;
         }

@@ -13,6 +13,20 @@ pub struct SessionDetails {
     pub activity_ms: Option<i64>,
 }
 
+/// A prepared prompt lookup for a sequence of session titles.
+pub struct SessionTitleReader<'a>(rusqlite::CachedStatement<'a>);
+
+impl SessionTitleReader<'_> {
+    /// Reads bounded excerpts of the first four delivered prompts in inbox order.
+    ///
+    /// # Errors
+    /// Returns a storage error if a prompt cannot be read.
+    pub fn inputs(&mut self, session: &str) -> Result<Vec<Vec<u8>>, Error> {
+        let rows = self.0.query_map([session], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
 /// Display projection for a page of conversation events.
 pub struct ConversationView {
     /// The last delivery included in a recorded model request.
@@ -72,14 +86,21 @@ impl Store {
     /// # Errors
     /// Returns a storage error if the prompt excerpts cannot be read.
     pub fn session_title_inputs(&self, session: &str) -> Result<Vec<Vec<u8>>, Error> {
-        let mut statement = self.connection.prepare_cached(
+        self.session_title_reader()?.inputs(session)
+    }
+
+    /// Keeps the title query prepared across catalog entries.
+    ///
+    /// # Errors
+    /// Returns a storage error if the statement cannot be prepared.
+    pub fn session_title_reader(&self) -> Result<SessionTitleReader<'_>, Error> {
+        let statement = self.connection.prepare_cached(
             "SELECT substr(p.bytes, 1, 512) FROM deliverable_inbox i
              JOIN payloads p ON p.digest = i.payload_digest
              WHERE i.session_id = ?1 AND i.kind = 'message' AND i.consumed_sequence IS NOT NULL
              ORDER BY i.ordinal LIMIT 4",
         )?;
-        let rows = statement.query_map([session], |row| row.get(0))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(SessionTitleReader(statement))
     }
 
     /// Saves a title on a session owned by the actor.
@@ -135,32 +156,39 @@ impl Store {
         through: i64,
         delivered: i64,
     ) -> Result<Vec<i64>, Error> {
+        // Keep one upper bound per lookup so SQLite can seek directly to each
+        // prompt. Only inherited events need a join back to the original session.
         let mut query = self.connection.prepare_cached(
             "WITH timeline AS NOT MATERIALIZED (
-                 SELECT sequence, session_id AS origin FROM events WHERE session_id = ?1 AND sequence <= ?2
+                 SELECT sequence, session_id AS origin, kind, payload_digest
+                 FROM events WHERE session_id = ?1
                  UNION ALL
-                 SELECT sequence, origin_session FROM conversation_prefix WHERE session_id = ?1 AND sequence <= ?2
+                 SELECT p.sequence, p.origin_session, e.kind, e.payload_digest
+                 FROM conversation_prefix p
+                 JOIN events e ON e.session_id = p.origin_session AND e.sequence = p.sequence
+                 WHERE p.session_id = ?1
              ), reply AS (
                  SELECT t.sequence, m.source_through FROM timeline t
-                 JOIN events e ON e.session_id = t.origin AND e.sequence = t.sequence
-                 JOIN payloads p ON p.digest = e.payload_digest
+                 JOIN payloads p ON p.digest = t.payload_digest
                  LEFT JOIN model_turns m ON m.session_id = t.origin AND m.output_sequence = t.sequence
-                 WHERE e.kind = 'model_output' AND COALESCE(m.suppressed, 0) = 0
+                 WHERE t.sequence <= ?2 AND t.kind = 'model_output' AND COALESCE(m.suppressed, 0) = 0
                  AND CASE WHEN json_valid(CAST(p.bytes AS TEXT))
                      THEN json_extract(CAST(p.bytes AS TEXT), '$.content.finish') IN ('reply', 'waiting') END
                  ORDER BY t.sequence DESC LIMIT 1
              ), prompts AS NOT MATERIALIZED (
-                 SELECT t.sequence FROM timeline t JOIN events e ON e.session_id = t.origin AND e.sequence = t.sequence
-                 WHERE e.kind = 'message'
+                 SELECT sequence FROM timeline WHERE kind = 'message'
+             ), run_states AS NOT MATERIALIZED (
+                 SELECT sequence, kind FROM events WHERE session_id = ?1 AND sequence <= ?2
+                   AND kind IN ('run_started', 'run_suspended', 'run_ended')
              )
              SELECT sequence FROM reply
-             UNION SELECT (SELECT sequence FROM prompts ORDER BY sequence DESC LIMIT 1)
-             UNION SELECT (SELECT sequence FROM prompts WHERE sequence <= ?3 ORDER BY sequence DESC LIMIT 1)
-             UNION SELECT (SELECT sequence FROM prompts WHERE sequence <= (SELECT source_through FROM reply) ORDER BY sequence DESC LIMIT 1)
-             UNION SELECT MAX(sequence) FROM events WHERE session_id = ?1 AND sequence <= ?2
-                 AND kind IN ('run_started','run_suspended','run_ended')
-             UNION SELECT MAX(sequence) FROM events WHERE session_id = ?1 AND sequence <= ?2
-                 AND kind IN ('run_started','run_suspended')",
+             UNION SELECT (SELECT sequence FROM prompts WHERE sequence <= ?2 ORDER BY sequence DESC LIMIT 1)
+             UNION SELECT (SELECT sequence FROM prompts WHERE sequence <= MIN(?2, ?3) ORDER BY sequence DESC LIMIT 1)
+             UNION SELECT (SELECT sequence FROM prompts
+                           WHERE sequence <= MIN(?2, (SELECT source_through FROM reply))
+                           ORDER BY sequence DESC LIMIT 1)
+             UNION SELECT MAX(sequence) FROM run_states
+             UNION SELECT MAX(sequence) FROM run_states WHERE kind <> 'run_ended'",
         )?;
         let rows = query.query_map(params![session, through, delivered], |row| {
             row.get::<_, Option<i64>>(0)
@@ -201,6 +229,38 @@ impl Store {
                         THEN json_extract(CAST(p.bytes AS TEXT),'$.content.finish')='reply' END",
             [session], |row| row.get(0),
         ).optional()?)
+    }
+
+    /// First proposal in this page that the parent may still be integrating.
+    /// The next worker event after an import batch, or the end of the lease,
+    /// closes this window even if the worker did not apply the proposal.
+    ///
+    /// # Errors
+    /// Returns an error if delivery history cannot be read.
+    pub fn pending_proposal_delivery(
+        &self,
+        session: &str,
+        after: i64,
+        through: i64,
+    ) -> Result<Option<i64>, Error> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT e.sequence FROM events e
+             JOIN implementation_proposals p ON p.result_inbox = e.inbox_ordinal
+             JOIN runs r ON r.id = e.run_id AND r.status = 'leased'
+             WHERE e.session_id = ?1 AND e.sequence > ?2 AND e.sequence <= ?3
+               AND e.kind = 'child_result'
+               AND NOT EXISTS (
+                 SELECT 1 FROM events next
+                 WHERE next.session_id = e.session_id AND next.sequence > e.sequence
+                   AND next.inbox_ordinal IS NULL
+               )
+             ORDER BY e.sequence LIMIT 1",
+                params![session, after, through],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     /// Derives turn boundaries and pending messages from durable records.

@@ -1,15 +1,51 @@
-//! Project large saved web results before their first delivery to the model.
+//! Project large saved records before delivery to the model.
 //! The authoritative event and its payload are not changed.
 
 use crate::{gateway::SEARCH_CONTEXT, model::TurnToolDefinition};
 use harness_store::{ContextRecord, Error, Store};
 use serde_json::{json, Value};
 
+const LARGE_PATCH_BYTES: usize = 6 * 1024;
 const INLINE_FETCH_BYTES: usize = 12 * 1024;
 const INLINE_SEARCH_BYTES: usize = 6 * 1024;
 const EXCERPT_BYTES: usize = 1_800;
 const SEARCH_HIGHLIGHT_BYTES: usize = 600;
 const MAX_SAVED_BYTES: u32 = 65_536;
+
+/// Large patch arguments already survive in the authoritative intent/result pair.
+/// Drop only the redundant assistant envelope, which can include a second native
+/// copy of the arguments. The provider can reconstruct the call from the pair.
+pub(super) fn compact_patch_calls(session: &str, records: &mut Vec<ContextRecord>) {
+    let redundant: Vec<_> = records
+        .windows(3)
+        .filter_map(|window| {
+            let [output, intent, result] = window else {
+                return None;
+            };
+            if output.kind != "model_output"
+                || intent.kind != "tool_intent"
+                || result.kind != "tool_result"
+                || intent.bytes.len() <= LARGE_PATCH_BYTES
+                || intent.truncated
+                || result.truncated
+                || result.action_state.as_deref() != Some("succeeded")
+                || intent.action_id != result.action_id
+                || intent.action_id.as_deref()? != format!("model:{session}:{}:0", output.sequence)
+            {
+                return None;
+            }
+            let response: crate::model::Response = serde_json::from_slice(&output.bytes).ok()?;
+            let crate::model::Content::TurnTools { calls } = response.content else {
+                return None;
+            };
+            let [call] = calls.as_slice() else {
+                return None;
+            };
+            (call.name == "subagent.patch").then_some(output.sequence)
+        })
+        .collect();
+    records.retain(|record| !redundant.contains(&record.sequence));
+}
 
 pub(super) fn project(
     store: &Store,

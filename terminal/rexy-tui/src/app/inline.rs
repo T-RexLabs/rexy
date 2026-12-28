@@ -465,6 +465,34 @@ mod tests {
     }
 
     #[test]
+    fn patch_decision_clears_only_the_acknowledged_review_before_the_next_poll() -> io::Result<()> {
+        let (connection, _) = Connection::test_requests();
+        let mut app = session();
+        let child =
+            |id| json!({"parent_goal":5,"parent_attempt":2,"child_goal":id,"proposal_attempt":1});
+        refresh(
+            &mut app,
+            &connection,
+            json!({"child_reviews":[child(8),child(9)]}),
+        )?;
+        let decision = |id, approve| Call::SubAgentProposalDecide {
+            session: "parent".into(),
+            goal_id: 5,
+            attempt: 2,
+            child_goal_id: id,
+            child_attempt: 1,
+            digest: "a".repeat(64),
+            approve,
+        };
+        app.delegation_reply(&decision(8, true), json!({"state":"applied"}))?;
+        assert_eq!(app.pending_patch(), Some(Target::Patch(5, 2, 9, 1)));
+        app.delegation_reply(&decision(9, false), json!({"state":"rejected"}))?;
+        assert!(app.pending_patch().is_none());
+        assert!(app.inline.is_none());
+        Ok(())
+    }
+
+    #[test]
     fn inspection_only_fetches_a_diff_and_edits_precede_child_patches() -> io::Result<()> {
         let (connection, calls) = Connection::test_requests();
         let mut app = session();

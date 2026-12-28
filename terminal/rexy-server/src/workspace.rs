@@ -38,6 +38,8 @@ pub(crate) const MAX_READ_LINES: usize = 2_000;
 /// Bytes of one line a read returns before it cuts the line and says where to resume.
 pub(crate) const MAX_READ_LINE_BYTES: usize = 2_000;
 const MAX_SEARCH_HITS: usize = 100;
+const SEARCH_CHECK_LINES: usize = 128;
+const SEARCH_CHECK_BYTES: usize = 8192;
 const MAX_LINE_BYTES: usize = 320;
 
 pub(crate) struct Workspace {
@@ -122,7 +124,11 @@ impl Query {
     /// Returns the byte position of the earliest match in `line`.
     fn find(&self, line: &str) -> Option<usize> {
         match self {
-            Self::Literals(queries) => queries.iter().filter_map(|query| line.find(query)).min(),
+            Self::Literals(queries) => queries
+                .iter()
+                .filter(|query| query.len() <= line.len())
+                .filter_map(|query| line.find(query))
+                .min(),
             Self::Pattern(pattern) => pattern.find(line).map(|found| found.start()),
         }
     }
@@ -332,8 +338,10 @@ impl Workspace {
             }
             if let Some(entry) = entry
                 .ok()
-                .filter(|entry| entry.file_name().to_string_lossy().starts_with(prefix))
-                .and_then(|entry| visible_entry(&directory, path, &entry))
+                .map(|entry| entry.file_name())
+                .and_then(|name| name.into_string().ok())
+                .filter(|name| name.starts_with(prefix))
+                .and_then(|name| visible_entry(&directory, path, &name))
             {
                 if items.len() == limit {
                     truncated = true;
@@ -578,7 +586,10 @@ fn walk_entries(
     descend: &impl Fn(&str) -> bool,
     visit: &mut impl FnMut(&Dir, &str, &Entry) -> Result<bool, Error>,
 ) -> Result<bool, Error> {
-    let iterator = directory.entries().map_err(|_| Error::Unavailable)?;
+    let iterator = directory
+        .entries()
+        .map_err(|_| Error::Unavailable)?
+        .map(|entry| entry.map(|entry| entry.file_name()));
     let entries: Box<dyn Iterator<Item = _>> = if ordered {
         // Bound the sort; report incomplete coverage instead of inventing
         // a continuation order for a directory we could not enumerate.
@@ -592,7 +603,7 @@ fn walk_entries(
             }
             entries.push(entry.map_err(|_| Error::Unavailable)?);
         }
-        entries.sort_unstable_by_key(|entry| entry.file_name().to_string_lossy().into_owned());
+        entries.sort_unstable_by(|a, b| a.to_string_lossy().cmp(&b.to_string_lossy()));
         Box::new(entries.into_iter().map(Ok))
     } else {
         Box::new(iterator)
@@ -605,12 +616,11 @@ fn walk_entries(
             return Ok(false);
         }
         *remaining -= 1;
-        let Ok(entry) = entry else { continue };
-        let Some(visible) = visible_entry(directory, path, &entry) else {
+        let Ok(name) = entry else { continue };
+        let Some(name) = name.to_str() else { continue };
+        let Some(visible) = visible_entry(directory, path, name) else {
             continue;
         };
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
         if !visit(directory, name, &visible)? {
             return Ok(false);
         }
@@ -658,40 +668,68 @@ impl<F: Fn() -> bool> Search<'_, F> {
             Err(_) => return Ok(()),
         };
         self.bytes += text.len();
-        let revision = (self.options.context > 0).then(|| text_revision(&text));
-        let lines: Vec<_> = text.lines().collect();
-        for (number, line) in lines.iter().enumerate() {
-            if (self.stop)() {
-                return Err(Error::Interrupted);
-            }
-            if self
-                .options
-                .after
-                .as_ref()
-                .is_some_and(|after| after.path == path && number < after.line)
+        self.scan(path, &text)
+    }
+
+    fn scan(&mut self, path: &str, text: &str) -> Result<(), Error> {
+        let skip = self
+            .options
+            .after
+            .as_ref()
+            .filter(|after| after.path == path)
+            .map_or(0, |after| after.line);
+        let mut context_source = None;
+        let mut scanned = 0;
+
+        for (number, line) in text.lines().enumerate() {
+            // Regex work varies with the pattern. Batch only cheap literal checks.
+            if number % SEARCH_CHECK_LINES == 0
+                || scanned >= SEARCH_CHECK_BYTES
+                || matches!(self.options.query, Query::Pattern(_))
             {
+                if (self.stop)() {
+                    return Err(Error::Interrupted);
+                }
+                scanned = 0;
+            }
+            // Count a possible CRLF even when the terminator is shorter.
+            scanned += line.len() + 2;
+            if number < skip {
                 continue;
             }
-            if let Some(at) = self.options.query.find(line) {
-                if self.items.len() == MAX_SEARCH_HITS {
-                    self.truncated = true;
-                    return Ok(());
-                }
-                let (text, clipped) = excerpt(line, at);
-                self.truncated |= clipped;
-                self.incomplete |= clipped;
-                self.items.push(SearchMatch {
-                    context: revision
-                        .as_ref()
-                        .map(|_| search_context(&lines, number, at, self.options.context)),
-                    revision: revision.clone(),
-                    hit: Excerpt {
-                        path: path.into(),
-                        line: number + 1,
-                        text,
-                    },
-                });
+            let Some(at) = self.options.query.find(line) else {
+                continue;
+            };
+            if self.items.len() == MAX_SEARCH_HITS {
+                self.truncated = true;
+                break;
             }
+
+            let (context, revision) = if self.options.context > 0 {
+                let (lines, revision) = context_source
+                    .get_or_insert_with(|| (text.lines().collect::<Vec<_>>(), text_revision(text)));
+                (
+                    Some(search_context(lines, number, at, self.options.context)),
+                    Some(revision.clone()),
+                )
+            } else {
+                (None, None)
+            };
+            let (text, clipped) = excerpt(line, at);
+            self.truncated |= clipped;
+            self.incomplete |= clipped;
+            self.items.push(SearchMatch {
+                context,
+                revision,
+                hit: Excerpt {
+                    path: path.into(),
+                    line: number + 1,
+                    text,
+                },
+            });
+        }
+        if (self.stop)() {
+            return Err(Error::Interrupted);
         }
         Ok(())
     }
@@ -793,9 +831,7 @@ fn open_directory(parent: &Dir, name: &str) -> Result<Dir, Error> {
     Ok(directory)
 }
 
-fn visible_entry(directory: &Dir, parent: &str, entry: &cap_std::fs::DirEntry) -> Option<Entry> {
-    let name = entry.file_name();
-    let name = name.to_str()?;
+fn visible_entry(directory: &Dir, parent: &str, name: &str) -> Option<Entry> {
     let path = if parent == "." {
         name.to_owned()
     } else {
@@ -905,6 +941,40 @@ fn excerpt(line: &str, at: usize) -> (String, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scan_checks_for_cancellation_before_the_next_batch() -> Result<(), regex::Error> {
+        let literal = || Query::Literals(vec!["target".into()]);
+        for (query, prefix) in [
+            (literal(), "x\n".repeat(SEARCH_CHECK_LINES)),
+            (literal(), format!("{}\n", "x".repeat(SEARCH_CHECK_BYTES))),
+            (Query::Pattern(regex::Regex::new("^target$")?), "x\n".into()),
+        ] {
+            let options = SearchOptions {
+                query,
+                suffix: None,
+                context: 0,
+                pattern: None,
+                include_ignored: false,
+                after: None,
+            };
+            let started = std::cell::Cell::new(false);
+            let mut search = Search {
+                options: &options,
+                items: Vec::new(),
+                bytes: 0,
+                truncated: false,
+                incomplete: false,
+                stop: &|| started.replace(true),
+            };
+            assert_eq!(
+                search.scan("input", &format!("{prefix}target")),
+                Err(Error::Interrupted)
+            );
+            assert!(search.items.is_empty());
+        }
+        Ok(())
+    }
 
     #[test]
     fn path_policy_rejects_special_and_private_names() {

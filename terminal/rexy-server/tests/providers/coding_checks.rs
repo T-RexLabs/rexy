@@ -1038,13 +1038,26 @@ esac
 
 #[test]
 fn implementation_proposal_stays_private_until_approved() -> Result<(), Failure> {
+    range_proposal(false)
+}
+
+#[test]
+#[ignore = "requires REXY_TEST_TASK_SANDBOX and a ready native sandbox"]
+fn failed_private_check_withholds_the_patch_from_automatic_application() -> Result<(), Failure> {
+    std::env::var_os("REXY_TEST_TASK_SANDBOX").ok_or("Missing sandbox")?;
+    range_proposal(true)
+}
+
+fn range_proposal(fail_check: bool) -> Result<(), Failure> {
     let root = tempfile::tempdir()?;
     let project = root.path().join("project");
     setup_project(&project)?;
-    fs::write(
-        project.join("src/limit.h"),
-        format!("#define LIMIT_MAX 10\n{HEADER}"),
-    )?;
+    if !fail_check {
+        fs::write(
+            project.join("src/limit.h"),
+            format!("#define LIMIT_MAX 10\n{HEADER}"),
+        )?;
+    }
     let source = project.join("src/limit.c");
     let original = fs::read_to_string(&source)?;
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
@@ -1052,7 +1065,15 @@ fn implementation_proposal_stays_private_until_approved() -> Result<(), Failure>
     let config = root.path().join("user.lua");
     fs::write(
         &config,
-        settings("openai", "chat/completions", listener.local_addr()?.port()),
+        settings("openai", "chat/completions", listener.local_addr()?.port()).replacen(
+            "return {",
+            if fail_check {
+                "return {"
+            } else {
+                "return { delegation = { review_patches = true },"
+            },
+            1,
+        ),
     )?;
     let sandbox = std::env::var_os("REXY_TEST_TASK_SANDBOX");
     let (_server, mut call) =
@@ -1095,12 +1116,41 @@ fn implementation_proposal_stays_private_until_approved() -> Result<(), Failure>
     assert!(!worker.2.to_string().contains("parent-only-marker"));
     send_reply(parent.0, "Waiting for a proposal.")?;
     wait_for_reply(&mut call, "Waiting for a proposal.")?;
-    let tested = propose_range_change(&listener, worker.0, &worker.2, sandbox.is_some())?;
+    let tested = propose_range_change(
+        &listener,
+        worker.0,
+        &worker.2,
+        sandbox.is_some(),
+        fail_check,
+    )?;
     let (parent, _, body) =
         read_provider_request(&listener).map_err(|e| format!("followup {e}"))?;
+    if fail_check {
+        let state = work_state(&model_projection(&body)?)?;
+        let patch = &state["host"]["delegation"]["patches"][0];
+        assert_eq!(patch["state"], "check_failed");
+        assert!(patch["reason"]
+            .as_str()
+            .is_some_and(|text| text.contains("range")));
+        assert_eq!(fs::read_to_string(source)?, original);
+        send_reply(parent, "The range check failed.")?;
+        wait_for_reply(&mut call, "The range check failed.")?;
+        let children = call("session.children", json!({"session":"shared"}))?;
+        assert!(children[0]["proposal_attempt"].is_null());
+        return Ok(());
+    }
     assert!(body.to_string().contains("Ready for review."));
     send_reply(parent, "Review the proposed change.")?;
     wait_for_reply(&mut call, "Review the proposed change.")?;
+    approve_range_change(&mut call, &source, &original, tested)
+}
+
+fn approve_range_change(
+    call: &mut Call,
+    source: &Path,
+    original: &str,
+    tested: Option<String>,
+) -> Result<(), Failure> {
     let children = call("session.children", json!({"session":"shared"}))?;
     let child = &children[0];
     assert_eq!(child["status"], "needs_review");
@@ -1114,7 +1164,7 @@ fn implementation_proposal_stays_private_until_approved() -> Result<(), Failure>
     assert!(proposal["diff"]
         .as_str()
         .is_some_and(|diff| diff.contains(&format!("-{ORIGINAL}\n+{FIXED}\n"))));
-    assert_eq!(fs::read_to_string(&source)?, original);
+    assert_eq!(fs::read_to_string(source)?, original);
     ids["digest"] = proposal["digest"].clone();
     ids["approve"] = json!(true);
     assert_eq!(
@@ -1133,6 +1183,7 @@ fn propose_range_change(
     stream: TcpStream,
     body: &Value,
     run_check: bool,
+    fail_check: bool,
 ) -> Result<Option<String>, Failure> {
     let tool = |stream, body, name, args: Value| {
         write_fixture_reply(
@@ -1172,9 +1223,14 @@ fn propose_range_change(
         tool(stream, &body, "subagent.test", json!({"check":"range"}))?;
         let (next, _, body) = read_provider_request_within(listener, Duration::from_secs(60))?;
         let check = result(&body, "subagent.test")?;
-        assert_eq!(check["state"], "succeeded", "{check}");
-        assert_eq!(check["output"]["exit_code"], 0);
-        assert_eq!(check["output"]["stdout"], "Range check passed\n");
+        if fail_check {
+            assert_eq!(check["state"], "failed", "{check}");
+            assert_ne!(check["output"]["exit_code"], 0);
+        } else {
+            assert_eq!(check["state"], "succeeded", "{check}");
+            assert_eq!(check["output"]["exit_code"], 0);
+            assert_eq!(check["output"]["stdout"], "Range check passed\n");
+        }
         let digest = check["proposal_digest"]
             .as_str()
             .ok_or("Missing tested digest")?;

@@ -285,15 +285,13 @@ fn assignments(calls: &[TurnProposal], direct: bool) -> Result<Vec<String>, &'st
         if call.name == crate::implementation::PIN.name {
             let paths = super::files(args)?;
             for path in &paths {
-                let key = path.to_lowercase();
-                if files.iter().any(|other: &String| {
-                    other == &key
-                        || key.starts_with(&format!("{other}/"))
-                        || other.starts_with(&format!("{key}/"))
-                }) {
+                if files
+                    .iter()
+                    .any(|other: &String| super::overlapping_paths(other, path))
+                {
                     return Err("delegation_overlapping_files");
                 }
-                files.push(key);
+                files.push(path.clone());
             }
             task.push('\n');
             task.push_str(&review_line(&paths.join(", ")));
