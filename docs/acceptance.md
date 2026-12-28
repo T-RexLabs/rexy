@@ -183,6 +183,24 @@ In an isolated 110 × 35 tmux terminal, F2 and Enter showed the directory, JSON 
 
 ## Session delegation
 
+### Questions during delegated work
+
+Before the fix, the first explorer result cleared the parent request identity. A wait for the other explorer failed, and the terminal suggested a retry during an automatic wait. In the store test `imported_child_can_resume_a_sibling_wait_only_for_the_original_request`, the sibling wait now succeeds. A different actor cannot wait on it and a mixed delivery has no owner source.
+
+In an isolated 110 × 35 terminal, a scripted provider held one explorer open. The terminal showed **Waiting for sub-agent** with an answer action. Enter opened the question. The parent resumed without a retry. The child request paired the read with its result. A separate scripted explorer exhausted its call budget and the parent received `model_call_limit`.
+
+At 64 × 16, the original question menu clipped two choices to the same prefix. Both suffixes now fit on wrapped lines. Pressing 2 in the focused question delivered the second answer once. With an existing draft, the same key inserted text. Esc and reopen preserved a custom reply for the same question. A different question started with an empty editor.
+
+### Inline review
+
+Before the change, `live_delegation_shows_scope_before_any_key` failed. The terminal showed **Use sub-agents?** and **Enter Review** above the composer. It hid the file scope and decisions. The same test now shows `static/app.js`, **Start once** and **Continue alone** before any input at 110 × 35, 64 × 16 and 36 × 16.
+
+Run `cargo test --locked -p rexy-tui --bin rexy -- app::inline:: view::tests::live_delegation`. Enter without a choice, repeat events, pasted text and a replaced request sent no approval. When scope continued below the visible area, Enter advanced the review and cleared the choice. An existing draft kept its cursor. Optional commands did not take focus.
+
+In an isolated offline terminal, bare Enter left an outside read and a command pending. Selecting **Allow once** and pressing Enter returned the fixture text and ran the command once. **Review diff** showed the new file without creating it. A applied it. In a separate scripted provider session, **Review patch** opened the frontend diff while `static/app.js` was absent. A created it and preserved the parent's `app.py`. The provider test `parent_builds_backend_while_child_prepares_frontend` also checked that the pending review cleared after approval. An explorer that exhausted its model calls left a stop reason below the parent reply.
+
+### Group approval
+
 With an isolated 110 × 35 terminal and a scripted local provider, a normal startup without sub-agent flags reported Ask. The first request proposed two advisory assignments. F7 showed both questions, their benefits, the model and the quota warning. D produced two declined entries and zero child calls. For a new request, F7 and A started two child calls. The provider tests also retried the declined proposal. The server refused the retry without another review.
 
 Advertising all sub-agent tools on the initial turn caused the 24,000-token verification recovery test to fail. After limiting tool availability to a direct instruction or a saved plan, `invalid_task_review_continues_unverified_and_reopens_the_diagnostic` passed with its original limits and verification rules.

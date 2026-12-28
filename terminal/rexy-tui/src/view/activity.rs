@@ -139,9 +139,23 @@ pub(super) fn render_activity(
         },
     );
     if app.pending_label().is_some() && !app.replaying && !app.sending_prompt() {
+        let mut height = 1;
+        if let Some(question) = app
+            .question
+            .as_ref()
+            .filter(|q| !q.choices.is_empty() && app.access.is_none() && area.height > padding + 1)
+        {
+            let options = question.choices.join("   ·   ");
+            let preview = trim_menu_text(&options, width);
+            frame.render_widget(
+                Line::styled(preview, muted(surface)),
+                Rect::new(area.x, area.y + padding + 1, area.width, 1),
+            );
+            height += 1;
+        }
         viewport.pending = Some(Rect {
             y: area.y + padding,
-            height: 1,
+            height,
             ..area
         });
     }

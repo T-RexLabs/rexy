@@ -239,6 +239,8 @@ fn footer_shortcuts(app: &App, width: u16, visible_shortcut: &str) -> Cow<'stati
         } else {
             "Ctrl+R Restart server  Ctrl+Q Quit"
         }
+    } else if app.inline.is_some() {
+        ""
     } else if app.edits.visible {
         app.edits.shortcuts()
     } else if app.commands.visible {
@@ -449,7 +451,7 @@ impl Editor {
         let offset = (self.row + 1).saturating_sub(usize::from(input.height));
         let lines: Vec<_> = if focused && app.composer.text.is_empty() {
             let placeholder = if app.question.is_some() {
-                "Write a new message"
+                "Type a reply or press Enter to review"
             } else if app.transcript.is_empty() {
                 "Write a prompt"
             } else {

@@ -670,6 +670,10 @@ impl Drop for Screen {
     }
 }
 
+fn is_history_page(notice: &Notice) -> bool {
+    matches!(notice, Notice::Reply(rexy_protocol::Call::Events { .. }, _))
+}
+
 fn interact(
     terminal: &mut AppTerminal,
     screen: &mut Screen,
@@ -721,13 +725,10 @@ fn interact(
                 }
             }
         }
+        app.viewport.focus_held = selection.active() || editors.focused();
         while let Some(notice) = connection.receive() {
             let sending = app.sending_prompt();
-            let replay_page = app.replaying
-                && matches!(
-                    &notice,
-                    Notice::Reply(rexy_protocol::Call::Events { .. }, _)
-                );
+            let replay_page = app.replaying && is_history_page(&notice);
             match notice {
                 Notice::Rejected(rexy_protocol::Call::Initialize { .. }, issue)
                     if args.attach.is_none()

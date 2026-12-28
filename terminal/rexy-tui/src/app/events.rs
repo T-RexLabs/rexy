@@ -195,7 +195,7 @@ impl App {
             self.delegation = page.delegation;
             self.verification = page.verification;
             self.suspended_children = page.suspended_children;
-            self.update_question(page.question);
+            self.child_reviews = page.child_reviews;
             self.activity.observe_edits(&page.edits);
             self.improvement_suggestion = page.improvement_suggestion;
         }
@@ -250,6 +250,9 @@ impl App {
         } else if self.phase == Phase::Paused {
             self.phase = Phase::Ready;
         }
+        if !page.more {
+            self.update_question(page.question);
+        }
         Ok(())
     }
 
@@ -277,6 +280,10 @@ impl App {
             {
                 self.suspension_detail = None;
                 self.phase = Phase::Queued;
+            }
+            EventItem::Suspended { reason, .. } if reason == "subagent_wait" => {
+                self.phase = Phase::WaitingForAgent;
+                self.suspension_detail = None;
             }
             EventItem::Suspended { reason, detail } => {
                 self.phase = if reason == "provider_retry_scheduled" {

@@ -3,7 +3,6 @@
 use super::{App, Input, Phase, Unanswered};
 use crate::{actions, composer, connection::Connection, keys, ui::KeyOutcome, ui::Screen};
 use crossterm::{event::KeyCode, event::KeyEvent, event::KeyEventKind, event::KeyModifiers};
-use rexy_protocol::Call;
 use std::io;
 
 enum Modal<'a> {
@@ -35,7 +34,11 @@ impl App {
         connection: &Connection,
     ) -> io::Result<bool> {
         if let Input::Paste(text) = &input {
+            self.inline = None;
             if self.access_review.is_none() && self.lua_dialog.is_none() {
+                if !text.is_empty() {
+                    self.start_custom_answer();
+                }
                 if let Some(editor) = self.choice_editor() {
                     editor.insert(text);
                     return Ok(false);
@@ -147,7 +150,7 @@ impl App {
         if self.phase == Phase::Disconnected {
             return Ok(false);
         }
-        if self.modal_key(key, connection)? {
+        if self.inline_key(key, connection)? || self.modal_key(key, connection)? {
             return Ok(false);
         }
         if composer::is_word_erase(key) {
@@ -363,14 +366,18 @@ impl App {
                 KeyCode::Down => *scroll = scroll.saturating_add(1),
                 KeyCode::PageUp => *scroll = scroll.saturating_sub(8),
                 KeyCode::PageDown => *scroll = scroll.saturating_add(8),
-                KeyCode::Char('a' | 'A' | 'd' | 'D') if key.modifiers.is_empty() => {
+                KeyCode::Char('a' | 'A' | 'd' | 'D')
+                    if key.modifiers.is_empty() && key.kind == KeyEventKind::Press =>
+                {
                     if let Some(session) = self.session.clone() {
-                        connection.send(Call::AccessDecide {
-                            session,
-                            id: id.clone(),
-                            approve: matches!(key.code, KeyCode::Char('a' | 'A')),
-                        })?;
+                        let id = id.clone();
                         self.access_review = None;
+                        self.send_access(
+                            session,
+                            id,
+                            matches!(key.code, KeyCode::Char('a' | 'A')),
+                            connection,
+                        )?;
                     }
                 }
                 _ => {}
@@ -436,7 +443,8 @@ impl App {
     }
 
     pub(crate) fn has_surface(&self) -> bool {
-        self.theme_picker.is_some()
+        self.inline.is_some()
+            || self.theme_picker.is_some()
             || self.session_editor.is_some()
             || self.picker.is_some()
             || self.search.is_some()

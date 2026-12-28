@@ -200,7 +200,8 @@ fn pending_action(app: &App) -> Option<(Cow<'_, str>, &'static str, &'static str
         }
         if app.question.is_some()
             && app.access.is_none()
-            && app.suspended_children == 0
+            && (app.suspended_children == 0 || app.child_stop_in_history())
+            && app.pending_patch().is_none()
             && app.commands.pending() == 0
             && !app.edits.pending()
         {

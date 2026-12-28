@@ -235,7 +235,8 @@ impl App {
     pub(crate) fn command_entries(&self, priority: Priority) -> Vec<actions::Entry> {
         let mut entries = self.ui.entries();
         priority.order(&mut entries);
-        if self.access.is_some() {
+        let show_access = self.access.is_some() && self.access_sending.is_none();
+        if show_access {
             let outside = self
                 .access
                 .as_ref()
@@ -267,7 +268,7 @@ impl App {
         }
         if let Some(question) = &self.question {
             entries.insert(
-                usize::from(self.access.is_some()),
+                usize::from(show_access),
                 actions::Entry {
                     name: ":answer".into(),
                     title: "Answer question".into(),
@@ -279,13 +280,25 @@ impl App {
                 },
             );
         }
+        if self.pending_patch().is_some() && !self.edits.pending() {
+            entries.push(actions::Entry {
+                name: ":patch".into(),
+                title: "Review sub-agent patch".into(),
+                description: "Inspect the proposed changes before applying them".into(),
+                shortcut: Some(String::new()),
+                group: "Review",
+                takes_arguments: false,
+                search_terms: &["patch", "proposal", "diff", "pending"],
+            });
+        }
         let pending_rank = |entry: &actions::Entry| match entry.name.as_str() {
             ":review" => 0,
             ":answer" if self.question.as_ref().is_some_and(|q| q.blocking) => 1,
             "commands" if self.commands.pending() > 0 => 2,
             "edits" if self.edits.pending() => 3,
-            ":answer" => 4,
-            "sub-agents" if self.suspended_children > 0 => 5,
+            ":patch" => 4,
+            ":answer" => 5,
+            "sub-agents" if self.suspended_children > 0 && !self.child_stop_in_history() => 6,
             _ => usize::MAX,
         };
         if self.suspended_children > 0 {
@@ -403,6 +416,16 @@ impl App {
             "cancel-sub-agent" | "inspect-sub-agent" | "inspect-sub-agent-proposal"
         ) {
             return self.delegation_command(Action::Children, "", connection);
+        }
+        if entry.name == ":patch" {
+            if let Some(call) = self
+                .session
+                .clone()
+                .and_then(|session| self.pending_patch()?.patch_call(session))
+            {
+                connection.send(call)?;
+            }
+            return Ok(true);
         }
         if entry.name == ":answer" {
             self.open_question();

@@ -2911,3 +2911,80 @@ fn pending_input_and_suspended_children_stay_visible_after_a_reply() -> io::Resu
     assert!(display.contains("Enter Review"), "{display}");
     Ok(())
 }
+
+#[test]
+fn answer_options_wrap_distinct_suffixes_at_split_pane_width() -> io::Result<()> {
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    let prefix = "Use the current production export format with the approved settings for";
+    app.question = Some(rexy_protocol::Question {
+        sequence: 17,
+        text: "Which format?".into(),
+        choices: vec![format!("{prefix} CSV"), format!("{prefix} JSON")],
+        blocking: true,
+    });
+    let (connection, _calls) = crate::connection::Connection::test_requests();
+    app.input(
+        crate::app::Input::Key(crossterm::event::KeyCode::Enter.into()),
+        &connection,
+    )?;
+    let display = screen(&app, 64, 16)?;
+    for label in ["1. Use", "CSV", "2. Use", "JSON", "3. Write another answer"] {
+        assert!(display.contains(label), "{display}");
+    }
+    Ok(())
+}
+
+#[test]
+fn blocking_reply_is_visible_once_in_the_question_and_remains_in_history() -> io::Result<()> {
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    let prompt = "Which format should I send?";
+    app.transcript.push(TranscriptLine::message(
+        19,
+        19,
+        LineKind::Assistant,
+        prompt.into(),
+        MessageMetadata::default(),
+    ));
+    app.question = Some(rexy_protocol::Question {
+        sequence: 17,
+        text: prompt.into(),
+        choices: vec![],
+        blocking: true,
+    });
+    let (connection, _calls) = crate::connection::Connection::test_requests();
+    app.input(
+        crate::app::Input::Key(crossterm::event::KeyCode::Enter.into()),
+        &connection,
+    )?;
+    let display = screen(&app, 80, 20)?;
+    assert_eq!(display.matches(prompt).count(), 1, "{display}");
+    assert_eq!(app.transcript[0].text, prompt);
+    Ok(())
+}
+
+#[test]
+fn live_delegation_shows_scope_before_any_key() -> io::Result<()> {
+    let (connection, calls) = crate::connection::Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("parent".into());
+    app.phase = Phase::Running;
+    app.notice(crate::connection::Notice::Reply(
+        rexy_protocol::Call::Events {session:"parent".into(),after:0},
+        serde_json::json!({
+            "through":1, "more":false,"paused":false,"commands":[],"edits":[],
+            "events":[{"kind":"user","text":"Build both in parallel","sequence":1,"message_id":"u"}],
+            "access":{"id":"proposal","operation":"1 proposed · uses model quota",
+            "path":"fixture","assignments":["Private patch — Build frontend\nstatic/app.js"]}
+        })), &connection)?;
+    for (width, height) in [(110, 35), (64, 16), (36, 16)] {
+        let display = screen(&app, width, height)?;
+        for item in ["static/app.js", "Start once", "Continue alone", "Esc"] {
+            assert!(display.contains(item), "{display}");
+        }
+        assert!(!display.contains("Write a follow-up"), "{display}");
+    }
+    assert!(calls.try_recv().is_err());
+    Ok(())
+}

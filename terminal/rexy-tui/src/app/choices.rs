@@ -17,6 +17,10 @@ pub(crate) enum Panel {
     Setting(Action, Vec<Row>),
     Children(Vec<super::delegation::Child>),
     ConfirmCancel(Box<Call>),
+    SendDraft {
+        sequence: i64,
+        can_answer: bool,
+    },
     Answer {
         sequence: i64,
         options: Vec<String>,
@@ -47,12 +51,14 @@ impl Panel {
                 _ => "↑↓ Move  Enter Inspect  Esc Back",
             },
             Self::ConfirmCancel(_) => "Y Cancel agent  Esc Back",
+            Self::SendDraft { .. } => "↑↓ Move  Enter Send  Esc Back",
             Self::Answer {
                 editor: None,
                 options,
                 ..
-            } if index < options.len() => "↑↓ Move  Enter Send answer  Esc Later",
+            } if index < options.len() => "Press a number or Enter  Type a reply  Esc Later",
             Self::Answer { editor: None, .. } => "↑↓ Move  Enter Write answer  Esc Later",
+            Self::Answer { options, .. } if options.is_empty() => "Enter Send answer  Esc Later",
             Self::Answer { .. } => "Enter Send answer  Esc Back",
             Self::File { path: None, .. } => "Enter Next  Esc Back",
             Self::File { .. } => "Enter Check file  Esc Back",
@@ -68,11 +74,20 @@ impl Panel {
                 .iter()
                 .map(|row| (row.label.clone(), row.detail.clone()))
                 .collect(),
+            Self::SendDraft { can_answer, .. } => {
+                let mut rows = Vec::new();
+                if *can_answer {
+                    rows.push(("Answer the question".into(), String::new()));
+                }
+                rows.push(("Replace request with this message".into(), String::new()));
+                rows
+            }
             Self::Answer { options, .. } => options
                 .iter()
                 .cloned()
                 .chain(std::iter::once("Write another answer".into()))
-                .map(|s| (s, String::new()))
+                .enumerate()
+                .map(|(index, s)| (format!("{}. {s}", index + 1), String::new()))
                 .collect(),
             Self::File { .. } | Self::ConfirmCancel(_) => Vec::new(),
         }
@@ -143,7 +158,13 @@ impl App {
     }
 
     pub(super) fn update_question(&mut self, question: Option<Question>) {
-        if let Some(Panel::Answer { sequence, .. }) =
+        let changed =
+            self.question.as_ref().map(|q| q.sequence) != question.as_ref().map(|q| q.sequence);
+        if changed {
+            self.answer_draft = Composer::default();
+            self.presented_question = None;
+        }
+        if let Some(Panel::Answer { sequence, .. } | Panel::SendDraft { sequence, .. }) =
             self.result.as_ref().and_then(|view| view.choices.as_ref())
         {
             if question
@@ -155,14 +176,19 @@ impl App {
             }
         }
         self.question = question;
+        self.present_decision();
     }
 
     pub(super) fn open_question(&mut self) {
         if let Some(question) = &self.question {
+            self.presented_question = Some(question.sequence);
             let panel = Panel::Answer {
                 sequence: question.sequence,
                 options: question.choices.clone(),
-                editor: question.choices.is_empty().then(Composer::default),
+                editor: question
+                    .choices
+                    .is_empty()
+                    .then(|| std::mem::take(&mut self.answer_draft)),
             };
             self.show_choices("Question", question.text.clone(), panel, 0);
         }
@@ -188,8 +214,58 @@ impl App {
         }
     }
 
+    pub(super) fn start_custom_answer(&mut self) {
+        if let Some(Panel::Answer { editor, .. }) =
+            self.result.as_mut().and_then(|view| view.choices.as_mut())
+        {
+            if editor.is_none() {
+                *editor = Some(std::mem::take(&mut self.answer_draft));
+            }
+        }
+    }
+
+    fn answer_character(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<bool> {
+        let KeyCode::Char(ch) = key.code else {
+            return Ok(false);
+        };
+        let Some(view) = &mut self.result else {
+            return Ok(false);
+        };
+        let Some(Panel::Answer {
+            editor: None,
+            options,
+            ..
+        }) = &view.choices
+        else {
+            return Ok(false);
+        };
+        if let Some(index) = ch
+            .to_digit(10)
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|n| u16::try_from(n).ok())
+            .filter(|n| usize::from(*n) <= options.len())
+        {
+            if key.kind == crossterm::event::KeyEventKind::Press && key.modifiers.is_empty() {
+                view.scroll = index;
+                self.confirm_choice(connection)?;
+            }
+            return Ok(true);
+        }
+        if !ch.is_control()
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            self.start_custom_answer();
+        }
+        Ok(false)
+    }
+
     pub(super) fn choice_key(&mut self, key: KeyEvent, connection: &Connection) -> io::Result<()> {
         if !matches!(key.code, KeyCode::Enter | KeyCode::Esc) {
+            if self.answer_character(key, connection)? {
+                return Ok(());
+            }
             if let Some(editor) = self.choice_editor() {
                 match key.code {
                     KeyCode::Char(ch)
@@ -258,7 +334,15 @@ impl App {
             KeyCode::Esc => match panel {
                 Panel::Answer {
                     editor, options, ..
-                } if editor.is_some() && !options.is_empty() => *editor = None,
+                } => {
+                    let editing = editor.is_some();
+                    if let Some(draft) = editor.take() {
+                        self.answer_draft = draft;
+                    }
+                    if !editing || options.is_empty() {
+                        self.result = self.result_stack.pop();
+                    }
+                }
                 Panel::File { path, editor } if path.is_some() => {
                     *editor = Composer::at_end(path.take().unwrap_or_default());
                     view.text = "File path".into();
@@ -289,6 +373,22 @@ impl App {
         };
         match panel {
             Panel::ConfirmCancel(_) => return Ok(()),
+            Panel::SendDraft {
+                sequence,
+                can_answer,
+            } => {
+                if *can_answer && index == 0 {
+                    connection.send(Call::Answer {
+                        session,
+                        question: *sequence,
+                        text: self.composer.text.clone(),
+                    })?;
+                    self.composer = Composer::default();
+                } else {
+                    self.result = None;
+                    return self.send_new_message(connection);
+                }
+            }
             Panel::Setting(action, _) => {
                 let call = match action {
                     Action::Mode => Call::SessionMode {
@@ -323,7 +423,7 @@ impl App {
                     .map(|input| &input.text)
                     .or_else(|| options.get(index))
                 else {
-                    *editor = Some(Composer::default());
+                    *editor = Some(std::mem::take(&mut self.answer_draft));
                     return Ok(());
                 };
                 if text.trim().is_empty() {

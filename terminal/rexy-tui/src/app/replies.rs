@@ -125,7 +125,26 @@ impl App {
         connection: &Connection,
     ) -> io::Result<()> {
         match call {
-            Call::AccessDecide { .. } => self.refresh(connection)?,
+            Call::AccessDecide {
+                session,
+                id,
+                approve,
+            } => {
+                if self.session.as_ref() == Some(&session) {
+                    if result["accepted"] == true
+                        && self.access.as_ref().is_some_and(|request| request.id == id)
+                    {
+                        let message = match (self.delegated_access(), approve) {
+                            (true, true) => "Delegation approved",
+                            (true, false) => "Continuing alone",
+                            (false, true) => "Access allowed once",
+                            (false, false) => "Access denied",
+                        };
+                        self.local_notice(message.into());
+                    }
+                    self.refresh(connection)?;
+                }
+            }
             Call::SessionMode { session, .. } => {
                 if self.session.as_ref() == Some(&session) {
                     self.workspace_mode = Some(serde_json::from_value(result)?);
@@ -372,7 +391,19 @@ impl App {
         }
         self.workspace_mode = page.mode;
         self.permission_profile = page.permission_profile;
+        if let Some(request) = &self.access {
+            let replaced = page
+                .access
+                .as_ref()
+                .is_none_or(|next| next.id != request.id);
+            if replaced && self.access_sending.is_none() && !page.more {
+                self.status = Some("Review ended or was resolved elsewhere.".into());
+            }
+        }
         self.access = page.access.take();
+        if self.access.as_ref().map(|request| &request.id) != self.access_sending.as_ref() {
+            self.access_sending = None;
+        }
         if self
             .access_review
             .as_ref()

@@ -41,6 +41,13 @@ impl CommandPanel {
         self.select_pending();
     }
 
+    pub(crate) fn review_pending(&mut self, id: i64) {
+        self.open();
+        self.select(Some(id));
+        self.scroll = 0;
+        self.view = PanelView::Review;
+    }
+
     pub(crate) fn reviewing(&self) -> bool {
         matches!(
             self.view,

@@ -70,7 +70,11 @@ impl App {
         self.unanswered.remove(&Unanswered::PermissionChange);
         self.access = None;
         self.suspended_children = 0;
-        self.question = None;
+        self.inline = None;
+        self.presented.clear();
+        self.access_sending = None;
+        self.child_reviews.clear();
+        self.update_question(None);
         self.delegation = None;
         self.verification = None;
         self.access_review = None;

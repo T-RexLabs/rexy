@@ -9,22 +9,39 @@ impl App {
     }
 
     pub(crate) fn access_label(&self) -> Option<&'static str> {
-        self.access.as_ref().map(|request| {
-            if request.assignments.is_empty() {
-                "Outside access requested"
-            } else {
-                "Use sub-agents?"
-            }
-        })
+        self.access
+            .as_ref()
+            .filter(|_| self.access_sending.is_none())
+            .map(|request| {
+                if request.assignments.is_empty() {
+                    "Outside access requested"
+                } else {
+                    "Use sub-agents?"
+                }
+            })
     }
 
     pub(crate) fn pending_label(&self) -> Option<String> {
-        let label = self.decision_label();
-        if self.suspended_children == 0 {
+        let label = self.decision_label().or_else(|| {
+            self.pending_patch()
+                .map(|_| "Sub-agent patch ready".to_string())
+        });
+        if self.suspended_children == 0 || self.child_stop_in_history() {
             return label;
         }
         let stopped = match self.suspended_children {
-            1 => "1 sub-agent suspended".into(),
+            1 => self
+                .child_reviews
+                .iter()
+                .find_map(|child| {
+                    let reason = child.suspension.as_deref()?;
+                    Some(format!(
+                        "Sub-agent #{} stopped · {}",
+                        child.child_goal,
+                        clean(reason).replace('_', " ")
+                    ))
+                })
+                .unwrap_or_else(|| "1 sub-agent suspended".into()),
             count => format!("{count} sub-agents suspended"),
         };
         Some(match label {
@@ -32,6 +49,18 @@ impl App {
             None if self.phase != Phase::Ready => format!("{} · {stopped}", self.phase.label()),
             None => stopped,
         })
+    }
+
+    pub(crate) fn child_stop_in_history(&self) -> bool {
+        self.phase == Phase::Ready
+            && self
+                .child_reviews
+                .iter()
+                .any(|child| child.suspension.is_some())
+            && self
+                .transcript
+                .last()
+                .is_some_and(|entry| entry.kind == super::LineKind::Assistant)
     }
 
     fn decision_label(&self) -> Option<String> {

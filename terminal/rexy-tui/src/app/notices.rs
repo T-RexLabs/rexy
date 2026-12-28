@@ -137,6 +137,13 @@ impl App {
                 }
                 self.unanswered.remove(&Unanswered::PermissionChange);
             }
+            Call::AccessDecide { session, id, .. }
+                if self.session.as_ref() == Some(&session)
+                    && self.access_sending.as_ref() == Some(&id) =>
+            {
+                self.access_sending = None;
+                self.access = None;
+            }
             Call::CommandDecide { .. } => self.commands.deciding = false,
             Call::EditDecide { .. } => self.edits.deciding = false,
             Call::TaskEdits {

@@ -6,7 +6,6 @@ use self::dialog::{draw_access_review, draw_dialog, modal_rows};
 use self::layout::{conversation_area, inset_row};
 use self::palette::Suggestions;
 use self::panels::panels_view;
-use self::results::result_view;
 use self::status::activity_status;
 use self::workspace::{header_view, workspace_view};
 use crate::app::{App, Phase};
@@ -21,6 +20,7 @@ use ratatui_widgets::paragraph::Paragraph;
 mod activity;
 mod bottom_pane;
 mod dialog;
+mod inline;
 mod layout;
 mod menu;
 mod model_menu;
@@ -57,6 +57,11 @@ pub(crate) struct Viewport {
     pub(crate) goal: Option<Rect>,
     pub(crate) progress: Option<Rect>,
     pub(crate) pending: Option<Rect>,
+    pub(crate) review_target: Option<crate::app::inline::Target>,
+    pub(crate) review_scroll: u16,
+    pub(crate) review_next_page: Option<u16>,
+    pub(crate) review_buttons: Vec<Rect>,
+    pub(crate) focus_held: bool,
     pub(crate) rendered_scroll: Option<usize>,
     pub(crate) rendered_command_scroll: Option<u16>,
     pub(crate) workspace: Option<WorkspaceViewport>,
@@ -149,8 +154,11 @@ pub(crate) fn draw_in(
         frame.render_widget(Paragraph::new("Enlarge terminal"), outer);
         return viewport;
     }
-    let auxiliary =
-        app.edits.visible || app.commands.visible || app.show_workspace || app.result.is_some();
+    let auxiliary = app.inline.is_some()
+        || app.edits.visible
+        || app.commands.visible
+        || app.show_workspace
+        || app.result.is_some();
     let area = conversation_area(outer, app.ui.max_width);
     let editor = Editor::new(&app.composer, inset_row(area).width);
     let editor_rows = editor.height(area.height);
@@ -204,7 +212,9 @@ pub(crate) fn draw_in(
     header_view(frame, app, inset_row(header));
     let mut visible_shortcut = "";
     let review = Rect::new(body.x, body.y, body.width, body.height + composer.height);
-    if app.edits.visible {
+    if let Some(decision) = &app.inline {
+        viewport = inline::draw(frame, app, decision, body);
+    } else if app.edits.visible {
         app.edits
             .draw(frame, &app.commands.items, review, &app.ui.theme);
     } else if app.commands.visible {
@@ -213,7 +223,7 @@ pub(crate) fn draw_in(
     } else if app.show_workspace {
         viewport.workspace = workspace_view(frame, app, body);
     } else if let Some(result) = &app.result {
-        result_view(frame, app, result, body);
+        viewport = results::with_history(frame, app, result, body);
     } else {
         viewport = panels_view(frame, app, body);
         viewport.goal = workspace::goal_row(frame, app, inset_row(header));

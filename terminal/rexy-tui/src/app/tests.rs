@@ -2750,3 +2750,118 @@ fn queue_after_current_prepares_the_draft_without_submitting_it() -> io::Result<
     assert!(matches!(calls.try_recv(),Ok(Call::SendAfter{text,..}) if text=="Review the tests"));
     Ok(())
 }
+
+fn export_question() -> rexy_protocol::Question {
+    rexy_protocol::Question {
+        sequence: 17,
+        text: "Which format?".into(),
+        choices: vec!["CSV".into(), "JSON".into()],
+        blocking: true,
+    }
+}
+
+#[test]
+fn blocking_question_focuses_once_after_the_run_ends() -> io::Result<()> {
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("parent".into());
+    app.phase = Phase::Running;
+    app.update_question(Some(export_question()));
+    assert!(app.result.is_none());
+    app.phase = Phase::Ready;
+    app.update_question(Some(export_question()));
+    assert!(app.result.is_some());
+    app.key(KeyCode::Esc.into(), &connection)?;
+    app.update_question(Some(export_question()));
+    assert!(app.result.is_none());
+    app.key(KeyCode::Enter.into(), &connection)?;
+    assert!(calls.try_recv().is_err());
+    app.key(KeyCode::Char('2').into(), &connection)?;
+    assert!(
+        matches!(calls.try_recv(), Ok(Call::Answer { question:17, session, text }) if session=="parent" && text=="JSON")
+    );
+    app.update_question(Some(export_question()));
+    assert!(app.result.is_none());
+    assert!(calls.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn answer_draft_survives_back_and_later_only_for_the_same_question() -> io::Result<()> {
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("parent".into());
+    app.phase = Phase::Ready;
+    app.update_question(Some(export_question()));
+    app.input(Input::Paste("Use JSON.".into()), &connection)?;
+    for key in [
+        KeyCode::Left,
+        KeyCode::Esc,
+        KeyCode::Esc,
+        KeyCode::Enter,
+        KeyCode::Char('3'),
+    ] {
+        app.key(key.into(), &connection)?;
+    }
+    let editor = app
+        .choice_editor()
+        .ok_or_else(|| io::Error::other("missing draft"))?;
+    assert_eq!(editor.text, "Use JSON.");
+    assert_eq!(editor.cursor, 8);
+    app.update_question(Some(rexy_protocol::Question {
+        sequence: 18,
+        choices: Vec::new(),
+        ..export_question()
+    }));
+    assert!(app
+        .choice_editor()
+        .is_some_and(|editor| editor.text.is_empty()));
+    app.key(KeyCode::Char('2').into(), &connection)?;
+    assert!(calls.try_recv().is_err());
+    app.key(KeyCode::Enter.into(), &connection)?;
+    assert!(matches!(calls.try_recv(), Ok(Call::Answer {question:18, text, ..}) if text=="2"));
+    Ok(())
+}
+
+#[test]
+fn a_question_during_typing_keeps_focus_and_requires_an_explicit_destination() -> io::Result<()> {
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("parent".into());
+    app.phase = Phase::Ready;
+    app.composer = Composer::at_end("Draft".into());
+    app.update_question(Some(export_question()));
+    app.key(KeyCode::Char('2').into(), &connection)?;
+    assert_eq!(app.composer.text, "Draft2");
+    app.key(KeyCode::Enter.into(), &connection)?;
+    assert!(calls.try_recv().is_err());
+    app.key(KeyCode::Esc.into(), &connection)?;
+    assert_eq!(app.composer.text, "Draft2");
+    app.key(KeyCode::Enter.into(), &connection)?;
+    app.key(KeyCode::Enter.into(), &connection)?;
+    assert!(matches!(calls.try_recv(),Ok(Call::Answer {question:17, text,..}) if text=="Draft2"));
+    assert!(calls.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn scheduled_child_wait_does_not_turn_into_a_failure() -> io::Result<()> {
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Running;
+    for (sequence, kind) in [(1, "suspended"), (2, "ended")] {
+        let event = serde_json::from_value(serde_json::json!({
+            "sequence":sequence, "kind":kind, "reason":"subagent_wait"
+        }))?;
+        app.append_event(event, sequence, false);
+    }
+    assert!(app.phase == Phase::WaitingForAgent);
+    app.update_question(Some(rexy_protocol::Question {
+        blocking: false,
+        ..export_question()
+    }));
+    assert_eq!(
+        app.pending_label().as_deref(),
+        Some("Waiting for sub-agent · 1 question")
+    );
+    Ok(())
+}

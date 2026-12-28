@@ -839,11 +839,11 @@ fn offline_tool_reply(message: &model::Message) -> String {
         );
     }
     if let Some(id) = result["edit_id"].as_i64() {
-        return format!("Edit #{id} needs approval. Press F3 to review the diff.");
+        return format!("Proposed edit #{id} for review.");
     }
     if let Some(id) = result["command_id"].as_i64() {
         if result["approval_required"] == true {
-            return format!("Command #{id} needs approval. Press F2 to review it.");
+            return format!("Requested approval for command #{id}.");
         }
         if let Ok(state) =
             serde_json::from_value::<rexy_protocol::CommandState>(result["state"].clone())

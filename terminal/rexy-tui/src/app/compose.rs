@@ -269,6 +269,22 @@ impl App {
             }
             return Ok(());
         }
+        if let Some(question) = &self.question {
+            self.show_choices(
+                "Send draft",
+                format!("{}\n\n{}", question.text, self.composer.text),
+                super::choices::Panel::SendDraft {
+                    sequence: question.sequence,
+                    can_answer: self.composer.images.is_empty(),
+                },
+                0,
+            );
+            return Ok(());
+        }
+        self.send_new_message(connection)
+    }
+
+    pub(super) fn send_new_message(&mut self, connection: &Connection) -> io::Result<()> {
         let text = self.composer.text.clone();
         let Some(text) = self.run_submit_hook(None, text) else {
             return Ok(());
