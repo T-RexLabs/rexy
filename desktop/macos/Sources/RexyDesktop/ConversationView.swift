@@ -261,7 +261,7 @@ struct ConversationView: View {
             .overlay(RoundedRectangle(cornerRadius: FlightDeck.Radius.composer)
                 .strokeBorder(FlightDeck.line.opacity(composing ? 0.85 : 0.44)).allowsHitTesting(false))
             HStack {
-                Label(model.review.enabled ? "Review" : "Plan", systemImage: "shield")
+                WorkspaceStatus()
                 if !model.annotations.isEmpty {
                     Button("Propose changes…") { model.proposing = true }
                         .buttonStyle(.plain)

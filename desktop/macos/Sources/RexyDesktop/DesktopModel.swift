@@ -41,6 +41,11 @@ final class DesktopModel: ObservableObject {
     @Published private(set) var generating = false
     @Published var sourceQuery: SourceQuery?
     @Published var suggestActions = false
+    @Published private(set) var repository: GitProject?
+    @Published private(set) var inputTokens: Int?
+    @Published private(set) var tokenLimit: Int?
+    @Published var diskRevision = UUID()
+    private var gitTask: Task<Void, Never>?
     @Published var focusLines: ClosedRange<Int>?
     @Published var lineRequest = UUID()
     @Published var annotations: [Annotation] = []
@@ -281,6 +286,8 @@ final class DesktopModel: ObservableObject {
     private func install(_ server: Workspace, root url: URL, initial: Initial) {
         workspace = server
         root = url
+        repository = nil
+        refreshGit()
         recent.removeAll { $0.path == url.path }
         recent.insert(url, at: 0)
         activate(initial, on: server)
@@ -415,6 +422,8 @@ final class DesktopModel: ObservableObject {
         tabs = saved?.tabs ?? WorkspaceTabs()
         if saved == nil, let root { tabs.restore(key: tabKey(id), root: root) }
         sessionID = id
+        inputTokens = nil
+        tokenLimit = nil
         recordHistory()
         stream = Task { [weak self] in
             while !Task.isCancelled {
@@ -425,6 +434,7 @@ final class DesktopModel: ObservableObject {
                     guard page.mode == "plan" || page.mode == "review" else {
                         throw ClientError("This conversation is outside Plan or Review mode.")
                     }
+                    if self?.tokenLimit != page.contextWindowTokens { self?.tokenLimit = page.contextWindowTokens }
                     let running = page.paused != true && (page.draft != nil || page.activity?.work != nil || (page.conversation?.waiting ?? 0) > 0)
                     if self?.generating != running { self?.generating = running }
                     if self?.transcript.cursor != page.through || self?.transcript.draft != page.draft {
@@ -436,6 +446,10 @@ final class DesktopModel: ObservableObject {
                     if page.events.contains(where: { $0.kind == "ended" || $0.kind == "assistant" }) {
                         let refreshed = try? await server.sessions()
                         if !Task.isCancelled, let refreshed { self?.sessions = refreshed }
+                        if self?.offline == false {
+                            let usage = try? await server.contextUsage(id)
+                            if !Task.isCancelled { self?.inputTokens = usage }
+                        }
                     }
                     if !page.more {
                         try await Task.sleep(for: .milliseconds(500))
@@ -474,6 +488,7 @@ final class DesktopModel: ObservableObject {
     func decide(_ snapshot: ReviewedEdit, approve: Bool) async {
         guard let workspace, snapshot.session == sessionID, !connecting, !sending else { return }
         await review.decide(snapshot, approve: approve, on: workspace)
+        if approve { diskRevision = UUID(); refreshGit() }
     }
 
     func stopGeneration() {
@@ -529,6 +544,39 @@ final class DesktopModel: ObservableObject {
             } catch {
                 self.error = error.localizedDescription
             }
+        }
+    }
+}
+
+extension DesktopModel {
+    func refreshGit() {
+        gitTask?.cancel()
+        guard let root else { return }
+        gitTask = Task { [weak self] in
+            let status = try? await GitProject.read(root)
+            if !Task.isCancelled, self?.root == root { self?.repository = status }
+        }
+    }
+
+    func switchBranch(_ name: String) {
+        guard !busy, !generating, review.pending == 0, let repository else { return }
+        connecting = true
+        Task {
+            defer { connecting = false; refreshGit() }
+            do {
+                try await repository.switchBranch(name)
+                diskRevision = UUID()
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    func enterReview() {
+        guard let sessionID, let workspace, !busy, !generating else { return }
+        connecting = true
+        Task {
+            defer { connecting = false }
+            do { try await workspace.enterReview(sessionID) }
+            catch { self.error = error.localizedDescription }
         }
     }
 }

@@ -1,0 +1,58 @@
+import RexyClient
+import SwiftUI
+
+struct WorkspaceStatus: View {
+    @EnvironmentObject private var model: DesktopModel
+    @State private var branch: String?
+    @State private var review = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let repo = model.repository {
+                Menu {
+                    Button("Refresh Git Status") { model.refreshGit() }
+                    Text("\(repo.changed.count) changed paths")
+                    Menu("Switch Branch") {
+                        ForEach(repo.branches, id: \.self) { name in
+                            Button(name) { branch = name }.disabled(name == repo.branch)
+                        }
+                    }.disabled(!repo.changed.isEmpty || model.review.pending > 0)
+                    Menu("Open Worktree Offline") {
+                        ForEach(repo.worktrees, id: \.path) { url in
+                            Button(url.path) { model.openProject(url, offline: true) }
+                        }
+                    }
+                } label: {
+                    Label(repo.branch + (repo.changed.isEmpty ? "" : " •"), systemImage: "point.3.connected.trianglepath.dotted")
+                        .lineLimit(1).truncationMode(.middle)
+                }.help("\(repo.branch) · \(repo.changed.count) changed paths")
+            }
+            Spacer(minLength: 0)
+            if let used = model.inputTokens {
+                Text(used.formatted() + (model.tokenLimit.map { " / " + $0.formatted() } ?? " tokens"))
+                    .font(.caption.monospacedDigit()).help("Most recent model input and context limit")
+            }
+            Menu {
+                if model.review.enabled {
+                    Text("Review is permanent for this conversation.")
+                    Button("New Plan Conversation") { model.select(UUID().uuidString) }
+                } else {
+                    Text("Plan · inspect files without changes")
+                    Button("Enter Review…") { review = true }
+                }
+            } label: {
+                Label(model.review.enabled ? "Review" : "Plan", systemImage: "shield")
+            }.fixedSize()
+        }
+        .disabled(model.busy || model.generating)
+        .menuStyle(.borderlessButton).tint(FlightDeck.muted)
+        .font(FlightDeck.TypeScale.secondary)
+        .confirmationDialog("Enter Review for this chat?", isPresented: $review) {
+            Button("Enter Review") { model.enterReview() }
+        } message: { Text("Review requires approval for edits. Start a new conversation to return to Plan.") }
+        .confirmationDialog("Switch Git branches?", isPresented: Binding(get: { branch != nil },
+            set: { if !$0 { branch = nil } }), presenting: branch) { name in
+            Button("Switch to " + name) { model.switchBranch(name) }
+        } message: { _ in Text("Git will update files in the working tree. Open previews will reload.") }
+    }
+}

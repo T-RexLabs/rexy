@@ -203,3 +203,18 @@ extension Workspace {
         guard !result.title.isEmpty else { throw ClientError("Rexy did not confirm the new title.") }
     }
 }
+
+extension Workspace {
+    public func enterReview(_ id: String) async throws {
+        guard ready.contains(id) else { throw ClientError("Open the conversation first.") }
+        let mode: String = try await connection.call("session.mode", ["session": id, "mode": "review"])
+        guard mode == "review" else { throw ClientError("Review mode was not confirmed.") }
+        reviewing.insert(id)
+    }
+
+    public func contextUsage(_ id: String) async throws -> Int? {
+        struct Usage: Decodable { let inputTokens: Int? }
+        let usage: Usage = try await connection.call("session.context", ["session": id])
+        return usage.inputTokens
+    }
+}

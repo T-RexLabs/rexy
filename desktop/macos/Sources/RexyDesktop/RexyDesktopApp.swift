@@ -124,6 +124,7 @@ private struct WorkspaceWindow: View {
         .ignoresSafeArea(.container, edges: .top)
         .background(FlightDeck.field)
         .onDisappear { model.saveTabs(); model.tabs.appWindow.stop() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.refreshGit() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in model.saveTabs() }
         .onChange(of: model.tabs.active.id) { model.saveTabs() }
         .onChange(of: model.root) {

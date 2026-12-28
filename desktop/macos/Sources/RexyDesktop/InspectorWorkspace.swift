@@ -60,6 +60,10 @@ struct InspectorWorkspace: View {
                     }
                     Text(tab.title).lineLimit(1).truncationMode(.middle)
                         .fixedSize().frame(maxWidth: 140).clipped()
+                    if case .files(let url?) = tab.content,
+                       model.repository?.changed.contains(url.resolvingSymlinksInPath().path) == true {
+                        Circle().fill(FlightDeck.warning).frame(width: 6, height: 6).accessibilityLabel("Modified")
+                    }
                     if case .changes = tab.content, model.review.pending > 0 || !model.annotations.isEmpty {
                         Text("\(model.review.pending > 0 ? model.review.pending : model.annotations.count)").foregroundStyle(FlightDeck.accent)
                     }
