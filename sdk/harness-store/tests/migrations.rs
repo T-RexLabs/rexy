@@ -89,7 +89,7 @@ fn upgrade_v1_preserves_the_event_log_and_delivery_positions(
 
     let direct = Connection::open(&path)?;
     let version = direct.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
-    assert_eq!(version, 45);
+    assert_eq!(version, 46);
     let runs = upgraded.run_timings("s")?;
     assert_eq!(runs[0].ready_at_ms, None);
     assert_eq!(runs[1].ready_at_ms, Some(25));
@@ -108,7 +108,7 @@ fn upgrades_existing_tags_when_the_previous_build_recorded_version_16(
     drop(metadata);
 
     let upgraded = Store::open(&path)?;
-    assert_eq!(upgraded.schema_version()?, 45);
+    assert_eq!(upgraded.schema_version()?, 46);
     assert_eq!(upgraded.session_tags("owner")?["session"], ["review"]);
     assert!(upgraded.session_tags("another-owner")?.is_empty());
     Ok(())
@@ -393,7 +393,7 @@ fn schema_thirty_pending_prompts_remain_immediately_deliverable(
     )?;
     drop(previous);
     let mut store = Store::open(&path)?;
-    assert_eq!(store.schema_version()?, 45);
+    assert_eq!(store.schema_version()?, 46);
     assert!(!store.queued_messages("session", "owner", 32)?[0].deferred);
     assert!(store.user_message_pending("session")?);
     store.activate("session", 2)?;
@@ -528,7 +528,7 @@ fn both_schema_40_layouts_resume_owner_delivery() -> Result<(), Box<dyn std::err
         for _ in 0..2 {
             let store = Store::open(&path)?;
             assert_eq!(store.model_delivery_owner_source("session", 0, 1)?, None);
-            assert_eq!(store.schema_version()?, 45);
+            assert_eq!(store.schema_version()?, 46);
         }
 
         let direct = Connection::open(&path)?;
@@ -559,7 +559,7 @@ fn schema_41_adds_no_wait_to_an_existing_turn() -> Result<(), Box<dyn std::error
     drop(previous);
 
     let upgraded = Store::open(&path)?;
-    assert_eq!(upgraded.schema_version()?, 45);
+    assert_eq!(upgraded.schema_version()?, 46);
     let turn = upgraded.latest_model_turn("session")?.ok_or("lost turn")?;
     assert_eq!(turn.input_sequence, 1);
     assert_eq!(turn.output_sequence, None);
@@ -567,6 +567,57 @@ fn schema_41_adds_no_wait_to_an_existing_turn() -> Result<(), Box<dyn std::error
     let db = Connection::open(path)?;
     let waits: i64 = db.query_row("SELECT count(*) FROM child_waits", [], |row| row.get(0))?;
     assert_eq!(waits, 0);
+    Ok(())
+}
+
+#[test]
+fn session_indexes_preserve_recovery_and_activity_across_upgrade(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("previous.db");
+    let previous = previous_schema(&path, 45)?;
+    previous.execute_batch(
+        r#"INSERT INTO payload_records(digest,bytes) VALUES
+               ('prompt', x'6869'), ('input', x'7b7d'),
+               ('reply', CAST('{"content":{"finish":"waiting","text":"ok"}}' AS BLOB));
+           INSERT INTO runs(id,session_id,token,started_at_ms,expires_at_ms,ended_at_ms,status)
+               VALUES (1,'session','token',1,100,90,'succeeded');
+           INSERT INTO events(session_id,sequence,schema_version,run_id,kind,at_ms,payload_digest)
+               VALUES ('session',1,1,1,'run_started',1,'input'),
+                      ('session',2,1,1,'message',2,'prompt'),
+                      ('session',3,1,1,'model_input',3,'input'),
+                      ('session',4,1,1,'model_output',80,'reply'),
+                      ('session',5,1,1,'message',5,'prompt'),
+                      ('session',6,1,1,'model_input',6,'input'),
+                      ('session',7,1,1,'model_output',7,'reply'),
+                      ('session',8,1,1,'message',8,'prompt'),
+                      ('session',9,1,1,'run_ended',9,'input');
+           INSERT INTO model_turns(session_id,input_sequence,source_through,output_sequence,handled,suppressed)
+               VALUES ('session',3,2,4,1,0), ('session',6,5,7,1,1);
+           INSERT INTO sessions(id,owner) VALUES ('queued','owner'), ('private','other');
+           INSERT INTO inbox(session_id,kind,message_id,actor,payload_digest,arrived_at_ms)
+               VALUES ('queued','message','first','owner','prompt',100),
+                      ('queued','message','second','owner','input',10);"#,
+    )?;
+    drop(previous);
+
+    let mut store = Store::open(&path)?;
+    assert_eq!(store.schema_version()?, 46);
+    assert_eq!(store.resume_events("session", 9, 5)?, [1, 2, 4, 5, 8, 9]);
+    assert_eq!(store.resume_events("session", 3, 8)?, [1, 2]);
+    let catalog = store.session_details("owner")?;
+    assert_eq!(catalog.len(), 2);
+    assert_eq!(catalog[0].id, "queued");
+    assert_eq!(catalog[0].activity_ms, Some(100));
+    assert_eq!(catalog[0].preview.as_deref(), Some(b"hi".as_slice()));
+    assert_eq!(catalog[1].activity_ms, Some(80));
+
+    store.fork_conversation("owner", "session", 4, "fork")?;
+    drop(store);
+    let reopened = Store::open(&path)?;
+    assert_eq!(reopened.resume_events("fork", 9, 8)?, [2, 4]);
+    assert_eq!(reopened.resume_events("fork", 3, 8)?, [2]);
+    assert_eq!(reopened.event_payload("session", 2)?, b"hi");
     Ok(())
 }
 

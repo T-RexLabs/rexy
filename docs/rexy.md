@@ -765,6 +765,8 @@ If a callback fails, Rexy discards the changes it requested, turns off that call
 
 ## Archive a workspace
 
+The first server that uses schema 46 builds indexes for session recovery, the catalog and history search. This can delay the first open and increases disk use. If you need to return to an older server, archive the stopped workspace before the upgrade. Older servers cannot open schema 46.
+
 Rexy keeps previous sessions until you manage the state files. Check the size of each workspace and the time it takes to list and open sessions. Review storage when either exceeds your local budget. The [storage benchmark](development.md#session-storage) uses repeated text. Large tool results can use much more space at the same event count.
 
 On macOS or Linux, finish pending work and [stop the workspace server](#shared-workspace-servers). From the source checkout, set `database` to the full path of the original `workspace-<hash>.sqlite3` or `offline-<hash>.sqlite3` file in the state directory. The hash is the SHA-256 digest of the canonical project path without a trailing newline. Choose two new directories with existing parents outside the project. Use Python 3.9 or later with SQLite 3.37 or later.

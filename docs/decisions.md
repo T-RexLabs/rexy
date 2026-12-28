@@ -508,6 +508,14 @@ A native test that starts Seatbelt can fail under a second Seatbelt policy. Gran
 
 The embedded Cedar policy keeps ordinary approvals and reusable grants confined. It blocks escalation in Restricted and when the host cannot grant unrestricted network access. Existing automatic review assumes offline execution. Only the operator can opt into independent review of eligible escalations in Trusted. The reviewer receives the actual file and network scope. A decision covers one invocation in the live workspace. It does not bind the contents of scripts or dependencies. The independent verifier and its evidence rules are unchanged.
 
+## Index saved sessions and workspace history
+
+Schema 46 adds SQLite indexes without rewriting session records. The catalog needs the largest timestamp even if a later record has an earlier timestamp. Preview and title queries need the first delivered prompts in inbox order. Recovery uses a separate sequence limit for the visible page, the latest delivery and the saved reply. Only inherited events require a lookup in the source session.
+
+The workspace search index orders eligible events by time. The query still checks ownership, suppression and nonempty text before applying the record limit. A persistent full-text index would duplicate searchable content and require synchronization when replies are suppressed. The full-text projection stays in memory.
+
+The indexes increase storage, write work and archive verification time. The [measurements](acceptance.md#session-recovery-and-catalog-indexes) cover these costs. The existing migration transaction creates the indexes and checks references before commit. Older servers require a pre-upgrade archive.
+
 ## Set delegation policy once and admit one group per user message
 
 Rexy can identify independent work while it plans. A user should be able to describe the result without selecting worker flags. Starting extra model calls can consume quota and expose workspace content. A launch prompt for every request interrupted explicitly delegated work. Auto now permits eligible proposals by default. Ask restores group review, Manual requires an instruction and Off blocks new assignments. A saved session preference overrides the user configuration. The workspace cannot change the user default or worker count.

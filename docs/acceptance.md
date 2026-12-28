@@ -158,6 +158,27 @@ In a separate experiment, two disposable databases used a partial index on `even
 
 In a read-only trial with `gpt-6.2-sol` on ChatGPT and the OpenAI API, a second session contained a different release code for the same search term. The expected code was outside the search snippet. An initial comparison exposed different tools because the baseline lacked its companion executables. With matching executables, both builds sent the same initial request to each provider, returned identical search and read results and recovered the correct code in three model calls. This checks retrieval on one fixture. It does not establish a live speed improvement.
 
+### Session recovery and catalog indexes
+
+The [offline benchmark](development.md#session-storage) compared release builds with the same scoped history queries on macOS arm64. The fixture used 501 sessions, 1,000 messages in each synthetic session, an inbox row for every tenth message and 50,000 internal events after the original reply. Each lookup is the median of seven calls after restore. Archive and restore ran once per build.
+
+| Measurement | Schema 45 | Schema 46 |
+|---|---:|---:|
+| Recover prompt and reply | 53.12 ms | 0.87 ms |
+| List sessions | 85.86 ms | 18.94 ms |
+| Search all history | 252.63 ms | 7.60 ms |
+| Archive size | 101,126,144 bytes | 138,493,952 bytes |
+| Archive time | 834 ms | 1,935 ms |
+| Restore time | 709 ms | 1,744 ms |
+
+In a separate 110 × 35 standalone terminal test, the median time to display a saved reply after 50,000 internal events fell from 86.8 ms to 38.7 ms. The first screen appeared in 6.1 ms and 6.0 ms respectively. In two 100-prompt offline runs per build, median send-to-completion times ranged from 10.36 to 10.39 ms.
+
+With 500,000 synthetic events comprising 80% model inputs, 18% tool responses without text and 2% messages, the indexes increased insertion time for one transaction from 1.27–1.32 s to 1.87–1.88 s. The workspace time index alone reduced search from about 83 ms to 10 ms compared with the other indexes alone. The fixture had no inbox entries for synthetic events.
+
+Upgrading a separate 500,009-event database preserved all rows in 41 application tables. SQLite integrity and foreign key checks passed. The two recovery queries returned identical sequences in 5,412 comparisons across a session and two generations of forks. The cases included suppressed replies, run suspension and different delivery limits.
+
+In a read-only trial with `gpt-6.2-sol` on ChatGPT and the OpenAI API, each build used three calls per account to find and read the correct release code. After appending 50,000 synthetic internal events and restarting, both builds recovered the original catalog, prompt, reply and search result. This checks recovery of a real model reply in a synthetic history.
+
 ### Command evidence and workspace limits
 
 In two macOS host sessions a foreground `sleep 65` produced no output. Previously the model waited for completion. At 60 seconds the automatic command returned a running result and the approved command sent one quiet notice. Each process finished once without a retry. The first approved run exposed an `Invalid saved finding` error when reading the notice. The corrected event reader returned the notice and the later completion. A shorter fixture checked that releasing the caller did not extend the deadline.

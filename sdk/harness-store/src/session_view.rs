@@ -135,32 +135,39 @@ impl Store {
         through: i64,
         delivered: i64,
     ) -> Result<Vec<i64>, Error> {
+        // Keep one upper bound per lookup so SQLite can seek directly to each
+        // prompt. Only inherited events need a join back to the original session.
         let mut query = self.connection.prepare_cached(
             "WITH timeline AS NOT MATERIALIZED (
-                 SELECT sequence, session_id AS origin FROM events WHERE session_id = ?1 AND sequence <= ?2
+                 SELECT sequence, session_id AS origin, kind, payload_digest
+                 FROM events WHERE session_id = ?1
                  UNION ALL
-                 SELECT sequence, origin_session FROM conversation_prefix WHERE session_id = ?1 AND sequence <= ?2
+                 SELECT p.sequence, p.origin_session, e.kind, e.payload_digest
+                 FROM conversation_prefix p
+                 JOIN events e ON e.session_id = p.origin_session AND e.sequence = p.sequence
+                 WHERE p.session_id = ?1
              ), reply AS (
                  SELECT t.sequence, m.source_through FROM timeline t
-                 JOIN events e ON e.session_id = t.origin AND e.sequence = t.sequence
-                 JOIN payloads p ON p.digest = e.payload_digest
+                 JOIN payloads p ON p.digest = t.payload_digest
                  LEFT JOIN model_turns m ON m.session_id = t.origin AND m.output_sequence = t.sequence
-                 WHERE e.kind = 'model_output' AND COALESCE(m.suppressed, 0) = 0
+                 WHERE t.sequence <= ?2 AND t.kind = 'model_output' AND COALESCE(m.suppressed, 0) = 0
                  AND CASE WHEN json_valid(CAST(p.bytes AS TEXT))
                      THEN json_extract(CAST(p.bytes AS TEXT), '$.content.finish') IN ('reply', 'waiting') END
                  ORDER BY t.sequence DESC LIMIT 1
              ), prompts AS NOT MATERIALIZED (
-                 SELECT t.sequence FROM timeline t JOIN events e ON e.session_id = t.origin AND e.sequence = t.sequence
-                 WHERE e.kind = 'message'
+                 SELECT sequence FROM timeline WHERE kind = 'message'
+             ), run_states AS NOT MATERIALIZED (
+                 SELECT sequence, kind FROM events WHERE session_id = ?1 AND sequence <= ?2
+                   AND kind IN ('run_started', 'run_suspended', 'run_ended')
              )
              SELECT sequence FROM reply
-             UNION SELECT (SELECT sequence FROM prompts ORDER BY sequence DESC LIMIT 1)
-             UNION SELECT (SELECT sequence FROM prompts WHERE sequence <= ?3 ORDER BY sequence DESC LIMIT 1)
-             UNION SELECT (SELECT sequence FROM prompts WHERE sequence <= (SELECT source_through FROM reply) ORDER BY sequence DESC LIMIT 1)
-             UNION SELECT MAX(sequence) FROM events WHERE session_id = ?1 AND sequence <= ?2
-                 AND kind IN ('run_started','run_suspended','run_ended')
-             UNION SELECT MAX(sequence) FROM events WHERE session_id = ?1 AND sequence <= ?2
-                 AND kind IN ('run_started','run_suspended')",
+             UNION SELECT (SELECT sequence FROM prompts WHERE sequence <= ?2 ORDER BY sequence DESC LIMIT 1)
+             UNION SELECT (SELECT sequence FROM prompts WHERE sequence <= MIN(?2, ?3) ORDER BY sequence DESC LIMIT 1)
+             UNION SELECT (SELECT sequence FROM prompts
+                           WHERE sequence <= MIN(?2, (SELECT source_through FROM reply))
+                           ORDER BY sequence DESC LIMIT 1)
+             UNION SELECT MAX(sequence) FROM run_states
+             UNION SELECT MAX(sequence) FROM run_states WHERE kind <> 'run_ended'",
         )?;
         let rows = query.query_map(params![session, through, delivered], |row| {
             row.get::<_, Option<i64>>(0)
