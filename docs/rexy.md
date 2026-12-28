@@ -827,15 +827,17 @@ Sub-agents use model quota. The defaults below apply to the workspace server. To
 
 ```lua
 return {
-  delegation = { mode = "auto", max_workers = 5 },
+  delegation = { mode = "auto", max_workers = 5, review_patches = false },
 }
 ```
 
 Set `max_workers` to an integer from 1 to 16. The pool is shared across sessions. Extra work waits for a free worker. The limit of four assignments per message still applies.
 
+In Work mode, the parent applies eligible patches when it receives them. Set `review_patches = true` to inspect and approve each patch first. This setting is independent of the launch mode. For example, `ask` asks once before starting the group. It does not require a separate decision for each patch.
+
 Type `/delegation` to inspect or override the mode for the current session. Finish or pause the current turn before changing it. An explicit session choice takes priority over the user setting and survives a restart. Changing the mode applies to new assignments. Use `/sub-agents` to inspect existing work.
 
-When a sub-agent runs, the activity area shows its assignment or the number running. Click this row or use `/sub-agents` to select an assignment. Press Enter to inspect it, P to inspect a pending patch or C to request cancellation. Confirm cancellation with Y.
+When a sub-agent runs, the activity area shows its assignment or the number running. Click this row or use `/sub-agents` to select an assignment. Press Enter to inspect it, P to view a patch or C to request cancellation. Confirm cancellation with Y.
 
 | Command | When a sub-agent can start |
 | --- | --- |
@@ -860,19 +862,23 @@ Add `--explorer-profile review:2048:read,search` to give Explorer sub-agents a n
 
 Choose any subset of `read`, `list`, and `search`, or use `none` for no tools. The context limit can be 0–16,384 UTF-8 bytes and applies only to the `context` field, not the question or tool output. It is not a secret filter. On restart, the selected profile must still have the same name, limit, and tool set; changes to other profiles do not affect that attempt. An attempt started without a profile requires the server to still have none configured.
 
-An implementation assignment lists up to eight workspace-relative files. Assignments in the same group cannot claim overlapping paths. Rexy rejects patches outside the assigned files. The model can read the filtered workspace, including files outside the Explorer directory. Tool-call hooks prevent implementation assignments. Approval to start work does not apply the patch.
+An implementation assignment lists up to eight workspace-relative files. Assignments in the same group cannot claim overlapping paths. Rexy rejects patches outside the assigned files. The model can read the filtered workspace, including files outside the Explorer directory. Tool-call hooks prevent implementation assignments.
 
 Each implementation sub-agent works from a fixed copy of the filtered workspace taken when it receives the assignment. The parent can edit other files at the same time. The sub-agent cannot see these later edits. For an empty project, agree on the interface before assigning the frontend and backend.
 
-Each successful private patch replaces the previous proposal. To allow tests, configure [project checks](#project-checks) and use `--workspace-config`. Each check runs on a disposable copy of the original files with the proposed patch. Test output cannot change the proposal. Run integration checks after applying the patch to test the combined changes.
+The parent reserves the assigned paths while the sub-agent works. If it stops without submitting a patch, the parent can take over. When the parent receives a finished patch for the current request, it checks that it can still edit the workspace. It checks the assigned paths and the original contents of every target before writing. A changed target or an existing file at a proposed new path blocks the whole patch. Edits to unrelated files can proceed.
+
+Each successful private patch replaces the previous proposal. The sub-agent can run tests only when project checks are available. Configure [project checks](#project-checks) and use `--workspace-config`. Each check runs on a disposable copy of the original files with the proposed patch. Test output cannot change the proposal. Run integration checks after applying the patch to test the combined changes.
 
 Each child run has default limits of eight model calls, twelve tool calls and 32,768 reported tokens. Each parent attempt can have up to four open sub-agents, including advice pending review. Use `/sub-agents` to see recent sub-agents, their status, and returned advice. Use `/sub-agents GOAL ATTEMPT` to filter the list. To cancel pending work, use the `/cancel-sub-agent GOAL ATTEMPT SUB_AGENT` command shown for that sub-agent. A request already sent to the provider may still consume quota.
 
 Use `/inspect-sub-agent GOAL ATTEMPT SUB_AGENT` from the list to see status, queued or imported steering, and a preview of settled findings. Imported means saved in the sub-agent's history, not necessarily seen by a model. Inspection does not switch sessions, expose raw tool or model data, or grant control of the sub-agent.
 
-Once the parent imports a settled result, its transcript shows the sub-agent's goal ID, attempt, and status alongside any advisory preview. **Needs review** means the findings have not been verified or approved. A cancelled result does not display a provisional reply.
+Once the parent imports a settled result, its transcript shows the sub-agent's goal ID, attempt, and status alongside any advisory preview. **Patch submitted** records a proposal sent for review. Use `/sub-agents` to see the latest decision. **Patch applied** means the parent wrote the change. The parent still needs to check the combined result. **Patch outdated** means the proposal no longer matches the workspace. **Needs review** indicates an outstanding review. A cancelled result does not display a provisional reply.
 
-Open **Review patch** to inspect a pending proposal for this request. You can also use **Review sub-agent patch** in Ctrl+P. For older proposals, `/inspect-sub-agent-proposal GOAL ATTEMPT SUB_AGENT SUB_AGENT_ATTEMPT` shows its saved diff from the owning parent session. Press `A` to apply the displayed patch in Work mode, `R` to reject it or `Esc` to leave without deciding. Rexy checks the workspace directory identity and all files in the patch before writing. If a target changed or a proposed new file already exists, Rexy blocks the patch. Edits to unrelated files do not block new proposals. Older proposals still require the original workspace contents.
+For a pending proposal, open **Review patch** or select **Review sub-agent patch** in Ctrl+P. Press `A` to apply the displayed patch in Work mode, `R` to reject it or `Esc` to leave without deciding. The parent cannot rewrite pending, rejected or conflicting changes during the same request.
+
+Opening history or restarting the server does not apply a previously delivered proposal. For older proposals, `/inspect-sub-agent-proposal GOAL ATTEMPT SUB_AGENT SUB_AGENT_ATTEMPT` shows the saved diff from the owning parent session. Older assignments without a file scope still require the original workspace contents.
 
 The parent can wait for one sub-agent from the current user message. Rexy releases the parent worker while it waits. The parent resumes when the result arrives, when you steer the parent, or after 30 seconds. A restart preserves the original deadline. A timeout leaves the sub-agent running.
 

@@ -15,6 +15,7 @@ pub(crate) struct Child {
     parent_goal: i64,
     parent_attempt: i64,
     proposal_attempt: Option<i64>,
+    patch_state: Option<EditState>,
     reply: Option<String>,
     goal_id: i64,
     status: String,
@@ -22,6 +23,7 @@ pub(crate) struct Child {
 
 #[derive(Deserialize)]
 struct SubAgentThread {
+    patch_state: Option<EditState>,
     suspension: Option<String>,
     status: String,
     steering: Vec<Steering>,
@@ -202,11 +204,22 @@ impl App {
             }
             Call::SubAgentProposalDecide {
                 session,
+                goal_id,
+                attempt,
                 child_goal_id,
                 child_attempt,
                 ..
             } if self.session.as_ref() == Some(session) => {
                 let state: EditState = serde_json::from_value(result["state"].clone())?;
+                if state != EditState::Pending {
+                    self.child_reviews.retain(|child| {
+                        child.parent_goal != *goal_id
+                            || child.parent_attempt != *attempt
+                            || child.child_goal != *child_goal_id
+                            || child.proposal_attempt != Some(*child_attempt)
+                    });
+                    self.present_decision();
+                }
                 self.local_notice(format!(
                     "Sub-agent {child_goal_id} · Attempt {child_attempt} · {}",
                     state.label()
@@ -245,14 +258,14 @@ pub(super) fn state(status: &str, suspension: Option<&str>) -> String {
 
 impl Child {
     pub(crate) fn row(&self) -> (String, String) {
-        let detail = state(&self.status, self.suspension.as_deref());
+        let detail = patch_label(self.patch_state, &self.status, self.suspension.as_deref());
         let label = self.assignment.as_ref().map_or_else(
             || format!("Sub-agent {}", self.goal_id),
             |assignment| format!("#{} · {assignment}", self.goal_id),
         );
-        let label = if self.proposal_attempt.is_some() {
+        let label = if self.can_review() {
             format!("{label} · Patch ready")
-        } else if let Some(reply) = &self.reply {
+        } else if let Some(reply) = self.reply.as_ref().filter(|_| self.patch_state.is_none()) {
             format!("{label} · {reply}")
         } else {
             label
@@ -270,8 +283,15 @@ impl Child {
         })
     }
 
-    pub(super) fn can_review(&self) -> bool {
+    pub(super) fn has_patch(&self) -> bool {
         self.proposal_attempt.is_some()
+    }
+
+    pub(super) fn can_review(&self) -> bool {
+        self.has_patch()
+            && self
+                .patch_state
+                .is_none_or(|state| state == EditState::Pending)
     }
 
     pub(super) fn can_cancel(&self) -> bool {
@@ -299,10 +319,24 @@ impl Child {
     }
 }
 
+fn patch_label(patch: Option<EditState>, status: &str, suspension: Option<&str>) -> String {
+    match patch {
+        Some(EditState::Applied) => "Patch applied".into(),
+        Some(EditState::Stale) => "Patch outdated".into(),
+        Some(EditState::Rejected) => "Patch rejected".into(),
+        Some(other) => other.label().into(),
+        None => state(status, suspension),
+    }
+}
+
 fn thread_detail(goal_id: i64, thread: SubAgentThread) -> String {
     let mut detail = format!(
         "Sub-agent {goal_id} · {}\n",
-        state(&thread.status, thread.suspension.as_deref())
+        patch_label(
+            thread.patch_state,
+            &thread.status,
+            thread.suspension.as_deref()
+        )
     );
     for instruction in thread.steering {
         let state = if instruction.imported {

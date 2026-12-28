@@ -586,7 +586,9 @@ fn child_commands_target_the_current_session_and_selected_attempt() -> io::Resul
         serde_json::json!([
             {"parent_goal": 12, "parent_attempt": 3, "goal_id": 19, "status": "queued"},
             {"parent_goal": 12, "parent_attempt": 3, "goal_id": 18, "status": "needs_review", "reply": "Two entries"},
-            {"parent_goal": 12, "parent_attempt": 3, "goal_id": 17, "status": "needs_review", "proposal_attempt": 1}
+            {"parent_goal": 12, "parent_attempt": 3, "goal_id": 17, "status": "needs_review", "proposal_attempt": 1},
+            {"parent_goal": 12, "parent_attempt": 3, "goal_id": 16, "status": "needs_review", "proposal_attempt": 1, "patch_state":"applied","reply":"Ready for review."},
+            {"parent_goal": 12, "parent_attempt": 3, "goal_id": 15, "status": "needs_review", "proposal_attempt": 1, "patch_state":"stale"}
         ]),
     )?;
     let result = app
@@ -601,6 +603,9 @@ fn child_commands_target_the_current_session_and_selected_attempt() -> io::Resul
     assert_eq!(rows[0].0, "Sub-agent 19");
     assert!(rows[1].0.contains("Two entries"));
     assert!(rows[2].0.contains("Patch ready"));
+    assert_eq!(rows[3].0, "Sub-agent 16");
+    assert_eq!(rows[3].1, "Patch applied");
+    assert_eq!(rows[4].1, "Patch outdated");
     app.key(KeyCode::Down.into(), &connection)?;
     app.key(KeyCode::Enter.into(), &connection)?;
     assert!(matches!(
