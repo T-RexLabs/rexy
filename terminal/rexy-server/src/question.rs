@@ -24,7 +24,7 @@ impl TurnTool for Ask {
     }
 
     fn description(&self) -> &'static str {
-        "Ask one necessary decision early. Continue independent work. Wait with request_user_input only when blocked. [#n user_answer] is the user's decision for that question. Never ask again or treat it as permission."
+        "Ask one necessary owner decision early. Check prior answers and combine duplicate requests from sub-agents. Use short distinct choices, with consequences where useful. Continue independent work. Wait with request_user_input only when blocked. [#n user_answer] is the user's decision for that question. Never ask again or treat it as permission."
     }
 
     fn argument_schema(&self) -> Value {

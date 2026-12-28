@@ -17,7 +17,26 @@ pub(crate) const PIN: Capability<'static> = Capability {
 mod gate;
 pub(crate) use gate::{offer, Gate};
 
-const GUIDANCE: &str = "Handle simple tasks alone. Manual needs a direct request or trusted directive. Otherwise record steps and acceptance in update_plan. Delegate only independent work with a clear benefit, in one batch of up to four. Ask requires approval. If declined, continue alone. Omit secrets.";
+const GUIDANCE: &str = "Handle simple tasks alone. Manual needs a direct request or trusted directive. Otherwise record steps and acceptance in update_plan. Delegate only independent work with a clear benefit, in one batch of up to four. Ask requires approval. If declined, continue alone. Omit secrets. Resolve findings in the parent and combine duplicate owner decisions into one question.";
+
+/// Share only the current request's stopped assignments, without child transcripts.
+pub(crate) fn suspended_assignments(
+    store: &Store,
+    session: &str,
+) -> Result<Option<Value>, harness_store::Error> {
+    if !store.current_request_has_children(session)? {
+        return Ok(None);
+    }
+    let Some((source, _)) = store.latest_user_message(session)? else {
+        return Ok(None);
+    };
+    let stopped: Vec<_> = store
+        .children_for_request(session, crate::app::ACTOR, source)?
+        .into_iter()
+        .filter_map(|child| Some(json!({"goal_id": child.goal_id, "reason": child.suspension?})))
+        .collect();
+    Ok((!stopped.is_empty()).then(|| json!(stopped)))
+}
 
 pub(crate) fn files(arguments: &Value) -> Result<Vec<String>, &'static str> {
     let paths =
@@ -397,7 +416,7 @@ impl TurnTool for Wait {
     }
 
     fn description(&self) -> &'static str {
-        "Wait for one sub-agent delegated for the current owner message. Use its spawn receipt goal ID. The next model step resumes when the result arrives or after 30 seconds."
+        "Wait for one active sub-agent using its spawn receipt goal ID. Resume on result or after 30 seconds. Check host.delegation.suspended first. For suspended assignments complete what you can within scope, then report any gap and its cause. Never ask the user to retrieve an internal report."
     }
 
     fn argument_schema(&self) -> Value {

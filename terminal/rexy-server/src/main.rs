@@ -364,6 +364,9 @@ fn serve_workspace(
                     "mode": crate::mode::delegation(store, session).ok(),
                     "project_requested": config.project_delegation,
                 });
+                if let Ok(Some(stops)) = delegation::suspended_assignments(store, session) {
+                    status["delegation"]["suspended"] = stops;
+                }
                 let profile = crate::mode::profile(store, session).ok();
                 status["command"]["reviewer"] = reviewer.into();
                 if reviewer == "automatic_with_escalation"

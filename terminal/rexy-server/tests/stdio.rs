@@ -1911,6 +1911,24 @@ fn scoped_explorer_read(
             let pins = store.session_tools(&explorer.session)?;
             assert_eq!(pins.len(), expected_pins);
             assert!(pins.iter().any(|pin| pin.name == "subagent.read"));
+            let turn = store
+                .latest_model_turn(&explorer.session)?
+                .ok_or("missing explorer turn")?;
+            let request: harness_runtime::model::Request = serde_json::from_slice(
+                &store.event_payload(&explorer.session, turn.input_sequence)?,
+            )?;
+            let intent = request
+                .messages
+                .iter()
+                .find(|item| item.kind == "tool_intent")
+                .ok_or("read result without its call")?;
+            assert!(intent.action_id.is_some());
+            assert!(request
+                .messages
+                .iter()
+                .any(|item| item.kind == "tool_result"
+                    && item.action_id == intent.action_id
+                    && item.text.contains("scoped finding")));
             if let Some(profile) = profile {
                 let payload = store
                     .explorer_request(&explorer.session)?
@@ -3023,6 +3041,10 @@ fn saved_parent_model_wait_resumes_after_operator_cancels_the_explorer() -> Resu
     assert_eq!(payload["child_goal"], goal_id);
     assert_eq!(payload["status"], "cancelled");
     assert!(payload.get("reply").is_none());
+    let (source, _) = store
+        .latest_user_message("parent")?
+        .ok_or("missing request")?;
+    assert_eq!(turn.owner_source, Some(source));
     Ok(())
 }
 

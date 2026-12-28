@@ -295,6 +295,23 @@ impl Store {
                                   SELECT max(m.sequence) FROM events m WHERE m.session_id=e.session_id
                                    AND m.kind='message' AND m.actor=s.owner
                                    AND m.sequence < CAST(substr(e.message_id,8) AS INTEGER))
+                            WHEN e.kind = 'child_result' THEN (
+                                SELECT parent.owner_source
+                                FROM inbox i JOIN child_results cr ON cr.inbox_ordinal = i.ordinal
+                                JOIN goals child ON child.id = cr.child_goal
+                                  AND child.current_attempt = cr.child_attempt
+                                JOIN child_sessions link ON link.child_goal = child.id
+                                JOIN goals parent ON parent.id = link.parent_goal
+                                  AND parent.current_attempt = link.parent_attempt
+                                JOIN requests origin ON origin.id = parent.request_id
+                                WHERE i.ordinal = e.inbox_ordinal AND i.session_id = e.session_id
+                                  AND i.consumed_sequence = e.sequence AND i.payload_digest = e.payload_digest
+                                  AND parent.id = e.goal_id AND parent.status = 'needs_review'
+                                  AND origin.session_id = s.id AND origin.actor = s.owner
+                                  AND origin.source = 'harness.delegation'
+                                  AND parent.owner_source = (SELECT max(m.sequence) FROM events m
+                                      WHERE m.session_id = s.id AND m.kind = 'message'
+                                        AND m.actor = s.owner AND m.sequence <= ?3))
                             WHEN e.kind IN ('request', 'goal_retry') THEN g.owner_source END AS source
                 FROM context_deliveries d
                 JOIN events e ON e.session_id = d.session_id AND e.sequence = d.sequence

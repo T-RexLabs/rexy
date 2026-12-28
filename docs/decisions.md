@@ -531,3 +531,9 @@ An answer to a pending question supplies a decision for an existing request. Sen
 The session owner answers a specific open question. The store checks the owner and question and reserves the answer ID in the same transaction. The existing inbox delivers it once at a worker boundary. Model context presents that record as `user_answer` with the question sequence. A finding with the same JSON stays advisory. An answer cannot approve access, commands, edits or delegation.
 
 The stored event kind and schema are unchanged. Existing answers use the new label in newly assembled context. Saved model inputs retain their original contents for replay.
+
+## Preserve the request when a delegated result arrives
+
+The first explorer result could leave the parent without an owner source. The next wait for a sibling then failed. Taking the latest user message unconditionally could associate an old report with a different request.
+
+The store traces an imported result through its consumed inbox entry and the current child and parent attempts. It uses the original delegation source only when it matches the owner message at the delivery boundary. Mixed deliveries still fail closed. The report text supplies no authority. The wait still checks the lease, actor and assignment. This uses the existing schema and leaves saved turns unchanged.
