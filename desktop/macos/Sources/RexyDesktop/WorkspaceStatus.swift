@@ -53,6 +53,6 @@ struct WorkspaceStatus: View {
         .confirmationDialog("Switch Git branches?", isPresented: Binding(get: { branch != nil },
             set: { if !$0 { branch = nil } }), presenting: branch) { name in
             Button("Switch to " + name) { model.switchBranch(name) }
-        } message: { _ in Text("Git will update files in the working tree. Open previews will reload.") }
+        } message: { _ in Text("Git will update files in the working tree. Open source files will reload.") }
     }
 }

@@ -105,3 +105,37 @@ final class WorkspaceTests: XCTestCase {
         throw ClientError("The offline provider did not return the expected reply.")
     }
 }
+
+extension WorkspaceTests {
+    func testImageAdmissionReachesOfflineCapabilityCheck() async throws {
+        guard let executable = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else {
+            throw XCTSkip("Set REXY_TEST_SERVER to the matching rexy-server executable.")
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let project = root.appendingPathComponent("project")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let server = try await Workspace.connect(binary: URL(fileURLWithPath: executable), root: project,
+                                                  state: root.appendingPathComponent("state"), offline: true)
+        do {
+            let session = UUID().uuidString
+            try await server.open(session)
+            let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+            let prompt = try Prompt("Describe [Image #1]", images: [png])
+            do {
+                try await server.send(prompt, to: session)
+                XCTFail("Offline model silently accepted an image")
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                XCTAssertTrue(error.localizedDescription.contains("image-capable"), error.localizedDescription)
+            }
+            let page = try await server.events(session, after: 0)
+            XCTAssertFalse(page.events.contains { $0.messageId == prompt.id })
+        } catch {
+            await server.close()
+            throw error
+        }
+        await server.close()
+    }
+}

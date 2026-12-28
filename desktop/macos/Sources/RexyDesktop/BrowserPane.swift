@@ -52,8 +52,7 @@ struct BrowserPane: View {
                             Text(browser.issue == nil ? "Enter a URL above or start a local server and open its address."
                                  : "Check the address and that the server is running.")
                         } actions: {
-                            Button(browser.issue == nil ? "Open localhost:3000" : "Try Again") {
-                                if browser.issue == nil { browser.address = "http://localhost:3000" }
+                            Button(browser.issue == nil ? "Open Address" : "Try Again") {
                                 browser.navigate()
                             }
                         }

@@ -38,6 +38,7 @@ final class DesktopModel: ObservableObject {
     }
     @Published var error: String?
     @Published var draft = ""
+    @Published private(set) var paused = false
     @Published private(set) var generating = false
     @Published var sourceQuery: SourceQuery?
     @Published var suggestActions = false
@@ -79,6 +80,7 @@ final class DesktopModel: ObservableObject {
         let text: String
         let annotations: [Annotation]
         let tabs: WorkspaceTabs
+        let suggestActions: Bool
         let pending: Prompt?
     }
 
@@ -235,7 +237,7 @@ final class DesktopModel: ObservableObject {
                         )
                         candidate = restored
                         let original = try await prepare(restored, offline: offline, session: sessionID)
-                        drafts[sessionID] = Draft(text: draft, annotations: annotations, tabs: tabs, pending: pending)
+                        drafts[sessionID] = Draft(text: draft, annotations: annotations, tabs: tabs, suggestActions: suggestActions, pending: pending)
                         install(restored, root: url, initial: original)
                         candidate = nil
                     }
@@ -370,6 +372,7 @@ final class DesktopModel: ObservableObject {
         sessions = []
         sessionID = nil
         generating = false
+        paused = false
         transcript = Transcript()
         review = ReviewModel()
         proposing = false
@@ -397,7 +400,7 @@ final class DesktopModel: ObservableObject {
                 editor = nil
                 saveTabs()
                 if let sessionID {
-                    drafts[sessionID] = Draft(text: draft, annotations: annotations, tabs: tabs, pending: pending)
+                    drafts[sessionID] = Draft(text: draft, annotations: annotations, tabs: tabs, suggestActions: suggestActions, pending: pending)
                 }
                 activate(initial, on: workspace)
             } catch { self.error = error.localizedDescription }
@@ -411,10 +414,12 @@ final class DesktopModel: ObservableObject {
         error = nil
         sessionID = nil
         generating = false
+        paused = false
         transcript = Transcript()
         review = ReviewModel()
         proposing = false
         let saved = drafts.removeValue(forKey: id)
+        suggestActions = saved?.suggestActions ?? false
         pending = saved?.pending
         draft = saved?.text ?? ""
         annotations = saved?.annotations ?? []
@@ -435,6 +440,7 @@ final class DesktopModel: ObservableObject {
                         throw ClientError("This conversation is outside Plan or Review mode.")
                     }
                     if self?.tokenLimit != page.contextWindowTokens { self?.tokenLimit = page.contextWindowTokens }
+                    if self?.paused != (page.paused == true) { self?.paused = page.paused == true }
                     let running = page.paused != true && (page.draft != nil || page.activity?.work != nil || (page.conversation?.waiting ?? 0) > 0)
                     if self?.generating != running { self?.generating = running }
                     if self?.transcript.cursor != page.through || self?.transcript.draft != page.draft {
@@ -489,6 +495,17 @@ final class DesktopModel: ObservableObject {
         guard let workspace, snapshot.session == sessionID, !connecting, !sending else { return }
         await review.decide(snapshot, approve: approve, on: workspace)
         if approve { diskRevision = UUID(); refreshGit() }
+    }
+
+    func resumeGeneration() {
+        guard let workspace, let sessionID, paused, !busy else { return }
+        sending = true
+        Task {
+            defer { sending = false }
+            do {
+                if try await workspace.resume(sessionID) { paused = false }
+            } catch { self.error = error.localizedDescription }
+        }
     }
 
     func stopGeneration() {

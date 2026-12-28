@@ -30,7 +30,7 @@ struct DiffReview: View {
                         ProgressView("Loading saved diff…")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if let diff = review.diff {
-                        DiffContent(diff: diff, path: current.path, digest: current.digest).id(current.digest)
+                        DiffContent(diff: diff, path: current.path, digest: current.digest, review: review).id(current.digest)
                     } else {
                         Spacer()
                     }
@@ -137,7 +137,7 @@ struct DiffReview: View {
                     Button("Next pending") { model.showEdits(next) }
                         .disabled(review.loading)
                 } else if edit.state == .applied {
-                    Button("Preview…") {
+                    Button("Reload preview") {
                         if let tab = model.tabs.items.first(where: {
                             if case .browser = $0.content { return true }
                             return false
@@ -176,7 +176,7 @@ private struct DiffContent: View {
     let path: String
     let digest: String
     @EnvironmentObject private var model: DesktopModel
-    @State private var split = false
+    @Bindable var review: ReviewModel
     @State private var pairs: [DiffPair]?
     @State private var syntax: Syntax?
     @State private var hunk = 0
@@ -185,7 +185,7 @@ private struct DiffContent: View {
         ScrollViewReader { reader in
             VStack(spacing: 0) {
                 HStack {
-                    Picker("Diff layout", selection: $split) {
+                    Picker("Diff layout", selection: $review.split) {
                         Text("Unified").tag(false)
                         Text("Split").tag(true)
                     }
@@ -205,7 +205,7 @@ private struct DiffContent: View {
                             reader.scrollTo(diff.hunks[hunk], anchor: .topLeading)
                         }
                     }
-                if split, let pairs { comparison(pairs) } else { lines }
+                if review.split, let pairs { comparison(pairs) } else { lines }
             }
         }
         .task {

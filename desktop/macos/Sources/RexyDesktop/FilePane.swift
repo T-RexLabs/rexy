@@ -363,7 +363,12 @@ struct TextPreview: View {
         guard let root = model.root, let selection, file.pathComponents.starts(with: root.pathComponents),
               model.sessionID != nil else { model.error = "Select lines inside an open project."; return }
         let path = file.pathComponents.dropFirst(root.pathComponents.count).joined(separator: "/")
-        let pin = Annotation(tabID: model.tabs.active.id, file: file, path: path, lines: selection, excerpt: selectedText())
+        guard let resolved = WorkspaceReference.file(path, root: root),
+              resolved == file.standardizedFileURL.resolvingSymlinksInPath() else {
+            model.error = "Select a file inside this project."
+            return
+        }
+        let pin = Annotation(tabID: model.tabs.active.id, file: resolved, path: path, lines: selection, excerpt: selectedText())
         guard pin.text.utf8.count <= 3900 else { model.error = "Select a shorter excerpt."; return }
         model.editor = pin
     }

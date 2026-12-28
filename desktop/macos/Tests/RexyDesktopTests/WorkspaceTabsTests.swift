@@ -308,3 +308,51 @@ extension WorkspaceTabsTests {
         XCTAssertNil(restored.webView.url)
     }
 }
+
+extension WorkspaceTabsTests {
+    @MainActor
+    func testInspectAndPreviewWithoutRewritingStyles() async throws {
+        _ = NSApplication.shared
+        let browser = BrowserModel(store: .nonPersistent())
+        defer { browser.close() }
+        browser.webView.frame = CGRect(x: 0, y: 0, width: 600, height: 400)
+        browser.webView.loadHTMLString("""
+            <!doctype html><main style="display:flex;padding:12px">
+            <button style="width:100px;height:40px">Local label</button>
+            <input type="password" value="sensitive"></main>
+            """, baseURL: nil)
+        try await waitFor { browser.pageLoaded }
+        browser.picking = true
+        browser.locate("select", value: "button")
+        try await waitFor { browser.history.current?.tag == "button" }
+        let target = try XCTUnwrap(browser.history.current)
+        XCTAssertEqual(target.localLabel, "Local label")
+        let attachment = browser.annotation(tabID: UUID(), selection: target)
+        XCTAssertFalse(attachment.text.contains("Local label"))
+        let moved = target.moved(by: CGSize(width: 14, height: 0))
+        browser.history.record(moved)
+        browser.preview(moved)
+        let script = "document.querySelector('button').getBoundingClientRect().left"
+        let shifted = try await browser.webView.evaluateJavaScript(script) as? NSNumber
+        XCTAssertEqual(try XCTUnwrap(shifted).doubleValue, Double(target.sourceFrame.minX) + 14, accuracy: 0.5)
+        browser.preview(nil)
+        try await waitFor { !browser.previewing }
+        let restored = try await browser.webView.evaluateJavaScript(script) as? NSNumber
+        XCTAssertEqual(try XCTUnwrap(restored).doubleValue, Double(target.sourceFrame.minX), accuracy: 0.5)
+        let style = try await browser.webView.evaluateJavaScript("document.querySelector('button').getAttribute('style')")
+        XCTAssertEqual(style as? String, "width:100px;height:40px")
+        browser.locate("parent")
+        try await waitFor { browser.history.current?.tag == "main" }
+        XCTAssertEqual(browser.layout?.display, "flex")
+        XCTAssertNil(browser.layout?.label)
+        browser.locate("child")
+        try await waitFor { browser.history.current?.tag == "button" }
+        browser.locate("select", value: "input")
+        try await waitFor { browser.history.current?.tag == "input" }
+        XCTAssertNil(browser.history.current?.localLabel)
+        browser.locate("select", value: "button")
+        browser.cancelLookup()
+        _ = try await browser.webView.evaluateJavaScript("document.title")
+        XCTAssertEqual(browser.history.current?.tag, "input")
+    }
+}

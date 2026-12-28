@@ -132,8 +132,18 @@ struct AnnotationEditor: View {
         VStack(alignment: .leading, spacing: 16) {
             Label("Annotate \(annotation.label)", systemImage: "bubble.left")
                 .font(.title2.bold()).foregroundStyle(FlightDeck.accent)
-            Text(annotation.context).font(.body.monospaced()).textSelection(.enabled)
-                .foregroundStyle(FlightDeck.muted)
+            if let encoded = annotation.image, let comma = encoded.firstIndex(of: ","),
+               let bytes = Data(base64Encoded: String(encoded[encoded.index(after: comma)...])),
+               let image = NSImage(data: bytes) {
+                Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 140)
+                    .accessibilityLabel(annotation.label)
+            } else {
+                ScrollView {
+                    Text(annotation.context).font(.body.monospaced()).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .foregroundStyle(FlightDeck.muted)
+                }.frame(maxHeight: 128)
+            }
             if annotation.localLabel != nil && annotation.selection != nil {
                 Toggle("Include this label in the message", isOn: $annotation.includeLabel)
             }

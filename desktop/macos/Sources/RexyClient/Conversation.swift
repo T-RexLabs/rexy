@@ -7,14 +7,16 @@ public struct ConversationRow: Identifiable, Sendable {
 
     public static func group(_ events: [Event]) -> [Self] {
         var rows: [Self] = []
-        for event in events {
-            if event.kind == "tool", rows.last?.first.kind == "tool" {
-                rows[rows.count - 1].operations.append(event)
-            } else {
-                rows.append(Self(first: event, operations: event.kind == "tool" ? [event] : []))
-            }
-        }
+        for event in events { append(event, to: &rows) }
         return rows
+    }
+
+    static func append(_ event: Event, to rows: inout [Self]) {
+        if event.kind == "tool", rows.last?.first.kind == "tool" {
+            rows[rows.count - 1].operations.append(event)
+        } else {
+            rows.append(Self(first: event, operations: event.kind == "tool" ? [event] : []))
+        }
     }
 }
 

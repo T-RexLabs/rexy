@@ -125,14 +125,21 @@ public actor Workspace {
             let message_id: String
             let text: String
             let images: [String]?
+            let after_current: Bool?
         }
         let method = prompt.images.isEmpty ? "session.send" : "session.send_images"
         let input = Message(session: id, message_id: prompt.id, text: prompt.text,
-                            images: prompt.images.isEmpty ? nil : prompt.images)
+                            images: prompt.images.isEmpty ? nil : prompt.images,
+                            after_current: prompt.images.isEmpty ? nil : false)
         let receipt: Admission = try await connection.call(method, input)
         guard receipt.messageId == prompt.id else {
             throw ClientError("Message admission could not be confirmed.")
         }
+    }
+
+    public func resume(_ session: String) async throws -> Bool {
+        let receipt: Receipt = try await connection.call("session.resume", ["session": session])
+        return receipt.accepted
     }
 
     public func interrupt(_ session: String) async throws -> Bool {

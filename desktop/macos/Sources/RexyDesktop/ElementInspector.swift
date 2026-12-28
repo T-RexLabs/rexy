@@ -10,6 +10,12 @@ struct ElementLayout: Decodable {
     let children: [[CGFloat]]
     let paddingBox, marginBox: [CGFloat]
     let parent, child: Bool
+
+    func matches(_ selection: SurfaceSelection?) -> Bool {
+        guard let selection, selection.tag == tag, geometry.count == 6 else { return false }
+        let rect = selection.sourceFrame
+        return [rect.minX, rect.minY, rect.width, rect.height] == Array(geometry.prefix(4))
+    }
 }
 
 extension BrowserModel {
@@ -33,7 +39,8 @@ extension BrowserModel {
     func locate(_ request: String, value: String = "") {
         guard picking else { return }
         cancelLookup()
-        let token = surfaceID
+        issue = nil
+        let token = lookup
         let size = webView.bounds.size
         let script = """
         let node = globalThis.rexyTarget
@@ -45,10 +52,10 @@ extension BrowserModel {
           node = nodes[0]
           node.scrollIntoView({block:'center',behavior:'instant'})
         }
-        """ + Self.describeElement
+        """ + "\n" + Self.describeElement
         webView.callAsyncJavaScript(script, arguments: ["action": request, "selector": value],
                                     in: nil, in: .defaultClient) { [weak self] result in
-            guard let self, self.picking, self.surfaceID == token else { return }
+            guard let self, self.picking, self.lookup == token else { return }
             if case .success(let raw) = result, let next = self.decodeTarget(raw, size: size) {
                 self.history.record(next)
             } else { self.issue = "Choose one visible target. Refine the selector or pick it directly." }
@@ -87,9 +94,11 @@ extension BrowserModel {
         let args: [String: Any] = ["enabled": selection != nil, "tag": selection?.tag ?? "",
            "x": rect.minX, "y": rect.minY, "w": rect.width, "h": rect.height,
            "dx": delta.width, "dy": delta.height, "width": proposed.width, "height": proposed.height]
-        let id = surfaceID
+        let id = UUID()
+        previewRequest = id
+        if selection != nil { previewing = true }
         webView.callAsyncJavaScript(script, arguments: args, in: nil, in: .defaultClient) { [weak self] result in
-            guard let self, self.surfaceID == id else { return }
+            guard let self, self.previewRequest == id else { return }
             if case .success(let raw) = result, raw as? Bool == true { self.previewing = true }
             else {
                 self.previewing = false

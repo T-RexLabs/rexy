@@ -80,3 +80,19 @@ extension ConversationTests {
         XCTAssertEqual(matches.first?.line, 2)
     }
 }
+
+extension ConversationTests {
+    func testIncrementalRowsSurviveReplayAndPageBoundaries() throws {
+        var transcript = Transcript()
+        for i in 1...500 {
+            let page = try JSONDecoder().decode(EventPage.self, from: Data("""
+            {"through":\(i),"more":true,"events":[{"sequence":\(i),"kind":"tool"}]}
+            """.utf8))
+            transcript.receive(page)
+            transcript.receive(page)
+        }
+        XCTAssertEqual(transcript.rows.count, 1)
+        XCTAssertEqual(transcript.rows.first?.operations.map(\.sequence), transcript.messages.map(\.sequence))
+        XCTAssertEqual(transcript.rows.first?.operations.count, 500)
+    }
+}

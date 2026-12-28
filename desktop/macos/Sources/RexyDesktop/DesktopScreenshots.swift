@@ -62,6 +62,13 @@ enum DesktopScreenshots {
         annotation.note = "Bring the route button closer to the heading."
         model.attach(annotation)
         try await capture.save("02-browser")
+        browser.guides = true
+        browser.preview(move)
+        try await waitFor { browser.previewing || browser.issue != nil }
+        try await capture.save("02-preview")
+        guard browser.previewing else { throw ClientError("Preview failed") }
+        browser.preview(nil)
+        browser.guides = false
         model.tabs.show(.files(project.appendingPathComponent("site.css")))
         try await capture.save("03-files")
         model.layout = .workspace
@@ -79,6 +86,11 @@ enum DesktopScreenshots {
         model.send(proposal: prompt)
         try await waitFor { model.review.pending == 1 && model.review.diff != nil && !model.sending }
         try await capture.save("07-review")
+        model.layout = .workspace
+        model.review.split = true
+        try await capture.save("07-review-split")
+        model.review.split = false
+        model.layout = .split
         capture.window.setFrame(NSRect(x: 0, y: 0, width: 1024, height: 680), display: true)
         try await capture.save("08-compact-review")
         model.tabs.show(.files(project.appendingPathComponent("site.css")))

@@ -44,6 +44,7 @@ public struct EventPage: Decodable, Sendable {
 
 public struct Transcript: Sendable {
     public private(set) var cursor: Int64 = 0
+    public private(set) var rows: [ConversationRow] = []
     public private(set) var messages: [Event] = []
     public private(set) var draft: String?
 
@@ -56,6 +57,7 @@ public struct Transcript: Sendable {
         for event in page.events where event.sequence > cursor {
             if ["user", "assistant", "tool", "suspended"].contains(event.kind) {
                 messages.append(event)
+                ConversationRow.append(event, to: &rows)
             }
         }
         cursor = page.through

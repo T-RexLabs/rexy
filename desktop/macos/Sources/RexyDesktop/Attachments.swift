@@ -29,6 +29,10 @@ extension DesktopModel {
     }
 
     func pasteImage() {
+        guard !offline && provider != .anthropic else {
+            error = "Connect an image-capable ChatGPT or OpenAI model to paste a screenshot."
+            return
+        }
         guard !busy, let image = NSImage(pasteboard: .general),
               let data = image.tiffRepresentation, let rep = NSBitmapImageRep(data: data),
               let png = rep.representation(using: .png, properties: [:]) else {

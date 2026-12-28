@@ -91,7 +91,7 @@ struct ConversationView: View {
                         Text(model.offline ? "Send hello to test the local server." : "Ask Rexy about this project.")
                             .foregroundStyle(FlightDeck.muted)
                     }
-                    ForEach(ConversationRow.group(model.transcript.messages)) { row in
+                    ForEach(model.transcript.rows) { row in
                         if row.operations.isEmpty { message(row.first) }
                         else { ActivityRow(events: row.operations) }
                     }
@@ -219,7 +219,11 @@ struct ConversationView: View {
                     .menuStyle(.borderlessButton).tint(FlightDeck.muted).menuIndicator(.hidden).fixedSize()
                     ModelMenu()
                     Spacer()
-                    if model.generating {
+                    if model.paused {
+                        Button { model.resumeGeneration() } label: {
+                            Label("Resume", systemImage: "play.fill").foregroundStyle(FlightDeck.accent)
+                        }.help("Resume the paused request without sending the draft")
+                    } else if model.generating {
                         Button { model.stopGeneration() } label: {
                             Image(systemName: "stop.fill").frame(width: 30, height: 30)
                                 .foregroundStyle(FlightDeck.background)

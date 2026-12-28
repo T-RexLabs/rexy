@@ -8,6 +8,7 @@ import RexyClient
 final class ReviewModel {
     enum Section { case notes, edits }
 
+    var split = false
     var section = Section.notes
     private(set) var enabled = false
     private(set) var items: [EditSummary] = []

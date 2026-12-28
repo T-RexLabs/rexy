@@ -73,9 +73,11 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     var history = SelectionHistory() {
         didSet {
             if previewing && history.current != oldValue.current { preview(nil) }
+            if let layout, !layout.matches(history.current) { self.layout = nil }
         }
     }
-    private var lookup = UUID()
+    @ObservationIgnored private(set) var lookup = UUID()
+    @ObservationIgnored var previewRequest = UUID()
     @ObservationIgnored private var hoverID = UUID()
     @ObservationIgnored private var hoverBusy = false
     @ObservationIgnored private var queuedHover: CGPoint?
