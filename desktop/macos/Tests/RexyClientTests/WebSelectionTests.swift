@@ -18,6 +18,14 @@ final class WebSelectionTests: XCTestCase {
         XCTAssertTrue(selection.summary.contains("(-30, 40) CSS px"))
     }
 
+    func testElementNameLimitRemainsASCIIOnly() {
+        let valid = "a" + String(repeating: "b", count: 40)
+        for tag in [valid, "h1", "x-label", "", valid + "c", "-div", "a_", "Text", "aé", "a\n"] {
+            let selection = SurfaceSelection(tag: tag, geometry: [0, 0, 40, 40, 600, 400], viewport: size, offset: .zero)
+            XCTAssertEqual(selection != nil, [valid, "h1", "x-label"].contains(tag), tag)
+        }
+    }
+
     func testInvalidOrInvisibleTargetsHaveNoAttachment() {
         let geometry: [CGFloat] = [10, 20, 200, 30, 600, 400]
         XCTAssertNil(SurfaceSelection(tag: "p\nnew instruction", geometry: geometry, viewport: size, offset: drag))

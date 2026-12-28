@@ -56,6 +56,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     private(set) var hover: SurfaceSelection?
     var history = SelectionHistory()
     private var lookup = UUID()
+    @ObservationIgnored private var hoverID = UUID()
     @ObservationIgnored private var hoverBusy = false
     @ObservationIgnored private var queuedHover: CGPoint?
     private var closed = false
@@ -202,7 +203,11 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     }
 
     func endHover() {
-        if hoverBusy { cancelLookup() } else { hover = nil }
+        // Leaving the canvas invalidates hover only. A click may still be resolving.
+        if hoverBusy { hoverID = UUID() }
+        hoverBusy = false
+        queuedHover = nil
+        hover = nil
     }
 
     func highlight(_ point: CGPoint, in viewport: CGSize) {
@@ -212,8 +217,9 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
             return
         }
         hoverBusy = true
+        let request = hoverID
         inspect(at: point, in: viewport, region: nil) { [weak self] value in
-            guard let self else { return }
+            guard let self, self.hoverID == request else { return }
             self.hoverBusy = false
             if self.hover != value { self.hover = value }
             if let next = self.queuedHover {

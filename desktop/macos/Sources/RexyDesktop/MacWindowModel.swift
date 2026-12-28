@@ -10,7 +10,12 @@ final class MacWindowModel: AnnotationSurface {
     private var capture: WindowCapture?
     private(set) var choices = [SCWindow]()
     private(set) var source: WindowSource?
-    private(set) var frame: WindowFrame?
+    private(set) var geometry: WindowGeometry?
+    private(set) var frame: WindowFrame? {
+        didSet {
+            if geometry != frame?.geometry { geometry = frame?.geometry }
+        }
+    }
     @ObservationIgnored private var latest: WindowFrame?
     private(set) var frozen = false
     private(set) var surfaceID = UUID()
@@ -140,12 +145,13 @@ final class MacWindowModel: AnnotationSurface {
         history.resize(to: size)
     }
 
-    func endHover() { hover = nil }
+    func endHover() { if hover != nil { hover = nil } }
     func cancelLookup() { endHover() }
 
     func highlight(_ point: CGPoint, in viewport: CGSize) {
         guard picking, tool != .region else { return }
-        hover = controls?.hit(point, in: viewport)
+        let next = controls?.hit(point, in: viewport)
+        if next != hover { hover = next }
     }
 
     func inspect(at point: CGPoint, in size: CGSize, region: CGRect?,

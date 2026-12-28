@@ -20,7 +20,10 @@ public struct SurfaceSelection: Sendable, Equatable {
     private var viewport: CGSize
 
     public init?(tag: String, geometry: [CGFloat], viewport: CGSize, offset: CGSize) {
-        guard tag.range(of: "^[a-z][a-z0-9-]{0,40}\\z", options: .regularExpression) != nil,
+        // DOM local names accepted by the inspector follow [a-z][a-z0-9-]{0,40}.
+        let bytes = tag.utf8
+        guard let first = bytes.first, (97...122).contains(first), bytes.count <= 41,
+              bytes.dropFirst().allSatisfy({ (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }),
               geometry.count == 6,
               geometry.allSatisfy({ $0.isFinite && abs($0) < 100_000_000 }),
               geometry[2] > 0, geometry[3] > 0, geometry[4] >= 1, geometry[5] >= 1,

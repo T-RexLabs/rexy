@@ -1,3 +1,4 @@
+import AppKit
 import RexyClient
 import SwiftUI
 
@@ -84,8 +85,10 @@ struct DiffReview: View {
             }
             if let source = review.sources[edit.id],
                let event = model.transcript.messages.first(where: { $0.sequence == source }) {
-                Text(verbatim: event.text ?? "").lineLimit(2)
-                    .foregroundStyle(FlightDeck.muted).help(event.text ?? "")
+                let original = event.text ?? ""
+                let caption = model.offline ? ReviewRequest.offlineCaption(original) : nil
+                Text(verbatim: caption ?? original).lineLimit(2)
+                    .foregroundStyle(FlightDeck.muted).help(original)
             }
             if edit.state == .stale {
                 Text("The file changed after this proposal. Request a fresh diff before applying.")
@@ -107,7 +110,14 @@ struct DiffReview: View {
             HStack {
                 Text(edit.state.label).foregroundStyle(edit.state.color)
                 Text(String(edit.digest.prefix(8))).font(.caption.monospaced())
-                    .foregroundStyle(FlightDeck.muted).help(edit.digest)
+                    .foregroundStyle(FlightDeck.muted)
+                    .textSelection(.enabled).help(edit.digest)
+                    .contextMenu {
+                        Button("Copy Full Digest") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(edit.digest, forType: .string)
+                        }
+                    }
                 Spacer()
                 if review.deciding {
                     ProgressView().controlSize(.small)
@@ -122,6 +132,10 @@ struct DiffReview: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .help("Apply the entire displayed proposal to the project")
+                    .accessibilityLabel("Approve and apply changes to \(edit.path)")
+                } else if let next = review.items.first(where: { $0.state == .pending && $0.id != edit.id }) {
+                    Button("Next pending") { model.showEdits(next) }
+                        .disabled(review.loading)
                 } else if edit.state == .applied {
                     Button("Open preview") {
                         if let tab = model.tabs.items.first(where: {
@@ -156,8 +170,33 @@ extension EditState {
 
 private struct DiffContent: View {
     let diff: UnifiedDiff
+    @State private var hunk = 0
 
     var body: some View {
+        ScrollViewReader { reader in
+            VStack(spacing: 0) {
+                if diff.hunks.count > 1 {
+                    HStack {
+                        Text("Change \(hunk + 1) of \(diff.hunks.count)").monospacedDigit()
+                        Spacer()
+                        Button { hunk -= 1 } label: { Image(systemName: "chevron.up") }
+                            .disabled(hunk == 0).help("Previous change")
+                        Button { hunk += 1 } label: { Image(systemName: "chevron.down") }
+                            .disabled(hunk + 1 >= diff.hunks.count).help("Next change")
+                    }
+                    .padding(8)
+                    .onChange(of: hunk) {
+                        if diff.hunks.indices.contains(hunk) {
+                            reader.scrollTo(diff.hunks[hunk], anchor: .topLeading)
+                        }
+                    }
+                }
+                lines
+            }
+        }
+    }
+
+    private var lines: some View {
         GeometryReader { proxy in
             ScrollView([.vertical, .horizontal]) {
                 LazyVStack(alignment: .leading, spacing: 0) {
@@ -174,10 +213,12 @@ private struct DiffContent: View {
                         .padding(.trailing, 10)
                         .frame(minWidth: proxy.size.width, alignment: .leading)
                         .background(background(line.style))
+                        .id(line.id)
                     }
                 }
                 .font(.system(size: 12, design: .monospaced))
             }
+            .defaultScrollAnchor(.topLeading)
         }
         .background(FlightDeck.background)
     }
@@ -197,7 +238,7 @@ private struct DiffContent: View {
     }
 
     private func number(_ number: Int?) -> some View {
-        Text(number.map { String($0) } ?? "").frame(width: 45, alignment: .trailing)
+        Text(number.map { String($0) } ?? "").frame(width: 39, alignment: .trailing)
             .foregroundStyle(FlightDeck.line)
     }
 

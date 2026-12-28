@@ -24,6 +24,13 @@ final class AnnotationTests: XCTestCase {
         XCTAssertEqual(web.resized(to: CGSize(width: 300, height: 160)).nudged(by: step).sourceOffset, step)
     }
 
+    func testEmptyNotesDoNotIntroduceExtraSeparators() {
+        let empty = Annotation(tabID: UUID(), control: "")
+        let pin = Annotation(tabID: UUID(), control: "Button")
+        XCTAssertEqual(Annotation.message("", with: [empty, pin, empty]), "Button")
+        XCTAssertEqual(Annotation.message("Hi", with: []), "Hi")
+    }
+
     func testRegionClipsReverseDragInScaledViewport() throws {
         let area = CGRect(x: 200, y: 120, width: -250, height: -80)
         let region = try XCTUnwrap(SurfaceSelection(region: area, viewport: size, sourceSize: CGSize(width: 1200, height: 800)))

@@ -31,6 +31,7 @@ final class MacWindowTests: XCTestCase {
         XCTAssertEqual(model.tool, .region)
         emit(.frame(second))
         XCTAssertEqual(model.frame?.geometry, first.geometry)
+        XCTAssertEqual(model.geometry, first.geometry)
         var attachment: Annotation?
         model.pick(start: CGPoint(x: 25, y: 20), delta: CGSize(width: 50, height: 40),
                    in: CGSize(width: 400, height: 300)) {
@@ -58,6 +59,7 @@ final class MacWindowTests: XCTestCase {
         XCTAssertFalse(model.active)
         XCTAssertNil(model.frame)
         XCTAssertNil(model.source)
+        XCTAssertNil(model.geometry)
     }
 
     @MainActor
@@ -81,6 +83,7 @@ final class MacWindowTests: XCTestCase {
         XCTAssertNil(model.controls)
         XCTAssertEqual(model.tool, .region)
         XCTAssertEqual(model.frame?.geometry, first.geometry)
+        XCTAssertEqual(model.geometry, first.geometry)
         model.resume()
         XCTAssertEqual(model.frame?.geometry, moved.geometry)
     }

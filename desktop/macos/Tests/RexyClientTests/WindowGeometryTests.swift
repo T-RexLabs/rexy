@@ -9,6 +9,19 @@ final class WindowGeometryTests: XCTestCase {
     let screen = CGRect(x: -1580, y: -90, width: 1200, height: 800)
     let viewport = CGSize(width: 600, height: 400)
 
+    func testIndexHandlesBandEdgesAndNestedTies() throws {
+        let geometry = try XCTUnwrap(WindowGeometry(screen))
+        let parent = try XCTUnwrap(geometry.control(role: "AXToolbar", screenFrame: screen, depth: 1))
+        let target = try XCTUnwrap(geometry.control(role: "AXButton",
+            screenFrame: CGRect(x: screen.minX, y: screen.minY + 399, width: 120, height: 12), depth: 3))
+        let controls = WindowControls(geometry: geometry, elements: Array(repeating: parent, count: 79) + [target])
+        for y in 398...412 {
+            let hit = controls.hit(CGPoint(x: 12, y: y), in: screen.size)
+            XCTAssertEqual(hit?.tag, (399..<411).contains(y) ? "AXButton" : nil)
+        }
+        XCTAssertNil(controls.hit(CGPoint(x: 20, y: CGFloat.nan), in: screen.size))
+    }
+
     func testMatchRequiresOneWindowAndClipsToItsBounds() throws {
         let geometry = try XCTUnwrap(WindowGeometry(screen))
         let sibling = screen.offsetBy(dx: 2, dy: 0)

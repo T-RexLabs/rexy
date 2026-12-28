@@ -107,7 +107,20 @@ struct ConversationView: View {
     private func message(_ event: Event) -> some View {
         switch event.kind {
         case "user":
-            Text(event.text ?? "")
+            Group {
+                if model.offline, let text = event.text, let summary = ReviewRequest.offlineCaption(text) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("CSS proposal", systemImage: "arrow.triangle.branch")
+                            .font(.caption.bold()).foregroundStyle(FlightDeck.accent)
+                        Text(verbatim: summary)
+                        DisclosureGroup("Full request") {
+                            Text(verbatim: text).font(.callout.monospaced())
+                        }
+                    }
+                } else {
+                    Text(verbatim: event.text ?? "")
+                }
+            }
                 .padding(13)
                 .background(FlightDeck.panel, in: RoundedRectangle(cornerRadius: 15))
                 .padding(.leading, 32)
@@ -158,6 +171,7 @@ struct ConversationView: View {
 
     private var composer: some View {
         let bytes = model.message.trimmingCharacters(in: .whitespacesAndNewlines).utf8.count
+        let canSend = (1...4096).contains(bytes)
         return VStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 10) {
                 if !model.annotations.isEmpty {
@@ -221,11 +235,11 @@ struct ConversationView: View {
                         } else {
                             Image(systemName: "arrow.up.circle.fill")
                                 .font(.system(size: 28))
-                                .foregroundStyle(model.canSend ? FlightDeck.accent : FlightDeck.muted)
+                                .foregroundStyle(canSend ? FlightDeck.accent : FlightDeck.muted)
                         }
                     }
                     .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(!model.canSend || model.sending)
+                    .disabled(!canSend || model.sending)
                     .help(bytes > 4096 ? "Shorten your message to send" : "Send message (⌘ Return)")
                     .accessibilityLabel("Send message")
                 }

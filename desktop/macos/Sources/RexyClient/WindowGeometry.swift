@@ -63,10 +63,24 @@ public struct WindowControl: Equatable, Sendable {
 public struct WindowControls: Sendable {
     public let geometry: WindowGeometry
     public let elements: [WindowControl]
+    // Index the immutable AX snapshot once. Spanning controls appear in every band they cover.
+    private let bands: [[Int]]
+    private let bandHeight: CGFloat
 
     public init(geometry: WindowGeometry, elements: [WindowControl]) {
         self.geometry = geometry
         self.elements = elements
+        let count = min(24, max(1, elements.count / 20))
+        let step = geometry.screen.height / CGFloat(count)
+        var buckets = Array(repeating: [Int](), count: count)
+        for (index, control) in elements.enumerated() {
+            let first = max(0, Int(control.frame.minY / step))
+            let last = min(count - 1, Int(control.frame.maxY / step))
+            guard first <= last else { continue }
+            for band in first...last { buckets[band].append(index) }
+        }
+        bands = buckets
+        bandHeight = step
     }
 
     public func hit(_ point: CGPoint, in viewport: CGSize) -> SurfaceSelection? {
@@ -74,10 +88,21 @@ public struct WindowControls: Sendable {
         let size = geometry.screen.size
         let local = CGPoint(x: point.x * size.width / viewport.width,
                             y: point.y * size.height / viewport.height)
-        let candidates = elements.filter { $0.frame.contains(local) }
-        guard let deepest = candidates.map(\.depth).max() else { return nil }
-        let targets = candidates.filter { $0.depth == deepest }
-        guard targets.count == 1, let target = targets.first else { return nil }
+        guard CGRect(origin: .zero, size: size).contains(local) else { return nil }
+        let band = min(bands.count - 1, Int(local.y / bandHeight))
+        var best: WindowControl?
+        var tied = false
+        for index in bands[band] {
+            let control = elements[index]
+            guard control.frame.contains(local) else { continue }
+            if let current = best, control.depth <= current.depth {
+                if control.depth == current.depth { tied = true }
+            } else {
+                best = control
+                tied = false
+            }
+        }
+        guard !tied, let target = best else { return nil }
         return SurfaceSelection(control: target, windowSize: size, viewport: viewport)
     }
 }

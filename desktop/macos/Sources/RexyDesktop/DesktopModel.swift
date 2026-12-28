@@ -43,11 +43,6 @@ final class DesktopModel: ObservableObject {
         Annotation.message(draft, with: annotations)
     }
 
-    var canSend: Bool {
-        let input = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !input.isEmpty && input.utf8.count <= 4096
-    }
-
     private func confirmDiscard() -> Bool {
         let otherDrafts = drafts.values.contains { !$0.text.isEmpty || !$0.annotations.isEmpty }
         guard !draft.isEmpty || !annotations.isEmpty || otherDrafts else { return true }

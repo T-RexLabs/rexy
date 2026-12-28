@@ -3,6 +3,22 @@ import RexyClient
 import XCTest
 
 final class ReviewTests: XCTestCase {
+    func testProposalSummaryRequiresAnOfflineMoveHeader() {
+        let header = #":review-css {"path":"theme.css","selector":".cta","x":0,"y":-8}"#
+        XCTAssertEqual(ReviewRequest.offlineCaption(header + "\n\nExample"), "Move .cta by (0, -8) CSS px in theme.css")
+        XCTAssertNil(ReviewRequest.offlineCaption(header))
+        XCTAssertNil(ReviewRequest.offlineCaption("Explain " + header + "\n\nExample"))
+        XCTAssertNil(ReviewRequest.offlineCaption(":review-css {}\n\nExample"))
+    }
+
+    func testJumpTargetsAndCountsSkipFileHeaders() {
+        let diff = UnifiedDiff("--- a\n+++ b\n@@ -1 +1 @@\n-old\n+new\n@@ -5 +5 @@\n-slow\n+fast")
+        XCTAssertEqual(diff.hunks, [2, 5])
+        XCTAssertEqual(diff.additions, 2)
+        XCTAssertEqual(diff.deletions, 2)
+        XCTAssertTrue(diff.hunks.allSatisfy { diff.lines[$0].style == .hunk })
+    }
+
     func testDiffKeepsHeadersInsideHunksAndRestartsNumbers() {
         let diff = UnifiedDiff("""
         --- a/page.css

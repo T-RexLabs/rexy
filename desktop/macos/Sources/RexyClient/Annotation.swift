@@ -46,6 +46,13 @@ public struct Annotation: Identifiable, Sendable {
     public var text: String { note.isEmpty ? context : "\(context)\nNote: \(note)" }
 
     public static func message(_ draft: String, with annotations: [Annotation]) -> String {
-        ([draft] + annotations.map(\.text)).filter { !$0.isEmpty }.joined(separator: "\n\n")
+        var message = draft
+        for annotation in annotations {
+            let text = annotation.text
+            if text.isEmpty { continue }
+            if !message.isEmpty { message += "\n\n" }
+            message += text
+        }
+        return message
     }
 }

@@ -103,6 +103,9 @@ final class WorkspaceTabs {
 
     func select(_ tab: WorkspaceTab) {
         guard items.contains(where: { $0.id == tab.id }) else { return }
+        if case .app = active.content, active.id != tab.id, appWindow.active, appWindow.frame == nil {
+            appWindow.stop()
+        }
         cancelLookup()
         active = tab
     }

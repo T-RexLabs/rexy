@@ -65,24 +65,45 @@ struct ChangesPane: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    private func hasSource(_ pin: Annotation) -> Bool {
+        guard let id = pin.surfaceID else { return true }
+        guard let tab = tabs.items.first(where: { $0.id == pin.tabID }) else { return false }
+        switch tab.content {
+        case .browser(let browser): return browser.surfaceID == id
+        case .app: return tabs.appWindow.surfaceID == id
+        default: return false
+        }
+    }
+
     private func row(_ pin: Annotation, number: Int) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("\(number) · \(pin.label)").font(.headline).foregroundStyle(FlightDeck.accent)
                 Spacer()
                 if let tab = model.tabs.items.first(where: { $0.id == pin.tabID }) {
-                    Button("Open tab") { model.tabs.select(tab) }
+                    Button("Open tab") {
+                        if case .app = tab.content, pin.surfaceID == model.tabs.appWindow.surfaceID,
+                           model.tabs.appWindow.frozen {
+                            model.tabs.appWindow.annotate()
+                        }
+                        model.tabs.select(tab)
+                    }
                 }
                 Button("Edit") { model.editor = pin }
                 Button { model.remove(pin) } label: { Image(systemName: "trash") }
                     .help("Remove from draft")
             }
-            Text(pin.context).font(.body.monospaced()).textSelection(.enabled)
+            if !hasSource(pin) {
+                Label("Saved snapshot · original view changed or closed", systemImage: "clock")
+                    .font(.caption).foregroundStyle(FlightDeck.muted)
+            }
+            if !pin.note.isEmpty { Text(verbatim: pin.note).textSelection(.enabled) }
+            Text(verbatim: pin.context).font(.callout.monospaced())
+                .foregroundStyle(FlightDeck.muted).textSelection(.enabled)
             if let value = pin.selection, value.offset != .zero {
                 Label("Proposed move \(value.delta) \(value.unit.rawValue)", systemImage: "arrow.up.and.down.and.arrow.left.and.right")
                     .foregroundStyle(FlightDeck.working)
             }
-            if !pin.note.isEmpty { Text(pin.note).textSelection(.enabled) }
         }
         .disabled(model.sending)
         .padding(16)
@@ -95,6 +116,16 @@ struct AnnotationEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State var annotation: Annotation
     @FocusState private var focused: Bool
+
+    private var projectedBytes: Int {
+        var notes = model.annotations
+        if let index = notes.firstIndex(where: { $0.id == annotation.id }) {
+            notes[index] = annotation
+        } else {
+            notes.append(annotation)
+        }
+        return Annotation.message(model.draft, with: notes).trimmingCharacters(in: .whitespacesAndNewlines).utf8.count
+    }
 
     var body: some View {
         let saved = model.annotations.contains { $0.id == annotation.id }
@@ -109,6 +140,12 @@ struct AnnotationEditor: View {
                 .focused($focused)
                 .padding(12)
                 .background(FlightDeck.background, in: RoundedRectangle(cornerRadius: 10))
+            let draftBytes = projectedBytes
+            if draftBytes > 4096 {
+                Text("This draft is \(draftBytes - 4096) bytes over the send limit. You can save the note and shorten it later.")
+                    .foregroundStyle(FlightDeck.warning)
+                    .font(.callout)
+            }
             if model.sessionID == nil {
                 Text("Open a project before attaching notes to a conversation.")
                     .foregroundStyle(FlightDeck.warning)

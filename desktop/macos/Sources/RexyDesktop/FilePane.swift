@@ -157,7 +157,7 @@ struct TextPreview: View {
     let file: URL
     let diff: Bool
     @State private var lines: [String] = []
-    @State private var wraps = false
+    @State private var wraps = true
     @State private var loading = true
     @State private var reload = UUID()
     @State private var copied = false
@@ -169,9 +169,9 @@ struct TextPreview: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(lines.indices, id: \.self) { i in
                         let line = lines[i]
-                        HStack(alignment: .firstTextBaseline, spacing: 14) {
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
                             Text("\(i + 1)").foregroundStyle(FlightDeck.line)
-                                .frame(width: 48, alignment: .trailing)
+                                .frame(width: 40, alignment: .trailing)
                             Text(verbatim: line).textSelection(.enabled)
                                 .fixedSize(horizontal: !wraps, vertical: true)
                         }
@@ -183,6 +183,7 @@ struct TextPreview: View {
                 .padding(.vertical, 12)
                 .font(.system(.body, design: .monospaced))
             }
+            .defaultScrollAnchor(.topLeading)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(FlightDeck.background)
             .overlay {

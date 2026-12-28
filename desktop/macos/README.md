@@ -19,8 +19,8 @@ The script compiles the Rust server from this checkout, builds the Swift package
 2. Start a local development server separately. Enter its address in Browser and press Return. Press ⌘ T to open another page. Each browser has its own WebKit view, navigation history, address, viewport, zoom and annotation history. Links that request a new tab open beside the current one. Tabs in the same conversation share a temporary website data store.
 3. Choose **Annotate**. Hover to highlight, click to select or drag to preview a move. The dashed outline marks the original position, the orange outline shows the proposed position. No page elements or project files are changed. Use **Note** or Return to attach the selection. Use the floating palette for comments, rectangular regions and undo or redo.
 4. Choose **Phone** or **Tablet** below the page to constrain the viewport to 375 or 620 points, limited by available width. The zoom menu changes WebKit page zoom. Attachments use CSS pixels. Changing zoom, resizing, navigating or exiting annotation mode clears live targets. Attached snapshots remain in the draft. Reselect after a dynamic layout change.
-5. Collect several notes across tabs. Click a numbered pin or a composer chip to edit a note. **Changes** lists the text, original geometry and proposed offsets before submission. Open a source tab from the list or remove a note. **Open Diff** displays a local unified diff with additions and deletions highlighted. Choose **Propose changes** to start a review.
-6. In **Files**, browse the open folder or choose **Open File**. Files open in separate read-only tabs. The browser skips hidden entries and symlinks. The viewer reads regular UTF-8 files up to 1 MiB. Viewing a file or patch never attaches its contents to chat.
+5. Collect several notes across tabs. Click a numbered pin or select an attached note in the composer to edit it. **Changes** lists the text, original geometry and proposed offsets before submission. Open a source tab from the list or remove a note. **Open Diff** displays a local unified diff with additions and deletions highlighted. Choose **Propose changes** to start a review.
+6. In **Files**, browse the open folder or choose **Open File**. Files open in separate read-only tabs. Use the filename filter, reload and wrap controls to inspect source. Narrow panes hide the folder list until you toggle it. The browser skips hidden entries and symlinks. The viewer reads regular UTF-8 files up to 1 MiB. Viewing a file or patch never attaches its contents to chat.
 7. Choose **App Window** to bring a running Mac app into the workspace. See below for sharing permissions and controls.
 8. Switch conversations and return. The app keeps tabs and drafts in memory for the open project. Use the two-arrow control to expand the workspace or the sidebar control in chat to hide it. Closing a tab preserves its attached notes. Opening another project or quitting closes live tabs and clears unsent drafts.
 
@@ -50,11 +50,16 @@ To inspect without screen sharing, expand **Inspect without sharing a window**. 
 | --- | --- |
 | ⌘ N / ⌘ K | New conversation / search conversations |
 | ⌘ T / ⌘ L | New browser tab / focus address |
+| ⌘ 1 through ⌘ 9 | Select a tab by position |
+| ⌘ 0 | Reset page zoom in the browser |
+| ⌘ Shift A | Open App Window |
 | Control Tab / Control Shift Tab | Next / previous workspace tab |
 | ⌘ Shift W / ⌘ Shift O | Close workspace tab / open file |
 | ⌘ Option B / ⌘ Shift I | Toggle workspace / review notes |
 | V / C / R | Select and move / comment / draw a region on the focused canvas |
-| Arrow keys / Return / Esc | Nudge selection / add note / cancel drag or exit annotation mode |
+| Arrow keys / Shift and arrows | Nudge a selection by 1 or 10 source units |
+| ⌘ Z / ⌘ Shift Z | Undo / redo while the annotation canvas has focus |
+| Return / Esc | Add note / cancel drag or exit annotation mode |
 | ⌘ Return | Attach in the note editor or send in chat |
 
 ## Boundaries
@@ -75,3 +80,7 @@ REXY_TEST_SERVER="$PWD/target/debug/rexy-server" swift test --package-path deskt
 The client tests also run on Linux. Without REXY_TEST_SERVER the server test skips. The macOS workflow builds the app and runs the same test against the bundled server. The test replays a message ID, reopens saved history and verifies that a direct edit request cannot write in Plan mode. Mac-only tests exercise tab lifetimes, hit testing in a real WebKit document, and simulated window frames and Accessibility snapshots without requesting OS permissions.
 
 For manual checks, annotate a link and verify the page stays put. Exit annotation mode and follow the link. Switch tabs during selection, close a tab with an attached note and verify the note remains editable. Share a window on a second display. Check hover alignment before and after resizing the workspace, try a custom control with no accessible children and deny Accessibility access. Verify region notes still work. Resume, close the source and verify the preview disappears. Cancel the picker and check that macOS no longer indicates sharing. The rest of the workspace should remain available.
+
+## Native screenshots
+
+After building the development app, run `bash desktop/macos/Screenshots/capture.sh` from the repository root on a Mac with a window server. The script starts a temporary local site on port 38471 and runs a separate screenshot build with an offline workspace. It saves PNGs of the Rexy window in `build/screenshots`. The App Window sample uses an AppKit dialog and fixture geometry. It does not exercise live sharing or Accessibility permissions. The desktop workflow keeps the screenshots as a private repository artifact for seven days.

@@ -112,7 +112,7 @@ final class WindowCapture {
         stream.startCapture { [weak self, weak stream] error in
             Task { @MainActor in
                 guard let self, self.receive != nil else {
-                    if error == nil { stream?.stopCapture(completionHandler: nil) }
+                    if error == nil { try? await stream?.stopCapture() }
                     return
                 }
                 if error != nil { self.receive?(.ended("Couldn’t start sharing. Choose the window again.")) }

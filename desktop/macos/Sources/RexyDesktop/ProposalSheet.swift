@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 import RexyClient
 import SwiftUI
 
@@ -23,7 +24,8 @@ struct ProposalSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        let preview = request
+        return VStack(alignment: .leading, spacing: 16) {
             Label("Propose changes", systemImage: "arrow.triangle.branch").font(.title2.bold())
             Text("This conversation will stay in Review mode. Rexy can read project files and propose edits. Only your approval can apply a diff.")
                 .foregroundStyle(FlightDeck.muted)
@@ -38,13 +40,14 @@ struct ProposalSheet: View {
                 Button(model.offline ? "Choose CSS File…" : "Choose Source Hint…") { choose() }
                 Text(path.isEmpty ? (model.offline ? "Required" : "Optional") : path)
                     .lineLimit(1).truncationMode(.middle).foregroundStyle(FlightDeck.muted)
+                    .help(path)
                 if !path.isEmpty {
                     Button { path = "" } label: { Image(systemName: "xmark.circle") }
                         .buttonStyle(.plain)
                 }
             }
             if let problem { Text(problem).foregroundStyle(FlightDeck.warning) }
-            switch request {
+            switch preview {
             case .success(let prompt):
                 Text("Request · \(prompt.text.utf8.count) bytes").font(.headline)
                 ScrollView {
@@ -61,12 +64,12 @@ struct ProposalSheet: View {
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("Propose changes") {
-                    guard case .success(let prompt) = request else { return }
+                    guard case .success(let prompt) = preview else { return }
                     dismiss()
                     model.send(proposal: prompt)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled((try? request.get()) == nil || model.sending || model.review.deciding)
+                .disabled((try? preview.get()) == nil || model.sending || model.review.deciding)
             }
         }
         .padding(24)
@@ -78,6 +81,9 @@ struct ProposalSheet: View {
         guard let root = model.root?.resolvingSymlinksInPath() else { return }
         let panel = NSOpenPanel()
         panel.directoryURL = root
+        if model.offline, let css = UTType(filenameExtension: "css") {
+            panel.allowedContentTypes = [css]
+        }
         guard panel.runModal() == .OK, let url = panel.url?.resolvingSymlinksInPath() else { return }
         guard url.pathComponents.starts(with: root.pathComponents),
               !model.offline || url.pathExtension.lowercased() == "css" else {

@@ -35,6 +35,19 @@ final class WorkspaceTabsTests: XCTestCase {
     }
 
     @MainActor
+    func testSwitchCancelsAnUnfinishedWindowPicker() async {
+        _ = NSApplication.shared
+        let tabs = WorkspaceTabs()
+        defer { tabs.shutDown() }
+        tabs.show(.app)
+        let session = WindowCapture()
+        tabs.appWindow.connect(session)
+        tabs.show(.changes)
+        XCTAssertFalse(tabs.appWindow.active)
+        XCTAssertNil(session.receive)
+    }
+
+    @MainActor
     func testTabsPreserveWebViewsAndClosingLastTabLeavesAWorkingBrowser() async throws {
         _ = NSApplication.shared
         let tabs = WorkspaceTabs()
@@ -92,7 +105,10 @@ final class WorkspaceTabsTests: XCTestCase {
         try await waitFor { browser.hover?.tag == "button" }
         let drag = CGSize(width: 16, height: 12)
         browser.pick(start: point, delta: drag, in: size) { _ in XCTFail("Move opened the editor") }
+        browser.highlight(.zero, in: size)
+        browser.endHover()
         try await waitFor { browser.history.current != nil || browser.issue != nil }
+        XCTAssertNil(browser.hover)
         let value = try XCTUnwrap(browser.history.current)
         XCTAssertEqual(value.tag, "button")
         XCTAssertFalse(value.summary.contains("private label"))

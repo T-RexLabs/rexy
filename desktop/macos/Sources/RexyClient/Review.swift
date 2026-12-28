@@ -32,6 +32,21 @@ public struct ReviewedEdit: Sendable {
 }
 
 public enum ReviewRequest {
+    /// Display only. The original prompt remains available for copying and review.
+    public static func offlineCaption(_ text: String) -> String? {
+        let prefix = ":review-css "
+        guard text.hasPrefix(prefix), let end = text.range(of: "\n\n") else { return nil }
+        let header = text[..<end.lowerBound].dropFirst(prefix.count)
+        struct Move: Decodable {
+            let path: String
+            let selector: String
+            let x: Int32
+            let y: Int32
+        }
+        guard let move = try? JSONDecoder().decode(Move.self, from: Data(header.utf8)) else { return nil }
+        return "Move \(move.selector) by (\(move.x), \(move.y)) CSS px in \(move.path)"
+    }
+
     public static func proposal(message: String, path: String) throws -> Prompt {
         let target = path.isEmpty ? "" : "Source hint: \(path)\n"
         return try Prompt("""
@@ -73,11 +88,14 @@ public struct DiffLine: Identifiable, Sendable {
 
 public struct UnifiedDiff: Sendable {
     public let lines: [DiffLine]
-    public var additions: Int { lines.filter { $0.style == .added }.count }
-    public var deletions: Int { lines.filter { $0.style == .removed }.count }
+    public let additions: Int
+    public let deletions: Int
+    public let hunks: [Int]
 
     public init(_ diff: String) {
         var result: [DiffLine] = []
+        var added = 0, removed = 0
+        var headers = [Int]()
         var old = 0, new = 0, left = 0, right = 0
         for line in diff.utf8.split(separator: 10, omittingEmptySubsequences: false) {
             let text = String(decoding: line, as: UTF8.self)
@@ -91,16 +109,19 @@ public struct UnifiedDiff: Sendable {
                     (new, right) = Self.range(fields[2])
                 }
                 style = .hunk
+                headers.append(result.count)
             } else if left > 0 && text.hasPrefix("-") {
                 previous = old
                 old += 1
                 left -= 1
                 style = .removed
+                removed += 1
             } else if right > 0 && text.hasPrefix("+") {
                 next = new
                 new += 1
                 right -= 1
                 style = .added
+                added += 1
             } else if text.hasPrefix("--- ") || text.hasPrefix("+++ ") {
                 style = .file
             } else {
@@ -117,6 +138,9 @@ public struct UnifiedDiff: Sendable {
             result.append(DiffLine(id: result.count, text: text, style: style, old: previous, new: next))
         }
         lines = result
+        additions = added
+        deletions = removed
+        hunks = headers
     }
 
     private static func range(_ field: Substring) -> (Int, Int) {

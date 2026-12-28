@@ -1,6 +1,7 @@
 import ApplicationServices
 import ScreenCaptureKit
 import SwiftUI
+import RexyClient
 
 struct MacWindowPane: View {
     @EnvironmentObject private var model: DesktopModel
@@ -20,10 +21,10 @@ struct MacWindowPane: View {
                 .foregroundStyle(FlightDeck.warning)
                 .padding(12)
             }
-            if let source = window.source, let frame = window.frame {
+            if let source = window.source, let geometry = window.geometry {
                 toolbar(source)
                 Divider()
-                preview(frame)
+                preview(geometry)
                 if window.picking {
                     AnnotationPalette(surface: window)
                         .padding(.bottom, 10)
@@ -123,13 +124,11 @@ struct MacWindowPane: View {
         .frame(height: 48)
     }
 
-    private func preview(_ frame: WindowFrame) -> some View {
+    private func preview(_ geometry: WindowGeometry) -> some View {
         GeometryReader { proxy in
-            let size = frame.geometry.fitted(in: proxy.size)
+            let size = geometry.fitted(in: proxy.size)
             ZStack {
-                Image(decorative: frame.image, scale: 1)
-                    .resizable()
-                    .allowsHitTesting(false)
+                WindowPixels(window: window)
                 if window.picking {
                     SelectionCanvas(tabID: tabID, surface: window, floatingTools: false)
                         .onAppear { window.sizeChanged(size) }
@@ -163,8 +162,8 @@ struct MacWindowPane: View {
             HStack {
                 Label(window.frozen ? "Frozen" : "Live", systemImage: window.frozen ? "pause.circle" : "circle.fill")
                     .foregroundStyle(window.frozen ? FlightDeck.working : FlightDeck.success)
-                if let frame = window.frame {
-                    let size = frame.geometry.screen.size
+                if let geometry = window.geometry {
+                    let size = geometry.screen.size
                     Text("\(Int(size.width)) × \(Int(size.height)) pt")
                         .foregroundStyle(FlightDeck.muted).monospacedDigit()
                 }
@@ -185,5 +184,18 @@ struct MacWindowPane: View {
             }
         }
         .padding(12)
+    }
+}
+
+// Observe incoming pixels only here so the toolbar and footer don't rebuild at video cadence.
+private struct WindowPixels: View {
+    let window: MacWindowModel
+
+    var body: some View {
+        if let frame = window.frame {
+            Image(decorative: frame.image, scale: 1)
+                .resizable()
+                .allowsHitTesting(false)
+        }
     }
 }

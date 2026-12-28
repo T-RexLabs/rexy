@@ -72,6 +72,10 @@ enum DesktopScreenshots {
         model.send(proposal: prompt)
         try await waitFor { model.review.pending == 1 && model.review.diff != nil && !model.sending }
         try await capture.save("07-review")
+        capture.window.setFrame(NSRect(x: 0, y: 0, width: 1024, height: 680), display: true)
+        try await capture.save("08-compact-review")
+        model.tabs.show(.files(project.appendingPathComponent("site.css")))
+        try await capture.save("09-compact-files")
     }
 
     // Use a real AppKit dialog as the sample frame, without screen recording or AX permission.
@@ -155,11 +159,13 @@ private struct DesktopScreenshotsWriter {
             throw ClientError("Workspace unavailable")
         }
         let url = directory.appendingPathComponent(name + ".png")
-        // Keep a view snapshot as well for runners without window capture permission.
-        if let data = DesktopScreenshots.bitmap(view.superview ?? view)?.representation(using: .png, properties: [:]) {
-            try data.write(to: directory.appendingPathComponent(name + "-view.png"))
-        }
         try snapshot(window, to: url)
+        if !FileManager.default.fileExists(atPath: url.path) {
+            guard let data = DesktopScreenshots.bitmap(view.superview ?? view)?.representation(using: .png, properties: [:]) else {
+                throw ClientError("Unable to capture the workspace")
+            }
+            try data.write(to: url)
+        }
         print("Captured \(name) · \(window.frame.size)")
     }
 
