@@ -292,3 +292,100 @@ fn auto_rejects_the_whole_group_if_one_assignment_has_no_benefit() -> Result<(),
     );
     Ok(())
 }
+
+fn add_file(tool: &str, file: &str, content: &str) -> Value {
+    json!({"finish":"turn_tools","calls":[{"name":tool,"arguments":{
+        "patch":format!("*** Begin Patch\n*** Add File: {file}\n+{content}\n*** End Patch"),
+        "revisions":{}, "preview":false
+    }}]})
+}
+
+#[test]
+fn parent_builds_backend_while_child_prepares_frontend() -> Result<(), Failure> {
+    let (root, listener, _server, mut call) = fixture()?;
+    let frontend = root.path().join("project/static/app.js");
+    let backend = root.path().join("project/app.py");
+    let proposal = json!({"finish":"turn_tools","calls":[{"name":"subagent.implement",
+        "arguments":{"files":["static/app.js"],"question":"Build the frontend",
+                     "benefit":"Work independently while I build the API"}}]});
+    propose(
+        &mut call,
+        &listener,
+        "parallel",
+        "Build the frontend and backend",
+        &proposal,
+    )?;
+    decide(&mut call, true, 1)?;
+    let first = read_provider_request(&listener).map_err(|e| format!("first {e}"))?;
+    let second = read_provider_request(&listener).map_err(|e| format!("second {e}"))?;
+    let (parent, child) = if first.2.to_string().contains("child_goal_id") {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    write_openai_stream(
+        parent.0,
+        "openai-fixture",
+        &add_file("workspace.apply_patch", "app.py", "todos = []").to_string(),
+    )?;
+    let (parent, _, _) =
+        read_provider_request(&listener).map_err(|e| format!("parent backend {e}"))?;
+    assert_eq!(fs::read_to_string(&backend)?, "todos = []\n");
+    write_openai_stream(parent, "openai-fixture", "The API is ready.")?;
+    wait_for_reply(&mut call, "The API is ready.")?;
+
+    let list = |path| json!({"finish":"turn_tools","calls":[{"name":"subagent.list","arguments":{"path":path}}]});
+    write_fixture_reply(child.0, &child.2, &list("static"))?;
+    let (worker, _, body) = read_provider_request(&listener)?;
+    assert!(
+        body.to_string().contains("workspace_path_unavailable"),
+        "{body}"
+    );
+    write_fixture_reply(worker, &body, &list("."))?;
+    let (worker, _, body) =
+        read_provider_request(&listener).map_err(|e| format!("child listing {e}"))?;
+    let projection = model_projection(&body)?;
+    let listing = projection["messages"]
+        .as_array()
+        .ok_or("Missing messages")?
+        .iter()
+        .rev()
+        .find(|msg| msg["kind"] == "tool_result")
+        .ok_or("Missing list result")?;
+    let text = listing["text"].as_str().ok_or("Missing listing")?;
+    assert!(text.contains("items") && !text.contains("app.py"), "{text}");
+    write_fixture_reply(
+        worker,
+        &body,
+        &add_file("subagent.patch", "static/app.js", "const todos = [];"),
+    )?;
+    let (worker, _, body) =
+        read_provider_request(&listener).map_err(|e| format!("child patch {e}"))?;
+    assert!(body.to_string().contains("const todos"));
+    assert!(!body.to_string().contains("implementation_patch_failed"));
+    write_fixture_reply(
+        worker,
+        &body,
+        &json!({"finish":"reply","text":"Ready for review."}),
+    )?;
+    let (parent, _, _) =
+        read_provider_request(&listener).map_err(|e| format!("parent delivery {e}"))?;
+    write_openai_stream(parent, "openai-fixture", "Review the frontend.")?;
+    wait_for_reply(&mut call, "Review the frontend.")?;
+    let children = call("session.children", json!({"session":"shared"}))?;
+    let child = &children[0];
+    let mut ids = json!({"session":"shared","goal_id":child["parent_goal"],"attempt":child["parent_attempt"],
+        "child_goal_id":child["goal_id"],"child_attempt":child["proposal_attempt"]});
+    let review = call("session.sub_agent_proposal", ids.clone())?;
+    assert_eq!(review["state"], "pending");
+    assert!(!frontend.try_exists()?);
+    ids["digest"] = review["digest"].clone();
+    ids["approve"] = json!(true);
+    assert_eq!(
+        call("session.sub_agent_proposal_decide", ids)?["state"],
+        "applied"
+    );
+    assert_eq!(fs::read_to_string(frontend)?, "const todos = [];\n");
+    assert_eq!(fs::read_to_string(backend)?, "todos = []\n");
+    Ok(())
+}

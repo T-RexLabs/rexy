@@ -368,8 +368,7 @@ impl Edits {
             .is_none_or(|edit| edit.state == EditState::Pending)
             && approve
         {
-            proposal.check_write_paths()?;
-            proposal.base.restore(&self.workspace, &|| false)?;
+            proposal.check_targets(&self.workspace)?;
         }
         let edit = if let Some(edit) = existing {
             edit

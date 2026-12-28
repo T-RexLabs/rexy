@@ -188,3 +188,11 @@ With an isolated 110 × 35 terminal and a scripted local provider, a normal star
 Advertising all sub-agent tools on the initial turn caused the 24,000-token verification recovery test to fail. After limiting tool availability to a direct instruction or a saved plan, `invalid_task_review_continues_unverified_and_reopens_the_diagnostic` passed with its original limits and verification rules.
 
 Run `cargo test --locked -p rexy-server --test providers -- delegation::` for the scripted policy cases. Run `cargo test --locked -p rexy-server --test stdio -- durable_child_work_requires_opt_in_after_restart` for recovery. A newly authorized assignment ran while the earlier queued child stayed idle until explicit restart with `--sub-agents`. These checks do not measure how often a live model will propose useful assignments.
+
+## Concurrent frontend and backend implementation
+
+Run `cargo test --locked -p rexy-server --test providers -- parent_builds_backend_while_child_prepares_frontend`. With a scripted loopback provider, the parent assigned a frontend in an empty workspace and added `app.py` before the child listed the root. The previous server returned `implementation_read_failed`. The updated server identified the missing `static` directory, then returned the original empty root. The child proposed `static/app.js`. It was absent until approval. Applying the patch preserved `app.py`.
+
+Run `cargo test --locked -p rexy-server --bin rexy-server -- edits::implementation:: implementation::snapshots::`. A changed target and a conflicting new file each blocked the complete patch. Replacing the directory or altering a retained input also failed. Repeated private checks saw the original dependency even after a parent edit and a write to the previous test copy. Suspension released the registry reference and the last reader released the temporary tree. These checks cover local storage and scripted requests. They do not measure live model behaviour.
+
+In an isolated 110 × 35 terminal with a scripted provider, F7 displayed the assignment and `static/app.js`. After A, the parent created `app.py` and the child submitted a private patch. The `/sub-agents` list showed `needs_review`. Esc returned to the composer. The proposal inspector showed the new file and its contents. A applied the patch. Both files matched their expected contents.

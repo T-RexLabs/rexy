@@ -82,7 +82,7 @@ impl Role {
             }
             _ => &mut ChildReplyFinalizer,
         };
-        self.worker.run_next_configured_gateway(
+        let outcome = self.worker.run_next_configured_gateway(
             store,
             |store, session| {
                 let allowed = match &self.policy {
@@ -106,7 +106,13 @@ impl Role {
             },
             ContextOptions::default(),
             |_, _| Ok(()),
-        )
+        );
+        if !matches!(outcome, Ok(Outcome::Idle)) {
+            if let Policy::Implementation(policy) = &self.policy {
+                policy.release_finished(store);
+            }
+        }
+        outcome
     }
 }
 

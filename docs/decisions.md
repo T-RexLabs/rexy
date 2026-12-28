@@ -515,3 +515,11 @@ Rexy can identify independent work while it plans. A user should be able to desc
 The decision applies to a single saved model response. An earlier dispatch for the same owner message blocks another group, including after a decline or restart. This can leave part of a group unstarted after an interruption. A new request can propose work again. Ordinary startup excludes earlier child jobs, even when a new group activates the workers. Resuming queued work requires an explicit server option.
 
 The existing session preferences, turn records and action history supply the decision inputs. No schema or verification contract changes are needed. Child runs use bounded workers. Their results still need review, and applying a private patch requires separate operator approval.
+
+## Keep the original workspace for concurrent implementation
+
+The parent can change unrelated files while a child prepares a private patch. Rebuilding the child's input from the live directory made the first parent edit invalidate all further reads. The server now retains the original filtered tree before admission can start the child. Each tool uses a fresh copy checked against the saved digest. Checks can change their disposable copy without changing the saved input.
+
+The server holds at most 16 original trees across sessions to limit temporary storage. The registry lock protects only the map. A reader keeps its tree alive until it releases its reference. Failed admissions release the original immediately. A completed, cancelled or suspended run without a lease or pending activation releases it after settlement. Recovery without the temporary tree still requires the original filtered contents and directory identity.
+
+For new assignments, approval checks the directory identity, protected paths and all target files under the edit lock. It compares contents, executable flags and absence for additions. A conflict blocks the complete patch before the first write. The operator still approves the exact proposal digest. Older assignments retain the full workspace check. A successful child check covers only the private input and patch. The parent remains responsible for integration and verification.

@@ -343,6 +343,7 @@ fn serve_workspace(
                 .register_turn_tool(delegation::Spawn::Explorer(explorer_store))
                 .map_err(|error| error.to_string())?;
             let implementation_store = implementation_policy
+                .clone()
                 .map(|policy| Store::open(&config.database).map(|store| (store, policy)))
                 .transpose()
                 .map_err(|error| error.to_string())?;
@@ -408,10 +409,18 @@ fn serve_workspace(
                     &now_ms,
                 )
                 .and_then(|outcome| match outcome {
-                    Outcome::Idle => harness_runtime::worker::settle_implementation_cancellation(
-                        &mut worker_store,
-                        &now_ms,
-                    ),
+                    Outcome::Idle => {
+                        let outcome = harness_runtime::worker::settle_implementation_cancellation(
+                            &mut worker_store,
+                            &now_ms,
+                        )?;
+                        if outcome != Outcome::Idle {
+                            if let Some(policy) = &implementation_policy {
+                                policy.release_finished(&worker_store);
+                            }
+                        }
+                        Ok(outcome)
+                    }
                     _ => Ok(outcome),
                 })
                 .and_then(|outcome| match outcome {

@@ -129,6 +129,21 @@ impl Store {
         )?)
     }
 
+    /// True once a run ended and no lease or pending activation needs its inputs.
+    /// A session that has not been admitted yet still needs the prepared inputs.
+    ///
+    /// # Errors
+    /// Returns an error if the scheduler state cannot be read.
+    pub fn session_finished_running(&self, session: &str) -> Result<bool, Error> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM runs WHERE session_id = ?1 AND ended_at_ms IS NOT NULL)
+             AND NOT EXISTS(SELECT 1 FROM runs WHERE session_id = ?1 AND status = 'leased')
+             AND NOT EXISTS(SELECT 1 FROM activations WHERE session_id = ?1 AND status = 'pending')",
+            [session],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Lists the recorded timing of a session's runs in claim order.
     /// # Errors
     /// Returns an error if the database rejects the read.

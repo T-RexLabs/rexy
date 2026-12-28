@@ -12,11 +12,13 @@ use harness_store::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use snapshots::Snapshots;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
 
+mod snapshots;
 mod tools;
 pub(crate) use tools::register;
 
@@ -31,6 +33,7 @@ pub(crate) struct Policy {
     generation: Option<[u8; 16]>,
     checks: crate::commands::PrivateChecks,
     stop: Arc<AtomicBool>,
+    snapshots: Snapshots,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -94,7 +97,12 @@ impl Policy {
             generation,
             checks,
             stop,
+            snapshots: Snapshots::default(),
         })))
+    }
+
+    pub(crate) fn release_finished(&self, store: &Store) {
+        self.snapshots.release_finished(store);
     }
 
     fn assignment(&self, bytes: &[u8]) -> Option<Assignment> {
@@ -206,7 +214,7 @@ impl TurnTool for Spawn {
         let Ok(brief) = brief(arguments) else {
             return Outcome::Failed("invalid_delegation_brief");
         };
-        let Ok((base, _)) = Base::capture(&policy.workspace, &stop) else {
+        let Ok((base, snapshot)) = Base::capture(&policy.workspace, &stop) else {
             return Outcome::Failed("implementation_base_unavailable");
         };
         let assignment = Assignment {
@@ -233,7 +241,15 @@ impl TurnTool for Spawn {
         if stop() || !crate::mode::writable(context.store(), context.session) {
             return Outcome::Failed("delegation_interrupted");
         }
-        match context.submit_implementation(store, &request, crate::now_ms()) {
+        // Publish the original before admission can wake another thread.
+        if !policy.snapshots.retain(&session, snapshot) {
+            return Outcome::Failed("implementation_snapshot_capacity");
+        }
+        let admitted = context.submit_implementation(store, &request, crate::now_ms());
+        if admitted.is_err() {
+            policy.snapshots.release(&session);
+        }
+        match admitted {
             Ok(_) => receipt(store, context.session, &session)
                 .unwrap_or(Outcome::Unknown("delegation_receipt_unavailable")),
             Err(harness_store::Error::ChildCapacity) => Outcome::Failed("delegation_capacity"),

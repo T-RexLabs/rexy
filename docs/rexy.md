@@ -828,7 +828,9 @@ Choose any subset of `read`, `list`, and `search`, or use `none` for no tools. T
 
 An implementation assignment lists up to eight workspace-relative files. Assignments in the same group cannot claim overlapping paths. Rexy rejects patches outside the assigned files. The model can read the filtered workspace, including files outside the Explorer directory. Tool-call hooks prevent implementation assignments. Approval to start work does not apply the patch.
 
-An implementation sub-agent can read, list and search the original files and prepare a single patch. Each successful patch replaces its previous proposal. To allow tests, configure [project checks](#project-checks) and use `--workspace-config`. Each check runs on a disposable copy with the proposed patch. Test output and files created by the check cannot change the proposal. If the staged files change or you replace the workspace directory, review your changes and delegate again.
+Each implementation sub-agent works from a fixed copy of the filtered workspace taken when it receives the assignment. The parent can edit other files at the same time. The sub-agent cannot see these later edits. For an empty project, agree on the interface before assigning the frontend and backend.
+
+Each successful private patch replaces the previous proposal. To allow tests, configure [project checks](#project-checks) and use `--workspace-config`. Each check runs on a disposable copy of the original files with the proposed patch. Test output cannot change the proposal. Run integration checks after applying the patch to test the combined changes.
 
 Each child run has default limits of eight model calls, twelve tool calls and 32,768 reported tokens. Each parent attempt can have up to four open sub-agents, including advice pending review. Use `/sub-agents` to see recent sub-agents, their status, and returned advice. Use `/sub-agents GOAL ATTEMPT` to filter the list. To cancel pending work, use the `/cancel-sub-agent GOAL ATTEMPT SUB_AGENT` command shown for that sub-agent. A request already sent to the provider may still consume quota.
 
@@ -836,7 +838,7 @@ Use `/inspect-sub-agent GOAL ATTEMPT SUB_AGENT` from the list to see status, que
 
 Once the parent imports a settled result, its transcript shows the sub-agent's goal ID, attempt, and status alongside any advisory preview. **Needs review** means the findings have not been verified or approved. A cancelled result does not display a provisional reply.
 
-If an implementation proposal is available, `/inspect-sub-agent-proposal GOAL ATTEMPT SUB_AGENT SUB_AGENT_ATTEMPT` shows its saved diff from the owning parent session. Press `A` to apply the displayed patch in Work mode, `R` to reject it or `Esc` to leave without deciding. Rexy checks the saved workspace state before applying the patch.
+If an implementation proposal is available, `/inspect-sub-agent-proposal GOAL ATTEMPT SUB_AGENT SUB_AGENT_ATTEMPT` shows its saved diff from the owning parent session. Press `A` to apply the displayed patch in Work mode, `R` to reject it or `Esc` to leave without deciding. Rexy checks the workspace directory identity and all files in the patch before writing. If a target changed or a proposed new file already exists, Rexy blocks the patch. Edits to unrelated files do not block new proposals. Older proposals still require the original workspace contents.
 
 The parent can wait for one sub-agent from the current user message. Rexy releases the parent worker while it waits. The parent resumes when the result arrives, when you steer the parent, or after 30 seconds. A restart preserves the original deadline. A timeout leaves the sub-agent running.
 
@@ -846,7 +848,7 @@ The parent model can also request cancellation of sub-agents it delegated for th
 
 The parent receives each result through its saved inbox. Findings have status `needs_review` and cannot verify a goal. To resume eligible work after a restart, start the server with `--sub-agents`. Explorers also require the same scope, directory, and model selection. Replacing the directory at the same path does not preserve the assignment. The explorer scope requires a filesystem that reports directory creation times. With no scope, explorers stay queued.
 
-To resume an implementation assignment, enable the same role and keep the original workspace and model selection. Explorers and implementation sub-agents using API keys cannot resume after a server restart. The key source alone cannot confirm the account. If Rexy holds a sub-agent because its policy changed, cancel it and delegate again. You can cancel queued or held assignments even when sub-agents are disabled. Settling that cancellation does not call the model.
+To resume an implementation assignment, enable the same role and keep the original workspace and model selection. Rexy releases the temporary copy when the run ends without more scheduled work or the server exits. To recover without that copy, the filtered workspace must still match the original snapshot. Otherwise, cancel the assignment and delegate again. Explorers and implementation sub-agents using API keys cannot resume after a server restart. The key source alone cannot confirm the account. If Rexy holds a sub-agent because its policy changed, cancel it and delegate again. You can cancel queued or held assignments even when sub-agents are disabled. Settling that cancellation does not call the model.
 
 ## Workspace tools
 
