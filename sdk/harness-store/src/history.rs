@@ -2,6 +2,69 @@ use crate::{scheduler::require_lease, Error, Lease, Store};
 use rusqlite::{params, OptionalExtension, Row, Transaction};
 use sha2::{Digest, Sha256};
 
+/// An unanswered question derived from a committed tool or waiting response.
+pub struct PendingQuestion {
+    /// Durable event identity within the session.
+    pub sequence: i64,
+    /// Model-authored question text.
+    pub text: String,
+    /// Optional choices encoded as a JSON list.
+    pub choices: Option<String>,
+    /// Whether a waiting response has ended the turn.
+    pub blocking: bool,
+}
+
+// An answer belongs to a single request. A later owner message or final
+// reply retires the question. A wait after ask_user keeps its original ID.
+fn pending_question(
+    connection: &rusqlite::Connection,
+    session: &str,
+) -> rusqlite::Result<Option<PendingQuestion>> {
+    connection.query_row(
+        "WITH owner_message AS (
+            SELECT sequence FROM events WHERE session_id=?1 AND kind='message'
+            ORDER BY sequence DESC LIMIT 1
+        ), last_output AS (
+            SELECT t.output_sequence AS seq,
+                CASE WHEN json_valid(CAST(p.bytes AS TEXT)) THEN CAST(p.bytes AS TEXT) END AS response
+            FROM model_turns t JOIN events e ON e.session_id=t.session_id AND e.sequence=t.output_sequence
+            JOIN payloads p ON p.digest=e.payload_digest
+            WHERE t.session_id=?1 AND t.handled=1 AND t.suppressed=0
+              AND t.input_sequence > (SELECT sequence FROM owner_message)
+            ORDER BY t.input_sequence DESC LIMIT 1
+        ), asked AS (
+            SELECT e.sequence AS seq, CAST(p.bytes AS TEXT) AS args
+            FROM events e JOIN actions a ON a.id=e.action_id AND a.session_id=e.session_id
+            JOIN payloads p ON p.digest=a.input_digest
+            WHERE e.session_id=?1 AND e.kind='tool_result' AND e.sequence > (SELECT sequence FROM owner_message)
+              AND a.tool='ask_user' AND a.state='succeeded' AND a.program_parent IS NULL
+              AND a.turn_input_sequence > (SELECT sequence FROM owner_message)
+            ORDER BY e.sequence DESC LIMIT 1
+        ), decision AS (
+            SELECT seq, json_extract(args,'$.text') AS prompt, json_extract(args,'$.choices') AS choices,
+                EXISTS(SELECT 1 FROM last_output WHERE json_extract(response,'$.content.finish')='waiting') AS blocking
+            FROM asked WHERE NOT EXISTS (SELECT 1 FROM last_output
+                WHERE json_extract(response,'$.content.finish')='reply' AND last_output.seq > asked.seq)
+            UNION ALL
+            SELECT seq, json_extract(response,'$.content.text'), NULL, 1 FROM last_output
+            WHERE json_extract(response,'$.content.finish')='waiting'
+              AND NOT EXISTS (SELECT 1 FROM asked WHERE asked.seq < last_output.seq AND NOT EXISTS (
+                 SELECT 1 FROM events WHERE session_id=?1 AND kind='related_finding'
+                   AND message_id='answer:'||asked.seq AND sequence < last_output.seq))
+        )
+        SELECT seq,prompt,choices,blocking FROM decision
+        WHERE NOT EXISTS (SELECT 1 FROM inbox WHERE session_id=?1 AND kind='request' AND message_id='answer:'||seq)
+        ORDER BY seq DESC LIMIT 1",
+        [session],
+        |row| Ok(PendingQuestion {
+            sequence: row.get(0)?,
+            text: row.get(1)?,
+            choices: row.get(2)?,
+            blocking: row.get(3)?,
+        }),
+    ).optional()
+}
+
 /// A model event a worker may append to the session history.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ModelEventKind {
@@ -227,6 +290,11 @@ impl Store {
         let source = self.connection.query_row(
             "WITH sources AS (
                 SELECT CASE WHEN e.kind = 'message' AND e.actor = s.owner THEN e.sequence
+                            WHEN e.kind = 'related_finding' AND e.actor = s.owner
+                              AND e.message_id GLOB 'answer:[0-9]*' THEN (
+                                  SELECT max(m.sequence) FROM events m WHERE m.session_id=e.session_id
+                                   AND m.kind='message' AND m.actor=s.owner
+                                   AND m.sequence < CAST(substr(e.message_id,8) AS INTEGER))
                             WHEN e.kind IN ('request', 'goal_retry') THEN g.owner_source END AS source
                 FROM context_deliveries d
                 JOIN events e ON e.session_id = d.session_id AND e.sequence = d.sequence
@@ -452,7 +520,7 @@ impl Store {
         message: &crate::Message<'_>,
         now_ms: i64,
     ) -> Result<bool, Error> {
-        self.queue_finding(message, now_ms, false)
+        self.queue_finding(message, now_ms, false, None)
     }
 
     /// Delivers a trusted host finding that wakes its owned session once.
@@ -464,7 +532,42 @@ impl Store {
         message: &crate::Message<'_>,
         now_ms: i64,
     ) -> Result<bool, Error> {
-        self.queue_finding(message, now_ms, true)
+        self.queue_finding(message, now_ms, true, None)
+    }
+
+    /// Reads the current decision from durable session history.
+    /// # Errors
+    /// Returns an error if session history cannot be read.
+    pub fn pending_question(&self, session: &str) -> Result<Option<PendingQuestion>, Error> {
+        Ok(pending_question(&self.connection, session)?)
+    }
+
+    /// Enqueues an answer at the next worker boundary if the question is still open.
+    /// # Errors
+    /// Returns an error on unauthorized access or storage failure.
+    pub fn answer_question(
+        &mut self,
+        session: &str,
+        actor: &str,
+        sequence: i64,
+        text: &str,
+        now_ms: i64,
+    ) -> Result<bool, Error> {
+        crate::require_value(text, "answer")?;
+        let payload =
+            serde_json::json!({"user_answer": text, "question_sequence": sequence}).to_string();
+        let id = format!("answer:{sequence}");
+        self.queue_finding(
+            &crate::Message {
+                session,
+                actor,
+                id: &id,
+                payload: payload.as_bytes(),
+            },
+            now_ms,
+            true,
+            Some(sequence),
+        )
     }
 
     fn queue_finding(
@@ -472,8 +575,12 @@ impl Store {
         message: &crate::Message<'_>,
         now_ms: i64,
         wakes: bool,
+        question: Option<i64>,
     ) -> Result<bool, Error> {
         crate::require_value(message.id, "finding ID")?;
+        if question.is_none() && message.id.starts_with("answer:") {
+            return Err(Error::InvalidInput("reserved answer ID"));
+        }
         let transaction = self.write()?;
         let authorized: bool = transaction.query_row(
             "SELECT EXISTS (SELECT 1 FROM sessions WHERE id = ?1 AND owner = ?2)",
@@ -482,6 +589,21 @@ impl Store {
         )?;
         if !authorized {
             return Err(Error::GoalUnavailable);
+        }
+        if let Some(sequence) = question {
+            // Validate and enqueue under the same write lock. Two clients cannot
+            // both answer, even when the worker imports the first answer immediately.
+            let superseded: bool = transaction.query_row(
+                "SELECT EXISTS (SELECT 1 FROM deliverable_inbox i
+                 WHERE i.session_id=?1 AND i.kind='message' AND i.consumed_sequence IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM deferred_messages d WHERE d.inbox_ordinal=i.ordinal AND d.released=0))",
+                [message.session], |row| row.get(0))?;
+            if superseded
+                || pending_question(&transaction, message.session)?
+                    .is_none_or(|open| open.sequence != sequence)
+            {
+                return Ok(false);
+            }
         }
         let digest = save_payload(&transaction, message.payload)?;
         let inserted = transaction.execute(

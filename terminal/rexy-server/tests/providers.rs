@@ -30,6 +30,8 @@ mod programs;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "providers/qualification.rs"]
 mod qualification;
+#[path = "providers/questions.rs"]
+mod questions;
 #[path = "providers/routing.rs"]
 mod routing;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -790,6 +792,37 @@ fn run_session(
     );
     wait_for_reply(&mut call, &format!("reply from {provider}"))?;
     Ok(())
+}
+
+fn workspace_store(state: &Path) -> Result<harness_store::Store, Failure> {
+    let database = fs::read_dir(state)?
+        .filter_map(Result::ok)
+        .find(|entry| {
+            entry.file_name().to_str().is_some_and(|name| {
+                name.strip_prefix("workspace-")
+                    .and_then(|name| name.strip_suffix(".sqlite3"))
+                    .is_some_and(|digest| digest.len() == 64)
+            })
+        })
+        .ok_or("Missing task database")?;
+    Ok(harness_store::Store::open_read_only(database.path())?)
+}
+
+fn session_fixture() -> Result<(tempfile::TempDir, TcpListener, Server, Call), Failure> {
+    let root = tempfile::tempdir()?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()),
+    )?;
+    let project = root.path().join("project");
+    fs::create_dir(&project)?;
+    let (server, mut call) = connect(root.path(), &project, &config, false)?;
+    call("initialize", json!({"version":VERSION}))?;
+    call("session.open", json!({"session":"shared"}))?;
+    Ok((root, listener, server, call))
 }
 
 fn connect(
@@ -4037,19 +4070,9 @@ fn autonomous_task(case: TaskCase) -> Result<(), Failure> {
 fn assert_task_executions(state: &Path, updates: &[Value], bundled: bool) -> Result<(), Failure> {
     use harness_store::{
         verification::{CheckerExecution, ExecutionStatus},
-        Store, Verdict,
+        Verdict,
     };
-    let database = fs::read_dir(state)?
-        .filter_map(Result::ok)
-        .find(|entry| {
-            entry.file_name().to_str().is_some_and(|name| {
-                name.strip_prefix("workspace-")
-                    .and_then(|name| name.strip_suffix(".sqlite3"))
-                    .is_some_and(|digest| digest.len() == 64)
-            })
-        })
-        .ok_or("Missing task database")?;
-    let store = Store::open_read_only(database.path())?;
+    let store = workspace_store(state)?;
     let goal = updates
         .last()
         .and_then(|update| update["goal_id"].as_i64())

@@ -523,3 +523,11 @@ The parent can change unrelated files while a child prepares a private patch. Re
 The server holds at most 16 original trees across sessions to limit temporary storage. The registry lock protects only the map. A reader keeps its tree alive until it releases its reference. Failed admissions release the original immediately. A completed, cancelled or suspended run without a lease or pending activation releases it after settlement. Recovery without the temporary tree still requires the original filtered contents and directory identity.
 
 For new assignments, approval checks the directory identity, protected paths and all target files under the edit lock. It compares contents, executable flags and absence for additions. A conflict blocks the complete patch before the first write. The operator still approves the exact proposal digest. Older assignments retain the full workspace check. A successful child check covers only the private input and patch. The parent remains responsible for integration and verification.
+
+## Keep an answer on the original request
+
+An answer to a pending question supplies a decision for an existing request. Sending it as a new prompt can replace the task. Rendering it as an advisory finding can cause a second request for the same decision.
+
+The session owner answers a specific open question. The store checks the owner and question and reserves the answer ID in the same transaction. The existing inbox delivers it once at a worker boundary. Model context presents that record as `user_answer` with the question sequence. A finding with the same JSON stays advisory. An answer cannot approve access, commands, edits or delegation.
+
+The stored event kind and schema are unchanged. Existing answers use the new label in newly assembled context. Saved model inputs retain their original contents for replay.

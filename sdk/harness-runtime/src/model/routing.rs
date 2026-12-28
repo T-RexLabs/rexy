@@ -104,7 +104,10 @@ impl ToolProfile {
                 | "knowledge.read"
                 | "knowledge.outline"
         );
-        let utility = matches!(name, "session.tool_result" | "session.search_context");
+        let utility = matches!(
+            name,
+            "ask_user" | "session.tool_result" | "session.search_context"
+        );
         match self {
             Self::General => true,
             Self::Answer => false,

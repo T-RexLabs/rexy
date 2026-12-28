@@ -51,7 +51,7 @@ pub use children::{
 pub use context_search::{ContextMatch, ContextSearch, WebSearchHit};
 pub use goals::{PinnedTool, StoredGoal};
 pub use harness_core::{AttemptStatus, GoalStatus, Verdict};
-pub use history::{ConversationUsage, Event, EventKind, ModelEventKind};
+pub use history::{ConversationUsage, Event, EventKind, ModelEventKind, PendingQuestion};
 pub use memory::{MemoryItem, MemoryScope, MemoryStore};
 pub use notifications::GoalNotification;
 pub use routing::RouteRecord;

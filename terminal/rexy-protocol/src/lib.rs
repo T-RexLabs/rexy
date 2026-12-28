@@ -448,6 +448,16 @@ pub enum Call {
         /// Executable and quoted arguments, without the leading bang.
         command: String,
     },
+    /// Answer one outstanding decision without starting a new task.
+    #[serde(rename = "session.answer")]
+    Answer {
+        /// Owned session.
+        session: String,
+        /// Sequence of the question in this session.
+        question: i64,
+        /// User's decision.
+        text: String,
+    },
     /// Admit a user message once by its stable ID.
     #[serde(rename = "session.send")]
     Send {
@@ -1073,12 +1083,28 @@ pub struct WorkGoal {
     pub proposed: bool,
 }
 
+/// An outstanding question belonging to the current request.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Question {
+    /// Immutable event sequence used to reject stale replies.
+    pub sequence: i64,
+    /// Question for the operator.
+    pub text: String,
+    /// Suggested answers. Free text is always available.
+    pub choices: Vec<String>,
+    /// All remaining work depends on this decision.
+    pub blocking: bool,
+}
+
 /// The result of scanning a page, including events hidden from the client.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct EventPage {
     /// Number of suspended child runs for the latest request.
     #[serde(default)]
     pub suspended_children: usize,
+    /// Decision awaiting an answer, including after reconnect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<Question>,
     /// Current sub-agent policy when supported by the server.
     #[serde(default)]
     pub delegation: Option<DelegationMode>,

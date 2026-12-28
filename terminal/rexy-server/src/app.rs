@@ -396,6 +396,23 @@ impl Server {
                 }
                 Ok(json!({"message_id": message_id, "added": added}))
             }
+            Call::Answer {
+                session,
+                question,
+                text,
+            } => {
+                self.require_owner(&session)?;
+                validate_prompt(&text)?;
+                let added = self
+                    .store
+                    .answer_question(&session, ACTOR, question, &text, super::now_ms())
+                    .map_err(|error| store_error(&error))?;
+                if !added {
+                    return Err(rpc_error(-32004, "This question is no longer open."));
+                }
+                self.worker.unpark();
+                Ok(json!({"added": true}))
+            }
             Call::Send {
                 session,
                 message_id,
@@ -1686,6 +1703,29 @@ impl Server {
         })
     }
 
+    fn pending_question(
+        &self,
+        session: &str,
+        more: bool,
+    ) -> Result<Option<rexy_protocol::Question>, RemoteError> {
+        if more {
+            return Ok(None);
+        }
+        Ok(self
+            .store
+            .pending_question(session)
+            .map_err(|error| store_error(&error))?
+            .map(|question| rexy_protocol::Question {
+                sequence: question.sequence,
+                text: question.text,
+                choices: question
+                    .choices
+                    .and_then(|raw| serde_json::from_str(&raw).ok())
+                    .unwrap_or_default(),
+                blocking: question.blocking,
+            }))
+    }
+
     fn suspended_children(&self, session: &str, more: bool) -> Result<usize, Error> {
         if more || !self.store.current_request_has_children(session)? {
             return Ok(0);
@@ -1776,6 +1816,7 @@ impl Server {
             .map_err(|error| store_error(&error))?;
         let (title, fallback_title) = self.read_session_titles(session)?;
         Ok(EventPage {
+            question: self.pending_question(session, more)?,
             suspended_children: self
                 .suspended_children(session, more)
                 .map_err(|error| store_error(&error))?,
@@ -2158,13 +2199,28 @@ impl Server {
         }
     }
 
-    fn project_finding(&self, digest: &str) -> Result<Option<EventItem>, RemoteError> {
+    fn project_finding(
+        &self,
+        event: &harness_store::Event,
+    ) -> Result<Option<EventItem>, RemoteError> {
         let bytes = self
             .store
-            .payload(digest)
+            .payload(&event.payload_digest)
             .map_err(|error| store_error(&error))?;
         let value: Value = serde_json::from_slice(&bytes)
             .map_err(|_| rpc_error(-32002, "Invalid saved finding"))?;
+        if let (Some(text), Some(sequence)) = (
+            value["user_answer"].as_str(),
+            value["question_sequence"].as_i64(),
+        ) {
+            let id = format!("answer:{sequence}");
+            if event.actor.as_deref() == Some(ACTOR) && event.message_id.as_ref() == Some(&id) {
+                return Ok(Some(EventItem::User {
+                    message_id: id,
+                    text: text.into(),
+                }));
+            }
+        }
         if value.get("command_completion").is_some() || value.get("command_quiet").is_some() {
             // The Commands panel already projects this command from its ledger.
             return Ok(None);
@@ -2307,7 +2363,7 @@ impl Server {
                 }
             }
             EventKind::RelatedFinding => {
-                let Some(item) = self.project_finding(&event.payload_digest)? else {
+                let Some(item) = self.project_finding(event)? else {
                     return Ok(None);
                 };
                 item

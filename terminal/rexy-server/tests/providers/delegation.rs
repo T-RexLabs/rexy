@@ -39,23 +39,6 @@ fn plan() -> Value {
     ]})
 }
 
-fn fixture() -> Result<(tempfile::TempDir, TcpListener, Server, Call), Failure> {
-    let root = tempfile::tempdir()?;
-    let listener = TcpListener::bind(("127.0.0.1", 0))?;
-    listener.set_nonblocking(true)?;
-    let config = root.path().join("user.lua");
-    fs::write(
-        &config,
-        settings("openai", "chat/completions", listener.local_addr()?.port()),
-    )?;
-    let project = root.path().join("project");
-    fs::create_dir(&project)?;
-    let (server, mut call) = connect(root.path(), &project, &config, false)?;
-    call("initialize", json!({"version":VERSION}))?;
-    call("session.open", json!({"session":"shared"}))?;
-    Ok((root, listener, server, call))
-}
-
 fn propose(
     call: &mut Call,
     listener: &TcpListener,
@@ -89,7 +72,7 @@ fn propose(
 
 #[test]
 fn ask_declines_the_group_once_and_rejects_repeated_calls() -> Result<(), Failure> {
-    let (_root, listener, _server, mut call) = fixture()?;
+    let (_root, listener, _server, mut call) = session_fixture()?;
     assert_eq!(
         call("session.delegation", json!({"session":"shared"}))?["mode"],
         "ask"
@@ -123,7 +106,7 @@ fn ask_declines_the_group_once_and_rejects_repeated_calls() -> Result<(), Failur
 #[test]
 fn automatic_and_manual_modes_reject_unrequested_trivial_delegation() -> Result<(), Failure> {
     for mode in ["ask", "manual", "auto"] {
-        let (_root, listener, _server, mut call) = fixture()?;
+        let (_root, listener, _server, mut call) = session_fixture()?;
         call(
             "session.delegation",
             json!({"session":"shared","mode":mode}),
@@ -152,7 +135,7 @@ fn automatic_and_manual_modes_reject_unrequested_trivial_delegation() -> Result<
 #[test]
 fn independent_tasks_start_together_only_after_authorization() -> Result<(), Failure> {
     for mode in ["ask", "manual", "auto"] {
-        let (_root, listener, _server, mut call) = fixture()?;
+        let (_root, listener, _server, mut call) = session_fixture()?;
         call(
             "session.delegation",
             json!({"session":"shared","mode":mode}),
@@ -188,7 +171,7 @@ fn independent_tasks_start_together_only_after_authorization() -> Result<(), Fai
 
 #[test]
 fn conflicting_implementation_scopes_cannot_dispatch() -> Result<(), Failure> {
-    let (_root, listener, _server, mut call) = fixture()?;
+    let (_root, listener, _server, mut call) = session_fixture()?;
     let mut proposal = plan();
     for call in proposal["calls"].as_array_mut().ok_or("Missing calls")? {
         call["name"] = json!("subagent.implement");
@@ -214,7 +197,7 @@ fn conflicting_implementation_scopes_cannot_dispatch() -> Result<(), Failure> {
 
 #[test]
 fn manual_requires_an_instruction_even_with_a_plan() -> Result<(), Failure> {
-    let (_root, listener, _server, mut call) = fixture()?;
+    let (_root, listener, _server, mut call) = session_fixture()?;
     call(
         "session.delegation",
         json!({"session":"shared","mode":"manual"}),
@@ -241,7 +224,7 @@ fn manual_requires_an_instruction_even_with_a_plan() -> Result<(), Failure> {
 
 #[test]
 fn repeated_steps_do_not_offer_automatic_delegation() -> Result<(), Failure> {
-    let (_root, listener, _server, mut call) = fixture()?;
+    let (_root, listener, _server, mut call) = session_fixture()?;
     call(
         "session.delegation",
         json!({"session":"shared","mode":"auto"}),
@@ -266,7 +249,7 @@ fn repeated_steps_do_not_offer_automatic_delegation() -> Result<(), Failure> {
 
 #[test]
 fn auto_rejects_the_whole_group_if_one_assignment_has_no_benefit() -> Result<(), Failure> {
-    let (_root, listener, _server, mut call) = fixture()?;
+    let (_root, listener, _server, mut call) = session_fixture()?;
     call(
         "session.delegation",
         json!({"session":"shared","mode":"auto"}),
@@ -302,7 +285,7 @@ fn add_file(tool: &str, file: &str, content: &str) -> Value {
 
 #[test]
 fn parent_builds_backend_while_child_prepares_frontend() -> Result<(), Failure> {
-    let (root, listener, _server, mut call) = fixture()?;
+    let (root, listener, _server, mut call) = session_fixture()?;
     let frontend = root.path().join("project/static/app.js");
     let backend = root.path().join("project/app.py");
     let proposal = json!({"finish":"turn_tools","calls":[{"name":"subagent.implement",

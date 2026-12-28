@@ -233,6 +233,11 @@ impl App {
                 self.current_model = result["model"].as_str().map(str::to_owned);
                 self.current_provider = result["model_provider"].as_str().map(str::to_owned);
             }
+            Call::Answer { session, .. } => {
+                if self.session.as_ref() == Some(&session) {
+                    self.refresh(connection)?;
+                }
+            }
             Call::SessionFork { target, .. } => self.open_reply(target, None, connection)?,
             Call::SessionRoadmap { session, .. } => {
                 if self.session.as_deref() == Some(&session) && !self.has_surface() {

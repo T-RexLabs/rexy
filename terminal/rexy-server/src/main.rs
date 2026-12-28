@@ -21,6 +21,7 @@ mod models;
 mod policy;
 mod progress;
 mod public_net;
+mod question;
 mod sandbox;
 #[cfg(target_os = "macos")]
 mod scratch;
@@ -306,6 +307,9 @@ fn serve_workspace(
                 config.commands,
             )
             .map_err(|error| error.to_string())?;
+            gateway
+                .register_turn_tool(question::Ask)
+                .map_err(|error| error.to_string())?;
             // Resolve existing pins even after an operator disables delegation.
             let delegation_store = delegation_enabled
                 .then(|| Store::open(&config.database))
@@ -811,6 +815,7 @@ fn workspace_tool_pins(extensions: &extensions::Registry) -> Vec<ToolPin<'_>> {
     pins.push(harness_runtime::gateway::SEARCH_CONTEXT);
     pins.push(harness_runtime::gateway::SAVED_TASK_DRAFT);
     // Availability is checked on each turn and again before dispatch.
+    pins.push(question::PIN);
     pins.push(delegation::PIN);
     pins.push(delegation::EXPLORE);
     pins.push(implementation::PIN);

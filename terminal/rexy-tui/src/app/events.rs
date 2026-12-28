@@ -313,14 +313,16 @@ impl App {
                     .or_default()
                     .record(sequence, *update);
             }
-            EventItem::User { text, .. } => {
-                self.transcript.push(Line::message(
-                    sequence,
-                    anchor,
-                    LineKind::User,
-                    text,
-                    metadata,
-                ));
+            EventItem::User { text, message_id } => {
+                // A decision answers the existing request. Keep recall and task
+                // navigation anchored to the prompt that started the work.
+                let (kind, text) = if message_id.starts_with("answer:") {
+                    (LineKind::Tool, format!("You answered · {text}"))
+                } else {
+                    (LineKind::User, text)
+                };
+                self.transcript
+                    .push(Line::message(sequence, anchor, kind, text, metadata));
             }
             EventItem::Assistant { text } => {
                 self.activity.observe_reply(sequence, anchor);

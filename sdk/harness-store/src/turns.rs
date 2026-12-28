@@ -171,7 +171,7 @@ pub struct TaskQualification {
 pub struct ContextRecord {
     /// Sequence used to bind the projection to the event log.
     pub sequence: i64,
-    /// Persisted event kind.
+    /// Model-facing event kind. Validated owner replies use `user_answer`.
     pub kind: String,
     /// Goal affected by this record.
     pub goal_id: Option<i64>,
@@ -211,8 +211,22 @@ macro_rules! clipped_payload {
     };
 }
 
+// Both context paths must distinguish a validated decision from advisory
+// data. Only answer_question can enqueue the reserved ID for an open question.
+macro_rules! context_kind {
+    () => {
+        "CASE WHEN e.kind = 'related_finding'
+               AND e.message_id GLOB 'answer:[1-9]*'
+               AND e.message_id = 'answer:' || CAST(substr(e.message_id,8) AS INTEGER)
+               AND e.actor = (SELECT owner FROM sessions WHERE id=e.session_id)
+               AND EXISTS (SELECT 1 FROM related_findings f
+                           WHERE f.inbox_ordinal=e.inbox_ordinal AND f.wakes=1)
+               THEN 'user_answer' ELSE e.kind END"
+    };
+}
+
 const CONTEXT_SELECT: &str = concat!(
-    "SELECT e.sequence, e.kind,
+    "SELECT e.sequence, ", context_kind!(), ",
       COALESCE(e.goal_id, CASE WHEN e.kind = 'request' THEN (
           SELECT g.id FROM goals g WHERE g.request_id = CAST(e.message_id AS INTEGER)
       ) END),
@@ -595,7 +609,7 @@ impl Store {
             return Ok(records);
         }
         let mut query = self.connection.prepare(concat!(
-            "SELECT e.sequence, e.kind, COALESCE(e.goal_id, CASE WHEN e.kind = 'request' THEN (
+            "SELECT e.sequence, ", context_kind!(), ", COALESCE(e.goal_id, CASE WHEN e.kind = 'request' THEN (
                        SELECT admitted.id FROM goals admitted WHERE admitted.request_id = CAST(e.message_id AS INTEGER)
                     ) END),
                     CASE WHEN e.kind = 'tool_intent' THEN CAST(json_object(
