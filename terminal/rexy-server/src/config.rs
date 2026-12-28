@@ -45,7 +45,7 @@ pub(crate) struct Args {
     /// Delay the offline provider for boundary checks.
     #[arg(long, requires = "offline", hide = true)]
     offline_delay_ms: Option<u64>,
-    /// Enable experimental sub-agents.
+    /// Resume previous sub-agent assignments and select roles explicitly.
     #[arg(long)]
     sub_agents: bool,
     /// Maximum number of sub-agents that can run concurrently (default: 1).
@@ -117,6 +117,8 @@ pub(crate) struct Config {
     /// Operator hooks that can refuse tool calls.
     pub(crate) hooks: crate::policy::Hooks,
     pub(crate) provider: Box<dyn Provider + Send>,
+    pub(crate) resume_children: bool,
+    pub(crate) project_delegation: bool,
     pub(crate) sub_agent_providers: Vec<SubAgentProviders>,
     pub(crate) explorer_scope: Option<String>,
     pub(crate) explorer_profiles: Vec<crate::workspace_tools::ExplorerProfile>,
@@ -158,7 +160,7 @@ impl Args {
         if self.sub_agents {
             self.sub_agent_workers.unwrap_or(1)
         } else {
-            0
+            2
         }
     }
 
@@ -176,6 +178,7 @@ impl Args {
         }
         let worker = settings.worker();
         let commands = settings.commands()?;
+        let project_delegation = settings.project_delegation;
         let hooks = settings.hooks();
         let state_dir = self.state_dir.take().map_or_else(default_state_dir, Ok)?;
         create_state_dir(&state_dir)?;
@@ -204,7 +207,7 @@ impl Args {
                 .map_err(|error| Issue::provider(error.as_ref(), can_configure))?;
             (provider, triage, Some(profile))
         };
-        let sub_agent_providers = self.connect_sub_agents(model_profile.as_ref())?;
+        let sub_agent_providers = self.connect_sub_agents(model_profile.as_ref(), &hooks)?;
         let account = model_profile
             .as_ref()
             .and_then(ModelProfile::chatgpt_account);
@@ -212,12 +215,8 @@ impl Args {
         let memory_scope = workspace_identity(&workspace);
         let mode = if self.offline { "offline" } else { "workspace" };
         let database = state_dir.join(format!("{mode}-{memory_scope}.sqlite3"));
-        let memory_directory = state_dir.join("memory");
-        create_state_dir(&memory_directory)?;
-        let memory_path = memory_directory.join(format!("{mode}.sqlite3"));
-        let shares_directory = state_dir.join("shares");
-        create_state_dir(&shares_directory)?;
-        let shares_path = shares_directory.join(format!("rexy-shares-{mode}.sqlite3"));
+        let memory_path = state_file(&state_dir, "memory", &format!("{mode}.sqlite3"))?;
+        let shares_path = state_file(&state_dir, "shares", &format!("rexy-shares-{mode}.sqlite3"))?;
         let readiness = Arc::new(crate::sandbox::Readiness::new(&workspace));
         let sandbox = readiness.info();
         Ok(Config {
@@ -245,6 +244,8 @@ impl Args {
             commands,
             hooks,
             provider,
+            resume_children: self.sub_agents,
+            project_delegation,
             sub_agent_providers,
             explorer_scope: self.explorer_scope,
             explorer_profiles: self.explorer_profile,
@@ -266,7 +267,10 @@ impl Args {
     fn connect_sub_agents(
         &self,
         profile: Option<&ModelProfile>,
+        hooks: &crate::policy::Hooks,
     ) -> Result<Vec<SubAgentProviders>, super::Failure> {
+        let implementation =
+            self.implementation_sub_agents || (!self.sub_agents && hooks.is_empty());
         let explorer_profile = profile.filter(|_| self.explorer_scope.is_some());
         let connect_explorer = explorer_profile
             .map(|profile| profile.explorer_connector(self.explorer_model.as_deref()))
@@ -276,7 +280,7 @@ impl Args {
             .filter(|profile| profile.chatgpt_account().is_none())
             .map(|_| delegated_generation())
             .transpose()?;
-        let implementation_profile = profile.filter(|_| self.implementation_sub_agents);
+        let implementation_profile = profile.filter(|_| implementation);
         let connect_implementation = implementation_profile
             .map(ModelProfile::implementation_connector)
             .transpose()
@@ -306,7 +310,7 @@ impl Args {
                         Some(connect) => Some(
                             connect().map_err(|error| Issue::provider(error.as_ref(), false))?,
                         ),
-                        None if self.implementation_sub_agents => Some(Box::new(Offline(delay))),
+                        None if implementation => Some(Box::new(Offline(delay))),
                         None => None,
                     },
                     implementation_generation,
@@ -314,6 +318,16 @@ impl Args {
             })
             .collect()
     }
+}
+
+fn state_file(
+    root: &std::path::Path,
+    directory: &str,
+    name: &str,
+) -> Result<PathBuf, super::Failure> {
+    let path = root.join(directory);
+    create_state_dir(&path)?;
+    Ok(path.join(name))
 }
 
 pub(crate) struct SubAgentProviders {

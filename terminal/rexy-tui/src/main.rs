@@ -110,7 +110,7 @@ struct Args {
 
 #[derive(Clone, clap::Args)]
 struct SubAgentOptions {
-    /// Enable experimental sub-agents for this private server.
+    /// Resume previous sub-agent assignments and select roles explicitly.
     #[arg(long, requires = "standalone")]
     sub_agents: bool,
     /// Allow implementation sub-agents to prepare private patches for review.

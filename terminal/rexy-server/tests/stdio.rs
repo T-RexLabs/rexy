@@ -1547,6 +1547,24 @@ fn operator_can_list_and_cancel_only_children_in_the_selected_parent_attempt() -
     Ok(())
 }
 
+fn delegate_new_work(server: &mut Server) -> Result<()> {
+    server.call(&Call::SessionDelegation {
+        session: "interactive".into(),
+        mode: Some(rexy_protocol::DelegationMode::Manual),
+    })?;
+    server.send(
+        "interactive",
+        "new",
+        r#":delegate {"question":"Check this excerpt"}"#,
+    )?;
+    server.until("interactive", 0, |_, events| {
+        messages(events)
+            .iter()
+            .any(|text| text.starts_with("I received the sub-agent"))
+    })?;
+    Ok(())
+}
+
 #[test]
 fn durable_child_work_requires_opt_in_after_restart() -> Result<()> {
     use harness_store::{
@@ -1589,6 +1607,10 @@ fn durable_child_work_requires_opt_in_after_restart() -> Result<()> {
         messages(&events),
         ["Ordinary prompt", "Received: Ordinary prompt"]
     );
+    assert!(!store.session_has_run("child")?);
+
+    // Activating the new pool for this launch must still exclude older work.
+    delegate_new_work(&mut server)?;
     assert!(!store.session_has_run("child")?);
     drop(server);
 
@@ -1708,10 +1730,54 @@ fn sub_agent_worker_limit_allows_two_overlapping_runs() -> Result<()> {
 }
 
 #[test]
+fn approval_cannot_start_a_second_request() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start(root.path(), 0)?;
+    server.open("parent")?;
+    let mut cursor = 0;
+    let mut previous = None;
+    for (id, approve) in [("first", true), ("next", false)] {
+        server.send(
+            "parent",
+            id,
+            r#":delegate {"question":"Review the excerpt","context":"One"}"#,
+        )?;
+        server.until("parent", cursor, |page, _| page.access.is_some())?;
+        let request = server
+            .history("parent", cursor)?
+            .access
+            .ok_or("Missing decision")?;
+        assert_ne!(previous.as_ref(), Some(&request.id));
+        assert_eq!(request.assignments.len(), 1);
+        server.call(&Call::AccessDecide {
+            session: "parent".into(),
+            id: request.id.clone(),
+            approve,
+        })?;
+        previous = Some(request.id);
+        let (end, _) = server.until("parent", cursor, |_, events| {
+            ended(events)
+                && (!approve
+                    || messages(events)
+                        .iter()
+                        .any(|text| text.starts_with("I received the sub-agent")))
+        })?;
+        cursor = end;
+    }
+    let store = harness_store::Store::open(offline_database(root.path())?)?;
+    assert_eq!(store.recent_children("parent", "rexy-user")?.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn root_model_can_delegate_and_receive_advice() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut server = Server::with_options(root.path(), 150, &["--sub-agents"])?;
     server.open("parent")?;
+    server.call(&Call::SessionDelegation {
+        session: "parent".into(),
+        mode: Some(rexy_protocol::DelegationMode::Manual),
+    })?;
     server.send(
         "parent",
         "delegate",
@@ -1812,6 +1878,10 @@ fn scoped_explorer_read(
     std::fs::write(workspace.join("report.txt"), "outside finding")?;
     let mut server = Server::with_options(root.path(), 0, options)?;
     server.open("parent")?;
+    server.call(&Call::SessionDelegation {
+        session: "parent".into(),
+        mode: Some(rexy_protocol::DelegationMode::Manual),
+    })?;
     let mut arguments = serde_json::json!({
         "question": ":read report.txt",
         "context": "first line\nsecond line",

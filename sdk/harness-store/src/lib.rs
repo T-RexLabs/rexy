@@ -68,6 +68,7 @@ pub use turns::{
 /// A file-backed store. Open a separate connection for each worker.
 pub struct Store {
     connection: Connection,
+    child_claim_floor: Option<i64>,
 }
 
 /// An operation rejected by the store.
@@ -145,7 +146,10 @@ impl Store {
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "recursive_triggers", true)?;
 
-        let mut store = Self { connection };
+        let mut store = Self {
+            connection,
+            child_claim_floor: None,
+        };
         store.migrate()?;
         Ok(store)
     }
@@ -157,7 +161,10 @@ impl Store {
     pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self, Error> {
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         connection.busy_timeout(Duration::from_secs(5))?;
-        Ok(Self { connection })
+        Ok(Self {
+            connection,
+            child_claim_floor: None,
+        })
     }
 
     fn write(&mut self) -> Result<Transaction<'_>, Error> {

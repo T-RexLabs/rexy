@@ -2022,6 +2022,38 @@ fn picker_shows_selected_session_and_quit_restores_composer() -> io::Result<()> 
 }
 
 #[test]
+fn delegation_review_names_the_tasks_and_both_choices() -> io::Result<()> {
+    let mut app = App::new(None, crate::ui::Ui::default());
+    app.phase = Phase::Ready;
+    app.access = Some(rexy_protocol::AccessRequest {
+        id: "batch".into(),
+        operation: "Two tasks".into(),
+        assignments: vec!["Check parser".into(), "Review API".into()],
+        path: "fixture".into(),
+        revision: None,
+        expected_text: None,
+        replacement: None,
+    });
+    let display = screen(&app, 70, 18)?;
+    assert!(
+        display.contains("Use sub-agents?") && display.contains("F7"),
+        "{display}"
+    );
+    app.access_review = Some(("batch".into(), 0));
+    let display = screen(&app, 70, 18)?;
+    for item in [
+        "Check parser",
+        "Review API",
+        "A Use sub-agents",
+        "D Continue alone",
+    ] {
+        assert!(display.contains(item), "{display}");
+    }
+    assert!(!display.contains("outside access"));
+    Ok(())
+}
+
+#[test]
 fn edit_review_shows_the_diff_and_waits_to_allow_apply() -> io::Result<()> {
     let mut app = App::new(None, crate::ui::Ui::default());
     app.phase = Phase::Ready;

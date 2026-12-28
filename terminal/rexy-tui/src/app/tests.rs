@@ -472,6 +472,32 @@ fn knowledge_tab_completes_init_without_creating_anything() -> io::Result<()> {
 }
 
 #[test]
+fn delegation_mode_inspects_and_updates_only_the_current_session() -> io::Result<()> {
+    use rexy_protocol::DelegationMode::{Ask, Auto, Manual};
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.session = Some("parent".into());
+    for mode in [None, Some(Manual), Some(Ask), Some(Auto)] {
+        let text = mode.map_or_else(
+            || "/delegation".to_owned(),
+            |value| format!("/delegation {}", value.name()),
+        );
+        app.composer = Composer::at_end(text);
+        app.refresh_slash();
+        app.key(KeyCode::Enter.into(), &connection)?;
+        assert!(matches!(
+            calls.try_recv().map_err(io::Error::other)?,
+            Call::SessionDelegation { session, mode: actual } if session == "parent" && actual == mode
+        ));
+    }
+    app.composer = Composer::at_end("/delegation unknown".into());
+    app.key(KeyCode::Enter.into(), &connection)?;
+    assert!(calls.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
 fn verify_task_asks_the_server_to_verify_this_session_only_when_told() -> io::Result<()> {
     let (connection, calls) = Connection::test_requests();
     let mut app = App::new(None, Ui::default());

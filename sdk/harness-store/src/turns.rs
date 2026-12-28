@@ -696,7 +696,7 @@ impl Store {
             "SELECT p.bytes FROM model_turns t JOIN events e ON e.session_id = t.session_id
                AND e.sequence = t.output_sequence JOIN payloads p ON p.digest = e.payload_digest
              WHERE t.session_id = ?1 AND t.handled = 1 AND t.suppressed = 0
-               AND t.output_sequence > ?2 AND e.kind = 'model_output'
+               AND t.owner_source = ?2 AND t.output_sequence > ?2 AND e.kind = 'model_output'
                AND CASE WHEN json_valid(CAST(p.bytes AS TEXT))
                  THEN json_extract(CAST(p.bytes AS TEXT), '$.content.finish') = 'work'
                  AND json_array_length(CAST(p.bytes AS TEXT), '$.content.progress.intent.steps') >= 2

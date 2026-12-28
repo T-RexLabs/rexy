@@ -131,6 +131,7 @@ impl ChildWorker {
         worker: Worker,
         explorer: Worker,
         mut store: Store,
+        enabled: Arc<AtomicBool>,
         providers: crate::config::SubAgentProviders,
         scope: Option<Arc<ExplorerScope>>,
         implementation: Option<(Worker, Arc<crate::implementation::Policy>)>,
@@ -161,6 +162,10 @@ impl ChildWorker {
                 };
                 let stopping = || stopping.load(Ordering::Relaxed);
                 while !stopping() {
+                    if !enabled.load(Ordering::Relaxed) {
+                        thread::park_timeout(Duration::from_millis(125));
+                        continue;
+                    }
                     match run_ready(&mut roles, |role| role.run(&mut store, &stopping)) {
                         Ok(Outcome::Idle) => thread::park_timeout(Duration::from_millis(125)),
                         Ok(_) => {}

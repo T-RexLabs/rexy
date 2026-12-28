@@ -143,8 +143,14 @@ impl TurnTool for Tool {
                         .map_err(std::io::Error::other)
                 })
                 .map_err(|_| "implementation_read_failed"),
-            Operation::Patch => Proposal::prepare(&assignment.base, workspace, arguments, &stop)
-                .map_err(|_| "implementation_patch_failed"),
+            Operation::Patch => Proposal::prepare(
+                &assignment.base,
+                workspace,
+                arguments,
+                &assignment.files,
+                &stop,
+            )
+            .map_err(|_| "implementation_patch_failed"),
             Operation::Test => self.test(context, goal, &assignment, arguments, &stop),
         };
         if stop() {

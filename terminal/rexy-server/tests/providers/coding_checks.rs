@@ -1069,7 +1069,7 @@ fn implementation_proposal_stays_private_until_approved() -> Result<(), Failure>
     call("session.open", json!({"session":"shared"}))?;
     call(
         "session.send",
-        json!({"session":"shared","message_id":"fix","text":"parent-only-marker"}),
+        json!({"session":"shared","message_id":"fix","text":"Use a sub-agent to fix parent-only-marker"}),
     )?;
     let (connection, _, body) =
         read_provider_request(&listener).map_err(|e| format!("initial {e}"))?;
@@ -1078,8 +1078,9 @@ fn implementation_proposal_stays_private_until_approved() -> Result<(), Failure>
         .contains("subagent.implement"));
     send_tools(
         connection,
-        &json!([{"name":"subagent.implement","arguments":{"question":"Clamp the C function to 0–10."}}]),
+        &json!([{"name":"subagent.implement","arguments":{"question":"Clamp the C function to 0–10.","files":["src/limit.c"]}}]),
     )?;
+    super::delegation::decide(&mut call, true, 1)?;
     let first = read_provider_request(&listener).map_err(|e| format!("first {e}"))?;
     let second = read_provider_request(&listener).map_err(|e| format!("second {e}"))?;
     let (parent, worker) = if first.2.to_string().contains("parent-only-marker") {

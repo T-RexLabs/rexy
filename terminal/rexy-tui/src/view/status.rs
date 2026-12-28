@@ -115,8 +115,13 @@ pub(super) fn activity_status(app: &App, now_ms: i64) -> WorkStatus<'_> {
 }
 
 pub(super) fn current_work(app: &App) -> (Cow<'_, str>, &'static str, &'static str) {
-    if app.access.is_some() {
-        return ("Outside access requested".into(), "F7", "F7 Review");
+    if let Some(request) = &app.access {
+        let label = if request.assignments.is_empty() {
+            "Outside access requested"
+        } else {
+            "Use sub-agents?"
+        };
+        return (label.into(), "F7", "F7 Review");
     }
     if app.sending_prompt() {
         return ("Sending prompt…".into(), "", "");

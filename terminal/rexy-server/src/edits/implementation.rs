@@ -44,12 +44,17 @@ impl Proposal {
         base: &Base,
         workspace: &Workspace,
         arguments: &Value,
+        files: &[String],
         stop: &impl Fn() -> bool,
     ) -> Result<Value, Failure> {
         let arguments = patch::Arguments::parse(arguments)?;
         let snapshot = base.restore(workspace, stop)?;
         let private = Workspace::open(snapshot.path())?;
         let plan = arguments.private_plan(&private)?;
+        // Older saved assignments predate file ownership and have no list.
+        if !files.is_empty() && plan.files().iter().any(|file| !files.contains(&file.path)) {
+            return Err("Patch outside assigned files".into());
+        }
         let proposal = Self {
             base: base.clone(),
             plan,
@@ -321,7 +326,21 @@ mod tests {
             "revisions": {"source.txt": crate::workspace::text_revision("original\n")},
             "preview": false,
         });
-        let output = Proposal::prepare(&base, &workspace, &arguments, &|| false)?;
+        assert!(Proposal::prepare(
+            &base,
+            &workspace,
+            &arguments,
+            &["other.txt".into()],
+            &|| false
+        )
+        .is_err());
+        let output = Proposal::prepare(
+            &base,
+            &workspace,
+            &arguments,
+            &["source.txt".into()],
+            &|| false,
+        )?;
         let bytes = serde_json::to_vec(&output)?;
         let proposal = Proposal::from_patch_result(&bytes, &base)?;
         let replay = base.replay_for_test(&workspace, &proposal.plan, &|| false)?;
@@ -344,8 +363,10 @@ mod tests {
             "revisions": {},
             "preview": true,
         });
-        assert!(Proposal::prepare(&base, &workspace, &arguments, &|| false)
-            .is_err_and(|error| error.to_string() == "edit_path_protected"));
+        assert!(
+            Proposal::prepare(&base, &workspace, &arguments, &[], &|| false)
+                .is_err_and(|error| error.to_string() == "edit_path_protected")
+        );
         assert!(!project.path().join(".rexy").try_exists()?);
         Ok(())
     }

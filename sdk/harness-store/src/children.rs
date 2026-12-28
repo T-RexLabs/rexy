@@ -337,6 +337,21 @@ impl Store {
         )?)
     }
 
+    /// Whether the latest owner message has child assignments to control.
+    ///
+    /// # Errors
+    /// Returns an error if the child links cannot be read.
+    pub fn current_request_has_children(&self, session: &str) -> Result<bool, Error> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM requests r JOIN goals g ON g.request_id=r.id
+                JOIN child_sessions c ON c.parent_goal=g.id WHERE r.session_id=?1
+                AND g.owner_source = (SELECT max(sequence) FROM events
+                  WHERE session_id=?1 AND kind='message' AND actor=r.actor))",
+            [session],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Lists children admitted by the owning session's current parent attempt.
     ///
     /// # Errors

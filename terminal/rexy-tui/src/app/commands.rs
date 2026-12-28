@@ -21,11 +21,38 @@ const VERIFICATION_CHOICES: [(&str, &str, bool); 2] = [
     ("on", "Enable task verification from the next run", true),
     ("off", "Disable task verification from the next run", false),
 ];
+use rexy_protocol::DelegationMode;
+
+const DELEGATION_CHOICES: [(DelegationMode, &str); 3] = [
+    (
+        DelegationMode::Ask,
+        "Review sub-agents once per request (default)",
+    ),
+    (
+        DelegationMode::Manual,
+        "Require a direct instruction to delegate",
+    ),
+    (
+        DelegationMode::Auto,
+        "Allow independent work without asking",
+    ),
+];
+
 const KNOWLEDGE_INIT: &str = "init";
 
 fn builtin_choices(name: &str, arguments: &str) -> Option<Vec<Choice>> {
     let prefix = arguments.trim_start();
     match name {
+        "delegation" => Some(
+            DELEGATION_CHOICES
+                .iter()
+                .filter(|(mode, _)| mode.name().starts_with(prefix))
+                .map(|(mode, description)| Choice {
+                    value: mode.name().into(),
+                    description: (*description).into(),
+                })
+                .collect(),
+        ),
         "verify-task" => Some(
             VERIFICATION_CHOICES
                 .iter()
@@ -343,6 +370,22 @@ impl App {
         Ok(())
     }
 
+    fn delegation_mode(&mut self, arguments: &str, connection: &Connection) -> io::Result<bool> {
+        let mode = DELEGATION_CHOICES
+            .iter()
+            .find(|(mode, _)| mode.name() == arguments)
+            .map(|(mode, _)| *mode);
+        if mode.is_none() && !arguments.is_empty() {
+            self.error = Some("Use /delegation manual, ask or auto.".into());
+            return Ok(false);
+        }
+        self.session_call(
+            |session| Call::SessionDelegation { session, mode },
+            connection,
+        )?;
+        Ok(true)
+    }
+
     pub(super) fn set_verification(
         &mut self,
         arguments: &str,
@@ -463,6 +506,7 @@ impl App {
             Action::VerifyFile | Action::FileChecks => {
                 return self.file_goal(command.action, arguments, connection)
             }
+            Action::Delegation => return self.delegation_mode(arguments, connection),
             Action::VerifyTask => return self.set_verification(arguments, connection),
             Action::Extensions => connection.send(Call::ExtensionCatalog)?,
             Action::Permissions => return self.permissions(arguments, connection),

@@ -37,6 +37,21 @@ pub(crate) fn set_verification(
     store.set_session_preference(session, crate::app::ACTOR, VERIFICATION, value)
 }
 
+pub(crate) const DELEGATION: &str = "rexy.delegation";
+
+pub(crate) fn delegation(
+    store: &Store,
+    session: &str,
+) -> Result<rexy_protocol::DelegationMode, Error> {
+    use rexy_protocol::DelegationMode;
+    match store.session_preference(session, DELEGATION)?.as_deref() {
+        None | Some("ask") => Ok(DelegationMode::Ask),
+        Some("manual") => Ok(DelegationMode::Manual),
+        Some("auto") => Ok(DelegationMode::Auto),
+        Some(_) => Err(Error::InvalidInput("delegation mode")),
+    }
+}
+
 const PROFILE: &str = "rexy.command_profile";
 
 pub(crate) fn profile(

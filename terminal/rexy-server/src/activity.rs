@@ -341,6 +341,7 @@ fn result_activity(
                 "invalid_revision_use_64_lowercase_hex_from_workspace.read" => {
                     "Invalid file revision · read the file again".into()
                 }
+                "delegation_declined_continue_alone" => "Declined".into(),
                 "program_read_failed" => "A nested read failed".into(),
                 "program_lua_syntax" => "Invalid Lua syntax".into(),
                 "program_invalid_escape" => "Invalid Lua escape sequence".into(),

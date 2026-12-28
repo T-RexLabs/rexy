@@ -535,9 +535,24 @@ impl Detail {
 }
 
 impl Tool<'_> {
+    fn delegation_declined(&self) -> bool {
+        matches!(
+            self.name,
+            "subagent.spawn" | "subagent.implement" | "subagent.explore"
+        ) && matches!(
+            &self.result,
+            Some(ToolResult {
+                outcome: ToolOutcome::Failed,
+                summary: Some("Declined"),
+                ..
+            })
+        )
+    }
+
     fn tone(&self) -> Tone {
         match self.result.as_ref().map(|result| result.outcome) {
             Some(ToolOutcome::Succeeded) => Tone::Success,
+            Some(ToolOutcome::Failed) if self.delegation_declined() => Tone::Notice,
             Some(ToolOutcome::Failed) => Tone::Error,
             Some(ToolOutcome::Unknown) => Tone::Warning,
             None => Tone::Working,
@@ -549,7 +564,7 @@ impl Tool<'_> {
             .as_ref()
             .is_some_and(|result| match result.outcome {
                 ToolOutcome::Succeeded => false,
-                ToolOutcome::Failed => !self.failed_read,
+                ToolOutcome::Failed => !self.failed_read && !self.delegation_declined(),
                 ToolOutcome::Unknown => true,
             })
     }
@@ -563,6 +578,9 @@ impl Tool<'_> {
             (ToolOutcome::Succeeded, Some(summary)) => format!("{label} · {summary}"),
             (ToolOutcome::Succeeded, None) if self.label.is_some() => format!("{label} · Done"),
             (ToolOutcome::Succeeded, None) => label.into(),
+            (ToolOutcome::Failed, Some(summary)) if self.delegation_declined() => {
+                format!("{label} · {summary}")
+            }
             (ToolOutcome::Failed, Some(summary)) => format!("{label} · Failed: {summary}"),
             (ToolOutcome::Failed, None) => format!("{label} (failed)"),
             (ToolOutcome::Unknown, Some(summary)) => {
@@ -630,6 +648,9 @@ impl Turn<'_> {
         let parts: Vec<_> = counts
             .into_iter()
             .map(|(name, amount)| match name {
+                "subagent.spawn" => count(amount, "advisory request", "advisory requests"),
+                "subagent.implement" => count(amount, "patch request", "patch requests"),
+                "subagent.explore" => count(amount, "explorer request", "explorer requests"),
                 "tools.execute" => count(amount, "Lua program", "Lua programs"),
                 "workspace.read" => count(amount, "file read", "file reads"),
                 "workspace.list" => count(amount, "directory listing", "directory listings"),
@@ -701,17 +722,20 @@ impl Turn<'_> {
 
 fn issue_counts(tools: &[Tool<'_>]) -> Vec<(String, Tone)> {
     let mut failed = 0;
+    let mut declined = 0;
     let mut unknown = 0;
     let mut pending = 0;
     for tool in tools {
         match tool.result.as_ref().map(|result| result.outcome) {
             Some(ToolOutcome::Succeeded) => {}
+            Some(ToolOutcome::Failed) if tool.delegation_declined() => declined += 1,
             Some(ToolOutcome::Failed) => failed += usize::from(!tool.failed_read),
             Some(ToolOutcome::Unknown) => unknown += 1,
             None => pending += 1,
         }
     }
     [
+        (declined, "declined", Tone::Notice),
         (failed, "failed", Tone::Error),
         (unknown, "unknown", Tone::Warning),
         (pending, "pending", Tone::Working),
@@ -724,6 +748,9 @@ fn issue_counts(tools: &[Tool<'_>]) -> Vec<(String, Tone)> {
 
 fn tool_label(name: &str) -> &str {
     match name {
+        "subagent.spawn" => "Advisory request",
+        "subagent.implement" => "Private patch request",
+        "subagent.explore" => "Explorer request",
         "tools.execute" => "Run Lua program",
         "workspace.read" => "Read workspace file",
         "workspace.list" => "Listed workspace files",

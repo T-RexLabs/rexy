@@ -17,6 +17,8 @@ use std::{
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "providers/coding_checks.rs"]
 mod coding_checks;
+#[path = "providers/delegation.rs"]
+mod delegation;
 #[path = "providers/knowledge.rs"]
 mod knowledge;
 #[path = "providers/native.rs"]
@@ -5300,7 +5302,7 @@ fn improvement_drafts_and_preview_inherit_the_selected_session_model_by_default(
 
 #[test]
 fn advisory_request_is_isolated_and_runs_alongside_its_parent() -> Result<(), Failure> {
-    const PRIVATE: &str = "parent-only-marker";
+    const PRIVATE: &str = "Use sub-agents to check parent-only-marker";
     const ADVICE: &str = "The excerpt has two entries.";
     let root = tempfile::tempdir()?;
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
@@ -5342,6 +5344,7 @@ fn advisory_request_is_isolated_and_runs_alongside_its_parent() -> Result<(), Fa
     ]});
     write_openai_stream(connection, "openai-fixture", &spawn.to_string())?;
 
+    delegation::decide(&mut call, true, 1)?;
     // Neither response is released until both workers have reached the provider.
     let first = read_provider_request(&listener).map_err(|e| format!("first {e}"))?;
     let second = read_provider_request(&listener).map_err(|e| format!("second {e}"))?;

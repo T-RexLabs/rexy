@@ -180,3 +180,11 @@ On macOS arm64, the original server rejected the new request before it could sav
 Run `REXY_TEST_HOST_CONFINEMENT=1 mise exec -- cargo test --locked -p rexy-server escalation` on a supported host. In a disposable workspace, ordinary approval left the fixture's Git metadata protected. The escalated invocation wrote once, omitted the fixture token and SSH agent socket, and returned its output to the session. A second request needed a new decision. Disabling network access across restart blocked approval. After restoring access, the running command accepted cancellation. A loopback reviewer received the full scope and reason, approved one invocation and denied the next. This tests review routing with scripted responses.
 
 In an isolated 110 × 35 tmux terminal, F2 and Enter showed the directory, JSON arguments, outside-sandbox policy, credential warning and justification. The only decisions were approve, reject and withdraw. Pressing R recorded a rejection without execution.
+
+## Session delegation
+
+With an isolated 110 × 35 terminal and a scripted local provider, a normal startup without sub-agent flags reported Ask. The first request proposed two advisory assignments. F7 showed both questions, their benefits, the model and the quota warning. D produced two declined entries and zero child calls. For a new request, F7 and A started two child calls. The provider tests also retried the declined proposal. The server refused the retry without another review.
+
+Advertising all sub-agent tools on the initial turn caused the 24,000-token verification recovery test to fail. After limiting tool availability to a direct instruction or a saved plan, `invalid_task_review_continues_unverified_and_reopens_the_diagnostic` passed with its original limits and verification rules.
+
+Run `cargo test --locked -p rexy-server --test providers -- delegation::` for the scripted policy cases. Run `cargo test --locked -p rexy-server --test stdio -- durable_child_work_requires_opt_in_after_restart` for recovery. A newly authorized assignment ran while the earlier queued child stayed idle until explicit restart with `--sub-agents`. These checks do not measure how often a live model will propose useful assignments.

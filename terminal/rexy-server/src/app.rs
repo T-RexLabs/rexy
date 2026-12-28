@@ -478,6 +478,7 @@ impl Server {
             call @ (Call::AccessDecide { .. }
             | Call::SessionMode { .. }
             | Call::KnowledgeInit { .. }
+            | Call::SessionDelegation { .. }
             | Call::SessionVerification { .. }
             | Call::ModelSelect { .. }) => self.session_policy(call),
             Call::Initialize { .. }
@@ -500,6 +501,22 @@ impl Server {
                 } else {
                     Err(rpc_error(-32007, "The access request has ended."))
                 }
+            }
+            Call::SessionDelegation { session, mode } => {
+                self.require_review_session(&session)?;
+                if let Some(mode) = mode {
+                    self.store
+                        .set_session_preference(
+                            &session,
+                            ACTOR,
+                            crate::mode::DELEGATION,
+                            mode.name(),
+                        )
+                        .map_err(|error| store_error(&error))?;
+                }
+                let mode = crate::mode::delegation(&self.store, &session)
+                    .map_err(|error| store_error(&error))?;
+                Ok(json!({"mode":mode}))
             }
             Call::SessionVerification { session, enabled } => {
                 self.require_owner(&session)?;

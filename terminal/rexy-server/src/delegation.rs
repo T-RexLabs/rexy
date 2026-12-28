@@ -14,6 +14,24 @@ pub(crate) const PIN: Capability<'static> = Capability {
     version: "1",
 };
 
+mod gate;
+pub(crate) use gate::{offer, Gate};
+
+const GUIDANCE: &str = "Handle simple tasks alone. Manual needs a direct request or trusted directive. Otherwise record steps and acceptance in update_plan. Delegate only independent work with a clear benefit, in one batch of up to four. Ask requires approval. If declined, continue alone. Omit secrets.";
+
+pub(crate) fn files(arguments: &Value) -> Result<Vec<String>, &'static str> {
+    let paths =
+        Vec::<String>::deserialize(&arguments["files"]).map_err(|_| "delegation_needs_files")?;
+    if !(1..=8).contains(&paths.len())
+        || paths
+            .iter()
+            .any(|path| !crate::workspace::automatic_write_path(path) || path.contains(['*', '?']))
+    {
+        return Err("delegation_needs_files");
+    }
+    Ok(paths)
+}
+
 const MAX_QUESTION_BYTES: usize = 2_048;
 
 pub(crate) const EXPLORE: Capability<'static> = Capability {
@@ -95,6 +113,8 @@ pub(crate) enum Spawn {
 struct Brief<'a> {
     question: &'a str,
     #[serde(default)]
+    benefit: &'a str,
+    #[serde(default)]
     context: &'a str,
     #[serde(default)]
     profile: Option<&'a str>,
@@ -112,7 +132,8 @@ fn brief<'a, 's>(
         Some(scope) => scope.select_profile(brief.profile)?,
         None => None,
     };
-    if brief.question.trim().is_empty()
+    if brief.benefit.len() > 256
+        || brief.question.trim().is_empty()
         || brief.question.len() > MAX_QUESTION_BYTES
         || brief.context.len() > explorer_context_bytes(profile)
     {
@@ -137,17 +158,20 @@ impl TurnTool for Spawn {
         }
     }
 
-    fn available_for(&self, _store: &Store, _session: &str) -> bool {
-        match self {
-            Self::Advisory(store) => store.is_some(),
-            Self::Explorer(config) => config.as_ref().is_some_and(|(_, scope)| scope.is_current()),
-        }
+    fn available_for(&self, store: &Store, session: &str) -> bool {
+        offer(store, session)
+            && match self {
+                Self::Advisory(store) => store.is_some(),
+                Self::Explorer(config) => {
+                    config.as_ref().is_some_and(|(_, scope)| scope.is_current())
+                }
+            }
     }
 
     fn description(&self) -> &'static str {
         match self {
             Self::Advisory(_) => {
-                "Start independent advisory work in an isolated session. The sub-agent sees only the question and explicit context, has no tools, and returns its result to this session asynchronously. Do not send secrets."
+                "Get independent advice asynchronously. The sub-agent has only the question and context, no tools."
             }
             Self::Explorer(_) => {
                 "Start a read-only sub-agent using the operator-assigned directory and tool policy. It returns findings to this session asynchronously. Do not send secrets."
@@ -157,7 +181,7 @@ impl TurnTool for Spawn {
 
     fn session_description(&self, _store: &Store, _session: &str) -> Option<String> {
         let Self::Explorer(Some((_, scope))) = self else {
-            return None;
+            return Some(GUIDANCE.to_owned());
         };
         let policy = match scope.profiles() {
             [] => format!("Allowed tools: read, list, search. Explicit context is limited to {MAX_DELEGATION_CONTEXT_BYTES} bytes."),
@@ -177,6 +201,7 @@ impl TurnTool for Spawn {
         let mut schema = json!({
             "type": "object",
             "properties": {
+                "benefit": {"type":"string","maxLength":256,"description":"Why this work is independent and worth delegating"},
                 "question": {"type": "string", "description": "A specific independent question"},
                 "context": {"type": "string", "description": "Only the excerpts needed to answer"}
             },
@@ -314,8 +339,8 @@ impl TurnTool for Cancel {
         CANCEL
     }
 
-    fn available_for(&self, _store: &Store, _session: &str) -> bool {
-        self.0.is_some()
+    fn available_for(&self, store: &Store, session: &str) -> bool {
+        self.0.is_some() && store.current_request_has_children(session).unwrap_or(false)
     }
 
     fn description(&self) -> &'static str {
@@ -367,8 +392,8 @@ impl TurnTool for Wait {
         WAIT
     }
 
-    fn available_for(&self, _store: &Store, _session: &str) -> bool {
-        self.0.is_some()
+    fn available_for(&self, store: &Store, session: &str) -> bool {
+        self.0.is_some() && store.current_request_has_children(session).unwrap_or(false)
     }
 
     fn description(&self) -> &'static str {
@@ -432,8 +457,8 @@ impl TurnTool for Steer {
         STEER
     }
 
-    fn available_for(&self, _store: &Store, _session: &str) -> bool {
-        self.0.is_some()
+    fn available_for(&self, store: &Store, session: &str) -> bool {
+        self.0.is_some() && store.current_request_has_children(session).unwrap_or(false)
     }
 
     fn description(&self) -> &'static str {

@@ -228,7 +228,7 @@ For both commits and pull requests, Rexy should state only reasons supported by 
 
 For research questions, Rexy should inspect relevant sources and implementation, follow incomplete results, and distinguish observed facts from inferences and unknowns. The depth of inspection depends on the request, not the length of the reply. Rexy should not provide unrequested effort or time estimates. Research does not require a separate mode or a task verification contract. External research still requires configured and allowed tools, such as an MCP search and fetch service.
 
-Interactive sessions continue across model calls and tool calls. Individual operations have timeouts, and the worker keeps a renewable lease while it works. You can pause a turn with Ctrl+C and continue it with Ctrl+R. Rexy accepts the former `worker.tool_calls` and `worker.tokens` settings for compatibility and reports that it ignores them. Framework callers can still use a bounded worker for evaluations and other jobs.
+Interactive sessions continue across model calls and tool calls. Individual operations have timeouts, and the worker keeps a renewable lease while it works. You can pause a turn with Ctrl+C and continue it with Ctrl+R. The interactive worker ignores `worker.tool_calls` and `worker.tokens`. These settings override the limits for sub-agent runs. Framework callers can still use a bounded worker for evaluations and other jobs.
 
 By default, an interactive ChatGPT or OpenAI Responses call can continue past five minutes while the model sends output. Each nonempty fragment of reply text, reasoning summary or tool arguments renews the five-minute window. Heartbeats and metadata do not renew it. Each call stops after at most 20 minutes. Other conversation adapters and summaries keep the 300-second deadline. Set `worker = { model_timeout_ms = 180000 }` in Lua to set a fixed three-minute deadline even if output continues.
 
@@ -802,9 +802,21 @@ Press Ctrl+Q to close the client. The server continues to process admitted messa
 
 ## Experimental sub-agents
 
-Delegation is off by default. Run `rexy --standalone --sub-agents` for a private server, or add `--sub-agents` to the server command above and attach the client. Sub-agents use the server’s startup connection and model. Check that destination before you enable delegation. Sub-agent requests consume model quota.
+Start Rexy as usual and describe the work. For example, “Build a record manager with a storage module, a command line interface and tests for both.” Rexy can propose independent assignments once it has saved a plan with at least two distinct steps and an acceptance outcome. Each proposed assignment must explain its benefit. The model decides whether delegation will help. Simple requests should stay with the parent.
 
-Ask Rexy to delegate a specific question. The parent supplies the question and context, not its transcript or memory. Keep secrets out of both. Advisory sub-agents have no tools.
+Type `/delegation` to see the setting. The setting is saved for this session.
+
+| Command | When a sub-agent can start |
+| --- | --- |
+| `/delegation ask` (default) | Press F7 to review the proposed group. Press A to approve or D to continue alone. Esc closes the review without a decision. |
+| `/delegation manual` | Give a direct instruction or enable a trusted project instruction. There is no separate approval prompt. |
+| `/delegation auto` | Rexy can start eligible assignments without an approval prompt. |
+
+For a direct request, start the first line with `Use sub-agents to`, for example “Use sub-agents to review the API and the storage design independently.” This permits a proposal before a plan is saved. In Ask mode you still review the group. To request delegation for a trusted project, put `Rexy: use sub-agents` on its own line in `AGENTS.md` (or `CLAUDE.md` if there is no `AGENTS.md` in that directory) and start the server with `--workspace-config`. The project instruction still requires a plan and respects Ask mode.
+
+One user message permits one group of up to four assignments. A decline applies to the whole group. Sub-agents cannot delegate further. They use the server's startup connection and model unless you select a separate Explorer model. They consume model quota. The parent supplies the question and explicit context. Keep secrets out of both. Advisory sub-agents have no tools.
+
+A normal launch allows advice and, in Work mode without tool-call hooks, private patch proposals. It can run two sub-agents at once and leaves earlier assignments queued. Use `rexy --standalone --sub-agents` to resume eligible work and select roles explicitly. On a shared server, pass the flags to the server. With `--sub-agents`, the default is advice only and one worker. Add `--implementation-sub-agents` for private patches or `--sub-agent-workers N` to select 1–16 workers. These flags keep the session policy for new requests.
 
 To allow explorer sub-agents, add `--explorer-scope DIRECTORY` alongside `--sub-agents`. Explorers can read, list, and search inside that one workspace-relative directory. Paths are relative to the assigned directory, and searches do not apply Git ignore rules. Choose a directory whose contents may be sent to the configured model. Explorer scope is unavailable with tool-call hooks configured. Neither role can edit files or delegate further.
 
@@ -814,11 +826,11 @@ Add `--explorer-profile review:2048:read,search` to give Explorer sub-agents a n
 
 Choose any subset of `read`, `list`, and `search`, or use `none` for no tools. The context limit can be 0–16,384 UTF-8 bytes and applies only to the `context` field, not the question or tool output. It is not a secret filter. On restart, the selected profile must still have the same name, limit, and tool set; changes to other profiles do not affect that attempt. An attempt started without a profile requires the server to still have none configured.
 
-To allow patch proposals in Work mode, run `rexy --standalone --sub-agents --implementation-sub-agents`. For a shared server, add both sub-agent flags to its startup command. Enable this only if the configured model may read the filtered workspace. The Explorer directory limit does not apply to implementation sub-agents. Tool-call hooks are incompatible with this option.
+An implementation assignment lists up to eight workspace-relative files. Assignments in the same group cannot claim overlapping paths. Rexy rejects patches outside the assigned files. The model can read the filtered workspace, including files outside the Explorer directory. Tool-call hooks prevent implementation assignments. Approval to start work does not apply the patch.
 
 An implementation sub-agent can read, list and search the original files and prepare a single patch. Each successful patch replaces its previous proposal. To allow tests, configure [project checks](#project-checks) and use `--workspace-config`. Each check runs on a disposable copy with the proposed patch. Test output and files created by the check cannot change the proposal. If the staged files change or you replace the workspace directory, review your changes and delegate again.
 
-By default, one sub-agent can run alongside the parent. Add `--sub-agent-workers N` with `--sub-agents` to run up to `N` sub-agents concurrently across the server (1–16). Each parent attempt can have up to four open sub-agents, including advice pending review. Use `/sub-agents` to see recent sub-agents, their status, and returned advice. Use `/sub-agents GOAL ATTEMPT` to filter the list. To cancel pending work, use the `/cancel-sub-agent GOAL ATTEMPT SUB_AGENT` command shown for that sub-agent. A request already sent to the provider may still consume quota.
+Each child run has default limits of eight model calls, twelve tool calls and 32,768 reported tokens. Each parent attempt can have up to four open sub-agents, including advice pending review. Use `/sub-agents` to see recent sub-agents, their status, and returned advice. Use `/sub-agents GOAL ATTEMPT` to filter the list. To cancel pending work, use the `/cancel-sub-agent GOAL ATTEMPT SUB_AGENT` command shown for that sub-agent. A request already sent to the provider may still consume quota.
 
 Use `/inspect-sub-agent GOAL ATTEMPT SUB_AGENT` from the list to see status, queued or imported steering, and a preview of settled findings. Imported means saved in the sub-agent's history, not necessarily seen by a model. Inspection does not switch sessions, expose raw tool or model data, or grant control of the sub-agent.
 
@@ -832,7 +844,7 @@ The parent model can queue short steering instructions for an open sub-agent it 
 
 The parent model can also request cancellation of sub-agents it delegated for the current user message. The request returns without waiting for the worker to stop and does not replace a completed result. To cancel work from an earlier message, use the operator command.
 
-The parent receives each result through its saved inbox. Findings have status `needs_review` and cannot verify a goal. To resume eligible work after a restart, start the server with `--sub-agents` again. Explorers also require the same scope, directory, and model selection. Replacing the directory at the same path does not preserve the assignment. The explorer scope requires a filesystem that reports directory creation times. With no scope, explorers stay queued.
+The parent receives each result through its saved inbox. Findings have status `needs_review` and cannot verify a goal. To resume eligible work after a restart, start the server with `--sub-agents`. Explorers also require the same scope, directory, and model selection. Replacing the directory at the same path does not preserve the assignment. The explorer scope requires a filesystem that reports directory creation times. With no scope, explorers stay queued.
 
 To resume an implementation assignment, enable the same role and keep the original workspace and model selection. Explorers and implementation sub-agents using API keys cannot resume after a server restart. The key source alone cannot confirm the account. If Rexy holds a sub-agent because its policy changed, cancel it and delegate again. You can cancel queued or held assignments even when sub-agents are disabled. Settling that cancellation does not call the model.
 

@@ -222,21 +222,26 @@ fn serve_workspace(
         commands::PrivateChecks::new(&config.commands, readiness.clone()),
         stop.clone(),
     )?;
+    let children_enabled = Arc::new(AtomicBool::new(config.resume_children));
     let mut sub_agent_workers = Vec::new();
     for providers in config.sub_agent_providers.drain(..) {
-        let worker = worker_for(config.run_budget_ms, config.worker)?;
-        let explorer = worker_for(config.run_budget_ms, config.worker)?;
+        let worker = child_worker_for(config.run_budget_ms, config.worker)?;
+        let explorer = child_worker_for(config.run_budget_ms, config.worker)?;
         let implementation = if let Some(policy) = &implementation_policy {
-            let worker = worker_for(config.run_budget_ms, config.worker)?;
+            let worker = child_worker_for(config.run_budget_ms, config.worker)?;
             Some((worker, policy.clone()))
         } else {
             None
         };
-        let store = Store::open(&config.database)?;
+        let mut store = Store::open(&config.database)?;
+        if !config.resume_children {
+            store.skip_existing_children()?;
+        }
         sub_agent_workers.push(child_worker::ChildWorker::start(
             worker,
             explorer,
             store,
+            children_enabled.clone(),
             providers,
             explorer_scope.clone(),
             implementation,
@@ -248,6 +253,14 @@ fn serve_workspace(
         config.workspace_path.clone(),
         config.info.sandbox.https_grants,
     ));
+    let delegation_gate = delegation::Gate::new(
+        access.clone(),
+        children_enabled,
+        config.project_delegation,
+        config.offline,
+        config.info.model.clone(),
+        sub_agent_workers.len(),
+    );
     let worker_access = access.clone();
     let drafts = Arc::new(app::Drafts::default());
     let worker_drafts = drafts.clone();
@@ -342,6 +355,10 @@ fn serve_workspace(
                 let mut status = worker_readiness.host_status(host_commands);
                 let mode = crate::mode::get(store, session).ok();
                 status["workspace_mode"] = serde_json::json!(mode);
+                status["delegation"] = serde_json::json!({
+                    "mode": crate::mode::delegation(store, session).ok(),
+                    "project_requested": config.project_delegation,
+                });
                 let profile = crate::mode::profile(store, session).ok();
                 status["command"]["reviewer"] = reviewer.into();
                 if reviewer == "automatic_with_escalation"
@@ -381,7 +398,7 @@ fn serve_workspace(
                 .map_err(|error| error.to_string())?;
             config
                 .hooks
-                .install(&mut gateway)
+                .install(&mut gateway, delegation_gate)
                 .map_err(|error| error.to_string())?;
             let routes = std::cell::RefCell::new(routes);
             while !worker_stop.load(Ordering::Relaxed) {
@@ -706,6 +723,32 @@ fn review_timeout(settings: config::WorkerSettings) -> Option<std::num::NonZeroU
     settings
         .model_timeout_ms
         .or(std::num::NonZeroU32::new(120_000))
+}
+
+// Child assignments are bounded runs. The interactive worker's continuous
+// context would bypass the model, tool and reported-token limits.
+fn child_worker_for(
+    run_budget_ms: Option<u32>,
+    settings: config::WorkerSettings,
+) -> Result<Worker, Failure> {
+    let mut limits = Limits {
+        context_bytes_per_record: CONTEXT_BYTES_PER_RECORD,
+        ..Limits::default()
+    };
+    if let Some(duration) =
+        run_budget_ms.or_else(|| model_timeout(settings).map(std::num::NonZeroU32::get))
+    {
+        limits.duration_ms = duration;
+    }
+    if let Some(tokens) = settings.tokens {
+        limits.tokens = tokens.get();
+    }
+    if let Some(calls) = settings.tool_calls {
+        limits.tool_calls = calls.get();
+    }
+    Ok(Worker::new(limits)?
+        .with_context_token_limit(settings.context_tokens)
+        .with_unknown_model_limits(settings.model_context_tokens, settings.model_output_tokens))
 }
 
 fn worker_for(

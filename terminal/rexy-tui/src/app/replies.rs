@@ -140,6 +140,14 @@ impl App {
                 };
                 self.local_notice(notice.into());
             }
+            Call::SessionDelegation { .. } => {
+                let mode: rexy_protocol::DelegationMode =
+                    serde_json::from_value(result["mode"].clone())?;
+                self.local_notice(format!(
+                    "Sub-agent delegation is {} for this session.",
+                    mode.name()
+                ));
+            }
             Call::SessionVerification { enabled, .. } => {
                 let setting = if enabled { "on" } else { "off" };
                 self.local_notice(format!("Task verification {setting} for this session."));

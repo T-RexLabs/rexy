@@ -507,3 +507,11 @@ The terminal uses a distinct protocol 7 method, `session.send_images`. An older 
 A native test that starts Seatbelt can fail under a second Seatbelt policy. Granting loopback access does not solve this. Rexy accepts an explicit request and a reason through `workspace.command`. The server records the scope on the immutable command row. The existing worker selects the launcher from that scope. Environment filtering, process group cleanup, time limits, output capture and resumption use the same path.
 
 The embedded Cedar policy keeps ordinary approvals and reusable grants confined. It blocks escalation in Restricted and when the host cannot grant unrestricted network access. Existing automatic review assumes offline execution. Only the operator can opt into independent review of eligible escalations in Trusted. The reviewer receives the actual file and network scope. A decision covers one invocation in the live workspace. It does not bind the contents of scripts or dependencies. The independent verifier and its evidence rules are unchanged.
+
+## Review one proposed group for each user message
+
+Rexy can identify independent work while it plans. A user should be able to describe the result without selecting worker flags. Starting extra model calls can consume quota and expose workspace content. Ask is the default session preference. Manual requires an instruction and Auto permits eligible proposals without a review. The model judges the benefit. The server checks the saved request, plan, assignments and file scopes before it admits any child.
+
+The decision applies to a single saved model response. An earlier dispatch for the same owner message blocks another group, including after a decline or restart. This can leave part of a group unstarted after an interruption. A new request can propose work again. Ordinary startup excludes earlier child jobs, even when a new group activates the workers. Resuming queued work requires an explicit server option.
+
+The existing session preferences, turn records and action history supply the decision inputs. No schema or verification contract changes are needed. Child runs use bounded workers. Their results still need review, and applying a private patch requires separate operator approval.

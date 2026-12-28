@@ -38,6 +38,9 @@ pub(crate) struct Policy {
 struct Brief {
     question: String,
     #[serde(default)]
+    benefit: String,
+    files: Vec<String>,
+    #[serde(default)]
     context: String,
 }
 
@@ -45,6 +48,8 @@ struct Brief {
 #[serde(deny_unknown_fields)]
 struct Assignment {
     question: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    files: Vec<String>,
     context: String,
     selection: Selection,
     generation: Option<[u8; 16]>,
@@ -132,7 +137,9 @@ pub(crate) struct Spawn(pub(crate) Option<(Store, Arc<Policy>)>);
 
 fn brief(arguments: &Value) -> Result<Brief, &'static str> {
     let brief = Brief::deserialize(arguments).map_err(|_| "invalid_delegation_brief")?;
-    if brief.question.trim().is_empty()
+    crate::delegation::files(arguments)?;
+    if brief.benefit.len() > 256
+        || brief.question.trim().is_empty()
         || brief.question.len() > 2_048
         || brief.context.len() > crate::workspace_tools::MAX_DELEGATION_CONTEXT_BYTES
     {
@@ -161,17 +168,22 @@ impl TurnTool for Spawn {
     }
 
     fn available_for(&self, store: &Store, session: &str) -> bool {
-        self.0.is_some() && crate::mode::writable(store, session)
+        self.0.is_some()
+            && crate::mode::writable(store, session)
+            && crate::delegation::offer(store, session)
     }
 
     fn description(&self) -> &'static str {
-        "Delegate a bounded implementation task. The sub-agent can prepare a patch and run configured checks in disposable snapshots. Only the operator can apply its proposal. Send explicit context, not secrets."
+        "Delegate an independent private patch and configured checks. Use the same delegation rules as subagent.spawn. Only the operator can apply it."
     }
 
     fn argument_schema(&self) -> Value {
         json!({
-            "type":"object", "additionalProperties":false, "required":["question"],
-            "properties":{"question":{"type":"string"}, "context":{"type":"string"}},
+            "type":"object", "additionalProperties":false, "required":["question","files"],
+            "properties":{"question":{"type":"string"}, "context":{"type":"string"},
+                "benefit":{"type":"string","maxLength":256,"description":"Why this work is independent and worth delegating"},
+                "files":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string"},
+                    "description":"Exclusive workspace-relative file paths for this patch. No overlap with other assignments."}},
         })
     }
 
@@ -199,6 +211,7 @@ impl TurnTool for Spawn {
         };
         let assignment = Assignment {
             question: brief.question,
+            files: brief.files,
             context: brief.context,
             selection: policy.selection.clone(),
             generation: policy.generation,

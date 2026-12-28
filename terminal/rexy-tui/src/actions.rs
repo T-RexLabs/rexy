@@ -22,6 +22,7 @@ pub(crate) enum Action {
     FileChecks,
     TaskResult,
     VerifyTask,
+    Delegation,
     History,
     WorkspaceHistory,
     Children,
@@ -207,6 +208,12 @@ pub(crate) const BUILTINS: &[Builtin] = &[
         name: "search-history",
         description: "Search workspace history",
         arguments: Some("QUERY"),
+    },
+    Builtin {
+        action: Action::Delegation,
+        name: "delegation",
+        description: "View sub-agent permissions or set manual, ask or auto",
+        arguments: None,
     },
     Builtin {
         action: Action::Children,
@@ -468,6 +475,7 @@ impl From<&Builtin> for Entry {
             Action::RevertEdit => ("Reverse applied edit", "Review", None),
             Action::History => ("Find in conversation", "Session", Some("Ctrl+F")),
             Action::WorkspaceHistory => ("Search workspace history", "Workspace", None),
+            Action::Delegation => ("Sub-agent permissions", "Review", None),
             Action::Children => ("List sub-agents", "Session", None),
             Action::InspectSubAgent => ("Inspect a sub-agent", "Session", None),
             Action::InspectSubAgentProposal => ("Inspect a sub-agent proposal", "Session", None),

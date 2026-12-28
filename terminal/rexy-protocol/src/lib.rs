@@ -111,6 +111,31 @@ pub struct ModelCatalogSnapshot {
     pub pending: bool,
 }
 
+/// Policy for launching sub-agents on a session's behalf.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DelegationMode {
+    /// Require a direct owner or trusted project instruction.
+    Manual,
+    /// Review the proposed group before dispatch.
+    #[default]
+    Ask,
+    /// Allow eligible independent assignments without a review prompt.
+    Auto,
+}
+
+impl DelegationMode {
+    /// Stable setting used by the terminal and session preferences.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Ask => "ask",
+            Self::Auto => "auto",
+        }
+    }
+}
+
 /// Workspace access for a Rexy session.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -371,6 +396,14 @@ pub enum Call {
     KnowledgeInit {
         /// Session owned in this workspace.
         session: String,
+    },
+    /// Read or set the delegation policy for this session.
+    #[serde(rename = "session.delegation")]
+    SessionDelegation {
+        /// Session owned in this workspace.
+        session: String,
+        /// Omit to inspect the effective policy.
+        mode: Option<DelegationMode>,
     },
     /// Turn independent task verification on or off for later runs of a session.
     #[serde(rename = "session.verification")]
@@ -960,7 +993,10 @@ pub struct AccessRequest {
     pub id: String,
     /// Operation shown to the operator.
     pub operation: String,
-    /// Canonical target.
+    /// Sub-agent assignments awaiting a single decision, if applicable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assignments: Vec<String>,
+    /// Canonical target or delegated model.
     pub path: String,
     /// Required revision for an edit.
     pub revision: Option<String>,

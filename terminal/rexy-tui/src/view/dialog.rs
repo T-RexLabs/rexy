@@ -152,11 +152,29 @@ pub(super) fn draw_access_review(
         horizontal: 2,
         vertical: 1,
     }));
+    let (heading, shortcuts) = if request.assignments.is_empty() {
+        (
+            "Allow outside access once?",
+            "A Allow once   D Deny   Esc Back",
+        )
+    } else if keys.width < 46 {
+        ("Use sub-agents?", "A Approve   D Decline")
+    } else {
+        (
+            "Use sub-agents for this request?",
+            "A Use sub-agents   D Continue alone   Esc Back",
+        )
+    };
     frame.render_widget(
-        Paragraph::new("Allow outside access once?").style(Style::new().fg(surface.accent)),
+        Paragraph::new(heading).style(Style::new().fg(surface.accent)),
         title,
     );
     let mut text = format!("{}\n{}\n", request.operation, request.path);
+    for assignment in &request.assignments {
+        text.push('\n');
+        text.push_str(assignment);
+        text.push('\n');
+    }
     if let Some((before, after)) = request
         .expected_text
         .as_ref()
@@ -171,10 +189,7 @@ pub(super) fn draw_access_review(
             .scroll((scroll, 0)),
         content,
     );
-    frame.render_widget(
-        Paragraph::new("A Allow once   D Deny   Esc Back").style(muted(surface)),
-        keys,
-    );
+    frame.render_widget(Paragraph::new(shortcuts).style(muted(surface)), keys);
 }
 
 pub(super) fn modal_rows(app: &App, scene: Rect) -> usize {

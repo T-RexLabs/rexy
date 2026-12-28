@@ -59,6 +59,7 @@ impl Access {
         self.authorize(
             context,
             AccessRequest {
+                assignments: Vec::new(),
                 id: request_id,
                 operation: "Allow HTTPS GET for one command".into(),
                 path: origin.to_string(),
@@ -90,6 +91,7 @@ impl Access {
         self.authorize(
             context,
             AccessRequest {
+                assignments: Vec::new(),
                 id,
                 operation: "Copy read-only input for one command".into(),
                 path: path.to_str().ok_or("invalid_external_path")?.into(),
@@ -152,7 +154,7 @@ impl Access {
         true
     }
 
-    fn authorize(
+    pub(crate) fn authorize(
         &self,
         context: &TurnContext<'_>,
         request: AccessRequest,
@@ -258,6 +260,7 @@ impl FileTool {
 
         let digest = format!("{:x}", Sha256::digest(context.action_id.as_bytes()));
         let request = AccessRequest {
+            assignments: Vec::new(),
             id: digest.clone(),
             operation: if self.write() {
                 "Replace text".into()
