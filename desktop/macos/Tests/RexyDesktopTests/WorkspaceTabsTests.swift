@@ -53,6 +53,7 @@ final class WorkspaceTabsTests: XCTestCase {
             """, baseURL: nil)
         try await waitFor { browser.pageLoaded || browser.issue != nil }
         XCTAssertNil(browser.issue)
+        try await waitFor { browser.title == "Fixture" }
         XCTAssertEqual(browser.title, "Fixture")
 
         browser.picking = true
@@ -65,6 +66,8 @@ final class WorkspaceTabsTests: XCTestCase {
         XCTAssertFalse(value.summary.contains("private label"))
         XCTAssertEqual(value.offset, drag)
         XCTAssertEqual(browser.webView.title, "Fixture")
+        _ = try await browser.webView.evaluateJavaScript("document.title = 'Updated'")
+        try await waitFor { browser.title == "Updated" }
 
         browser.tool = .comment
         let surface = browser.surfaceID
@@ -148,7 +151,7 @@ final class WorkspaceTabsTests: XCTestCase {
         let clock = ContinuousClock()
         let deadline = clock.now + .seconds(12)
         while !condition() {
-            if clock.now >= deadline { throw ClientError("WebKit fixture timed out") }
+            if clock.now >= deadline { throw ClientError("Desktop fixture timed out") }
             try await Task.sleep(for: .milliseconds(50))
         }
     }

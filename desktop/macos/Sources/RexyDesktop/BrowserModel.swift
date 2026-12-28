@@ -70,6 +70,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate {
     private var lookup = UUID()
     private var hoverBusy = false
     private var closed = false
+    private var titleObservation: NSKeyValueObservation?
 
     init(store: WKWebsiteDataStore) {
         let config = WKWebViewConfiguration()
@@ -77,10 +78,18 @@ final class BrowserModel: NSObject, WKNavigationDelegate {
         webView = WKWebView(frame: .zero, configuration: config)
         super.init()
         webView.navigationDelegate = self
+        // WebKit can deliver the first title after didFinish. Client-side routes can change it again.
+        titleObservation = webView.observe(\.title, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                self?.updateTitle()
+            }
+        }
     }
 
     func close() {
         closed = true
+        titleObservation?.invalidate()
+        titleObservation = nil
         openLink = nil
         webView.navigationDelegate = nil
         webView.stopLoading()
@@ -132,12 +141,17 @@ final class BrowserModel: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         address = webView.url?.absoluteString ?? address
-        let name = webView.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        title = name.isEmpty ? (webView.url?.host ?? "Browser") : String(name.prefix(80))
+        updateTitle()
         pageLoaded = true
         loading = false
         canGoBack = webView.canGoBack
         canGoForward = webView.canGoForward
+    }
+
+    private func updateTitle() {
+        guard !closed else { return }
+        let name = webView.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        title = name.isEmpty ? (webView.url?.host ?? "Browser") : String(name.prefix(80))
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
