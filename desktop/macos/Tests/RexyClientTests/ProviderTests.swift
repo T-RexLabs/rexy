@@ -53,6 +53,24 @@ final class ProviderTests: XCTestCase {
         } catch { XCTAssertFalse(error.localizedDescription.contains("secret-fixture")) }
     }
 
+    func testCancellingLoginStopsTheProcess() async throws {
+        let binary = dir.appendingPathComponent("cancel-login")
+        let marker = dir.appendingPathComponent("running")
+        let script = "#!/bin/sh\ntouch \"$XDG_CONFIG_HOME/running\"\nexec sleep 30\n"
+        try script.write(to: binary, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+        let profile = try ProviderProfile(provider: .chatgpt, config: dir)
+        let task = Task { try await profile.login(binary: binary) }
+        for _ in 0..<100 {
+            if FileManager.default.fileExists(atPath: marker.path) { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
+        task.cancel()
+        do { try await task.value; XCTFail("Cancelled sign-in succeeded") }
+        catch is CancellationError {}
+    }
+
     func testBundledProviderAndModelSelectionWithoutInference() async throws {
         guard let path = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else {
             throw XCTSkip("Set REXY_TEST_SERVER to the matching executable")
@@ -76,6 +94,12 @@ final class ProviderTests: XCTestCase {
             let row = try XCTUnwrap(catalog.choices.models.first { $0.id == "fixture-model" })
             let selected = try await server.selectModel(row, in: id)
             XCTAssertEqual(selected.choices.currentConnection, row.connection)
+            let options = catalog.entries(for: [ProviderModel(id: "another-model", label: "Another")])
+            let other = try XCTUnwrap(options.first)
+            XCTAssertEqual(other.connection, row.connection)
+            let switched = try await server.selectModel(other, in: id)
+            XCTAssertEqual(switched.choices.current, "another-model")
+            XCTAssertEqual(switched.choices.currentConnection, row.connection)
             await server.close()
         }
     }

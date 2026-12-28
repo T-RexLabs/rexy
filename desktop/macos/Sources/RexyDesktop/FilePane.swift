@@ -156,6 +156,7 @@ private struct DirectoryList: View {
 struct TextPreview: View {
     let file: URL
     let diff: Bool
+    @State private var source = ""
     @State private var lines: [String] = []
     @State private var syntax: Syntax?
     @State private var wraps = true
@@ -218,7 +219,7 @@ struct TextPreview: View {
                 .accessibilityValue(wraps ? "On" : "Off")
                 Button {
                     NSPasteboard.general.clearContents()
-                    copied = NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
+                    copied = NSPasteboard.general.setString(source, forType: .string)
                 } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc") }
                 .disabled(loading || problem != nil)
                 .help(copied ? "Copied" : "Copy text")
@@ -235,6 +236,7 @@ struct TextPreview: View {
             .frame(height: 36)
         }
         .task(id: ReadRequest(file: file, token: reload)) {
+            source = ""
             lines = []
             syntax = nil
             copied = false
@@ -244,9 +246,11 @@ struct TextPreview: View {
             do {
                 let (text, content) = try await Task.detached {
                     let source = try Self.read(file)
-                    return (source, source.utf8.split(separator: 10, omittingEmptySubsequences: false).map { String(decoding: $0, as: UTF8.self) })
+                    let rows = source.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+                    return (source, rows)
                 }.value
                 guard !Task.isCancelled else { return }
+                source = text
                 lines = content
                 loading = false
                 let parsed = await Syntax.parse(text, extension: file.pathExtension.lowercased(), binary: CodeLine.helper)

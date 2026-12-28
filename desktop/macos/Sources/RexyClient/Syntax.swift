@@ -48,3 +48,31 @@ public struct Syntax: Sendable {
         lines = tokens
     }
 }
+
+public extension Syntax {
+    /// Keep a one-byte placeholder for each diff marker. Separate old and new sides so
+    /// a deletion (such as an opening quote) cannot change the colors in the new code.
+    static func parseDiff(_ diff: UnifiedDiff, extension ext: String, binary: URL) async -> Syntax? {
+        guard languages[ext] != nil else { return nil }
+        var old = "", new = ""
+        for line in diff.lines {
+            if Task.isCancelled { return nil }
+            if line.old != nil { old += " " + line.text.dropFirst() }
+            if line.new != nil { new += " " + line.text.dropFirst() }
+            old += "\n"
+            new += "\n"
+            guard old.utf8.count <= 1_048_576, new.utf8.count <= 1_048_576 else { return nil }
+        }
+        let current = await parse(new, extension: ext, binary: binary)
+        guard !Task.isCancelled else { return nil }
+        let previous = diff.deletions > 0 ? await parse(old, extension: ext, binary: binary) : nil
+        var rows = [Int: [Token]]()
+        for line in diff.lines {
+            if line.new != nil { rows[line.id] = current?.lines[line.id] }
+            else if line.old != nil { rows[line.id] = previous?.lines[line.id] }
+        }
+        return Syntax(lines: rows)
+    }
+
+    private init(lines: [Int: [Token]]) { self.lines = lines }
+}

@@ -11,7 +11,7 @@ desktop/macos/build.sh
 open build/Rexy.app
 ~~~
 
-The script compiles the Rust server from this checkout, builds the Swift package, bundles both executables and signs them locally. To work in Xcode, open `desktop/macos/Package.swift` and set the scheme’s `REXY_DESKTOP_SERVER` environment variable to the absolute path of `target/debug/rexy-server` from the same revision.
+The script builds the Swift app, Rexy server and local Tree-sitter helper, generates a Dock icon from the chat avatar and signs the bundle locally. To run the Swift package in Xcode, open `desktop/macos/Package.swift`. Set `REXY_DESKTOP_SERVER` and `REXY_DESKTOP_HIGHLIGHT` to the absolute paths of the matching helpers in `build/Rexy.app/Contents/Helpers`.
 
 ## Try the workspace
 
@@ -24,14 +24,26 @@ The script compiles the Rust server from this checkout, builds the Swift package
 7. Choose **App Window** to bring a running Mac app into the workspace. See below for sharing permissions and controls.
 8. Switch conversations and return. The app keeps tabs and drafts in memory for the open project. Use the two-arrow control to expand the workspace or the sidebar control in chat to hide it. Closing a tab preserves its attached notes. Opening another project or quitting closes live tabs and clears unsent drafts.
 
-For a live model, choose **Open with Configured Provider**. This uses the server’s user-level configuration. Finder can have different environment variables from Terminal. If a provider needs shell credentials, run `build/Rexy.app/Contents/MacOS/RexyDesktop` from the configured shell. A configured provider can receive submitted messages and project context.
+## Connect a provider
+
+Choose **Connect Provider** on the welcome screen or **Providers** in the sidebar. The composer menu shows the active provider and model and lets you change models in a conversation.
+
+- **ChatGPT** uses the system browser and Rexy’s default account. Choose **Use existing sign-in** if you already signed in through the terminal. Signing in updates Rexy’s shared credential vault. The account must have access to the models you want to use.
+- **OpenAI** and **Anthropic** accept API keys. Choose **Load models** to check the key against the provider’s official model endpoint. API usage is billed separately. Choose a returned model and save. Desktop stores the key in this Mac’s Keychain and passes it to the private server in its environment. Uncheck **Use saved key** to replace it. **Forget key** removes the saved key. Close the active workspace to end an existing connection.
+- **Use Rexy Configuration** opens a project with your existing harness settings, including custom gateways. This is a separate entry point. If Finder cannot see credentials exported by your shell, launch `build/Rexy.app/Contents/MacOS/RexyDesktop` from that shell. **Refresh Available Models** requests catalogs from configured connections.
+
+Desktop stores its own setup choices under `~/Library/Application Support/RexyDesktop/Providers`. Each desktop provider has separate conversation history. Changing the setup model starts a new chat if the latest conversation used another model. The composer menu changes the current conversation. An online provider may receive submitted messages and project context. Loading the model list makes a network request without submitting a conversation. A listed model can still have account, quota or inference restrictions.
+
+## Read code
+
+The bundled Tree-sitter helper highlights Swift, Rust, Go, JavaScript/JSX, TypeScript, TSX, Python, HTML, CSS, JSON and shell files, fenced replies and reviewed changes. It reads a document through a local pipe and returns UTF-8 byte ranges. Unsupported languages, unavailable helpers and oversized inputs fall back to plain text. Review parses old and new diff fragments separately. Lines containing escaped controls stay uncolored so their warning markers remain legible.
 
 ## Annotate a running Mac app
 
 1. Open **App Window** (⇧ ⌘ A) and click **Choose Window**. On macOS 15.2 and later, use the system picker to share one window. On macOS 14 through 15.1, the system picker lacks the app identity Rexy needs for Accessibility. Grant Screen Recording when prompted and select one visible window from the local list. Signing a new build can require renewing access in System Settings.
 2. **Show original app** brings the other app forward for interaction. The tab is a read-only ScreenCaptureKit preview. Rexy never forwards input, changes Accessibility attributes or captures audio.
 3. **Annotate** freezes the current frame. Use **R** to draw a region or **C** to click a note anywhere. **Enable controls** requests optional Accessibility access. After granting access, resume and annotate again. If the app exposes a matching Accessibility window, **V** selects a control for a move preview. Drag or use arrows, then press Return. Use regions for custom drawing, ambiguous targets or controls missing from the bounded inspection. The inspector reads roles and frames, skipping secure fields. It never requests values or labels.
-4. **Done** keeps the still and its pins. **Resume** clears the overlays and returns to live video. Attached notes remain editable in chat and Changes. Sharing continues while frozen and across workspace tabs. Use **Stop Sharing** or the window toolbar stop button to end it. Closing the tab, switching conversations or projects, and closing the workspace stop capture and release the preview.
+4. **Done** keeps the still and its pins. **Resume** clears the overlays and returns to live video. Attached notes remain editable in chat and Changes. Sharing continues while frozen and across workspace tabs. Use **Stop Sharing** or the window header stop button to end it. Closing the tab, switching conversations or projects, and closing the workspace stop capture and release the preview.
 5. Frames stay in memory on this Mac. A submitted note includes the app bundle identifier when available, role or region, window-relative geometry and offset in points, and your note. No screenshot, window title or accessible text is sent. For native code changes, use a configured provider and give a source hint if needed. The offline CSS example only accepts web moves.
 
 To inspect without screen sharing, expand **Inspect without sharing a window**. Start a sample and point at a control in another app. This separate Accessibility-only mode captures one role and a frame in screen coordinates.
@@ -74,10 +86,13 @@ To inspect without screen sharing, expand **Inspect without sharing a window**. 
 ~~~sh
 python3 desktop/macos/check-theme.py
 cargo build --locked -p rexy-server
-REXY_TEST_SERVER="$PWD/target/debug/rexy-server" swift test --package-path desktop/macos
+cargo test --locked --manifest-path desktop/macos/Highlight/Cargo.toml
+cargo build --locked --manifest-path desktop/macos/Highlight/Cargo.toml
+REXY_TEST_HIGHLIGHT="$PWD/desktop/macos/Highlight/target/debug/rexy-highlight" \
+  REXY_TEST_SERVER="$PWD/target/debug/rexy-server" swift test --package-path desktop/macos
 ~~~
 
-The client tests also run on Linux. Without REXY_TEST_SERVER the server test skips. The macOS workflow builds the app and runs the same test against the bundled server. The test replays a message ID, reopens saved history and verifies that a direct edit request cannot write in Plan mode. Mac-only tests exercise tab lifetimes, hit testing in a real WebKit document, and simulated window frames and Accessibility snapshots without requesting OS permissions.
+The client tests also run on Linux. Without the matching helper variables, integration tests skip. Provider tests use synthetic credentials, local stubs and model selection without inference. The screenshot tour opens the provider sheet without signing in. Live browser sign-in, Keychain access and real inference require separate checks on a Mac. The macOS workflow builds the app and runs the same test against the bundled server. The test replays a message ID, reopens saved history and verifies that a direct edit request cannot write in Plan mode. Mac-only tests exercise tab lifetimes, hit testing in a real WebKit document, and simulated window frames and Accessibility snapshots without requesting OS permissions.
 
 For manual checks, annotate a link and verify the page stays put. Exit annotation mode and follow the link. Switch tabs during selection, close a tab with an attached note and verify the note remains editable. Share a window on a second display. Check hover alignment before and after resizing the workspace, try a custom control with no accessible children and deny Accessibility access. Verify region notes still work. Resume, close the source and verify the preview disappears. Cancel the picker and check that macOS no longer indicates sharing. The rest of the workspace should remain available.
 

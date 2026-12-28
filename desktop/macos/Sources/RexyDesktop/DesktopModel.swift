@@ -17,7 +17,20 @@ final class DesktopModel: ObservableObject {
     @Published private(set) var refreshing = false
     @Published var showingProviders = false
     var providerTarget: URL?
-    var pendingProfile: (ProviderProfile, String)?
+    struct Setup {
+        let profile: ProviderProfile
+        let selected: String
+        let models: [ProviderModel]
+    }
+
+    var pendingProfile: Setup?
+    private var providerModels: [ProviderModel] = []
+
+    var modelOptions: [ModelCatalog.Entry] {
+        guard let catalog else { return [] }
+        if provider != nil { return catalog.entries(for: providerModels) }
+        return catalog.choices.models.filter { !$0.id.isEmpty }
+    }
     @Published var error: String?
     @Published var draft = ""
     @Published var annotations: [Annotation] = []
@@ -111,15 +124,15 @@ final class DesktopModel: ObservableObject {
 
     func finishSetup() {
         defer { pendingProfile = nil; providerTarget = nil }
-        guard let (profile, selected) = pendingProfile else { return }
+        guard let setup = pendingProfile else { return }
         if let providerTarget {
-            openProject(providerTarget, offline: false, profile: profile, selected: selected)
+            openProject(providerTarget, offline: false, setup: setup)
         } else {
-            chooseProject(offline: false, profile: profile, selected: selected)
+            chooseProject(offline: false, setup: setup)
         }
     }
 
-    func chooseProject(offline: Bool, profile: ProviderProfile? = nil, selected: String? = nil) {
+    func chooseProject(offline: Bool, setup: Setup? = nil) {
         guard !busy else { return }
         let picker = NSOpenPanel()
         picker.canChooseFiles = false
@@ -127,14 +140,14 @@ final class DesktopModel: ObservableObject {
         picker.prompt = offline ? "Open Offline" : "Open with Provider"
         picker.message = offline
             ? "Offline uses the local test provider and separate desktop history."
-            : "Rexy will use \(profile?.provider.name ?? "your configured provider"). Messages and project context may leave your Mac."
+            : "Rexy will use \(setup?.profile.provider.name ?? "your configured provider"). Messages and project context may leave your Mac."
         guard picker.runModal() == .OK, let url = picker.url else { return }
-        openProject(url, offline: offline, profile: profile, selected: selected)
+        openProject(url, offline: offline, setup: setup)
     }
 
-    func openProject(_ url: URL, offline: Bool, profile: ProviderProfile? = nil, selected: String? = nil) {
+    func openProject(_ url: URL, offline: Bool, setup: Setup? = nil) {
         guard !busy else { return }
-        if url == root, self.offline == offline, provider == nil, profile == nil, sessionID != nil { return }
+        if url == root, self.offline == offline, provider == nil, setup == nil, sessionID != nil { return }
         guard confirmDiscard() else { return }
         tabs.cancelLookup()
         tabs.appWindow.stop()
@@ -144,17 +157,18 @@ final class DesktopModel: ObservableObject {
             var candidate: Workspace?
             do {
                 var state = try Self.support().appendingPathComponent("Sessions", isDirectory: true)
-                if let profile { state.appendPathComponent(profile.provider.rawValue, isDirectory: true) }
+                if let setup { state.appendPathComponent(setup.profile.provider.rawValue, isDirectory: true) }
                 let server = try await Workspace.connect(
-                    binary: serverURL(), root: url, state: state, offline: offline, profile: profile
+                    binary: serverURL(), root: url, state: state, offline: offline, profile: setup?.profile
                 )
                 candidate = server
-                let initial = try await prepare(server, offline: offline, selected: selected)
+                let initial = try await prepare(server, offline: offline, selected: setup?.selected)
                 let previous = workspace
                 stream?.cancel()
                 reset()
                 self.offline = offline
-                provider = profile?.provider
+                provider = setup?.profile.provider
+                providerModels = setup?.models ?? []
                 install(server, root: url, initial: initial)
                 await previous?.close()
             } catch {
@@ -225,7 +239,7 @@ final class DesktopModel: ObservableObject {
     }
 
     func chooseModel(_ entry: ModelCatalog.Entry) {
-        guard let workspace, let sessionID, !offline, !busy, !refreshing else { return }
+        guard let workspace, let sessionID, !offline, !busy, !refreshing, modelOptions.contains(entry) else { return }
         changingModel = true
         Task {
             defer { changingModel = false }

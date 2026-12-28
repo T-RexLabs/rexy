@@ -19,6 +19,12 @@ final class SyntaxTests: XCTestCase {
         let binary = URL(fileURLWithPath: file)
         let result = await Syntax.parse("button { color: #fff; }", extension: "css", binary: binary)
         XCTAssertTrue(result?.lines[0]?.contains { $0.role == "property" } == true)
+        let diff = UnifiedDiff("@@ -1 +1 @@\n-const title = 'old';\n+const title = 'new';")
+        let highlighted = await Syntax.parseDiff(diff, extension: "js", binary: binary)
+        XCTAssertNil(highlighted?.lines[0])
+        for i in [1, 2] {
+            XCTAssertTrue(highlighted?.lines[i]?.contains { $0.role == "keyword" && $0.bytes == 1..<6 } == true)
+        }
         let unsupported = await Syntax.parse("test", extension: "txt", binary: binary)
         XCTAssertNil(unsupported)
     }

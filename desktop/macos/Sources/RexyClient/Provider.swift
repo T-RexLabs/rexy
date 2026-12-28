@@ -91,6 +91,13 @@ public struct ModelCatalog: Decodable, Sendable {
         public let selectable: Bool
         public let notice: String?
     }
+    public func entries(for models: [ProviderModel]) -> [Entry] {
+        guard let current = choices.models.first(where: { $0.connection == choices.currentConnection }) else {
+            return []
+        }
+        return models.map { Entry(id: $0.id, label: $0.label, connection: current.connection, provider: current.provider) }
+    }
+
     public let choices: Choices
     public let pending: Bool
 }

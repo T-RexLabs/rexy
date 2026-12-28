@@ -4,6 +4,8 @@ import SwiftUI
 struct ModelMenu: View {
     @EnvironmentObject private var model: DesktopModel
 
+    @State private var switchTarget: ModelCatalog.Entry?
+
     private var title: String {
         if model.offline { return "Offline" }
         guard let choices = model.catalog?.choices else { return "Reconnect" }
@@ -15,8 +17,11 @@ struct ModelMenu: View {
         Menu {
             if let choices = model.catalog?.choices {
                 if let notice = choices.notice { Text(notice) }
-                ForEach(choices.models.filter { !$0.id.isEmpty }, id: \.self) { entry in
-                    Button { model.chooseModel(entry) } label: {
+                ForEach(model.modelOptions, id: \.self) { entry in
+                    Button {
+                        if entry.connection == choices.currentConnection { model.chooseModel(entry) }
+                        else { switchTarget = entry }
+                    } label: {
                         let label = entry.provider + " · " + entry.label
                         if choices.current == entry.id && choices.currentConnection == entry.connection {
                             Label(label, systemImage: "checkmark")
@@ -25,7 +30,7 @@ struct ModelMenu: View {
                     .disabled(!choices.selectable || model.refreshing)
                 }
             }
-            if !model.offline {
+            if !model.offline && model.provider == nil {
                 Button(model.refreshing ? "Refreshing…" : "Refresh Available Models") { model.refreshModels() }
                     .disabled(model.refreshing)
                 Divider()
@@ -43,5 +48,12 @@ struct ModelMenu: View {
         .fixedSize(horizontal: false, vertical: true)
         .disabled(model.busy)
         .help(title + " · Choose a model or connect a provider")
+        .confirmationDialog("Switch provider for this conversation?", isPresented: Binding(
+            get: { switchTarget != nil }, set: { if !$0 { switchTarget = nil } }
+        ), presenting: switchTarget) { entry in
+            Button("Switch to " + entry.provider) { model.chooseModel(entry) }
+        } message: { entry in
+            Text("Conversation history and project context may be sent to \(entry.provider). A stopped request may be retried.")
+        }
     }
 }

@@ -5,7 +5,14 @@ struct CodeLine: View {
     let line: String
     let tokens: [Syntax.Token]?
 
-    static let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/rexy-highlight")
+    static let helper: URL = {
+        let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/rexy-highlight")
+        if !FileManager.default.isExecutableFile(atPath: bundled.path),
+           let path = ProcessInfo.processInfo.environment["REXY_DESKTOP_HIGHLIGHT"], path.hasPrefix("/") {
+            return URL(fileURLWithPath: path)
+        }
+        return bundled
+    }()
 
     var body: some View {
         Text(colored).textSelection(.enabled)
@@ -13,7 +20,7 @@ struct CodeLine: View {
 
     private var colored: AttributedString {
         var result = AttributedString(line)
-        guard let tokens else { return result }
+        guard let tokens, tokens.count <= 1024 else { return result }
         let bytes = line.utf8
         for token in tokens {
             guard token.bytes.upperBound <= bytes.count,

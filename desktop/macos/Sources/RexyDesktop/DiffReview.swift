@@ -30,7 +30,7 @@ struct DiffReview: View {
                         ProgressView("Loading saved diff…")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if let diff = review.diff {
-                        DiffContent(diff: diff).id(current.id)
+                        DiffContent(diff: diff, path: current.path).id(current.digest)
                     } else {
                         Spacer()
                     }
@@ -170,6 +170,8 @@ extension EditState {
 
 private struct DiffContent: View {
     let diff: UnifiedDiff
+    let path: String
+    @State private var syntax: Syntax?
     @State private var hunk = 0
 
     var body: some View {
@@ -194,6 +196,11 @@ private struct DiffContent: View {
                 lines
             }
         }
+        .task {
+            let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
+            let parsed = await Syntax.parseDiff(diff, extension: ext, binary: CodeLine.helper)
+            if !Task.isCancelled { syntax = parsed }
+        }
     }
 
     private var lines: some View {
@@ -204,9 +211,9 @@ private struct DiffContent: View {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             number(line.old)
                             number(line.new)
-                            Text(verbatim: visible(line.text))
+                            let rendered = visible(line.text)
+                            CodeLine(line: rendered, tokens: rendered == line.text ? syntax?.lines[line.id] : nil)
                                 .fixedSize()
-                                .textSelection(.enabled)
                                 .foregroundStyle(foreground(line.style))
                         }
                         .padding(.vertical, 3)

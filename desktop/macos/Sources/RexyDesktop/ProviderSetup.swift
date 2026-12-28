@@ -182,6 +182,7 @@ struct ProviderSetup: View {
     }
 
     private func discover(login: Bool) {
+        guard operation == nil else { return }
         invalidate()
         perform(login ? "Finish signing in in your browser…" : "Checking available models…") {
             let binary = try model.serverURL()
@@ -212,7 +213,7 @@ struct ProviderSetup: View {
                 try await Task.detached { try ProviderKeys.save(value, for: choice) }.value
             }
             UserDefaults.standard.set(selected, forKey: preference)
-            model.pendingProfile = (verified, selected)
+            model.pendingProfile = DesktopModel.Setup(profile: verified, selected: selected, models: models)
             dismiss()
         }
     }
