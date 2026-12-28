@@ -287,7 +287,7 @@ final class WorkspaceTabsTests: XCTestCase {
 
 extension WorkspaceTabsTests {
     @MainActor
-    func testReorderReopenAndRestoreWithoutNavigation() throws {
+    func testReorderReopenAndRestoreWithoutNavigation() async throws {
         _ = NSApplication.shared
         let tabs = WorkspaceTabs()
         defer { tabs.shutDown() }

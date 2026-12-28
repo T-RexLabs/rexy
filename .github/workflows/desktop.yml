@@ -31,13 +31,30 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: false
-      - name: Build the development app and test its bundled server
+      - name: Build the development app and tests
+        id: bundle
         run: |
           cargo test --locked --release --manifest-path desktop/macos/Highlight/Cargo.toml
           desktop/macos/build.sh
+          swift build --package-path desktop/macos --build-tests
+      - name: Test the app and bundled server
+        timeout-minutes: 5
+        run: |
           export REXY_TEST_HIGHLIGHT="$PWD/build/Rexy.app/Contents/Helpers/rexy-highlight"
-          REXY_TEST_SERVER="$PWD/build/Rexy.app/Contents/Helpers/rexy-server" swift test --package-path desktop/macos
+          export REXY_TEST_SERVER="$PWD/build/Rexy.app/Contents/Helpers/rexy-server"
+          # SwiftPM buffers XCTest output. Sample a stalled test runner before the step times out.
+          (
+            sleep 90 >/dev/null 2>&1
+            for pid in $(pgrep -x xctest || true); do
+              sample "$pid" 1 -file "$RUNNER_TEMP/desktop-test.sample"
+              head -n 180 "$RUNNER_TEMP/desktop-test.sample"
+            done
+          ) &
+          watchdog=$!
+          trap 'kill "$watchdog" 2>/dev/null || true' EXIT
+          NSUnbufferedIO=YES swift test --package-path desktop/macos --skip-build
       - name: Capture the offline desktop workspace
+        if: "!cancelled() && steps.bundle.outcome == 'success'"
         timeout-minutes: 4
         run: bash desktop/macos/Screenshots/capture.sh
       - name: Save native window screenshots
