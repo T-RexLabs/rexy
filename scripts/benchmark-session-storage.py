@@ -82,6 +82,26 @@ def measure(action, samples=1):
     return round(median(timings), 2), result
 
 
+def measure_history(call, session):
+    def search(**filters):
+        return call("workspace.history.search", session=session, query=dict(query="sample", **filters))
+
+    scoped_ms, scoped = measure(lambda: search(session=session), 7)
+    findings = scoped["findings"]
+    require(findings and all(item["source"]["session"] == session for item in findings),
+            "missing or unrelated session history")
+    source = findings[0]["source"]
+    read_ms, saved = measure(lambda: call("workspace.history.read", session=session, source=source), 7)
+    require(saved["source"] == source and "sample.txt" in saved["excerpt"], "wrong saved event")
+
+    commands_ms, commands = measure(lambda: search(kind="command"), 7)
+    require(not commands["findings"] and not commands["partial"], "unexpected command history")
+    search_ms, results = measure(search, 7)
+    require(results["findings"], "missing workspace history")
+    return dict(session_search_ms=scoped_ms, event_read_ms=read_ms,
+                command_search_ms=commands_ms, workspace_search_ms=search_ms)
+
+
 def benchmark(binary, sessions, events):
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp).resolve()
@@ -101,13 +121,14 @@ def benchmark(binary, sessions, events):
             open_ms, _ = measure(lambda: call("session.open", session=name, recent=True), 7)
             history_ms, page = measure(lambda: call("session.events", session=name, after=max(0, events-20)), 7)
             require(page["events"], "missing synthetic history")
+            timings = measure_history(call, name)
             call("session.open", session="main")
             require("sample value" in json.dumps(call("session.events", session="main", after=0)),
                     "lost original tool result")
         return dict(sessions=sessions, events=sum(s["events"] for s in manifest["sessions"]),
                     archive_bytes=sum((saved / path).stat().st_size for path in manifest["files"]),
                     archive_ms=backup_ms, restore_ms=restore_ms, catalog_ms=catalog_ms,
-                    open_recent_ms=open_ms, history_ms=history_ms)
+                    open_recent_ms=open_ms, history_ms=history_ms, **timings)
 
 
 if __name__ == "__main__":

@@ -45,7 +45,9 @@ python3 -B scripts/benchmark-session-storage.py --sessions 50 --events 1000
 python3 -B scripts/benchmark-session-storage.py --sessions 500 --events 1000
 ```
 
-The benchmark starts an offline server, checks that the archive refuses its lock and saves a real file read. Each additional session has the requested number of synthetic events with the same payload. The script [archives and restores](rexy.md#archive-a-workspace) the stopped workspace, checks the catalog and event page, then reads the saved tool result again. It reports one archive and restore time and the median of seven local calls each to `session.catalog`, recent `session.open` and `session.events`. Archive bytes exclude the manifest. Compare runs on the same host and build. The fixture measures row growth and does not model unique tool payloads or concurrent writes.
+The benchmark starts an offline server, checks that the archive refuses its lock and saves a real file read. Each additional session has the requested number of synthetic events with the same payload. The script [archives and restores](rexy.md#archive-a-workspace) the stopped workspace, checks the catalog and event page, then reads the saved tool result again. It reports one archive and restore time and the median of seven local calls for each lookup. Archive bytes exclude the manifest.
+
+To check the cost of unrelated history, compare `--sessions 2` and `--sessions 501` with `--events 1000` on the same host and build. Both runs search the same 1,000 messages in `synthetic-1` and read one result by its saved reference. The command search has an empty command ledger. The unrestricted search covers all sessions. The fixture measures row growth and does not model unique tool payloads or concurrent writes.
 
 ### Integration checks
 

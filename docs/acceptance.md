@@ -139,6 +139,25 @@ On macOS arm64 with Rust 1.89.0 and Python 3.15.3, the [offline benchmark](devel
 
 Both runs refused to archive a running server and recovered the original file read from the restored state. Separate fixtures recovered committed WAL data and rejected pending work, changed or missing artifacts, broken references, linked files and an existing restore destination.
 
+### Workspace history lookups
+
+At `d116622`, reading one saved event took 1,029 SQLite full-scan steps in a tool-heavy session. An event-only search also reported partial results when the command ledger was unreadable. The scoped query tests now report zero full-scan steps. An unreadable command ledger still makes a command search or an unrestricted search partial.
+
+On macOS arm64 with Rust 1.89.0, the [offline benchmark](development.md#session-storage) used release builds with 501 sessions and 500,009 events. These are medians of seven calls after restore.
+
+| Lookup | Baseline ms | Scoped queries ms |
+|---|---:|---:|
+| Read a saved event | 30.11 | 0.79 |
+| Search one session | 37.97 | 8.72 |
+| Search commands with an empty ledger | 55.23 | 0.80 |
+| Search all history | 257.19 | 262.56 |
+
+With only two sessions, the scoped build took 0.66 ms to read a saved event and 8.33 ms to search the same 1,000 messages. Unrestricted search still examines history across the workspace.
+
+In a separate experiment, two disposable databases used a partial index on `events(at_ms)` for messages, model outputs and verification events. Each batch inserted 500,000 rows with increasing timestamps in one transaction. With one message per nine model inputs, unrestricted search took 92–104 ms without the index and 7.3–7.4 ms with it. The index added 680,000 bytes and increased batch insertion time from 1.30–1.31 s to 1.40–1.41 s. With messages only, it added 6,807,552 bytes and increased insertion time from 1.24–1.29 s to 1.50–1.55 s. These batches do not measure interactive writes or histories with many empty model replies.
+
+In a read-only trial with `gpt-6.2-sol` on ChatGPT and the OpenAI API, a second session contained a different release code for the same search term. The expected code was outside the search snippet. An initial comparison exposed different tools because the baseline lacked its companion executables. With matching executables, both builds sent the same initial request to each provider, returned identical search and read results and recovered the correct code in three model calls. This checks retrieval on one fixture. It does not establish a live speed improvement.
+
 ### Command evidence and workspace limits
 
 In two macOS host sessions a foreground `sleep 65` produced no output. Previously the model waited for completion. At 60 seconds the automatic command returned a running result and the approved command sent one quiet notice. Each process finished once without a retry. The first approved run exposed an `Invalid saved finding` error when reading the notice. The corrected event reader returned the notice and the later completion. A shorter fixture checked that releasing the caller did not extend the deadline.
