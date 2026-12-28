@@ -75,6 +75,22 @@ final class DesktopModel: ObservableObject {
         return alert.runModal() == .alertSecondButtonReturn
     }
 
+    func follow(_ url: URL) {
+        if BrowserModel.allowed(url) {
+            revealWorkspace()
+            tabs.newBrowser(url)
+            return
+        }
+        guard let root else { return }
+        let path = url.scheme == "rexy-file" ? String(url.path.dropFirst()) : url.relativeString
+        guard let file = WorkspaceReference.file(path, root: root) else {
+            error = "This link is outside the project or the file is unavailable."
+            return
+        }
+        revealWorkspace()
+        tabs.show(.files(file))
+    }
+
     func newBrowser() {
         revealWorkspace()
         tabs.newBrowser()

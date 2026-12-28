@@ -90,11 +90,15 @@ struct ConversationView: View {
                         Text(model.offline ? "Send hello to test the local server." : "Ask Rexy about this project.")
                             .foregroundStyle(FlightDeck.muted)
                     }
-                    ForEach(model.transcript.messages) { event in
-                        message(event)
+                    ForEach(ConversationRow.group(model.transcript.messages)) { row in
+                        if row.operations.isEmpty { message(row.first) }
+                        else { ActivityRow(events: row.operations) }
                     }
                     if let draft = model.transcript.draft {
-                        Text(draft).foregroundStyle(FlightDeck.muted)
+                        HStack(alignment: .top) {
+                            RexyAvatar()
+                            Text(verbatim: draft).foregroundStyle(FlightDeck.muted)
+                        }
                     }
                     Color.clear.frame(height: 1).id("end")
                 }
@@ -103,8 +107,11 @@ struct ConversationView: View {
                 .font(FlightDeck.TypeScale.body)
                 .textSelection(.enabled)
             }
-            .onChange(of: model.transcript.messages.last?.sequence) {
-                reader.scrollTo("end", anchor: .bottom)
+            .task(id: ScrollTarget(last: model.transcript.messages.last?.sequence,
+                                   draft: model.transcript.draft?.utf8.count,
+                                   reviewing: model.review.pending > 0)) {
+                await Task.yield()
+                if !Task.isCancelled { reader.scrollTo("end", anchor: .bottom) }
             }
         }
     }
@@ -158,24 +165,9 @@ struct ConversationView: View {
                 .font(.headline)
                 .foregroundStyle(FlightDeck.text)
                 AssistantText(text: event.text ?? "")
-                Button {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(event.text ?? "", forType: .string)
-                } label: { Image(systemName: "square.on.square").font(.callout) }
-                .buttonStyle(.plain)
-                .foregroundStyle(FlightDeck.muted)
-                .help("Copy response")
-                .accessibilityLabel("Copy response")
+                ResponseActions(event: event, session: model.sessionID ?? "")
             }
             .contextMenu { copyMessage(event) }
-        case "tool":
-            let name = event.name ?? "Tool"
-            let titles = ["workspace.read": "Read file", "workspace.search": "Searched project",
-                          "workspace.list": "Listed files", "workspace.apply_patch": "Prepared patch",
-                          "workspace.edit": "Prepared edit", "workspace.replace": "Prepared replacement"]
-            Label(titles[name] ?? name, systemImage: "checklist")
-                .font(.callout).foregroundStyle(FlightDeck.muted)
-                .help(name)
         default:
             Text(event.detail ?? event.reason ?? "Session paused")
                 .foregroundStyle(FlightDeck.warning)
@@ -299,5 +291,63 @@ struct ConversationView: View {
             .foregroundStyle(FlightDeck.muted)
         }
         .padding(FlightDeck.Spacing.panel)
+    }
+}
+
+private struct ScrollTarget: Equatable {
+    let last: Int64?
+    let draft: Int?
+    let reviewing: Bool
+}
+
+private struct ActivityRow: View {
+    let events: [Event]
+    private static let titles = ["workspace.read": "Read file", "workspace.search": "Searched project",
+                                 "workspace.list": "Listed files", "workspace.apply_patch": "Prepared patch",
+                                 "workspace.edit": "Prepared edit", "workspace.replace": "Prepared replacement"]
+    private var summary: String {
+        if events.allSatisfy({ $0.name == "workspace.read" }) {
+            return events.count == 1 ? "Read a file" : "Read files · \(events.count) calls"
+        }
+        return "Workspace activity · \(events.count)"
+    }
+
+    var body: some View {
+        DisclosureGroup {
+            ForEach(events) { event in
+                let name = event.name ?? "Tool"
+                Text(Self.titles[name] ?? name).help(name)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } label: { Label(summary, systemImage: "checklist") }
+        .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
+    }
+}
+
+private struct ResponseActions: View {
+    let event: Event
+    let session: String
+    @State private var vote = 0
+    private var key: String { "feedback.\(session).\(event.id)" }
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Button {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(event.text ?? "", forType: .string)
+            } label: { Image(systemName: "square.on.square") }.help("Copy response")
+            ForEach([1,-1], id: \.self) { value in
+                Button {
+                    vote = vote == value ? 0 : value
+                    UserDefaults.standard.set(vote, forKey: key)
+                } label: {
+                    Image(systemName: (value == 1 ? "hand.thumbsup" : "hand.thumbsdown") + (vote == value ? ".fill" : ""))
+                }
+                .help(value == 1 ? "Mark helpful on this Mac" : "Mark unhelpful on this Mac")
+                .accessibilityAddTraits(vote == value ? .isSelected : [])
+            }
+        }
+        .task(id: key) { vote = UserDefaults.standard.integer(forKey: key) }
+        .font(.callout).buttonStyle(.plain).foregroundStyle(FlightDeck.muted)
     }
 }

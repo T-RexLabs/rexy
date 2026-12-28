@@ -47,6 +47,7 @@ struct CodeLine: View {
 }
 
 struct AssistantText: View {
+    @EnvironmentObject private var model: DesktopModel
     let text: String
 
     var body: some View {
@@ -54,7 +55,12 @@ struct AssistantText: View {
         ForEach(sections.indices, id: \.self) { i in
             if i.isMultiple(of: 2) {
                 if !sections[i].isEmpty {
-                    Text(inline(sections[i].trimmingCharacters(in: .newlines)))
+                    Text(render(sections[i].trimmingCharacters(in: .newlines)))
+                        .tint(FlightDeck.inlineCode)
+                        .environment(\.openURL, OpenURLAction { url in
+                            model.follow(url)
+                            return .handled
+                        })
                 }
             } else if let end = sections[i].firstIndex(of: "\n") {
                 let language = String(sections[i][..<end]).lowercased()
@@ -66,18 +72,25 @@ struct AssistantText: View {
         }
     }
 
-    private func inline(_ text: String) -> AttributedString {
-        let parts = text.components(separatedBy: "`")
-        guard parts.count > 1, parts.count % 2 == 1 else { return AttributedString(text) }
+    private func render(_ text: String) -> AttributedString {
         var result = AttributedString()
-        for (index, part) in parts.enumerated() {
-            var run = AttributedString(part)
-            if !index.isMultiple(of: 2) {
-                run.font = Font.system(size: 14, design: .monospaced)
-                run.foregroundColor = FlightDeck.inlineCode
-                run.backgroundColor = FlightDeck.field
+        for (index, line) in text.components(separatedBy: "\n").enumerated() {
+            if index > 0 { result += AttributedString("\n") }
+            let heading = line.prefix { $0 == "#" }.count
+            let isHeading = (1...6).contains(heading) && line.dropFirst(heading).first == " "
+            var body = isHeading ? String(line.dropFirst(heading + 1)) : line
+            if body.hasPrefix("- ") || body.hasPrefix("* ") { body = "•  " + body.dropFirst(2) }
+            var part = (try? AttributedString(markdown: body,
+                options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(body)
+            if isHeading { part.font = heading == 1 ? Font.title3.bold() : Font.headline }
+            for run in part.runs where run.inlinePresentationIntent?.contains(.code) == true {
+                let value = String(part[run.range].characters)
+                part[run.range].font = Font.system(size: 14, design: .monospaced)
+                part[run.range].foregroundColor = FlightDeck.inlineCode
+                part[run.range].backgroundColor = FlightDeck.field
+                part[run.range].link = WorkspaceReference.link(value)
             }
-            result += run
+            result += part
         }
         return result
     }
