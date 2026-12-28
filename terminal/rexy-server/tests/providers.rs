@@ -5343,6 +5343,10 @@ fn advisory_request_is_isolated_and_runs_alongside_its_parent() -> Result<(), Fa
     call("initialize", json!({"version":VERSION}))?;
     call("session.open", json!({"session":"shared"}))?;
     call(
+        "session.delegation",
+        json!({"session":"shared","mode":"ask"}),
+    )?;
+    call(
         "session.send",
         json!({"session":"shared","message_id":"scope","text":PRIVATE}),
     )?;

@@ -92,6 +92,7 @@ pub(crate) struct Server {
 }
 
 pub(crate) struct WorkspaceContext {
+    pub(crate) delegation: crate::delegation::Policy,
     pub(crate) memory: MemoryStore,
     pub(crate) history: crate::workspace_history::History,
     pub(crate) identity: String,
@@ -526,10 +527,15 @@ impl Server {
                             crate::mode::DELEGATION,
                             mode.name(),
                         )
-                        .map_err(|error| store_error(&error))?;
+                        .map_err(|error| match error {
+                            Error::RetryBusy => rpc_error(
+                                -32006,
+                                "Finish or pause this turn before changing delegation.",
+                            ),
+                            _ => store_error(&error),
+                        })?;
                 }
-                let mode = crate::mode::delegation(&self.store, &session)
-                    .map_err(|error| store_error(&error))?;
+                let mode = self.delegation_mode(&session)?;
                 Ok(json!({"mode":mode}))
             }
             Call::SessionVerification { session, enabled } => {
@@ -1726,6 +1732,13 @@ impl Server {
             }))
     }
 
+    fn delegation_mode(&self, session: &str) -> Result<rexy_protocol::DelegationMode, RemoteError> {
+        self.workspace
+            .delegation
+            .mode(&self.store, session)
+            .map_err(|error| store_error(&error))
+    }
+
     fn child_reviews(
         &self,
         session: &str,
@@ -1753,8 +1766,10 @@ impl Server {
         let mut reviews = Vec::new();
         for child in children {
             let proposal_attempt = self.pending_patch(session, &child)?;
-            if child.suspension.is_some() || proposal_attempt.is_some() {
+            let running = child.status == harness_store::GoalStatus::Running;
+            if running || child.suspension.is_some() || proposal_attempt.is_some() {
                 reviews.push(rexy_protocol::ChildReview {
+                    running,
                     parent_goal: child.parent_goal,
                     parent_attempt: child.parent_attempt,
                     child_goal: child.goal_id,
@@ -1879,10 +1894,7 @@ impl Server {
                 .filter(|child| child.suspension.is_some())
                 .count(),
             child_reviews,
-            delegation: Some(
-                crate::mode::delegation(&self.store, session)
-                    .map_err(|error| store_error(&error))?,
-            ),
+            delegation: Some(self.delegation_mode(session)?),
             verification: Some(crate::mode::verification_requested(&self.store, session)),
             work_goal: if more { None } else { self.work_goal(session) },
             updates: saved.updates,

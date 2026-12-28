@@ -476,12 +476,12 @@ fn knowledge_tab_completes_init_without_creating_anything() -> io::Result<()> {
 
 #[test]
 fn delegation_mode_inspects_and_updates_only_the_current_session() -> io::Result<()> {
-    use rexy_protocol::DelegationMode::{Ask, Auto, Manual};
+    use rexy_protocol::DelegationMode::{Ask, Auto, Manual, Off};
     let (connection, calls) = Connection::test_requests();
     let mut app = App::new(None, Ui::default());
     app.phase = Phase::Ready;
     app.session = Some("parent".into());
-    for mode in [None, Some(Manual), Some(Ask), Some(Auto)] {
+    for mode in [None, Some(Manual), Some(Ask), Some(Auto), Some(Off)] {
         let text = mode.map_or_else(
             || "/delegation".to_owned(),
             |value| format!("/delegation {}", value.name()),

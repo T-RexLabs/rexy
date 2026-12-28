@@ -1,5 +1,6 @@
 //! Check the saved parent request before any assignment reaches a child worker.
 
+use super::Policy;
 use crate::access::Access;
 use harness_runtime::{
     gateway::{InvocationSource, TurnContext},
@@ -25,7 +26,7 @@ const LIMIT: &str = "delegation_limit_continue_alone";
 pub(crate) struct Gate {
     access: Arc<Access>,
     enabled: Arc<AtomicBool>,
-    project: bool,
+    policy: Policy,
     offline: bool,
     model: String,
     workers: usize,
@@ -44,7 +45,7 @@ impl Gate {
     pub(crate) fn new(
         access: Arc<Access>,
         enabled: Arc<AtomicBool>,
-        project: bool,
+        policy: Policy,
         offline: bool,
         model: String,
         workers: usize,
@@ -52,7 +53,7 @@ impl Gate {
         Self {
             access,
             enabled,
-            project,
+            policy,
             offline,
             model,
             workers,
@@ -108,14 +109,17 @@ impl Gate {
             .map_err(|_| UNAVAILABLE)?
             .filter(|(sequence, _)| *sequence == source)
             .ok_or(UNAVAILABLE)?;
-        let mode = crate::mode::delegation(store, session).map_err(|_| UNAVAILABLE)?;
+        let mode = self.policy.mode(store, session).map_err(|_| UNAVAILABLE)?;
+        if mode == DelegationMode::Off {
+            return Err("delegation_disabled");
+        }
         let prompt = std::str::from_utf8(&prompt)
             .map_err(|_| UNAVAILABLE)?
             .trim_start();
         let fixture =
             self.offline && (prompt.starts_with(":delegate ") || prompt.starts_with(":explore "));
         let direct = fixture || explicit(prompt);
-        if mode == DelegationMode::Manual && !direct && !self.project {
+        if mode == DelegationMode::Manual && !direct && !self.policy.project {
             return Err("delegation_manual_continue_alone");
         }
 
@@ -174,7 +178,13 @@ impl Gate {
 
 // Keep the full schemas out of ordinary requests and the initial planning turn.
 // The gateway still checks authority against the exact saved action at dispatch.
-pub(crate) fn offer(store: &harness_store::Store, session: &str) -> bool {
+pub(crate) fn offer(store: &harness_store::Store, session: &str, policy: Policy) -> bool {
+    if !policy
+        .mode(store, session)
+        .is_ok_and(|mode| mode != DelegationMode::Off)
+    {
+        return false;
+    }
     let Ok(Some((source, message))) = store.latest_user_message_through(session, i64::MAX) else {
         return false;
     };

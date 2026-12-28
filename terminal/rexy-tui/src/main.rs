@@ -116,7 +116,7 @@ struct SubAgentOptions {
     /// Allow implementation sub-agents to prepare private patches for review.
     #[arg(long, requires = "sub_agents")]
     implementation_sub_agents: bool,
-    /// Maximum number of sub-agents that can run concurrently (default: 1).
+    /// Maximum number of sub-agents that can run concurrently (default: 5).
     #[arg(long, requires = "sub_agents", value_parser = clap::value_parser!(u8).range(1..=16))]
     sub_agent_workers: Option<u8>,
     /// Allow read-only sub-agents in this one workspace-relative directory.

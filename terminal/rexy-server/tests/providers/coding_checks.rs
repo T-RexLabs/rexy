@@ -1068,6 +1068,10 @@ fn implementation_proposal_stays_private_until_approved() -> Result<(), Failure>
     call("initialize", json!({"version":VERSION}))?;
     call("session.open", json!({"session":"shared"}))?;
     call(
+        "session.delegation",
+        json!({"session":"shared","mode":"ask"}),
+    )?;
+    call(
         "session.send",
         json!({"session":"shared","message_id":"fix","text":"Use a sub-agent to fix parent-only-marker"}),
     )?;

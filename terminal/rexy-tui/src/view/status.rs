@@ -34,6 +34,7 @@ impl Spinner {
 
 #[derive(Default)]
 pub(super) struct WorkStatus<'a> {
+    pub(super) agents: Option<String>,
     pub(super) label: Cow<'a, str>,
     pub(super) spinner: Option<Spinner>,
     pub(super) elapsed_ms: Option<u64>,
@@ -45,6 +46,10 @@ pub(super) struct WorkStatus<'a> {
 }
 
 impl WorkStatus<'_> {
+    pub(super) fn visible(&self) -> bool {
+        !self.label.is_empty() || self.agents.is_some()
+    }
+
     pub(super) fn details(&self) -> String {
         let mut details = String::new();
         if let Some(elapsed) = self.elapsed_ms.filter(|_| self.timer == PanelStyle::Plain) {
@@ -74,9 +79,15 @@ pub(super) fn elapsed_label(ms: u64) -> String {
 
 pub(super) fn activity_status(app: &App, now_ms: i64) -> WorkStatus<'_> {
     let (label, shortcut, action) = current_work(app);
+    let agents = if app.replaying || app.pending_label().is_some() || app.sending_prompt() {
+        None
+    } else {
+        running_agents(app)
+    };
     let queued = app.conversation.as_ref().map_or(0, |view| view.waiting);
     if label.is_empty() && queued != 0 {
         return WorkStatus {
+            agents,
             label: format!("{queued} queued").into(),
             ..WorkStatus::default()
         };
@@ -100,6 +111,7 @@ pub(super) fn activity_status(app: &App, now_ms: i64) -> WorkStatus<'_> {
     };
     let style = app.ui.theme.components.activity;
     WorkStatus {
+        agents,
         label,
         spinner: if running {
             Spinner::at(now_ms, style)
@@ -113,6 +125,21 @@ pub(super) fn activity_status(app: &App, now_ms: i64) -> WorkStatus<'_> {
         shortcut,
         action,
     }
+}
+
+fn running_agents(app: &App) -> Option<String> {
+    let mut running = app.child_reviews.iter().filter(|child| child.running);
+    let first = running.next()?;
+    let count = 1 + running.count();
+    Some(if count == 1 {
+        let task = first
+            .assignment
+            .as_deref()
+            .map_or_else(String::new, |text| format!(" · {}", single_line(text)));
+        format!("Sub-agent #{} working{task}", first.child_goal)
+    } else {
+        format!("{count} sub-agents working · /sub-agents")
+    })
 }
 
 pub(super) fn current_work(app: &App) -> (Cow<'_, str>, &'static str, &'static str) {

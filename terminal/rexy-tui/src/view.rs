@@ -57,6 +57,7 @@ pub(crate) struct Viewport {
     pub(crate) goal: Option<Rect>,
     pub(crate) progress: Option<Rect>,
     pub(crate) pending: Option<Rect>,
+    pub(crate) agents: Option<Rect>,
     pub(crate) review_target: Option<crate::app::inline::Target>,
     pub(crate) review_scroll: u16,
     pub(crate) review_next_page: Option<u16>,
@@ -184,7 +185,7 @@ pub(crate) fn draw_in(
     let available = area
         .height
         .saturating_sub(header_rows + composer_rows + status_rows);
-    let show_activity = composer_rows > 0 && !activity.label.is_empty();
+    let show_activity = composer_rows > 0 && activity.visible();
     let activity_padding = u16::from(show_activity && available >= 6);
     let show_goal =
         composer_rows > 0 && header_rows > 1 && app.work_goal.is_some() && !app.has_surface();

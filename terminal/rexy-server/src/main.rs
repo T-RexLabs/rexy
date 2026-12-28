@@ -257,7 +257,7 @@ fn serve_workspace(
     let delegation_gate = delegation::Gate::new(
         access.clone(),
         children_enabled,
-        config.project_delegation,
+        config.delegation,
         config.offline,
         config.info.model.clone(),
         sub_agent_workers.len(),
@@ -316,7 +316,10 @@ fn serve_workspace(
                 .transpose()
                 .map_err(|error| error.to_string())?;
             gateway
-                .register_turn_tool(delegation::Spawn::Advisory(delegation_store))
+                .register_turn_tool(delegation::Spawn(
+                    delegation::Role::Advisory(delegation_store),
+                    config.delegation,
+                ))
                 .map_err(|error| error.to_string())?;
             let cancellation_store = delegation_enabled
                 .then(|| Store::open(&config.database))
@@ -344,7 +347,10 @@ fn serve_workspace(
                 .transpose()
                 .map_err(|error| error.to_string())?;
             gateway
-                .register_turn_tool(delegation::Spawn::Explorer(explorer_store))
+                .register_turn_tool(delegation::Spawn(
+                    delegation::Role::Explorer(explorer_store),
+                    config.delegation,
+                ))
                 .map_err(|error| error.to_string())?;
             let implementation_store = implementation_policy
                 .clone()
@@ -352,7 +358,10 @@ fn serve_workspace(
                 .transpose()
                 .map_err(|error| error.to_string())?;
             gateway
-                .register_turn_tool(implementation::Spawn(implementation_store))
+                .register_turn_tool(implementation::Spawn(
+                    implementation_store,
+                    config.delegation,
+                ))
                 .map_err(|error| error.to_string())?;
             knowledge::register(&mut gateway, &workspace, &worker_knowledge)
                 .map_err(|error| error.to_string())?;
@@ -360,13 +369,7 @@ fn serve_workspace(
                 let mut status = worker_readiness.host_status(host_commands);
                 let mode = crate::mode::get(store, session).ok();
                 status["workspace_mode"] = serde_json::json!(mode);
-                status["delegation"] = serde_json::json!({
-                    "mode": crate::mode::delegation(store, session).ok(),
-                    "project_requested": config.project_delegation,
-                });
-                if let Ok(Some(stops)) = delegation::suspended_assignments(store, session) {
-                    status["delegation"]["suspended"] = stops;
-                }
+                status["delegation"] = config.delegation.status(store, session);
                 let profile = crate::mode::profile(store, session).ok();
                 status["command"]["reviewer"] = reviewer.into();
                 if reviewer == "automatic_with_escalation"
@@ -492,6 +495,7 @@ fn serve_workspace(
         handle.thread().clone(),
         drafts,
         app::WorkspaceContext {
+            delegation: config.delegation,
             progress,
             memory,
             history,

@@ -44,6 +44,7 @@ pub(super) struct Settings {
     memory: Option<MemoryPolicy>,
     extensions: Option<crate::extensions::Settings>,
     worker: Option<WorkerSettings>,
+    pub(super) delegation: Option<DelegationSettings>,
     checks: Option<crate::commands::ProjectChecks>,
     permissions: Option<Permissions>,
     #[serde(default)]
@@ -154,6 +155,14 @@ impl Permissions {
 
 #[derive(Clone, Copy, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(super) struct DelegationSettings {
+    #[serde(default)]
+    pub(super) mode: rexy_protocol::DelegationMode,
+    pub(super) max_workers: Option<u8>,
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct WorkerSettings {
     pub(crate) tool_calls: Option<NonZeroU32>,
     pub(crate) tokens: Option<NonZeroU32>,
@@ -257,6 +266,9 @@ impl Settings {
             crate::knowledge::Roots::resolve(workspace, &settings.knowledge, project_knowledge)?;
         if let Some(project) = project {
             settings.sources.project = true;
+            if project.delegation.is_some() {
+                return Err("Set delegation in your user configuration.".into());
+            }
             if project.routing.is_some()
                 || project
                     .conversation
@@ -1502,6 +1514,13 @@ fn read(path: &Path) -> Result<Settings, Failure> {
         .map_err(|_| invalid())?;
     let has_hooks = take_hooks(&value).map_err(|_| invalid())?;
     let mut settings: Settings = engine.lua().from_value(value).map_err(|_| invalid())?;
+    if settings
+        .delegation
+        .and_then(|policy| policy.max_workers)
+        .is_some_and(|count| !(1..=16).contains(&count))
+    {
+        return Err("delegation.max_workers must be an integer from 1 to 16.".into());
+    }
     if has_hooks {
         // Hooks run later in the restricted runner, which evaluates the file again.
         settings
@@ -1640,6 +1659,33 @@ mod tests {
             trusted.config_sources(true, true).startup_model,
             Some(StartupModelSource::Offline)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_user_can_set_delegation_defaults() -> Result<(), Failure> {
+        let root = tempfile::tempdir()?;
+        let user = root.path().join("init.lua");
+        for invalid in [
+            "max_workers = 0",
+            "max_workers = 17",
+            "max_workers = 1.5",
+            "mode = 'always'",
+            "workers = 4",
+        ] {
+            std::fs::write(&user, format!("return {{ delegation = {{ {invalid} }} }}"))?;
+            assert!(
+                Settings::load(Some(&user), root.path(), false).is_err(),
+                "{invalid}"
+            );
+        }
+        std::fs::write(&user, "return { delegation = { mode = 'off' } }")?;
+        std::fs::create_dir(root.path().join(".rexy"))?;
+        std::fs::write(
+            root.path().join(".rexy/config.lua"),
+            "return { delegation = { mode = 'auto' } }",
+        )?;
+        assert!(Settings::load(Some(&user), root.path(), true).is_err());
         Ok(())
     }
 

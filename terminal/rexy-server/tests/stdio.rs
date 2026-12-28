@@ -1730,11 +1730,42 @@ fn sub_agent_worker_limit_allows_two_overlapping_runs() -> Result<()> {
 }
 
 #[test]
+fn delegation_default_and_session_override_survive_restart() -> Result<()> {
+    use rexy_protocol::DelegationMode::{Ask, Auto, Off};
+    let root = tempfile::tempdir()?;
+    let user = root.path().join("user.lua");
+    let options = ["--config", user.to_str().ok_or("config path")?];
+    fs::write(
+        &user,
+        "return { delegation = { mode = 'ask', max_workers = 3 } }",
+    )?;
+    let mut server = Server::with_options(root.path(), 0, &options)?;
+    for session in ["custom", "inherited"] {
+        server.open(session)?;
+        assert_eq!(server.history(session, 0)?.delegation, Some(Ask));
+    }
+    server.call(&Call::SessionDelegation {
+        session: "custom".into(),
+        mode: Some(Off),
+    })?;
+    drop(server);
+    fs::write(&user, "return { delegation = { max_workers = 5 } }")?;
+    let mut server = Server::with_options(root.path(), 0, &options)?;
+    assert_eq!(server.history("custom", 0)?.delegation, Some(Off));
+    assert_eq!(server.history("inherited", 0)?.delegation, Some(Auto));
+    Ok(())
+}
+
+#[test]
 fn approval_cannot_start_a_second_request() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut server = Server::start(root.path(), 0)?;
     server.open("parent")?;
     let mut cursor = 0;
+    server.call(&Call::SessionDelegation {
+        session: "parent".into(),
+        mode: Some(rexy_protocol::DelegationMode::Ask),
+    })?;
     let mut previous = None;
     for (id, approve) in [("first", true), ("next", false)] {
         server.send(

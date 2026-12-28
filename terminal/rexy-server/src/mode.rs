@@ -42,10 +42,13 @@ pub(crate) const DELEGATION: &str = "rexy.delegation";
 pub(crate) fn delegation(
     store: &Store,
     session: &str,
+    default: rexy_protocol::DelegationMode,
 ) -> Result<rexy_protocol::DelegationMode, Error> {
     use rexy_protocol::DelegationMode;
     match store.session_preference(session, DELEGATION)?.as_deref() {
-        None | Some("ask") => Ok(DelegationMode::Ask),
+        None => Ok(default),
+        Some("ask") => Ok(DelegationMode::Ask),
+        Some("off") => Ok(DelegationMode::Off),
         Some("manual") => Ok(DelegationMode::Manual),
         Some("auto") => Ok(DelegationMode::Auto),
         Some(_) => Err(Error::InvalidInput("delegation mode")),

@@ -199,9 +199,17 @@ Run `cargo test --locked -p rexy-tui --bin rexy -- app::inline:: view::tests::li
 
 In an isolated offline terminal, bare Enter left an outside read and a command pending. Selecting **Allow once** and pressing Enter returned the fixture text and ran the command once. **Review diff** showed the new file without creating it. A applied it. In a separate scripted provider session, **Review patch** opened the frontend diff while `static/app.js` was absent. A created it and preserved the parent's `app.py`. The provider test `parent_builds_backend_while_child_prepares_frontend` also checked that the pending review cleared after approval. An explorer that exhausted its model calls left a stop reason below the parent reply.
 
+### Automatic delegation and worker limits
+
+Before the change, `ordinary_session_delegates_automatically_after_planning` observed `ask` on a fresh session. The same provider test now observes `auto`. The initial request includes planning guidance. After the plan, two child requests reach the local provider while the parent is active. The server reports both running without a pending access request.
+
+Run `cargo test --locked -p rexy-server --bin rexy-server --test providers --test stdio -- delegation worker_pool_respects approval_cannot_start_a_second_request`. Off hides delegation tools for direct and planned work. An explicit override survives restart while an unconfigured session follows the updated user default. An attempt to change the policy during an active turn now asks the user to finish or pause. Malformed limits and project overrides fail at startup.
+
+With a scripted loopback provider, two sessions each submitted three distinct assignments. Holding the child replies open showed five running and one queued. A user limit of two gave two running and four queued. All six completed in each case. The tests exercise scheduling and permissions. They do not measure live model decisions.
+
 ### Group approval
 
-With an isolated 110 × 35 terminal and a scripted local provider, a normal startup without sub-agent flags reported Ask. The first request proposed two advisory assignments. F7 showed both questions, their benefits, the model and the quota warning. D produced two declined entries and zero child calls. For a new request, F7 and A started two child calls. The provider tests also retried the declined proposal. The server refused the retry without another review.
+With an isolated 110 × 35 terminal and a scripted local provider, the session used Ask. The first request proposed two advisory assignments. F7 showed both questions, their benefits, the model and the quota warning. D produced two declined entries and zero child calls. For a new request, F7 and A started two child calls. The provider tests also retried the declined proposal. The server refused the retry without another review.
 
 Advertising all sub-agent tools on the initial turn caused the 24,000-token verification recovery test to fail. After limiting tool availability to a direct instruction or a saved plan, `invalid_task_review_continues_unverified_and_reopens_the_diagnostic` passed with its original limits and verification rules.
 

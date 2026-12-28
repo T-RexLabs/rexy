@@ -23,19 +23,17 @@ pub(super) const VERIFICATION_CHOICES: [(&str, &str, bool); 2] = [
 ];
 use rexy_protocol::DelegationMode;
 
-pub(super) const DELEGATION_CHOICES: [(DelegationMode, &str); 3] = [
+pub(super) const DELEGATION_CHOICES: [(DelegationMode, &str); 4] = [
     (
-        DelegationMode::Ask,
-        "Review sub-agents once per request (default)",
+        DelegationMode::Auto,
+        "Start independent assignments automatically",
     ),
+    (DelegationMode::Ask, "Review each group before it starts"),
     (
         DelegationMode::Manual,
         "Require a direct instruction to delegate",
     ),
-    (
-        DelegationMode::Auto,
-        "Allow independent work without asking",
-    ),
+    (DelegationMode::Off, "Do not start new sub-agents"),
 ];
 
 const KNOWLEDGE_INIT: &str = "init";
@@ -518,7 +516,7 @@ impl App {
             .find(|(mode, _)| mode.name() == arguments)
             .map(|(mode, _)| *mode);
         if mode.is_none() && !arguments.is_empty() {
-            self.error = Some("Use /delegation manual, ask or auto.".into());
+            self.error = Some("Use /delegation auto, ask, manual or off.".into());
             return Ok(false);
         }
         self.session_call(

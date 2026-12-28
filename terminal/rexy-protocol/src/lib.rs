@@ -118,10 +118,12 @@ pub enum DelegationMode {
     /// Require a direct owner or trusted project instruction.
     Manual,
     /// Review the proposed group before dispatch.
-    #[default]
     Ask,
     /// Allow eligible independent assignments without a review prompt.
+    #[default]
     Auto,
+    /// Do not start new assignments for this session.
+    Off,
 }
 
 impl DelegationMode {
@@ -132,6 +134,7 @@ impl DelegationMode {
             Self::Manual => "manual",
             Self::Ask => "ask",
             Self::Auto => "auto",
+            Self::Off => "off",
         }
     }
 }
@@ -1105,6 +1108,9 @@ pub struct ChildReview {
     pub parent_attempt: i64,
     /// Child goal for inspection.
     pub child_goal: i64,
+    /// True while the child holds a worker lease.
+    #[serde(default)]
+    pub running: bool,
     /// Short assignment text without the private context.
     pub assignment: Option<String>,
     /// Reason a worker stopped without a pending continuation.

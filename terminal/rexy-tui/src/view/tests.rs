@@ -2965,6 +2965,31 @@ fn blocking_reply_is_visible_once_in_the_question_and_remains_in_history() -> io
 }
 
 #[test]
+fn live_assignment_keeps_the_composer_and_parent_status_visible() -> io::Result<()> {
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("parent".into());
+    app.phase = Phase::Running;
+    app.composer = Composer::at_end("Keep this draft".into());
+    app.child_reviews = serde_json::from_value(serde_json::json!([
+        {"parent_goal":1, "parent_attempt":1, "child_goal":2, "running":true,"assignment":"Build the frontend"}
+    ]))?;
+    for (width, height) in [(110, 35), (64, 16)] {
+        let display = screen(&app, width, height)?;
+        for item in [
+            "Sub-agent #2 working",
+            "Build the frontend",
+            "Keep this draft",
+        ] {
+            assert!(display.contains(item), "{display}");
+        }
+        assert!(!display.contains("Start once"));
+    }
+    app.child_reviews[0].running = false;
+    assert!(!screen(&app, 110, 35)?.contains("Sub-agent #2 working"));
+    Ok(())
+}
+
+#[test]
 fn live_delegation_shows_scope_before_any_key() -> io::Result<()> {
     let (connection, calls) = crate::connection::Connection::test_requests();
     let mut app = App::new(None, Ui::default());

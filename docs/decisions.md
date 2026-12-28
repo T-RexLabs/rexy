@@ -508,9 +508,11 @@ A native test that starts Seatbelt can fail under a second Seatbelt policy. Gran
 
 The embedded Cedar policy keeps ordinary approvals and reusable grants confined. It blocks escalation in Restricted and when the host cannot grant unrestricted network access. Existing automatic review assumes offline execution. Only the operator can opt into independent review of eligible escalations in Trusted. The reviewer receives the actual file and network scope. A decision covers one invocation in the live workspace. It does not bind the contents of scripts or dependencies. The independent verifier and its evidence rules are unchanged.
 
-## Review one proposed group for each user message
+## Set delegation policy once and admit one group per user message
 
-Rexy can identify independent work while it plans. A user should be able to describe the result without selecting worker flags. Starting extra model calls can consume quota and expose workspace content. Ask is the default session preference. Manual requires an instruction and Auto permits eligible proposals without a review. The model judges the benefit. The server checks the saved request, plan, assignments and file scopes before it admits any child.
+Rexy can identify independent work while it plans. A user should be able to describe the result without selecting worker flags. Starting extra model calls can consume quota and expose workspace content. A launch prompt for every request interrupted explicitly delegated work. Auto now permits eligible proposals by default. Ask restores group review, Manual requires an instruction and Off blocks new assignments. A saved session preference overrides the user configuration. The workspace cannot change the user default or worker count.
+
+The server shares five workers across sessions by default. The separate admission limit remains four assignments per message. The first model input explains how a plan enables delegation. This keeps full tool schemas out of ordinary initial requests and gives the model the information it needs before it reports a missing capability. The model judges the benefit. The server checks the saved request, plan, assignments and file scopes before it admits any child.
 
 The decision applies to a single saved model response. An earlier dispatch for the same owner message blocks another group, including after a decline or restart. This can leave part of a group unstarted after an interruption. A new request can propose work again. Ordinary startup excludes earlier child jobs, even when a new group activates the workers. Resuming queued work requires an explicit server option.
 

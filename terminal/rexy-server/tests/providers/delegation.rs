@@ -54,9 +54,17 @@ fn propose(
     let (socket, _, body) = if text.starts_with("Use sub-agents") {
         first
     } else {
-        assert!(!model_projection(&first.2)?["turn_tools"]
-            .to_string()
-            .contains("subagent.spawn"));
+        let model = model_projection(&first.2)?;
+        assert!(!model["turn_tools"].to_string().contains("subagent.spawn"));
+        let policy = &work_state(&model)?["host"]["delegation"];
+        if policy["mode"] == "auto" || policy["mode"] == "ask" {
+            assert!(
+                policy["guidance"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("update_plan")),
+                "{policy}"
+            );
+        }
         let mut planning = plan();
         planning["calls"] = json!([{"name":"workspace.list","arguments":{"path":"."}}]);
         write_openai_stream(first.0, "openai-fixture", &planning.to_string())?;
@@ -71,10 +79,108 @@ fn propose(
 }
 
 #[test]
-fn ask_declines_the_group_once_and_rejects_repeated_calls() -> Result<(), Failure> {
+fn ordinary_session_delegates_automatically_after_planning() -> Result<(), Failure> {
     let (_root, listener, _server, mut call) = session_fixture()?;
     assert_eq!(
         call("session.delegation", json!({"session":"shared"}))?["mode"],
+        "auto"
+    );
+    propose(
+        &mut call,
+        &listener,
+        "parallel",
+        "Build the frontend and backend in parallel",
+        &plan(),
+    )?;
+    let mut requests = Vec::new();
+    for _ in 0..3 {
+        requests.push(read_provider_request(&listener)?);
+    }
+    let page = call("session.events", json!({"session":"shared","after":0}))?;
+    assert!(page.get("access").is_none_or(Value::is_null));
+    let active = page["child_reviews"].as_array().ok_or("Missing activity")?;
+    assert_eq!(active.len(), 2);
+    assert!(active.iter().all(|row| row["running"] == true));
+    assert_eq!(
+        call("session.children", json!({"session":"shared"}))?
+            .as_array()
+            .ok_or("Missing children")?
+            .len(),
+        2
+    );
+    Ok(())
+}
+
+#[test]
+fn off_hides_delegation_even_after_a_direct_request_and_plan() -> Result<(), Failure> {
+    let (_root, listener, _server, mut call) = session_fixture()?;
+    call(
+        "session.delegation",
+        json!({"session":"shared","mode":"off"}),
+    )?;
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"disabled","text":"Use sub-agents to build a record manager"}),
+    )?;
+    let mut planning = plan();
+    planning["calls"] = json!([{"name":"workspace.list","arguments":{"path":"."}}]);
+    for reply in [planning.to_string(), "Working alone.".to_owned()] {
+        let (socket, _, body) = read_provider_request(&listener)?;
+        let model = model_projection(&body)?;
+        assert!(!model["turn_tools"].to_string().contains("subagent."));
+        assert_eq!(work_state(&model)?["host"]["delegation"]["mode"], "off");
+        write_openai_stream(socket, "openai-fixture", &reply)?;
+    }
+    wait_for_reply(&mut call, "Working alone.")?;
+    assert_eq!(
+        call("session.children", json!({"session":"shared"}))?,
+        json!([])
+    );
+    Ok(())
+}
+
+#[test]
+fn changing_delegation_during_an_active_turn_explains_how_to_retry() -> Result<(), Failure> {
+    let (_root, listener, _server, mut call) = session_fixture()?;
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"late","text":"Use sub-agents to design a record manager"}),
+    )?;
+    let (socket, _, body) = read_provider_request(&listener)?;
+    assert!(model_projection(&body)?["turn_tools"]
+        .to_string()
+        .contains("subagent.spawn"));
+    let error = call(
+        "session.delegation",
+        json!({"session":"shared","mode":"off"}),
+    )
+    .err()
+    .ok_or("Unexpected change during an active turn")?;
+    assert!(
+        error.to_string().contains("Finish or pause this turn"),
+        "{error}"
+    );
+    assert_eq!(
+        call("session.delegation", json!({"session":"shared"}))?["mode"],
+        "auto"
+    );
+    write_openai_stream(socket, "openai-fixture", "Working alone.")?;
+    wait_for_reply(&mut call, "Working alone.")?;
+    assert_eq!(
+        call("session.children", json!({"session":"shared"}))?,
+        json!([])
+    );
+    Ok(())
+}
+
+#[test]
+fn ask_declines_the_group_once_and_rejects_repeated_calls() -> Result<(), Failure> {
+    let (_root, listener, _server, mut call) = session_fixture()?;
+    assert_eq!(
+        call(
+            "session.delegation",
+            json!({"session":"shared","mode":"ask"})
+        )?["mode"],
         "ask"
     );
     propose(
@@ -298,7 +404,10 @@ fn parent_builds_backend_while_child_prepares_frontend() -> Result<(), Failure> 
         "Build the frontend and backend",
         &proposal,
     )?;
-    decide(&mut call, true, 1)?;
+    assert_eq!(
+        call("session.delegation", json!({"session":"shared"}))?["mode"],
+        "auto"
+    );
     let first = read_provider_request(&listener).map_err(|e| format!("first {e}"))?;
     let second = read_provider_request(&listener).map_err(|e| format!("second {e}"))?;
     let (parent, child) = if first.2.to_string().contains("child_goal_id") {

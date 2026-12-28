@@ -819,15 +819,28 @@ Press Ctrl+Q to close the client. The server continues to process admitted messa
 
 ## Experimental sub-agents
 
-Start Rexy as usual and describe the work. For example, “Build a record manager with a storage module, a command line interface and tests for both.” Rexy can propose independent assignments once it has saved a plan with at least two distinct steps and an acceptance outcome. Each proposed assignment must explain its benefit. The model decides whether delegation will help. Simple requests should stay with the parent.
+By default, Rexy can start independent work automatically. For example, one sub-agent can prepare the frontend while the parent implements the backend. The model sees the delegation rules from the first turn. For ordinary requests, the server offers the tools after a saved plan has at least two distinct steps and an acceptance outcome. Each assignment must explain its benefit. Simple requests should stay with the parent.
 
-Type `/delegation` to view or change the setting. Use `/sub-agents` to select an assignment. Press Enter to inspect it, P to inspect a pending patch or C to request cancellation of active work. Confirm cancellation with Y. The setting is saved for this session.
+Sub-agents use model quota. The defaults below apply to the workspace server. To change them, add a `delegation` table to the table returned by your user `init.lua`. Restart the server to reload it. Workspace configuration cannot set this policy.
+
+```lua
+return {
+  delegation = { mode = "auto", max_workers = 5 },
+}
+```
+
+Set `max_workers` to an integer from 1 to 16. The pool is shared across sessions. Extra work waits for a free worker. The limit of four assignments per message still applies.
+
+Type `/delegation` to inspect or override the mode for the current session. Finish or pause the current turn before changing it. An explicit session choice takes priority over the user setting and survives a restart. Changing the mode applies to new assignments. Use `/sub-agents` to inspect existing work.
+
+When a sub-agent runs, the activity area shows its assignment or the number running. Click this row or use `/sub-agents` to select an assignment. Press Enter to inspect it, P to inspect a pending patch or C to request cancellation. Confirm cancellation with Y.
 
 | Command | When a sub-agent can start |
 | --- | --- |
-| `/delegation ask` (default) | Read the assignments, model and quota notice. Select **Start once** or **Continue alone** and press Enter. Esc leaves the group pending. Use **Review sub-agent request** in Ctrl+P to return. |
+| `/delegation auto` (default) | Start eligible assignments without a launch prompt. |
+| `/delegation ask` | Read the assignments, model and quota notice. Select **Start once** or **Continue alone** and press Enter. Esc leaves the group pending. Use **Review sub-agent request** in Ctrl+P to return. |
 | `/delegation manual` | Give a direct instruction or enable a trusted project instruction. There is no separate approval prompt. |
-| `/delegation auto` | Rexy can start eligible assignments without an approval prompt. |
+| `/delegation off` | Block new assignments, including direct requests. |
 
 For a direct request, start the first line with `Use sub-agents to`, for example “Use sub-agents to review the API and the storage design independently.” This permits a proposal before a plan is saved. In Ask mode you still review the group. To request delegation for a trusted project, put `Rexy: use sub-agents` on its own line in `AGENTS.md` (or `CLAUDE.md` if there is no `AGENTS.md` in that directory) and start the server with `--workspace-config`. The project instruction still requires a plan and respects Ask mode.
 
@@ -835,7 +848,7 @@ One user message permits one group of up to four assignments. A decline applies 
 
 The parent handles questions for the group. **Waiting for sub-agent** means the parent will resume when the assignment reports back or the wait expires. You can still answer a pending question. If an assignment stops, Rexy shows the reason with the parent reply. Use **Inspect suspended sub-agents** in Ctrl+P for details.
 
-A normal launch allows advice and, in Work mode without tool-call hooks, private patch proposals. It can run two sub-agents at once and leaves earlier assignments queued. Use `rexy --standalone --sub-agents` to resume eligible work and select roles explicitly. On a shared server, pass the flags to the server. With `--sub-agents`, the default is advice only and one worker. Add `--implementation-sub-agents` for private patches or `--sub-agent-workers N` to select 1–16 workers. These flags keep the session policy for new requests.
+A normal launch allows advice and, in Work mode without tool-call hooks, private patch proposals. Earlier assignments stay queued after a restart. Use `rexy --standalone --sub-agents` to resume eligible work and select roles explicitly. On a shared server, pass the flags to the server. With `--sub-agents`, the default role is advice only. Add `--implementation-sub-agents` for private patches. Use `--sub-agent-workers N` to override the configured pool size for this server. These flags keep the session policy for new requests.
 
 To allow explorer sub-agents, add `--explorer-scope DIRECTORY` alongside `--sub-agents`. Explorers can read, list, and search inside that one workspace-relative directory. Paths are relative to the assigned directory, and searches do not apply Git ignore rules. Choose a directory whose contents may be sent to the configured model. Explorer scope is unavailable with tool-call hooks configured. Neither role can edit files or delegate further.
 

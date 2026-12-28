@@ -146,6 +146,14 @@ impl App {
         }
         if self
             .viewport
+            .agents
+            .is_some_and(|area| area.contains((column, row).into()))
+        {
+            self.delegation_command(crate::actions::Action::Children, "", connection)?;
+            return Ok(());
+        }
+        if self
+            .viewport
             .pending
             .is_some_and(|area| area.contains((column, row).into()))
         {

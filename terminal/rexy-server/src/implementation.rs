@@ -141,7 +141,10 @@ impl Policy {
     }
 }
 
-pub(crate) struct Spawn(pub(crate) Option<(Store, Arc<Policy>)>);
+pub(crate) struct Spawn(
+    pub(crate) Option<(Store, Arc<Policy>)>,
+    pub(crate) crate::delegation::Policy,
+);
 
 fn brief(arguments: &Value) -> Result<Brief, &'static str> {
     let brief = Brief::deserialize(arguments).map_err(|_| "invalid_delegation_brief")?;
@@ -178,7 +181,7 @@ impl TurnTool for Spawn {
     fn available_for(&self, store: &Store, session: &str) -> bool {
         self.0.is_some()
             && crate::mode::writable(store, session)
-            && crate::delegation::offer(store, session)
+            && crate::delegation::offer(store, session, self.1)
     }
 
     fn description(&self) -> &'static str {

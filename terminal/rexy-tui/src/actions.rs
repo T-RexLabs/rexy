@@ -212,7 +212,7 @@ pub(crate) const BUILTINS: &[Builtin] = &[
     Builtin {
         action: Action::Delegation,
         name: "delegation",
-        description: "View sub-agent permissions or set manual, ask or auto",
+        description: "View or set sub-agent delegation to auto, ask, manual or off",
         arguments: None,
     },
     Builtin {

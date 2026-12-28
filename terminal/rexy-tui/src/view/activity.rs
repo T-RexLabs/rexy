@@ -62,6 +62,27 @@ fn progress(frame: &mut Frame, app: &App, work: &mut Rect, padding: u16) -> Opti
     Some(area)
 }
 
+fn running_agents(
+    frame: &mut Frame,
+    app: &App,
+    status: &WorkStatus<'_>,
+    area: Rect,
+) -> Option<Rect> {
+    let label = status.agents.as_deref()?;
+    if area.is_empty() || (area.height < 3 && !status.label.is_empty()) {
+        return None;
+    }
+    let y = if status.label.is_empty() {
+        area.y + area.height / 2
+    } else {
+        area.bottom() - 1
+    };
+    let text = trim_menu_text(label, usize::from(area.width));
+    let row = Rect::new(area.x, y, u16::try_from(text.width()).ok()?, 1);
+    frame.render_widget(Line::styled(text, muted(&app.ui.theme.surface)), row);
+    Some(row)
+}
+
 /// Record the clickable counts and spinner delay, and return the visible shortcut.
 pub(super) fn render_activity(
     frame: &mut Frame,
@@ -75,6 +96,7 @@ pub(super) fn render_activity(
     if viewport.goal.is_some() && !area.is_empty() {
         viewport.progress = progress(frame, app, &mut area, padding);
     }
+    viewport.agents = running_agents(frame, app, status, area);
     if status.label.is_empty() || area.is_empty() {
         return "";
     }
