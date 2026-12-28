@@ -97,6 +97,9 @@ pub struct ChildStatus {
     /// Current attempt with a saved implementation proposal, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proposal_attempt: Option<i64>,
+    /// Stored proposal identity for checking its disposition without loading the diff.
+    #[serde(skip)]
+    pub proposal_payload: Option<String>,
     /// Advisory text already delivered to this parent, when available.
     pub reply: Option<String>,
 }
@@ -811,7 +814,8 @@ fn query_children(
                 ORDER BY stop.sequence DESC LIMIT 1
             ) END,
             CASE WHEN r.source = 'harness.delegation' AND json_valid(CAST(brief.bytes AS TEXT))
-                 THEN substr(json_extract(CAST(brief.bytes AS TEXT), '$.question'), 1, 512) END
+                 THEN substr(json_extract(CAST(brief.bytes AS TEXT), '$.question'), 1, 512) END,
+            proposal.payload_digest
          FROM child_sessions c JOIN goals g ON g.id = c.child_goal
          JOIN requests assignment ON assignment.id = g.request_id
          JOIN payloads brief ON brief.digest = assignment.payload_digest
@@ -838,6 +842,7 @@ fn query_children(
                 parent_attempt: row.get(4)?,
                 reply: row.get(5)?,
                 proposal_attempt: row.get(6)?,
+                proposal_payload: row.get(9)?,
                 assignment: row.get(8)?,
                 suspension: row
                     .get::<_, Option<String>>(7)?

@@ -354,11 +354,33 @@ fn parent_builds_backend_while_child_prepares_frontend() -> Result<(), Failure> 
     let (parent, _, _) =
         read_provider_request(&listener).map_err(|e| format!("parent delivery {e}"))?;
     write_openai_stream(parent, "openai-fixture", "Review the frontend.")?;
-    wait_for_reply(&mut call, "Review the frontend.")?;
+    let reply = wait_for_reply(&mut call, "Review the frontend.")?;
+    inspect_and_apply_frontend(&mut call, &reply["through"], &frontend)?;
+    assert_eq!(fs::read_to_string(frontend)?, "const todos = [];\n");
+    assert_eq!(fs::read_to_string(backend)?, "todos = []\n");
+    Ok(())
+}
+
+fn inspect_and_apply_frontend(
+    call: &mut Call,
+    through: &Value,
+    frontend: &std::path::Path,
+) -> Result<(), Failure> {
     let children = call("session.children", json!({"session":"shared"}))?;
     let child = &children[0];
     let mut ids = json!({"session":"shared","goal_id":child["parent_goal"],"attempt":child["parent_attempt"],
         "child_goal_id":child["goal_id"],"child_attempt":child["proposal_attempt"]});
+    let page = call(
+        "session.events",
+        json!({"session":"shared","after":through}),
+    )?;
+    assert_eq!(
+        page["child_reviews"][0]["child_goal"], child["goal_id"],
+        "{page}"
+    );
+    assert_eq!(page["child_reviews"][0]["proposal_attempt"], 1);
+    assert!(page["child_reviews"][0].get("diff").is_none());
+    assert!(child.get("proposal_payload").is_none());
     let review = call("session.sub_agent_proposal", ids.clone())?;
     assert_eq!(review["state"], "pending");
     assert!(!frontend.try_exists()?);
@@ -368,7 +390,10 @@ fn parent_builds_backend_while_child_prepares_frontend() -> Result<(), Failure> 
         call("session.sub_agent_proposal_decide", ids)?["state"],
         "applied"
     );
-    assert_eq!(fs::read_to_string(frontend)?, "const todos = [];\n");
-    assert_eq!(fs::read_to_string(backend)?, "todos = []\n");
+    let settled = call(
+        "session.events",
+        json!({"session":"shared","after":through}),
+    )?;
+    assert!(settled.get("child_reviews").is_none());
     Ok(())
 }

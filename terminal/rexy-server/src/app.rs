@@ -1726,18 +1726,74 @@ impl Server {
             }))
     }
 
-    fn suspended_children(&self, session: &str, more: bool) -> Result<usize, Error> {
-        if more || !self.store.current_request_has_children(session)? {
-            return Ok(0);
+    fn child_reviews(
+        &self,
+        session: &str,
+        more: bool,
+    ) -> Result<Vec<rexy_protocol::ChildReview>, RemoteError> {
+        if more
+            || !self
+                .store
+                .current_request_has_children(session)
+                .map_err(|error| store_error(&error))?
+        {
+            return Ok(Vec::new());
         }
-        let Some((source, _)) = self.store.latest_user_message(session)? else {
-            return Ok(0);
+        let Some((source, _)) = self
+            .store
+            .latest_user_message(session)
+            .map_err(|error| store_error(&error))?
+        else {
+            return Ok(Vec::new());
         };
-        let children = self.store.children_for_request(session, ACTOR, source)?;
-        Ok(children
-            .iter()
-            .filter(|child| child.suspension.is_some())
-            .count())
+        let children = self
+            .store
+            .children_for_request(session, ACTOR, source)
+            .map_err(|error| store_error(&error))?;
+        let mut reviews = Vec::new();
+        for child in children {
+            let proposal_attempt = self.pending_patch(session, &child)?;
+            if child.suspension.is_some() || proposal_attempt.is_some() {
+                reviews.push(rexy_protocol::ChildReview {
+                    parent_goal: child.parent_goal,
+                    parent_attempt: child.parent_attempt,
+                    child_goal: child.goal_id,
+                    assignment: child.assignment,
+                    suspension: child.suspension,
+                    proposal_attempt,
+                });
+            }
+        }
+        Ok(reviews)
+    }
+
+    // The edit ledger records the decision. A saved proposal alone can also
+    // represent a patch already applied or rejected in another terminal.
+    fn pending_patch(
+        &self,
+        session: &str,
+        child: &harness_store::ChildStatus,
+    ) -> Result<Option<i64>, RemoteError> {
+        let Some(attempt) = child.proposal_attempt else {
+            return Ok(None);
+        };
+        let Some(digest) = child
+            .proposal_payload
+            .as_deref()
+            .and_then(|id| id.strip_prefix("sha256:"))
+        else {
+            return Ok(None);
+        };
+        let parent = ParentLink {
+            session: session.into(),
+            goal_id: child.parent_goal,
+            attempt: child.parent_attempt,
+        };
+        let state = self
+            .edits
+            .proposal_state(&parent, (child.goal_id, attempt), digest)
+            .map_err(|error| edit_error(&error))?;
+        Ok((state == rexy_protocol::EditState::Pending).then_some(attempt))
     }
 
     fn task_roadmap(&self, session: &str, source: Option<i64>) -> Result<Value, RemoteError> {
@@ -1815,11 +1871,14 @@ impl Server {
             .conversation_view(session, after, through)
             .map_err(|error| store_error(&error))?;
         let (title, fallback_title) = self.read_session_titles(session)?;
+        let child_reviews = self.child_reviews(session, more)?;
         Ok(EventPage {
             question: self.pending_question(session, more)?,
-            suspended_children: self
-                .suspended_children(session, more)
-                .map_err(|error| store_error(&error))?,
+            suspended_children: child_reviews
+                .iter()
+                .filter(|child| child.suspension.is_some())
+                .count(),
+            child_reviews,
             delegation: Some(
                 crate::mode::delegation(&self.store, session)
                     .map_err(|error| store_error(&error))?,

@@ -1096,12 +1096,32 @@ pub struct Question {
     pub blocking: bool,
 }
 
+/// Current delegated work that warrants inspection. Never authorizes an edit.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ChildReview {
+    /// Parent goal that started this child.
+    pub parent_goal: i64,
+    /// Parent attempt that admitted the assignment.
+    pub parent_attempt: i64,
+    /// Child goal for inspection.
+    pub child_goal: i64,
+    /// Short assignment text without the private context.
+    pub assignment: Option<String>,
+    /// Reason a worker stopped without a pending continuation.
+    pub suspension: Option<String>,
+    /// Attempt with an undecided private patch, if present.
+    pub proposal_attempt: Option<i64>,
+}
+
 /// The result of scanning a page, including events hidden from the client.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct EventPage {
     /// Number of suspended child runs for the latest request.
     #[serde(default)]
     pub suspended_children: usize,
+    /// Current request only. Older servers provide just the suspension count.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub child_reviews: Vec<ChildReview>,
     /// Decision awaiting an answer, including after reconnect.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<Question>,
