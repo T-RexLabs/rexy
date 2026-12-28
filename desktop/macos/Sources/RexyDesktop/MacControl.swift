@@ -65,13 +65,19 @@ enum MacControl {
         guard pid > 0, pid != getpid(), AXIsProcessTrusted() else { return nil }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.2)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
         guard let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement],
-              windows.count <= 100,
-              let index = geometry.uniqueMatch(windows.map { frame(of: $0) ?? .null }) else { return nil }
+              windows.count <= 100 else { return nil }
+        var frames = [CGRect]()
+        for candidate in windows {
+            guard !Task.isCancelled, ContinuousClock.now < deadline else { return nil }
+            AXUIElementSetMessagingTimeout(candidate, 0.2)
+            frames.append(frame(of: candidate) ?? .null)
+        }
+        guard let index = geometry.uniqueMatch(frames) else { return nil }
         let window = windows[index]
         guard belongs(window, to: pid) else { return nil }
 
-        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
         var queue = [(window, 0)]
         var cursor = 0
         var elements = [WindowControl]()

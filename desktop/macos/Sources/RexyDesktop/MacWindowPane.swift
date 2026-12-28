@@ -168,6 +168,15 @@ struct MacWindowPane: View {
                         model.editor = window.annotation(tabID: tabID, selection: value)
                     }
                 }
+                Button {
+                    model.review.section = .notes
+                    model.tabs.patch = nil
+                    model.tabs.show(.changes)
+                } label: {
+                    Label("\(model.annotations.count)", systemImage: "bubble.left")
+                }
+                .buttonStyle(.plain)
+                .help("Review annotations")
                 Button("Stop Sharing") { window.stop() }
             }
         }

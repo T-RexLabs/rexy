@@ -183,7 +183,7 @@ private final class WindowOutput: NSObject, SCStreamOutput, SCStreamDelegate {
         case .blank, .suspended, .stopped:
             Task { @MainActor in deliver(.ended("Window unavailable. Restore it and choose it again.")) }
             return
-        case .complete: break
+        case .started, .complete: break
         default: return
         }
         // Never queue a backlog of frames while the main thread is busy.

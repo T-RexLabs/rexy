@@ -1,6 +1,6 @@
-import Observation
 import AppKit
 import ApplicationServices
+import Observation
 import RexyClient
 import ScreenCaptureKit
 
@@ -63,6 +63,7 @@ final class MacWindowModel: AnnotationSurface {
     }
 
     func stop() {
+        guard active || issue != nil else { return }
         capture?.stop()
         capture = nil
         choices = []
@@ -96,8 +97,10 @@ final class MacWindowModel: AnnotationSurface {
                 }) {
         guard !frozen, let frame, let source else { return }
         frozen = true
-        tool = .region
-        guard trusted, frame.canMatchControls else { return }
+        guard trusted, frame.canMatchControls else {
+            tool = .region
+            return
+        }
         let id = surfaceID
         let geometry = frame.geometry
         let pid = source.pid
@@ -112,9 +115,13 @@ final class MacWindowModel: AnnotationSurface {
     private func finishInspection(_ result: WindowControls?, for id: UUID) {
         guard surfaceID == id, frozen else { return }
         inspecting = false
-        guard let result, result.geometry == frame?.geometry else { return }
+        // The source may have moved during AX traversal. Never overlay conflicting geometry.
+        guard let result, result.geometry == frame?.geometry, result.geometry == latest?.geometry,
+              latest?.canMatchControls == true else {
+            if tool == .select { tool = .region }
+            return
+        }
         controls = result
-        if history.current == nil, tool == .region { tool = .select }
     }
 
     func enableControls() {

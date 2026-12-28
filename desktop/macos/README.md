@@ -4,7 +4,7 @@ This development build puts a real Rexy conversation beside a resizable workspac
 
 ## Run locally
 
-Use macOS 14 or newer, Xcode 16 or newer, Rustup and Python 3. Run from the repository root on the desktop branch.
+Use macOS 14 or newer, Xcode 16.2 or newer, Rustup and Python 3. Run from the repository root on the desktop branch.
 
 ~~~sh
 desktop/macos/build.sh

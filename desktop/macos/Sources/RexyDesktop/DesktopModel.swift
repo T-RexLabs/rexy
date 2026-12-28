@@ -111,6 +111,7 @@ final class DesktopModel: ObservableObject {
         guard !sending, !connecting, !review.deciding else { return }
         if url == root, self.offline == offline, sessionID != nil { return }
         guard confirmDiscard() else { return }
+        tabs.appWindow.stop()
         connecting = true
         stream?.cancel()
         Task {

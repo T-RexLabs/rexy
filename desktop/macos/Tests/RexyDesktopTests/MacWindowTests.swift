@@ -61,6 +61,31 @@ final class MacWindowTests: XCTestCase {
     }
 
     @MainActor
+    func testWindowMovedDuringInspectionKeepsOnlyTheFrozenRegionSurface() async throws {
+        let model = MacWindowModel()
+        let capture = WindowCapture()
+        model.connect(capture)
+        defer { model.stop() }
+        let rect = CGRect(x: 0, y: 0, width: 800, height: 600)
+        let first = try sample(rect)
+        let moved = try sample(rect.offsetBy(dx: 30, dy: 20))
+        capture.receive?(.sharing(WindowSource(pid: 77, bundleID: "org.test.Editor", name: "Editor")))
+        capture.receive?(.frame(first))
+        model.freeze(trusted: true) { _, geometry in
+            WindowControls(geometry: geometry, elements: [])
+        }
+        // Deliver the new position before yielding the main actor to the AX result.
+        capture.receive?(.frame(moved))
+        for _ in 0..<100 where model.inspecting { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(model.inspecting)
+        XCTAssertNil(model.controls)
+        XCTAssertEqual(model.tool, .region)
+        XCTAssertEqual(model.frame?.geometry, first.geometry)
+        model.resume()
+        XCTAssertEqual(model.frame?.geometry, moved.geometry)
+    }
+
+    @MainActor
     func testControlHoverMoveAndCommentStayOnFrozenSurface() async throws {
         let model = MacWindowModel()
         let capture = WindowCapture()
