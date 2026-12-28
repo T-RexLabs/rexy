@@ -145,3 +145,16 @@ extension WorkspaceTests {
         await server.close()
     }
 }
+
+extension WorkspaceTests {
+    func testCloseFromDifferentWorkerAfterFastExit() async throws {
+        let root = FileManager.default.temporaryDirectory
+        let connection = try await Task.detached {
+            try Connection(binary: URL(fileURLWithPath: "/usr/bin/true"), workspace: root,
+                           state: root, offline: true)
+        }.value
+        try await Task.sleep(for: .milliseconds(100))
+        await connection.close()
+        await connection.close()
+    }
+}

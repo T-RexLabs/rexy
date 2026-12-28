@@ -17,7 +17,15 @@ enum Helper {
         process.standardInput = stdin
         let task = Task.detached(priority: .userInitiated) {
             guard !Task.isCancelled else { throw CancellationError() }
-            try process.run()
+            let exited = DispatchGroup()
+            exited.enter()
+            process.terminationHandler = { _ in exited.leave() }
+            do { try process.run() }
+            catch {
+                process.terminationHandler = nil
+                exited.leave()
+                throw error
+            }
             // Keep diagnostics out of the JSON stream. Drain concurrently, retain a bounded prefix,
             // and expose only known error categories to avoid leaking credentials.
             let diagnosticText = Task.detached { () -> String in
@@ -39,7 +47,7 @@ enum Helper {
                 try? stdin.fileHandleForWriting.close()
                 try? stdout.fileHandleForReading.close()
                 if process.isRunning { process.terminate() }
-                process.waitUntilExit()
+                _ = exited.wait(timeout: .now() + 2)
             }
             try Task.checkCancellation()
             // The highlighter consumes the entire source before emitting any spans.
@@ -50,7 +58,7 @@ enum Helper {
                 result.append(chunk)
                 if result.count > 4 * 1024 * 1024 { throw ClientError(failure) }
             }
-            process.waitUntilExit()
+            guard exited.wait(timeout: .now() + timeout) == .success else { throw ClientError(failure) }
             let detail = await diagnosticText.value
             try Task.checkCancellation()
             guard process.terminationStatus == 0 else {

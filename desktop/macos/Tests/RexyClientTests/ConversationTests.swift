@@ -78,6 +78,11 @@ extension ConversationTests {
         let matches = await DesktopAction.sources(containing: "Into the wild.", in: root)
         XCTAssertEqual(matches.first?.id, "Hero.tsx")
         XCTAssertEqual(matches.first?.line, 2)
+        let alias = root.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: root)
+        defer { try? FileManager.default.removeItem(at: alias) }
+        let aliased = await DesktopAction.sources(containing: "Into the wild.", in: alias)
+        XCTAssertEqual(aliased.first?.id, "Hero.tsx")
     }
 }
 

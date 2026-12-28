@@ -56,6 +56,9 @@ public enum DesktopAction: Equatable, Sendable {
     }
 
     public static func sources(containing text: String, in root: URL) async -> [Match] {
+        // Foundation enumerates the real /private/var path even for a /var URL on macOS.
+        let root = root.resolvingSymlinksInPath().standardizedFileURL
+        let base = root.pathComponents
         let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey]
         guard !text.isEmpty, let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys,
                 options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return [] }
@@ -71,11 +74,14 @@ public enum DesktopAction: Equatable, Sendable {
             guard info.isRegularFile == true, let size = info.fileSize, size < 1_048_576,
                   Syntax.languages[url.pathExtension.lowercased()] != nil ||
                     ["vue","svelte","astro","md","mdx"].contains(url.pathExtension.lowercased()) else { continue }
+            let canonical = url.resolvingSymlinksInPath().standardizedFileURL
+            let components = canonical.pathComponents
+            guard components.starts(with: base), components.count > base.count else { continue }
             remaining -= size
-            guard let content = try? String(contentsOf: url, encoding: .utf8),
+            guard let content = try? String(contentsOf: canonical, encoding: .utf8),
                   let range = content.range(of: text, options: [.literal,.caseInsensitive]) else { continue }
             let line = content[..<range.lowerBound].utf8.lazy.filter { $0 == 10 }.count + 1
-            result.append(Match(id: url.pathComponents.dropFirst(root.pathComponents.count).joined(separator: "/"), line: line))
+            result.append(Match(id: components.dropFirst(base.count).joined(separator: "/"), line: line))
         }
         return result
     }

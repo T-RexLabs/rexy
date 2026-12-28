@@ -11,6 +11,7 @@ import Glibc
 final class Connection: @unchecked Sendable {
     private let queue = DispatchQueue(label: "rexy.server.stdio")
     private let child = Process()
+    private let exited = DispatchGroup()
     private let input: FileHandle
     private let output: FileHandle
     private var requestID = 0
@@ -34,7 +35,16 @@ final class Connection: @unchecked Sendable {
         if !offline { env["REXY_EMBEDDED_SETUP"] = "1" }
         child.environment = env
         child.standardError = FileHandle.nullDevice
-        try child.run()
+        // macOS waitUntilExit can remain in the launching thread's run loop when close
+        // runs on a different worker. Register before launch so fast exits also signal.
+        exited.enter()
+        child.terminationHandler = { [exited] _ in exited.leave() }
+        do { try child.run() }
+        catch {
+            child.terminationHandler = nil
+            exited.leave()
+            throw error
+        }
     }
 
     deinit {
@@ -46,12 +56,10 @@ final class Connection: @unchecked Sendable {
         await withCheckedContinuation { done in
             queue.async {
                 try? self.input.close()
-                let stop = DispatchWorkItem { [weak child = self.child] in
-                    if let child, child.isRunning { child.terminate() }
+                if self.exited.wait(timeout: .now() + 3) == .timedOut, self.child.isRunning {
+                    self.child.terminate()
+                    _ = self.exited.wait(timeout: .now() + 2)
                 }
-                DispatchQueue.global().asyncAfter(deadline: .now() + 3, execute: stop)
-                self.child.waitUntilExit()
-                stop.cancel()
                 try? self.output.close()
                 done.resume()
             }
