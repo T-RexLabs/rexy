@@ -652,6 +652,53 @@ mod tests {
     }
 
     #[test]
+    fn dense_literal_search_checks_for_interruption_in_batches(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let text = format!("{}åland\r\n", "x\n".repeat(65_536));
+        std::fs::write(root.path().join("dense.txt"), text)?;
+        let workspace = Workspace::open(root.path())?;
+        let Arguments::Search { path, options } =
+            Kind::Search.parse(&json!({"path":"dense.txt","query":"åland"}))?
+        else {
+            return Err("expected search arguments".into());
+        };
+        let checks = Cell::new(0);
+        let page = workspace
+            .search(&path, &options, &|| {
+                checks.set(checks.get() + 1);
+                false
+            })
+            .map_err(workspace::Error::code)?;
+        assert_eq!(
+            json!(page)["items"],
+            json!([{"path":"dense.txt","line":65537,"text":"åland"}])
+        );
+        assert!(checks.get() < 1024, "{} interruption checks", checks.get());
+        Ok(())
+    }
+
+    #[test]
+    fn resumed_search_keeps_context_before_the_cursor() -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let text = "åland\r\n\r\nåland\r\nslut";
+        std::fs::write(root.path().join("names.txt"), text)?;
+        let workspace = Workspace::open(root.path())?;
+        let page = search_page(
+            &workspace,
+            &json!({"path":"names.txt","query":"^åland$","regex":true,"context":2,
+                    "after":{"path":"names.txt","line":1}}),
+        )?;
+        assert_eq!(
+            page["items"],
+            json!([{"path":"names.txt","line":3,"text":"åland",
+            "context":"1: åland\n2: \n3: åland\n4: slut\n",
+            "revision":workspace::text_revision(text)}])
+        );
+        Ok(())
+    }
+
+    #[test]
     fn search_continuation_preserves_every_match_across_output_and_hit_limits(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;

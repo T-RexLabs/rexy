@@ -179,6 +179,27 @@ Upgrading a separate 500,009-event database preserved all rows in 41 application
 
 In a read-only trial with `gpt-6.2-sol` on ChatGPT and the OpenAI API, each build used three calls per account to find and read the correct release code. After appending 50,000 synthetic internal events and restarting, both builds recovered the original catalog, prompt, reply and search result. This checks recovery of a real model reply in a synthetic history.
 
+### Workspace file search
+
+The original literal search made 65,560 interruption checks to find one match after 65,536 short lines. The same file took 537 checks with batched polling. Literal scans check at least every 128 lines and at the next line boundary after approximately 8 KiB. Regex scans still check each line. A cancellation test stops each scan before it can record the next match. A separate test checks a resumed regex search across CRLF lines, including a blank line, Unicode text and context before the cursor.
+
+On macOS arm64 with Rust 1.89.0, both release builds included the session indexes. Each time is the median of seven offline searches from the saved tool intent to the saved result, at millisecond resolution. Both builds returned identical final pages for each case.
+
+| Search | Before (ms) | After (ms) |
+|---|---:|---:|
+| 8 files of 450,000 short lines each, no match | 310 | 41 |
+| Same line count, one match at the end of each file | 313 | 40 |
+| 8 files of 12,500 lines of 72 bytes each, no match | 17 | 16 |
+| 3,000 small files in one directory, no match | 55 | 44 |
+| 346 Rust source files, no match | 30 | 26 |
+| Same sources, first 100 matches for `fn` | 1 | 1 |
+
+The short lines contained `x` followed by LF. The late matches replaced the last line with `stringunlikely123` and CRLF. Each small file contained 20 lines of `hello`. The source fixture kept the directory structure under `sdk` and `terminal`. The no-match searches used `stringunlikely123`. With batched polling in both builds, two sets of 13 searches across 3,000 files gave medians of 47 and 50 ms before filename reuse and 46 and 43 ms after reuse.
+
+Thirteen additional offline searches produced identical saved result bytes across builds. These covered Unicode, clipped lines, path order, oversized files and the 8 MiB scan limit. In an isolated 110 × 35 offline terminal, `:search Aurora` displayed the correct file, line number and code.
+
+In read-only trials with `gpt-6.2-sol` on ChatGPT and the OpenAI API, each build used two model calls per account. Both builds sent identical initial requests per account, saved the same single match on line 450,001 and returned its release code. This checks retrieval on synthetic files. The timings above measure local search only.
+
 ### Command evidence and workspace limits
 
 In two macOS host sessions a foreground `sleep 65` produced no output. Previously the model waited for completion. At 60 seconds the automatic command returned a running result and the approved command sent one quiet notice. Each process finished once without a retry. The first approved run exposed an `Invalid saved finding` error when reading the notice. The corrected event reader returned the notice and the later completion. A shorter fixture checked that releasing the caller did not extend the deadline.
