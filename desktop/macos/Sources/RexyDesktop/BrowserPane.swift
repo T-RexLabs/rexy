@@ -156,7 +156,7 @@ struct BrowserPane: View {
             .help("Page zoom")
             .accessibilityLabel("Page zoom, \(browser.zoom) percent")
             Button {
-                model.tabs.show(.changes)
+                model.showNotes()
             } label: {
                 Label("\(model.annotations.count)", systemImage: "bubble.left")
             }

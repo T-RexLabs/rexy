@@ -175,9 +175,7 @@ struct MacWindowPane: View {
                     }
                 }
                 Button {
-                    model.review.section = .notes
-                    model.tabs.patch = nil
-                    model.tabs.show(.changes)
+                    model.showNotes()
                 } label: {
                     Label("\(model.annotations.count)", systemImage: "bubble.left")
                 }

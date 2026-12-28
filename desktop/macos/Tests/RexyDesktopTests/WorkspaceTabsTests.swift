@@ -21,6 +21,20 @@ final class WorkspaceTabsTests: XCTestCase {
     }
 
     @MainActor
+    func testReviewNotesLeavesAnyOpenPatchAndRevealsWorkspace() async {
+        _ = NSApplication.shared
+        let model = DesktopModel()
+        model.tabs.patch = URL(fileURLWithPath: "/sample.patch")
+        model.layout = .chat
+        model.review.section = .edits
+        model.showNotes()
+        XCTAssertNil(model.tabs.patch)
+        XCTAssertEqual(model.layout, .split)
+        XCTAssertEqual(model.review.section, .notes)
+        guard case .changes = model.tabs.active.content else { return XCTFail() }
+    }
+
+    @MainActor
     func testTabsPreserveWebViewsAndClosingLastTabLeavesAWorkingBrowser() async throws {
         _ = NSApplication.shared
         let tabs = WorkspaceTabs()

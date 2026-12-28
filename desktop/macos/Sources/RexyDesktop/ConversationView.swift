@@ -25,6 +25,7 @@ struct ConversationView: View {
                         }
                     } label: { Image(systemName: "ellipsis") }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .accessibilityLabel("Conversation actions")
                     Button { model.layout = model.layout == .chat ? .split : .chat } label: {
                         Image(systemName: "sidebar.right")
                     }
@@ -111,6 +112,7 @@ struct ConversationView: View {
                 .background(FlightDeck.panel, in: RoundedRectangle(cornerRadius: 15))
                 .padding(.leading, 32)
                 .frame(maxWidth: .infinity, alignment: .trailing)
+                .contextMenu { copyMessage(event) }
                 .task(id: model.review.items.map(\.id)) { await model.linkEdits(event) }
             ForEach(model.review.items.filter { model.review.sources[$0.id] == event.sequence }) { edit in
                 Button { model.showEdits(edit) } label: {
@@ -136,6 +138,7 @@ struct ConversationView: View {
                 .foregroundStyle(FlightDeck.accent)
                 Text(event.text ?? "")
             }
+            .contextMenu { copyMessage(event) }
         case "tool":
             Label(event.name ?? "Tool", systemImage: "wrench")
                 .foregroundStyle(FlightDeck.working)
@@ -145,32 +148,51 @@ struct ConversationView: View {
         }
     }
 
+    private func copyMessage(_ event: Event) -> some View {
+        Button("Copy Message") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(event.text ?? "", forType: .string)
+        }
+        .disabled(event.text?.isEmpty != false)
+    }
+
     private var composer: some View {
-        VStack(spacing: 12) {
+        let bytes = model.message.trimmingCharacters(in: .whitespacesAndNewlines).utf8.count
+        return VStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 10) {
                 if !model.annotations.isEmpty {
-                    ScrollView(.horizontal) {
-                        HStack(spacing: 6) {
-                            ForEach(Array(model.annotations.enumerated()), id: \.element.id) { index, pin in
-                                HStack(spacing: 6) {
-                                    Button {
-                                        model.editor = pin
-                                    } label: {
-                                        Text("\(index + 1) · \(pin.note.isEmpty ? pin.label : pin.note)")
-                                            .lineLimit(1).frame(maxWidth: 170)
-                                    }
-                                    .help(pin.text)
-                                    Button { model.remove(pin) } label: { Image(systemName: "xmark") }
-                                        .help("Remove annotation")
-                                }
-                                .foregroundStyle(FlightDeck.accent)
-                                .padding(7)
-                                .background(FlightDeck.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
+                    if model.annotations.count == 1, let pin = model.annotations.first {
+                        HStack(spacing: 8) {
+                            Button { model.editor = pin } label: {
+                                Label(pin.note.isEmpty ? pin.label : pin.note, systemImage: "pin.fill")
+                                    .lineLimit(1)
                             }
+                            .help(pin.text)
+                            Spacer(minLength: 0)
+                            Button { model.remove(pin) } label: { Image(systemName: "xmark") }
+                                .accessibilityLabel("Remove annotation")
+                                .help("Remove annotation")
                         }
+                        .padding(8)
+                        .foregroundStyle(FlightDeck.accent)
+                        .background(FlightDeck.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
+                    } else {
+                        HStack {
+                            Menu {
+                                ForEach(Array(model.annotations.enumerated()), id: \.element.id) { index, pin in
+                                    Button("\(index + 1) · \(String((pin.note.isEmpty ? pin.label : pin.note).prefix(70)))") {
+                                        model.editor = pin
+                                    }
+                                }
+                            } label: {
+                                Label("\(model.annotations.count) attached notes", systemImage: "pin.fill")
+                            }
+                            .menuStyle(.borderlessButton).fixedSize()
+                            Spacer()
+                            Button("Review all") { model.showNotes() }
+                        }
+                        .foregroundStyle(FlightDeck.accent)
                     }
-                    .scrollIndicators(.hidden)
-                    .fixedSize(horizontal: false, vertical: true)
                 }
                 TextField("Ask Rexy or describe a change…", text: $model.draft, axis: .vertical)
                     .focused($composing)
@@ -186,21 +208,26 @@ struct ConversationView: View {
                             model.tabs.show(.app)
                         }
                         Button("Review Annotations") {
-                            model.revealWorkspace()
-                            model.tabs.show(.changes)
+                            model.showNotes()
                         }
                     } label: { Image(systemName: "plus") }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                     Label(model.offline ? "Offline" : "Configured provider", systemImage: "cpu")
                     Spacer()
                     Button { model.send() } label: {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 28))
-                            .foregroundStyle(FlightDeck.accent)
+                        if model.sending {
+                            ProgressView().controlSize(.small).frame(width: 28, height: 28)
+                                .accessibilityLabel("Sending")
+                        } else {
+                            Image(systemName: "arrow.up.circle.fill")
+                                .font(.system(size: 28))
+                                .foregroundStyle(model.canSend ? FlightDeck.accent : FlightDeck.muted)
+                        }
                     }
                     .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(!model.canSend)
-                    .help("Send message (⌘ Return)")
+                    .disabled(!model.canSend || model.sending)
+                    .help(bytes > 4096 ? "Shorten your message to send" : "Send message (⌘ Return)")
+                    .accessibilityLabel("Send message")
                 }
                 .foregroundStyle(FlightDeck.muted)
             }
@@ -217,8 +244,13 @@ struct ConversationView: View {
                         .disabled(model.sending || model.review.deciding)
                 }
                 Spacer()
-                Text("\(model.message.utf8.count) / 4096 bytes")
-                    .foregroundStyle(model.message.utf8.count > 4096 ? FlightDeck.warning : FlightDeck.muted)
+                if bytes > 4096 {
+                    Text("\(bytes - 4096) bytes over")
+                        .foregroundStyle(FlightDeck.warning)
+                        .help("Shorten the message or remove a note before sending.")
+                } else if bytes >= 3072 {
+                    Text("\(4096 - bytes) bytes left").monospacedDigit()
+                }
             }
             .font(.caption)
             .foregroundStyle(FlightDeck.muted)

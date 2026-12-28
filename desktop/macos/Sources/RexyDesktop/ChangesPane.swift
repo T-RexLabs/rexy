@@ -114,6 +114,13 @@ struct AnnotationEditor: View {
                     .foregroundStyle(FlightDeck.warning)
             }
             HStack {
+                if saved {
+                    Button("Remove", role: .destructive) {
+                        model.remove(annotation)
+                        dismiss()
+                    }
+                    .disabled(model.sending || model.connecting)
+                }
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
                 Button(saved ? "Save note" : "Attach to chat") {

@@ -70,8 +70,7 @@ struct RexyDesktopApp: App {
                     model.tabs.show(.app)
                 }.keyboardShortcut("a", modifiers: [.command, .shift])
                 Button("Review Annotations") {
-                    model.revealWorkspace()
-                    model.tabs.show(.changes)
+                    model.showNotes()
                 }.keyboardShortcut("i", modifiers: [.command, .shift])
             }
         }
@@ -149,6 +148,10 @@ private struct WorkspaceWindow: View {
                 visibility = previousVisibility
             }
         }
+        .onChange(of: model.root) {
+            query = ""
+            expanded = true
+        }
         .onChange(of: model.searchRequest) {
             if model.layout == .workspace { model.layout = .split }
             visibility = .all
@@ -188,10 +191,22 @@ private struct WorkspaceWindow: View {
                 TextField("Search conversations", text: $query)
                     .focused($searching).textFieldStyle(.plain)
                     .onChange(of: query) { expanded = true }
+                    .onExitCommand {
+                        query = ""
+                        searching = false
+                    }
+                    .onSubmit {
+                        if let first = matches.first {
+                            model.select(first.id)
+                            searching = false
+                        }
+                    }
                 if query.isEmpty {
                     Text("⌘ K").font(.caption)
                 } else {
                     Button { query = "" } label: { Image(systemName: "xmark.circle") }
+                        .help("Clear search")
+                        .accessibilityLabel("Clear conversation search")
                 }
             }
             .foregroundStyle(FlightDeck.muted)
@@ -252,17 +267,27 @@ private struct WorkspaceWindow: View {
         .help("Open project")
     }
 
+    private var matches: [Session] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return term.isEmpty ? model.sessions : model.sessions.filter { $0.name.localizedStandardContains(term) }
+    }
+
+    @ViewBuilder
     private var conversations: some View {
-        let matches = model.sessions.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
-        return ForEach(matches) { session in
+        let results = matches
+        if results.isEmpty && !query.isEmpty {
+            Text("No matching conversations").foregroundStyle(FlightDeck.muted).padding(8)
+        }
+        ForEach(results) { session in
             let active = model.sessionID == session.id
             Button { model.select(session.id) } label: {
                 HStack(spacing: 10) {
                     Circle().fill(active ? FlightDeck.accent : .clear).frame(width: 6, height: 6)
-                    Text(session.name).lineLimit(1).foregroundStyle(active ? FlightDeck.text : FlightDeck.muted)
+                    Text(session.name).lineLimit(active ? 2 : 1)
+                        .foregroundStyle(active ? FlightDeck.text : FlightDeck.muted)
                     Spacer(minLength: 0)
                 }
-                .padding(.horizontal, 12).frame(height: 34)
+                .padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: 34)
                 .background(active ? FlightDeck.selection : .clear, in: RoundedRectangle(cornerRadius: 7))
                 .contentShape(Rectangle())
             }

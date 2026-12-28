@@ -241,6 +241,13 @@ final class DesktopModel: ObservableObject {
         }
     }
 
+    func showNotes() {
+        revealWorkspace()
+        review.section = .notes
+        tabs.patch = nil
+        tabs.show(.changes)
+    }
+
     func showEdits(_ edit: EditSummary? = nil) {
         guard let sessionID, let workspace else { return }
         revealWorkspace()
