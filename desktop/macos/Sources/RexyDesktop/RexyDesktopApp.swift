@@ -19,6 +19,9 @@ struct RexyDesktopApp: App {
                 .foregroundStyle(FlightDeck.text)
                 .preferredColorScheme(.dark)
                 .frame(minWidth: 970, minHeight: 580)
+                #if REXY_SCREENSHOTS
+                .task { await DesktopScreenshots.run(model) }
+                #endif
         }
         .defaultSize(width: 1380, height: 860)
         .windowToolbarStyle(.unifiedCompact)

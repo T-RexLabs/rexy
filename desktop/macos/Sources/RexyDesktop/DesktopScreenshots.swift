@@ -1,0 +1,150 @@
+#if REXY_SCREENSHOTS
+import AppKit
+import RexyClient
+import WebKit
+
+/// Only compiled for the offline screenshot build. Never enumerate or capture other apps.
+@MainActor
+enum DesktopScreenshots {
+    static func run(_ model: DesktopModel) async {
+        guard let path = ProcessInfo.processInfo.environment["REXY_SCREENSHOT_DIR"] else { return }
+        do {
+            NSApp.activate()
+            try await waitFor { NSApp.windows.contains { $0.isVisible && $0.frame.width >= 970 } }
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.frame.width >= 970 }) else { throw ClientError("Missing workspace window") }
+            let directory = URL(fileURLWithPath: path)
+            let root = Bundle.main.bundleURL.deletingLastPathComponent()
+            let project = root.appendingPathComponent("Fieldwork")
+            let binary = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/rexy-server")
+            let workspace = try await Workspace.connect(binary: binary, root: project,
+                                                         state: root.appendingPathComponent("state"), offline: true)
+            let capture = DesktopScreenshotsWriter(window: window, directory: directory)
+            try await capture.save("01-welcome")
+            await model.resume(workspace, root: project)
+            try await waitFor { model.sessionID != nil }
+            try await tour(model, project: project, capture: capture)
+            await workspace.close()
+            exit(0)
+        } catch {
+            print("Screenshot error: \(error)")
+            exit(1)
+        }
+    }
+
+    private static func tour(_ model: DesktopModel, project: URL, capture: DesktopScreenshotsWriter) async throws {
+        let tab = model.tabs.active
+        guard case .browser(let browser) = tab.content else { throw ClientError("Missing browser") }
+        browser.address = "http://127.0.0.1:38471"
+        browser.navigate()
+        model.draft = "Let’s adjust the spacing on the Fieldwork landing page."
+        model.send()
+        try await waitFor { browser.pageLoaded && !model.sending && model.transcript.messages.count >= 2 }
+        browser.picking = true
+        try await Task.sleep(for: .milliseconds(850))
+        let script = "const b = document.querySelector('button').getBoundingClientRect(); [b.x+30, b.y+20]"
+        guard let hit = try await browser.webView.evaluateJavaScript(script) as? [NSNumber], hit.count == 2 else {
+            throw ClientError("Missing route button")
+        }
+        let point = CGPoint(x: hit[0].doubleValue, y: hit[1].doubleValue)
+        browser.pick(start: point, delta: CGSize(width: 0, height: -28),
+                     in: browser.webView.bounds.size) { _ in }
+        try await waitFor { browser.history.current != nil }
+        guard let move = browser.history.current else { throw ClientError("Missing move") }
+        var annotation = browser.annotation(tabID: tab.id, selection: move)
+        annotation.note = "Bring the route button closer to the heading."
+        model.attach(annotation)
+        try await capture.save("02-browser")
+        model.tabs.show(.files(project.appendingPathComponent("site.css")))
+        try await capture.save("03-files")
+        model.tabs.show(.app)
+        try await capture.save("04-app-window")
+        try await nativeSample(model, capture: capture)
+        model.tabs.show(.changes)
+        try await capture.save("06-notes")
+        model.tabs.appWindow.stop()
+        model.annotations = [annotation]
+        let prompt = try ReviewRequest.offlineMove(message: model.message, path: "site.css",
+                                                    selector: "button", selection: move)
+        model.send(proposal: prompt)
+        try await waitFor { model.review.pending == 1 && model.review.diff != nil && !model.sending }
+        try await capture.save("07-review")
+    }
+
+    // Use a real AppKit dialog as the sample frame, without screen recording or AX permission.
+    private static func nativeSample(_ model: DesktopModel, capture: DesktopScreenshotsWriter) async throws {
+        let dialog = NSAlert()
+        dialog.icon = NSImage(systemSymbolName: "map.fill", accessibilityDescription: "Map")
+        dialog.messageText = "Export this route?"
+        dialog.informativeText = "Save a copy of the trail, waypoints and elevation data as a GPX file."
+        let button = dialog.addButton(withTitle: "Export Route")
+        dialog.addButton(withTitle: "Cancel")
+        dialog.layout()
+        dialog.window.orderFront(nil)
+        try await Task.sleep(for: .milliseconds(450))
+        guard let view = dialog.window.contentView, let image = bitmap(view)?.cgImage,
+              let geometry = WindowGeometry(view.bounds) else { throw ClientError("Missing dialog") }
+        let frame = button.convert(button.bounds, to: view)
+        let rect = view.isFlipped ? frame : CGRect(x: frame.minX, y: view.bounds.height - frame.maxY,
+                                                   width: frame.width, height: frame.height)
+        dialog.window.orderOut(nil)
+        guard let target = geometry.control(role: "AXButton", screenFrame: rect, depth: 1) else {
+            throw ClientError("Missing export button")
+        }
+        let app = model.tabs.appWindow
+        let stream = WindowCapture()
+        app.connect(stream)
+        stream.receive?(.sharing(WindowSource(pid: getpid(), bundleID: "com.example.Fieldwork", name: "Fieldwork")))
+        stream.receive?(.frame(WindowFrame(image: image, geometry: geometry, canMatchControls: true)))
+        app.freeze(trusted: true) { _, bounds in WindowControls(geometry: bounds, elements: [target]) }
+        try await waitFor { !app.inspecting }
+        app.annotate()
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        app.pick(start: center, delta: CGSize(width: 0, height: -8), in: view.bounds.size) { _ in }
+        if let selection = app.history.current {
+            var note = app.annotation(tabID: model.tabs.active.id, selection: selection)
+            note.note = "Add a little more space between Export Route and Cancel."
+            model.attach(note)
+        }
+        try await capture.save("05-native-annotation")
+    }
+
+    static func bitmap(_ view: NSView) -> NSBitmapImageRep? {
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        return rep
+    }
+
+    private static func waitFor(_ condition: () -> Bool) async throws {
+        for _ in 0..<200 {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        throw ClientError("Screenshot fixture failed to reach the next state")
+    }
+}
+
+@MainActor
+private struct DesktopScreenshotsWriter {
+    let window: NSWindow
+    let directory: URL
+
+    func save(_ name: String) async throws {
+        window.makeKeyAndOrderFront(nil)
+        try await Task.sleep(for: .milliseconds(850))
+        guard window.isVisible, window.windowNumber > 0, let view = window.contentView else {
+            throw ClientError("Workspace unavailable")
+        }
+        let url = directory.appendingPathComponent(name + ".png")
+        // Keep a view snapshot as well for runners without window capture permission.
+        if let data = DesktopScreenshots.bitmap(view.superview ?? view)?.representation(using: .png, properties: [:]) {
+            try data.write(to: directory.appendingPathComponent(name + "-view.png"))
+        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        process.arguments = ["-x", "-o", "-l\(window.windowNumber)", url.path]
+        try process.run()
+        process.waitUntilExit()
+        print("Captured \(name) · \(window.frame.size) · status \(process.terminationStatus)")
+    }
+}
+#endif

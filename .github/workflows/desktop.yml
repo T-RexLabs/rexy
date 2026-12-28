@@ -35,3 +35,14 @@ jobs:
         run: |
           desktop/macos/build.sh
           REXY_TEST_SERVER="$PWD/build/Rexy.app/Contents/Helpers/rexy-server" swift test --package-path desktop/macos
+      - name: Capture the offline desktop workspace
+        timeout-minutes: 4
+        run: bash desktop/macos/Screenshots/capture.sh
+      - name: Save native window screenshots
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: Rexy-Desktop-screenshots
+          path: build/screenshots/*.png
+          retention-days: 7
+          if-no-files-found: warn
