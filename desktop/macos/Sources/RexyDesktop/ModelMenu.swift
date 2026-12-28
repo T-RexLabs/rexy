@@ -1,0 +1,47 @@
+import RexyClient
+import SwiftUI
+
+struct ModelMenu: View {
+    @EnvironmentObject private var model: DesktopModel
+
+    private var title: String {
+        if model.offline { return "Offline" }
+        guard let choices = model.catalog?.choices else { return "Reconnect" }
+        let current = choices.models.first { $0.id == choices.current && $0.connection == choices.currentConnection }
+        return (current?.provider ?? model.provider?.name ?? "Rexy") + " · " + choices.current
+    }
+
+    var body: some View {
+        Menu {
+            if let choices = model.catalog?.choices {
+                if let notice = choices.notice { Text(notice) }
+                ForEach(choices.models.filter { !$0.id.isEmpty }, id: \.self) { entry in
+                    Button { model.chooseModel(entry) } label: {
+                        let label = entry.provider + " · " + entry.label
+                        if choices.current == entry.id && choices.currentConnection == entry.connection {
+                            Label(label, systemImage: "checkmark")
+                        } else { Text(label) }
+                    }
+                    .disabled(!choices.selectable || model.refreshing)
+                }
+            }
+            if !model.offline {
+                Button(model.refreshing ? "Refreshing…" : "Refresh Available Models") { model.refreshModels() }
+                    .disabled(model.refreshing)
+                Divider()
+            }
+            Button("Connect Provider…") { model.setupProvider(for: model.root) }
+            if let root = model.root {
+                Button("Use Rexy Configuration") { model.openProject(root, offline: false) }
+                if !model.offline { Button("Open Offline") { model.openProject(root, offline: true) } }
+            }
+        } label: {
+            Label(title, systemImage: model.refreshing ? "arrow.clockwise" : "sparkles")
+                .lineLimit(1).truncationMode(.middle)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize(horizontal: false, vertical: true)
+        .disabled(model.busy)
+        .help(title + " · Choose a model or connect a provider")
+    }
+}

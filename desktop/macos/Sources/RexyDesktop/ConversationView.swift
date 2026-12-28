@@ -61,13 +61,14 @@ struct ConversationView: View {
         VStack(spacing: 16) {
             RexyAvatar(scale: 2)
             Text("Rexy Desktop").font(.title.bold())
-            Text("Open a folder to start a conversation. Try a local page in the browser alongside it.")
+            Text("Sign in with ChatGPT, use an API key, or try a project offline.")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(FlightDeck.muted)
-            Button("Open Project Offline…") { model.chooseProject(offline: true) }
+            Button("Connect Provider…") { model.setupProvider(for: nil) }
                 .buttonStyle(.borderedProminent)
                 .foregroundStyle(FlightDeck.background)
-            Button("Use Configured Provider…") { model.chooseProject(offline: false) }
+            Button("Open Project Offline…") { model.chooseProject(offline: true) }
+            Button("Use Rexy Configuration…") { model.chooseProject(offline: false) }
             Text("Offline replies use Rexy’s local test provider.")
                 .font(.caption)
                 .foregroundStyle(FlightDeck.muted)
@@ -239,7 +240,7 @@ struct ConversationView: View {
                         }
                     } label: { Image(systemName: "plus") }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                    Label(model.offline ? "Offline" : "Configured provider", systemImage: "cpu")
+                    ModelMenu()
                     Spacer()
                     Button { model.send() } label: {
                         if model.sending {
@@ -262,7 +263,7 @@ struct ConversationView: View {
                 .foregroundStyle(FlightDeck.muted)
             }
             .buttonStyle(.plain)
-            .disabled(model.sending || model.review.deciding)
+            .disabled(model.busy)
             .padding(14)
             .background(FlightDeck.composer.opacity(0.72), in: RoundedRectangle(cornerRadius: 14))
             .overlay(RoundedRectangle(cornerRadius: 14)
@@ -273,7 +274,7 @@ struct ConversationView: View {
                     Button("Propose changes…") { model.proposing = true }
                         .buttonStyle(.plain)
                         .foregroundStyle(FlightDeck.accent)
-                        .disabled(model.sending || model.review.deciding)
+                        .disabled(model.busy)
                 }
                 Spacer()
                 if bytes > 4096 {

@@ -167,6 +167,12 @@ final class WorkspaceTabsTests: XCTestCase {
             model.attach(Annotation(tabID: tab, control: label))
         }
         let firstMessage = model.message
+        model.select("")
+        try await waitFor { !model.connecting }
+        XCTAssertNotNil(model.error)
+        XCTAssertEqual(model.sessionID, first)
+        XCTAssertEqual(model.tabs.active.id, tab)
+        XCTAssertEqual(model.message, firstMessage)
         let capture = WindowCapture()
         model.tabs.appWindow.connect(capture)
         let second = UUID().uuidString

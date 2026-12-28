@@ -49,11 +49,11 @@ public actor Workspace {
     }
 
     public static func connect(
-        binary: URL, root: URL, state: URL, offline: Bool
+        binary: URL, root: URL, state: URL, offline: Bool, profile: ProviderProfile? = nil
     ) async throws -> Workspace {
         let root = root.resolvingSymlinksInPath()
         let selected = try DirectoryID(root)
-        let channel = try Connection(binary: binary, workspace: root, state: state, offline: offline)
+        let channel = try Connection(binary: binary, workspace: root, state: state, offline: offline, profile: profile)
         do {
             let server: ServerInfo = try await channel.call("initialize", ["version": 7])
             guard server.version == 7, try DirectoryID(URL(fileURLWithPath: server.workspace)) == selected else {
@@ -64,6 +64,26 @@ public actor Workspace {
             await channel.close()
             throw error
         }
+    }
+
+    public func catalog(_ session: String, refresh: Bool? = nil) async throws -> ModelCatalog {
+        struct Request: Encodable {
+            let session: String
+            let generation = 1
+            let refresh: Bool?
+        }
+        guard ready.contains(session) else { throw ClientError("Open the conversation first.") }
+        return try await connection.call("model.catalog.snapshot", Request(session: session, refresh: refresh))
+    }
+
+    public func selectModel(_ model: ModelCatalog.Entry, in session: String) async throws -> ModelCatalog {
+        struct Result: Decodable { let model: String }
+        guard ready.contains(session), !model.id.isEmpty else { throw ClientError("Choose an available model.") }
+        let receipt: Result = try await connection.call("model.select", [
+            "session": session, "model": model.id, "connection": model.connection
+        ])
+        guard receipt.model == model.id else { throw ClientError("Rexy did not confirm the selected model.") }
+        return try await catalog(session)
     }
 
     public func sessions() async throws -> [Session] {

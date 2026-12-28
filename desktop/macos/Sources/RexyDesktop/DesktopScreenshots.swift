@@ -21,6 +21,13 @@ enum DesktopScreenshots {
                                                          state: root.appendingPathComponent("state"), offline: true)
             let capture = DesktopScreenshotsWriter(window: window, directory: directory)
             try await capture.save("01-welcome")
+            model.setupProvider(for: nil)
+            try await waitFor { window.attachedSheet?.isVisible == true }
+            if let sheet = window.attachedSheet {
+                try await DesktopScreenshotsWriter(window: sheet, directory: directory).save("01-provider")
+            }
+            model.showingProviders = false
+            try await waitFor { window.attachedSheet == nil }
             await model.resume(workspace, root: project)
             try await waitFor { model.sessionID != nil }
             try await tour(model, project: project, capture: capture)

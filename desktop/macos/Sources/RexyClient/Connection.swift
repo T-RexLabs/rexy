@@ -16,7 +16,7 @@ final class Connection: @unchecked Sendable {
     private var requestID = 0
     private static let limit = 4 * 1024 * 1024
 
-    init(binary: URL, workspace: URL, state: URL, offline: Bool) throws {
+    init(binary: URL, workspace: URL, state: URL, offline: Bool, profile: ProviderProfile? = nil) throws {
         let stdin = Pipe()
         let stdout = Pipe()
         input = stdin.fileHandleForWriting
@@ -26,6 +26,14 @@ final class Connection: @unchecked Sendable {
         child.executableURL = binary
         child.arguments = ["--workspace", workspace.path, "--state-dir", state.path]
             + (offline ? ["--offline"] : [])
+        var env = ProcessInfo.processInfo.environment
+        if let profile {
+            guard !offline else { throw ClientError("An offline session cannot use a provider profile.") }
+            env = profile.environment(env)
+        }
+        if !offline { env["REXY_EMBEDDED_SETUP"] = "1" }
+        child.environment = env
+        child.standardError = FileHandle.nullDevice
         try child.run()
     }
 
@@ -38,7 +46,12 @@ final class Connection: @unchecked Sendable {
         await withCheckedContinuation { done in
             queue.async {
                 try? self.input.close()
+                let stop = DispatchWorkItem { [weak child = self.child] in
+                    if let child, child.isRunning { child.terminate() }
+                }
+                DispatchQueue.global().asyncAfter(deadline: .now() + 3, execute: stop)
                 self.child.waitUntilExit()
+                stop.cancel()
                 try? self.output.close()
                 done.resume()
             }

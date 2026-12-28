@@ -29,7 +29,8 @@ struct RexyDesktopApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("Open Project Offline…") { model.chooseProject(offline: true) }
                     .keyboardShortcut("o")
-                Button("Open with Configured Provider…") { model.chooseProject(offline: false) }
+                Button("Open with Provider…") { model.setupProvider(for: nil) }
+                Button("Use Rexy Configuration…") { model.chooseProject(offline: false) }
                 Divider()
                 Button("New Conversation") { model.select(UUID().uuidString) }
                     .keyboardShortcut("n")
@@ -114,17 +115,18 @@ private struct WorkspaceWindow: View {
                 sidebar.frame(minWidth: 184, idealWidth: 235, maxWidth: 300)
             }
             if model.layout != .workspace {
-                ConversationView().frame(minWidth: 320, idealWidth: 435)
-                    .safeAreaInset(edge: .top, spacing: 0) {
-                        if !sidebarVisible { windowControls }
-                    }
+                VStack(spacing: 0) {
+                    if !sidebarVisible { windowControls }
+                    ConversationView()
+                }
+                .frame(minWidth: 320, idealWidth: 435)
             }
             if model.layout != .chat {
-                InspectorWorkspace(tabs: model.tabs)
-                    .frame(minWidth: 415, idealWidth: 710)
-                    .safeAreaInset(edge: .top, spacing: 0) {
-                        if model.layout == .workspace { windowControls }
-                    }
+                VStack(spacing: 0) {
+                    if model.layout == .workspace { windowControls }
+                    InspectorWorkspace(tabs: model.tabs)
+                }
+                .frame(minWidth: 415, idealWidth: 710)
             }
         }
         .ignoresSafeArea(.container, edges: .top)
@@ -139,6 +141,9 @@ private struct WorkspaceWindow: View {
             sidebarVisible = true
             expanded = true
             searching = true
+        }
+        .sheet(isPresented: $model.showingProviders, onDismiss: model.finishSetup) {
+            ProviderSetup().environmentObject(model)
         }
         .sheet(isPresented: $model.proposing) { ProposalSheet() }
         .sheet(item: $model.editor) { annotation in
@@ -241,7 +246,8 @@ private struct WorkspaceWindow: View {
                     ForEach(model.recent.filter { $0 != model.root }, id: \.self) { url in
                         Menu {
                             Button("Open Offline") { model.openProject(url, offline: true) }
-                            Button("Open with Configured Provider") { model.openProject(url, offline: false) }
+                            Button("Open with Provider…") { model.setupProvider(for: url) }
+                            Button("Use Rexy Configuration") { model.openProject(url, offline: false) }
                         } label: {
                             Label(url.lastPathComponent, systemImage: "folder").lineLimit(1)
                         }
@@ -251,6 +257,11 @@ private struct WorkspaceWindow: View {
                 }
             }
             Divider()
+            Button { model.setupProvider(for: model.root) } label: {
+                Label("Providers", systemImage: "sparkles")
+            }
+            .disabled(model.busy)
+            .padding(.horizontal, 9)
             SettingsLink { Label("Settings", systemImage: "gearshape") }
                 .padding(.horizontal, 9)
         }
@@ -264,7 +275,8 @@ private struct WorkspaceWindow: View {
     private var projectMenu: some View {
         Menu {
             Button("Open Project Offline…") { model.chooseProject(offline: true) }
-            Button("Open with Configured Provider…") { model.chooseProject(offline: false) }
+            Button("Open with Provider…") { model.setupProvider(for: nil) }
+                Button("Use Rexy Configuration…") { model.chooseProject(offline: false) }
         } label: {
             Image(systemName: "folder.badge.plus")
         }

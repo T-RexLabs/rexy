@@ -11,6 +11,13 @@ final class DesktopModel: ObservableObject {
     @Published private(set) var connecting = false
     @Published private(set) var sending = false
     @Published private(set) var offline = true
+    @Published private(set) var provider: Provider?
+    @Published private(set) var catalog: ModelCatalog?
+    @Published private(set) var changingModel = false
+    @Published private(set) var refreshing = false
+    @Published var showingProviders = false
+    var providerTarget: URL?
+    var pendingProfile: (ProviderProfile, String)?
     @Published var error: String?
     @Published var draft = ""
     @Published var annotations: [Annotation] = []
@@ -48,7 +55,7 @@ final class DesktopModel: ObservableObject {
         guard !draft.isEmpty || !annotations.isEmpty || otherDrafts else { return true }
         let alert = NSAlert()
         alert.messageText = "Discard unsent drafts and annotations?"
-        alert.informativeText = "Opening another project closes all tabs and clears unsent notes across conversations."
+        alert.informativeText = "Switching projects or providers closes all tabs and clears unsent notes across conversations."
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Discard and Open")
         return alert.runModal() == .alertSecondButtonReturn
@@ -88,62 +95,149 @@ final class DesktopModel: ObservableObject {
         }
     }
 
-    func chooseProject(offline: Bool) {
-        guard !connecting, !sending, !review.deciding else { return }
+    static func support() throws -> URL {
+        try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                    appropriateFor: nil, create: true)
+            .appendingPathComponent("RexyDesktop", isDirectory: true)
+    }
+
+    var busy: Bool { connecting || sending || changingModel || review.deciding }
+
+    func setupProvider(for target: URL?) {
+        guard !busy, !showingProviders else { return }
+        providerTarget = target
+        showingProviders = true
+    }
+
+    func finishSetup() {
+        defer { pendingProfile = nil; providerTarget = nil }
+        guard let (profile, selected) = pendingProfile else { return }
+        if let providerTarget {
+            openProject(providerTarget, offline: false, profile: profile, selected: selected)
+        } else {
+            chooseProject(offline: false, profile: profile, selected: selected)
+        }
+    }
+
+    func chooseProject(offline: Bool, profile: ProviderProfile? = nil, selected: String? = nil) {
+        guard !busy else { return }
         let picker = NSOpenPanel()
         picker.canChooseFiles = false
         picker.canChooseDirectories = true
         picker.prompt = offline ? "Open Offline" : "Open with Provider"
         picker.message = offline
             ? "Offline uses the local test provider and separate desktop history."
-            : "Rexy will use your configured provider. Messages and project context may leave your Mac."
+            : "Rexy will use \(profile?.provider.name ?? "your configured provider"). Messages and project context may leave your Mac."
         guard picker.runModal() == .OK, let url = picker.url else { return }
-
-        openProject(url, offline: offline)
+        openProject(url, offline: offline, profile: profile, selected: selected)
     }
 
-    func openProject(_ url: URL, offline: Bool) {
-        guard !sending, !connecting, !review.deciding else { return }
-        if url == root, self.offline == offline, sessionID != nil { return }
+    func openProject(_ url: URL, offline: Bool, profile: ProviderProfile? = nil, selected: String? = nil) {
+        guard !busy else { return }
+        if url == root, self.offline == offline, provider == nil, profile == nil, sessionID != nil { return }
         guard confirmDiscard() else { return }
+        tabs.cancelLookup()
         tabs.appWindow.stop()
         connecting = true
-        stream?.cancel()
         Task {
-            await workspace?.close()
-            workspace = nil
-            reset()
-            self.offline = offline
+            defer { connecting = false }
+            var candidate: Workspace?
             do {
-                let state = try FileManager.default.url(
-                    for: .applicationSupportDirectory, in: .userDomainMask,
-                    appropriateFor: nil, create: true
-                ).appendingPathComponent("RexyDesktop/Sessions", isDirectory: true)
+                var state = try Self.support().appendingPathComponent("Sessions", isDirectory: true)
+                if let profile { state.appendPathComponent(profile.provider.rawValue, isDirectory: true) }
                 let server = try await Workspace.connect(
-                    binary: serverURL(), root: url, state: state, offline: offline
+                    binary: serverURL(), root: url, state: state, offline: offline, profile: profile
                 )
-                await resume(server, root: url)
+                candidate = server
+                let initial = try await prepare(server, offline: offline, selected: selected)
+                let previous = workspace
+                stream?.cancel()
+                reset()
+                self.offline = offline
+                provider = profile?.provider
+                install(server, root: url, initial: initial)
+                await previous?.close()
             } catch {
+                await candidate?.close()
                 self.error = error.localizedDescription
             }
-            connecting = false
         }
     }
 
-    func resume(_ server: Workspace, root url: URL) async {
+    private struct Initial {
+        let session: String
+        let sessions: [Session]
+        let catalog: ModelCatalog?
+    }
+
+    private func prepare(_ server: Workspace, offline: Bool, selected: String? = nil,
+                         session: String? = nil) async throws -> Initial {
+        var id: String
+        if let session { id = session }
+        else { id = try await server.sessions().first?.id ?? UUID().uuidString }
+        try await server.open(id)
+        var snapshot = offline ? nil : try await server.catalog(id)
+        // Keep a resumed conversation's model intact. A different setup choice starts a fresh chat.
+        if let selected, snapshot?.choices.current != selected {
+            id = UUID().uuidString
+            try await server.open(id)
+            snapshot = try await server.catalog(id)
+            guard snapshot?.choices.current == selected else {
+                throw ClientError("Rexy couldn’t confirm the requested model. Reconnect the provider.")
+            }
+        }
+        return Initial(session: id, sessions: try await server.sessions(), catalog: snapshot)
+    }
+
+    private func install(_ server: Workspace, root url: URL, initial: Initial) {
         workspace = server
         root = url
         recent.removeAll { $0 == url }
         recent.insert(url, at: 0)
+        activate(initial, on: server)
+    }
+
+    func resume(_ server: Workspace, root url: URL) async {
         do {
-            sessions = try await server.sessions()
-            await activate(sessions.first?.id ?? UUID().uuidString, on: server)
-        } catch {
-            self.error = error.localizedDescription
+            let initial = try await prepare(server, offline: offline)
+            install(server, root: url, initial: initial)
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func refreshModels() {
+        guard let workspace, let sessionID, !offline, !busy, !refreshing else { return }
+        refreshing = true
+        Task {
+            defer { refreshing = false }
+            do {
+                for step in 0..<90 {
+                    let result = try await workspace.catalog(sessionID, refresh: step == 0 ? true : nil)
+                    guard self.workspace === workspace, self.sessionID == sessionID else { return }
+                    catalog = result
+                    if !result.pending { return }
+                    try await Task.sleep(for: .milliseconds(500))
+                }
+                throw ClientError("Model lookup timed out. Try refreshing again.")
+            } catch {
+                if self.workspace === workspace && self.sessionID == sessionID { self.error = error.localizedDescription }
+            }
         }
     }
 
-    private func serverURL() throws -> URL {
+    func chooseModel(_ entry: ModelCatalog.Entry) {
+        guard let workspace, let sessionID, !offline, !busy, !refreshing else { return }
+        changingModel = true
+        Task {
+            defer { changingModel = false }
+            do { catalog = try await workspace.selectModel(entry, in: sessionID) }
+            catch {
+                catalog = try? await workspace.catalog(sessionID)
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    func serverURL() throws -> URL {
         let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/rexy-server")
         if FileManager.default.isExecutableFile(atPath: bundled.path) {
             return bundled
@@ -173,23 +267,28 @@ final class DesktopModel: ObservableObject {
     }
 
     func select(_ id: String) {
-        guard let workspace, !connecting, !sending, !review.deciding else { return }
-        guard id != sessionID else { return }
-        stream?.cancel()
+        guard let workspace, !busy, id != sessionID else { return }
         tabs.cancelLookup()
         tabs.appWindow.stop()
-        editor = nil
-        if let sessionID {
-            drafts[sessionID] = Draft(text: draft, annotations: annotations, tabs: tabs, pending: pending)
-        }
         connecting = true
         Task {
-            await activate(id, on: workspace)
-            connecting = false
+            defer { connecting = false }
+            do {
+                let initial = try await prepare(workspace, offline: offline, session: id)
+                stream?.cancel()
+                editor = nil
+                if let sessionID {
+                    drafts[sessionID] = Draft(text: draft, annotations: annotations, tabs: tabs, pending: pending)
+                }
+                activate(initial, on: workspace)
+            } catch { self.error = error.localizedDescription }
         }
     }
 
-    private func activate(_ id: String, on server: Workspace) async {
+    private func activate(_ initial: Initial, on server: Workspace) {
+        let id = initial.session
+        sessions = initial.sessions
+        catalog = initial.catalog
         error = nil
         sessionID = nil
         transcript = Transcript()
@@ -201,38 +300,32 @@ final class DesktopModel: ObservableObject {
         annotations = saved?.annotations ?? []
         tabs.appWindow.stop()
         tabs = saved?.tabs ?? WorkspaceTabs()
-        do {
-            try await server.open(id)
-            sessions = try await server.sessions()
-            sessionID = id
-            stream = Task { [weak self] in
-                while !Task.isCancelled {
-                    do {
-                        guard let cursor = self?.transcript.cursor else { return }
-                        let page = try await server.events(id, after: cursor)
-                        try Task.checkCancellation()
-                        guard page.mode == "plan" || page.mode == "review" else {
-                            throw ClientError("This conversation is outside Plan or Review mode.")
-                        }
-                        if self?.transcript.cursor != page.through || self?.transcript.draft != page.draft {
-                            self?.transcript.receive(page)
-                        }
-                        if let self {
-                            self.review.receive(page, messages: self.transcript.messages, session: id, on: server)
-                        }
-                        if !page.more {
-                            try await Task.sleep(for: .milliseconds(500))
-                        }
-                    } catch {
-                        guard !Task.isCancelled else { return }
-                        self?.error = error.localizedDescription
-                        self?.sessionID = nil
-                        return
+        sessionID = id
+        stream = Task { [weak self] in
+            while !Task.isCancelled {
+                do {
+                    guard let cursor = self?.transcript.cursor else { return }
+                    let page = try await server.events(id, after: cursor)
+                    try Task.checkCancellation()
+                    guard page.mode == "plan" || page.mode == "review" else {
+                        throw ClientError("This conversation is outside Plan or Review mode.")
                     }
+                    if self?.transcript.cursor != page.through || self?.transcript.draft != page.draft {
+                        self?.transcript.receive(page)
+                    }
+                    if let self {
+                        self.review.receive(page, messages: self.transcript.messages, session: id, on: server)
+                    }
+                    if !page.more {
+                        try await Task.sleep(for: .milliseconds(500))
+                    }
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    self?.error = error.localizedDescription
+                    self?.sessionID = nil
+                    return
                 }
             }
-        } catch {
-            self.error = error.localizedDescription
         }
     }
 
@@ -263,7 +356,11 @@ final class DesktopModel: ObservableObject {
     }
 
     func send(proposal: Prompt? = nil) {
-        guard let workspace, let sessionID, !sending, !connecting, !review.deciding else { return }
+        guard let workspace, let sessionID, !busy else { return }
+        guard offline || catalog != nil else {
+            error = "Refresh models or reconnect before sending."
+            return
+        }
         let prompt: Prompt
         do {
             let input = try proposal ?? Prompt(message)
