@@ -33,8 +33,8 @@ final class ProviderTests: XCTestCase {
           'logout --account default') exit 0 ;;
           'login --account default') exit 0 ;;
           'setup-models --provider chatgpt') echo null ;;
-          'setup-models --provider openai') echo '[{"id":"test","label":"Test"},{"id":"test","label":"duplicate"}]' ;;
-          *) echo "$ANTHROPIC_API_KEY" >&2; exit 1 ;;
+          'setup-models --provider openai') echo "diagnostic" >&2; echo '[{"id":"test","label":"Test"},{"id":"test","label":"duplicate"}]' ;;
+          *) echo "rate limiting $ANTHROPIC_API_KEY" >&2; exit 1 ;;
         esac
         """#
         try stub.write(to: binary, atomically: true, encoding: .utf8)
@@ -57,7 +57,10 @@ final class ProviderTests: XCTestCase {
         do {
             _ = try await rejected.models(binary: binary)
             XCTFail("Accepted invalid credentials")
-        } catch { XCTAssertFalse(error.localizedDescription.contains("secret-fixture")) }
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Rate limit"))
+            XCTAssertFalse(error.localizedDescription.contains("secret-fixture"))
+        }
     }
 
     func testCancellingLoginStopsTheProcess() async throws {

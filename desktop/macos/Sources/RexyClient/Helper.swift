@@ -12,11 +12,23 @@ enum Helper {
         let stdout = Pipe()
         let stdin = Pipe()
         process.standardOutput = stdout
-        if arguments.first == "setup-models" { process.standardError = stdout }
+        let diagnostics = arguments.first == "setup-models" ? Pipe() : nil
+        if let diagnostics { process.standardError = diagnostics }
         process.standardInput = stdin
         let task = Task.detached(priority: .userInitiated) {
             guard !Task.isCancelled else { throw CancellationError() }
             try process.run()
+            // Keep diagnostics out of the JSON stream. Drain concurrently, retain a bounded prefix,
+            // and expose only known error categories to avoid leaking credentials.
+            let diagnosticText = Task.detached { () -> String in
+                guard let handle = diagnostics?.fileHandleForReading else { return "" }
+                defer { try? handle.close() }
+                var head = Data()
+                while let data = try? handle.read(upToCount: 8192), !data.isEmpty {
+                    head.append(data.prefix(16384 - head.count))
+                }
+                return String(decoding: head, as: UTF8.self)
+            }
             let stop = DispatchWorkItem { [weak process] in
                 guard let process else { return }
                 if process.isRunning { process.terminate() }
@@ -39,10 +51,10 @@ enum Helper {
                 if result.count > 4 * 1024 * 1024 { throw ClientError(failure) }
             }
             process.waitUntilExit()
+            let detail = await diagnosticText.value
             try Task.checkCancellation()
             guard process.terminationStatus == 0 else {
                 if arguments.first == "setup-models" {
-                    let detail = String(decoding: result, as: UTF8.self)
                     if detail.contains("rejected the API key") { throw ClientError("The provider rejected the key. Replace it and retry.") }
                     if detail.contains("rate limiting") { throw ClientError("Rate limit reached. Check the provider’s usage limits before retrying.") }
                     if detail.contains("could not reach") { throw ClientError("Couldn’t reach the provider. Check your network connection.") }
