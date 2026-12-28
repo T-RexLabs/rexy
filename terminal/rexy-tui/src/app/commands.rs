@@ -17,13 +17,13 @@ use crossterm::event::KeyCode;
 use rexy_protocol::Call;
 use std::io;
 
-const VERIFICATION_CHOICES: [(&str, &str, bool); 2] = [
+pub(super) const VERIFICATION_CHOICES: [(&str, &str, bool); 2] = [
     ("on", "Enable task verification from the next run", true),
     ("off", "Disable task verification from the next run", false),
 ];
 use rexy_protocol::DelegationMode;
 
-const DELEGATION_CHOICES: [(DelegationMode, &str); 3] = [
+pub(super) const DELEGATION_CHOICES: [(DelegationMode, &str); 3] = [
     (
         DelegationMode::Ask,
         "Review sub-agents once per request (default)",
@@ -235,7 +235,99 @@ impl App {
     pub(crate) fn command_entries(&self, priority: Priority) -> Vec<actions::Entry> {
         let mut entries = self.ui.entries();
         priority.order(&mut entries);
+        if self.access.is_some() {
+            let outside = self
+                .access
+                .as_ref()
+                .is_some_and(|request| request.assignments.is_empty());
+            entries.insert(
+                0,
+                actions::Entry {
+                    name: ":review".into(),
+                    title: if outside {
+                        "Review outside access"
+                    } else {
+                        "Review sub-agent request"
+                    }
+                    .into(),
+                    description: self.access_label().unwrap_or_default().into(),
+                    shortcut: Some("F7".into()),
+                    group: "Review",
+                    takes_arguments: false,
+                    search_terms: &[
+                        "approve",
+                        "approval",
+                        "access",
+                        "delegate",
+                        "delegation",
+                        "pending review",
+                    ],
+                },
+            );
+        }
+        if let Some(question) = &self.question {
+            entries.insert(
+                usize::from(self.access.is_some()),
+                actions::Entry {
+                    name: ":answer".into(),
+                    title: "Answer question".into(),
+                    description: question.text.clone(),
+                    shortcut: Some(String::new()),
+                    group: "Review",
+                    takes_arguments: false,
+                    search_terms: &["decision", "pending", "reply"],
+                },
+            );
+        }
+        let pending_rank = |entry: &actions::Entry| match entry.name.as_str() {
+            ":review" => 0,
+            ":answer" if self.question.as_ref().is_some_and(|q| q.blocking) => 1,
+            "commands" if self.commands.pending() > 0 => 2,
+            "edits" if self.edits.pending() => 3,
+            ":answer" => 4,
+            "sub-agents" if self.suspended_children > 0 => 5,
+            _ => usize::MAX,
+        };
+        if self.suspended_children > 0 {
+            if let Some(entry) = entries.iter_mut().find(|entry| entry.name == "sub-agents") {
+                entry.title = "Inspect suspended sub-agents".into();
+            }
+        }
+        if matches!(priority, Priority::Pending) {
+            entries.retain(|entry| pending_rank(entry) != usize::MAX);
+        }
+        entries.sort_by_key(pending_rank);
         entries
+    }
+
+    pub(crate) fn slash_entries(&self, prefix: &str) -> Vec<actions::Entry> {
+        let mut entries = self.ui.entries();
+        Priority::Regular.order(&mut entries);
+        if prefix.is_empty() {
+            entries.retain(|entry| match entry.name.as_str() {
+                "models" | "sessions" | "new-session" | "mode" | "queue" | "help" => true,
+                "steer" | "queue-next" => self.phase.can_pause(),
+                _ => false,
+            });
+        }
+        entries
+    }
+
+    pub(super) fn open_pending(&mut self, connection: &Connection) -> io::Result<()> {
+        let choices = self.command_entries(Priority::Pending);
+        match choices.as_slice() {
+            [] => {}
+            [only] => {
+                self.activate_entry(only, connection)?;
+            }
+            _ => {
+                self.palette = Some(actions::Palette {
+                    priority: Priority::Pending,
+                    ..actions::Palette::default()
+                });
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn palette_key(&mut self, key: KeyCode, connection: &Connection) -> io::Result<()> {
@@ -257,6 +349,19 @@ impl App {
                     return Ok(());
                 };
                 let palette = self.palette.take();
+                if matches!(entry.name.as_str(), "queue-next" | "steer")
+                    && !self.empty_composer()
+                    && !self.composer.text.trim_start().starts_with(['/', '!'])
+                {
+                    if self.composer.replace(0..0, &format!("/{} ", entry.name)) {
+                        self.composer.cursor = self.composer.text.len();
+                        self.refresh_slash();
+                    } else {
+                        self.error =
+                            Some("Shorten the message before adding a delivery command.".into());
+                    }
+                    return Ok(());
+                }
                 if entry.takes_arguments
                     && self.command_draft.is_none()
                     && !self.composer.text.is_empty()
@@ -293,6 +398,20 @@ impl App {
         entry: &actions::Entry,
         connection: &Connection,
     ) -> io::Result<bool> {
+        if matches!(
+            entry.name.as_str(),
+            "cancel-sub-agent" | "inspect-sub-agent" | "inspect-sub-agent-proposal"
+        ) {
+            return self.delegation_command(Action::Children, "", connection);
+        }
+        if entry.name == ":answer" {
+            self.open_question();
+            return Ok(true);
+        }
+        if entry.name == ":review" {
+            self.access_review = self.access.as_ref().map(|request| (request.id.clone(), 0));
+            return Ok(true);
+        }
         if entry.takes_arguments {
             self.complete_command(&entry.name);
             Ok(false)
@@ -307,7 +426,7 @@ impl App {
         else {
             return Ok(false);
         };
-        let entries = self.command_entries(Priority::Regular);
+        let entries = self.slash_entries(prefix);
         let matches = actions::slash_matches(prefix, &entries);
         let handled = match key {
             KeyCode::Esc => {
@@ -465,7 +584,11 @@ impl App {
             Action::Help => self.open_command_palette(),
             Action::Models => self.show_models(connection)?,
             Action::Theme => self.show_themes(),
-            Action::Mode => self.switch_mode(connection)?,
+            Action::Mode => self.choose_setting(Action::Mode),
+            Action::VerifyTask | Action::Delegation if arguments.is_empty() => {
+                self.choose_setting(command.action);
+            }
+            Action::VerifyFile if arguments.is_empty() => self.choose_file(),
             Action::Knowledge => return self.knowledge_command(arguments, connection),
             Action::History => self.show_search(),
             Action::WorkspaceHistory | Action::OpenFinding | Action::SendFinding => {

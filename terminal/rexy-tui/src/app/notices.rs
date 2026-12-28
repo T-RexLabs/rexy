@@ -123,8 +123,13 @@ impl App {
                     return;
                 }
             }
-            Call::SharedRead { .. } if self.result.is_none() => {
-                self.result = self.return_result.take();
+            Call::Children { .. }
+            | Call::SharedRead { .. }
+            | Call::SubAgentThread { .. }
+            | Call::SubAgentProposal { .. }
+                if self.result.is_none() =>
+            {
+                self.result = self.result_stack.pop();
             }
             Call::SessionPermissions { session, .. } => {
                 if self.session.as_ref() != Some(&session) {
@@ -233,15 +238,24 @@ impl App {
                 self.current_model = result["model"].as_str().map(str::to_owned);
                 self.current_provider = result["model_provider"].as_str().map(str::to_owned);
             }
-            Call::Answer { session, .. } => {
+            Call::Answer {
+                session, question, ..
+            } => {
                 if self.session.as_ref() == Some(&session) {
+                    if self
+                        .question
+                        .as_ref()
+                        .is_some_and(|open| open.sequence == question)
+                    {
+                        self.update_question(None);
+                    }
                     self.refresh(connection)?;
                 }
             }
             Call::SessionFork { target, .. } => self.open_reply(target, None, connection)?,
             Call::SessionRoadmap { session, .. } => {
                 if self.session.as_deref() == Some(&session) && !self.has_surface() {
-                    self.show_result("Work roadmap", super::roadmap::describe(&result["roadmap"]));
+                    self.show_roadmap(&result["roadmap"]);
                 }
             }
             Call::SessionUsage { session } => {

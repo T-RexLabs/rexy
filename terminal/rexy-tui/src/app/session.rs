@@ -37,7 +37,7 @@ impl App {
         self.session_editor = None;
         self.conversation = None;
         self.result = None;
-        self.return_result = None;
+        self.result_stack.clear();
         self.status =
             profile.map(|(_, id)| format!("Training profile {id} is active in this session."));
         self.submission = Submission::Idle;
@@ -69,6 +69,10 @@ impl App {
         self.permission_profile = None;
         self.unanswered.remove(&Unanswered::PermissionChange);
         self.access = None;
+        self.suspended_children = 0;
+        self.question = None;
+        self.delegation = None;
+        self.verification = None;
         self.access_review = None;
         self.activity.reset();
         self.scroll = 0;

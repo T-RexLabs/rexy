@@ -15,6 +15,10 @@ pub(super) fn result_view(
 ) {
     let surface = &app.ui.theme.surface;
     let mut body = section(frame, area, result.title, surface);
+    if let Some(panel) = &result.choices {
+        choice_view(frame, app, result, panel, body);
+        return;
+    }
     if let Some(cursor) = result.profile_cursor {
         let profiles = crate::permissions::PROFILES;
         let height = body
@@ -126,4 +130,49 @@ fn result_text(frame: &mut Frame, app: &App, result: &crate::app::ResultView, bo
         )),
         body,
     );
+}
+
+fn choice_view(
+    frame: &mut Frame,
+    app: &App,
+    result: &crate::app::ResultView,
+    panel: &crate::app::choices::Panel,
+    mut body: Rect,
+) {
+    let surface = &app.ui.theme.surface;
+    if body.is_empty() {
+        return;
+    }
+    let prompt = Paragraph::new(clean(&result.text)).wrap(Wrap { trim: false });
+    if !result.text.is_empty() {
+        let height = u16::try_from(prompt.line_count(body.width))
+            .unwrap_or_default()
+            .min(body.height.saturating_sub(2));
+        frame.render_widget(prompt, Rect { height, ..body });
+        let offset = body.height.min(height + 1);
+        body.y += offset;
+        body.height -= offset;
+    }
+    if let Some(editor) = panel.editor() {
+        let (before, after) = editor.text.split_at(editor.cursor);
+        let input = format!("› {}▏{}", clean(before), clean(after));
+        let field = Paragraph::new(input).wrap(Wrap { trim: false });
+        let lines = Paragraph::new(format!("› {}▏", clean(before)))
+            .wrap(Wrap { trim: false })
+            .line_count(body.width);
+        let scroll = u16::try_from(lines)
+            .unwrap_or_default()
+            .saturating_sub(body.height);
+        frame.render_widget(field.scroll((scroll, 0)), body);
+    } else {
+        let entries = panel.rows();
+        let rows = menu_entries(
+            entries.into_iter(),
+            usize::from(result.scroll),
+            usize::from(body.height),
+            usize::from(body.width),
+            surface,
+        );
+        frame.render_widget(Paragraph::new(rows), body);
+    }
 }

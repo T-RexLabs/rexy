@@ -183,6 +183,7 @@ impl App {
             _ if self.phase == Phase::Connecting => {}
             _ if self.sending_prompt() => {}
             _ if composer::is_line_break(key) => self.insert("\n"),
+            KeyCode::Enter if self.empty_composer() => self.open_pending(connection)?,
             KeyCode::Enter => self.send(connection)?,
             KeyCode::Tab => self.complete(connection)?,
             KeyCode::Char(character) if !key.modifiers.contains(KeyModifiers::ALT) => {

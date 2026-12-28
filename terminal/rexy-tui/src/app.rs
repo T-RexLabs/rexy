@@ -78,7 +78,7 @@ pub(crate) struct App {
     pub(crate) submission: Submission,
     command_draft: Option<Composer>,
     return_palette: Option<Palette>,
-    return_result: Option<ResultView>,
+    result_stack: Vec<ResultView>,
     session_drafts: BTreeMap<String, SessionDraft>,
     pub(crate) picker: Option<Picker>,
     pub(crate) session_editor: Option<sessions::Editor>,
@@ -90,6 +90,10 @@ pub(crate) struct App {
     pub(crate) current_model: Option<String>,
     pub(crate) context_window_tokens: Option<u32>,
     pub(crate) current_provider: Option<String>,
+    pub(crate) suspended_children: usize,
+    pub(crate) question: Option<rexy_protocol::Question>,
+    delegation: Option<rexy_protocol::DelegationMode>,
+    verification: Option<bool>,
     pub(crate) access: Option<rexy_protocol::AccessRequest>,
     pub(crate) access_review: Option<(String, u16)>,
     pub(crate) permission_profile: Option<rexy_protocol::PermissionProfile>,
@@ -153,6 +157,7 @@ struct SessionDraft {
 }
 
 pub(crate) struct ResultView {
+    pub(crate) choices: Option<choices::Panel>,
     pub(crate) proposal: Option<delegation::ProposalReview>,
     pub(crate) title: &'static str,
     pub(crate) text: String,
@@ -283,6 +288,7 @@ impl Phase {
 }
 
 mod activity;
+pub(crate) mod choices;
 mod commands;
 mod compose;
 mod delegation;
@@ -340,7 +346,7 @@ impl App {
             interrupted_queue: None,
             command_draft: None,
             return_palette: None,
-            return_result: None,
+            result_stack: Vec::new(),
             title: None,
             fallback_title: None,
             conversation: None,
@@ -360,6 +366,10 @@ impl App {
             current_provider: None,
             workspace_mode: None,
             permission_profile: None,
+            suspended_children: 0,
+            question: None,
+            delegation: None,
+            verification: None,
             access: None,
             access_review: None,
             references: None,

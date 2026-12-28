@@ -192,6 +192,10 @@ impl App {
         self.pending_findings = page.pending_findings;
         if !page.more {
             self.work_goal = page.work_goal;
+            self.delegation = page.delegation;
+            self.verification = page.verification;
+            self.suspended_children = page.suspended_children;
+            self.update_question(page.question);
             self.activity.observe_edits(&page.edits);
             self.improvement_suggestion = page.improvement_suggestion;
         }

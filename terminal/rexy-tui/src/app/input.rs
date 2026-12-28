@@ -35,6 +35,12 @@ impl App {
         connection: &Connection,
     ) -> io::Result<bool> {
         if let Input::Paste(text) = &input {
+            if self.access_review.is_none() && self.lua_dialog.is_none() {
+                if let Some(editor) = self.choice_editor() {
+                    editor.insert(text);
+                    return Ok(false);
+                }
+            }
             if self.theme_picker.is_some() {
                 return Ok(false);
             }
@@ -383,6 +389,10 @@ impl App {
     }
 
     pub(super) fn erase_active_word(&mut self) {
+        if let Some(editor) = self.choice_editor() {
+            editor.erase_word();
+            return;
+        }
         if let Some(search) = &mut self.search {
             search.erase_word();
             return;

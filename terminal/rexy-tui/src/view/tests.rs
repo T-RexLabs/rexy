@@ -2067,7 +2067,7 @@ fn delegation_review_names_the_tasks_and_both_choices() -> io::Result<()> {
     });
     let display = screen(&app, 70, 18)?;
     assert!(
-        display.contains("Use sub-agents?") && display.contains("F7"),
+        display.contains("Use sub-agents?") && display.contains("Enter Review"),
         "{display}"
     );
     app.access_review = Some(("batch".into(), 0));
@@ -2099,7 +2099,7 @@ fn edit_review_shows_the_diff_and_waits_to_allow_apply() -> io::Result<()> {
     assert!(
         display
             .lines()
-            .any(|line| line.contains("Edit staged") && line.contains("F3 Review edit")),
+            .any(|line| line.contains("Edit staged") && line.contains("Enter Review")),
         "{display}"
     );
     assert_eq!(display.matches("F3").count(), 1, "{display}");
@@ -2138,7 +2138,7 @@ fn waiting_command_approvals_are_visible_when_the_worker_is_idle() -> io::Result
         display.contains("Waiting for 2 command approvals"),
         "{display}"
     );
-    assert!(display.contains("F2 Review commands"), "{display}");
+    assert!(display.contains("Enter Review"), "{display}");
     assert_eq!(display.matches("F2").count(), 1, "{display}");
 
     app.commands.update(vec![pending(2)]);
@@ -2261,7 +2261,7 @@ fn composer_keeps_one_footer_row_during_command_review() -> io::Result<()> {
             before.lines().take(23).eq(after.lines().take(23)),
             "{after}"
         );
-        assert_eq!(after.matches("F2").count(), 1, "{after}");
+        assert_eq!(after.matches("Enter").count(), 1, "{after}");
     }
     Ok(())
 }
@@ -2869,5 +2869,45 @@ fn f8_opens_unfinished_tasks_first_while_work_continues() -> io::Result<()> {
     assert!(app.result.is_none());
     assert_eq!(app.composer.text, "Keep this draft");
     assert!(calls.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn pending_input_and_suspended_children_stay_visible_after_a_reply() -> io::Result<()> {
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.question = Some(rexy_protocol::Question {
+        sequence: 10,
+        text: "Which storage?".into(),
+        choices: vec![],
+        blocking: true,
+    });
+    let display = screen(&app, 80, 17)?;
+    assert!(
+        display.contains("Waiting for your answer · Which storage?"),
+        "{display}"
+    );
+    assert!(display.contains("Enter Answer"), "{display}");
+    app.phase = Phase::Running;
+    app.question = Some(rexy_protocol::Question {
+        sequence: 11,
+        text: "Which format should I use for the paid-orders export? I’ll prepare summary.txt while you decide.".into(),
+        choices: vec!["CSV".into(), "JSON".into()],
+        blocking: false,
+    });
+    for width in [64, 80, 110] {
+        let display = screen(&app, width, 17)?;
+        assert!(display.contains("Enter Answer"), "{display}");
+    }
+    app.composer = crate::composer::Composer::at_end("Unsaved work".into());
+    let display = screen(&app, 80, 17)?;
+    assert!(display.contains("Ctrl+P Answer"), "{display}");
+    app.composer = crate::composer::Composer::default();
+    app.phase = Phase::Ready;
+    app.question = None;
+    app.suspended_children = 1;
+    let display = screen(&app, 64, 16)?;
+    assert!(display.contains("1 sub-agent suspended"), "{display}");
+    assert!(display.contains("Enter Review"), "{display}");
     Ok(())
 }

@@ -56,6 +56,7 @@ pub(crate) struct Viewport {
     pub(crate) transcript: Option<Rect>,
     pub(crate) goal: Option<Rect>,
     pub(crate) progress: Option<Rect>,
+    pub(crate) pending: Option<Rect>,
     pub(crate) rendered_scroll: Option<usize>,
     pub(crate) rendered_command_scroll: Option<u16>,
     pub(crate) workspace: Option<WorkspaceViewport>,

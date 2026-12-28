@@ -133,6 +133,13 @@ impl App {
         }
         if self
             .viewport
+            .pending
+            .is_some_and(|area| area.contains((column, row).into()))
+        {
+            return self.open_pending(connection);
+        }
+        if self
+            .viewport
             .goal
             .into_iter()
             .chain(self.viewport.progress)

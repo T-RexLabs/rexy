@@ -61,7 +61,7 @@ Once connected, press F1 to see what the server actually loaded: the default `in
 
 Run `/help` to open the same searchable command list as Ctrl+P. The list shows shortcuts where available.
 
-Press Ctrl+P to search for actions by name or intent, such as `approve`, `undo`, or `switch project`. You can also type `/` in the composer to browse slash commands. After typing `/permissions `, `/verify-task `, or `/knowledge ` (including the space), press Tab to complete an argument. Choosing a suggestion only edits the composer; press Enter to run the completed command.
+Press Ctrl+P to search for actions by name or intent, such as `approve`, `undo`, or `switch project`. Type `/` to see common conversation actions. During work the list also includes `/steer` and `/queue-next`. Type a prefix to find more commands, including Lua commands. After typing `/permissions `, `/verify-task `, or `/knowledge ` (including the space), press Tab to complete an argument. Choosing a suggestion only edits the composer; press Enter to run the completed command.
 
 For local workspaces, type `/switch ` and press Tab to see recent directories. Type the beginning of the absolute path before pressing Tab to narrow the list. Selecting a path fills the composer without switching; press Enter again to connect. Rexy remembers local workspace paths in its state directory after connecting successfully. This history does not grant trust, and it does not include attached endpoints. You can still enter an absolute path directly, including paths with spaces, without quotes.
 
@@ -439,11 +439,17 @@ The command palette and the model, session, and activity pickers open over the c
 
 Press Ctrl+P and type what you want to do. Try `undo` to find **Reverse applied edit**, `approve` to find command and edit reviews, or `sandbox status` to find **Workspace details**. Search terms help you find commands in the palette; they don't create new slash commands. Press Esc to close the palette without running an action.
 
+The status line above the composer shows requests that need attention. Click it or press Enter with an empty composer to open a review. When several kinds of review are pending, select one from the list. With a draft, use Ctrl+P. Opening the review does not grant permission. Esc leaves the request pending.
+
+A model can use `ask_user` to ask a question while it continues other work. Select a suggestion and press Enter to send it, or type your own answer. When all useful work depends on a decision, `request_user_input` ends the turn. The question stays available after reopening the session. Answer through the question view to continue the same request. A new prompt can replace the request. An answer cannot approve a command, edit, external access or sub-agent.
+
+Select **Current task** in Ctrl+P or press F8 to inspect the plan, reported outcomes and related sub-agents. Use E for recorded task edits, S for session sub-agents and C for command history. The reported count measures acceptance criteria. The verification result is separate.
+
 Press Ctrl+F or run `/history` to search saved prompts and replies. Press Enter to jump to a result, then use Page Up or Page Down to read around it. Esc returns to the latest reply. Select a saved reply and press Ctrl+B to fork into a new session in the same workspace. The fork inherits the conversation through that reply and starts with fresh tool approvals, actions, and the workspace's default model. Its next model request includes the inherited messages that fit within the context limit.
 
 Run `/context` to see the event references in the latest saved model request, the number of memory entries, any clipped records, and the output limit. Input tokens appear when reported by the provider. Select a prompt or reply and press Enter to jump to it.
 
-When a reply is in progress, Enter submits a prompt for the next safe delivery boundary. Use `/steer MESSAGE` to explicitly correct current work at that boundary. Use `/queue-next MESSAGE` for independent follow-up work that must wait for the current run to end normally and any active goal checks or repairs to settle. If no work is active, the follow-up is delivered normally. A held follow-up stays in the durable queue across suspension and restart; it does not interrupt verification or wake a suspended run. Resume the current work or withdraw the follow-up if you no longer need it. The queue marks held prompts as **After current**. Press Ctrl+G or run `/queue` to list the next 32 prompts that the worker has yet to pick up. Press Enter to edit the selected prompt in place, or Delete to withdraw it. F5 refreshes the queue. If the prompt changes or the worker takes it during an edit, press F6 to move your edits to the composer as a follow-up draft. Ctrl+_ restores any draft you had there before.
+With a draft, choose **Queue after current work** or **Steer current work** in Ctrl+P to prepare the message. Press Enter to submit it or Ctrl+_ to undo the prefix. When a reply is in progress, Enter submits a prompt for the next safe delivery boundary. Use `/steer MESSAGE` to explicitly correct current work at that boundary. Use `/queue-next MESSAGE` for independent follow-up work that must wait for the current run to end normally and any active goal checks or repairs to settle. If no work is active, the follow-up is delivered normally. A held follow-up stays in the durable queue across suspension and restart; it does not interrupt verification or wake a suspended run. Resume the current work or withdraw the follow-up if you no longer need it. The queue marks held prompts as **After current**. Press Ctrl+G or run `/queue` to list the next 32 prompts that the worker has yet to pick up. Press Enter to edit the selected prompt in place, or Delete to withdraw it. F5 refreshes the queue. If the prompt changes or the worker takes it during an edit, press F6 to move your edits to the composer as a follow-up draft. Ctrl+_ restores any draft you had there before.
 
 If the server stops while the TUI is open, Ctrl+R brings back the session and any open queue edit. Rexy checks the current prompt revision before you can save the edit. For an attached session, start the server at the same endpoint before pressing Ctrl+R.
 
@@ -804,11 +810,11 @@ Press Ctrl+Q to close the client. The server continues to process admitted messa
 
 Start Rexy as usual and describe the work. For example, “Build a record manager with a storage module, a command line interface and tests for both.” Rexy can propose independent assignments once it has saved a plan with at least two distinct steps and an acceptance outcome. Each proposed assignment must explain its benefit. The model decides whether delegation will help. Simple requests should stay with the parent.
 
-Type `/delegation` to see the setting. The setting is saved for this session.
+Type `/delegation` to view or change the setting. Use `/sub-agents` to select an assignment. Press Enter to inspect it, P to inspect a pending patch or C to request cancellation of active work. Confirm cancellation with Y. The setting is saved for this session.
 
 | Command | When a sub-agent can start |
 | --- | --- |
-| `/delegation ask` (default) | Press F7 to review the proposed group. Press A to approve or D to continue alone. Esc closes the review without a decision. |
+| `/delegation ask` (default) | Open **Review sub-agent request** in Ctrl+P or press F7. Press A to approve or D to continue alone. Esc closes the review without a decision. |
 | `/delegation manual` | Give a direct instruction or enable a trusted project instruction. There is no separate approval prompt. |
 | `/delegation auto` | Rexy can start eligible assignments without an approval prompt. |
 
@@ -1278,7 +1284,7 @@ On installed Windows, run `powershell -NoProfile -File ./scripts/check-windows-s
 
 ## Workspace modes
 
-New sessions start in **Work**. The mode belongs to the session and remains selected after reopening. Press Shift+Tab, type `/mode`, or select **Switch mode** in the command palette to cycle Work → Read-only → Plan → Work.
+New sessions start in **Work**. The mode belongs to the session and remains selected after reopening. Use `/mode` or **Switch mode** in the palette to choose a mode. Shift+Tab still cycles Work → Read-only → Plan → Work.
 
 - **Work** applies ordinary workspace edits and evaluates commands before running them. It verifies checkable work when you turn on `/verify-task`.
 - **Read-only** provides protected-path-filtered workspace inspection without commands, edits, external file access or task verification.
@@ -1581,7 +1587,7 @@ cd /path/to/your/project
 REXY_GOAL_REGISTRY=/absolute/path/to/registry rexy
 ```
 
-Press Ctrl+P and select **Verify workspace file**. Complete the command with a workspace-relative path and expected UTF-8 text as JSON. Include any expected trailing newline.
+Press Ctrl+P and select **Verify workspace file**. Enter the workspace-relative path, press Enter, then type or paste the expected UTF-8 text. The direct command also accepts JSON. Include any expected trailing newline.
 
 ```text
 /verify-file {"path":"notes.txt","expected":"Approved\n"}

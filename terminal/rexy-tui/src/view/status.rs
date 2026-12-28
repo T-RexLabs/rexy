@@ -83,6 +83,7 @@ pub(super) fn activity_status(app: &App, now_ms: i64) -> WorkStatus<'_> {
     }
     let running = matches!(app.phase, Phase::Running)
         && app.access.is_none()
+        && !app.question.as_ref().is_some_and(|q| q.blocking)
         && !app.replaying
         && !app.sending_prompt()
         && app.submission != crate::app::Submission::Acknowledged;
@@ -115,13 +116,8 @@ pub(super) fn activity_status(app: &App, now_ms: i64) -> WorkStatus<'_> {
 }
 
 pub(super) fn current_work(app: &App) -> (Cow<'_, str>, &'static str, &'static str) {
-    if let Some(request) = &app.access {
-        let label = if request.assignments.is_empty() {
-            "Outside access requested"
-        } else {
-            "Use sub-agents?"
-        };
-        return (label.into(), "F7", "F7 Review");
+    if let Some(decision) = pending_action(app) {
+        return decision;
     }
     if app.sending_prompt() {
         return ("Sending prompt…".into(), "", "");
@@ -131,19 +127,6 @@ pub(super) fn current_work(app: &App) -> (Cow<'_, str>, &'static str, &'static s
     }
     if app.replaying {
         return ("Restoring history…".into(), "", "");
-    }
-    if let Some(mut label) = app.command_approval_status() {
-        let mut pending = app
-            .commands
-            .items
-            .iter()
-            .filter(|command| command.state == CommandState::Pending);
-        if let (Some(command), None) = (pending.next(), pending.next()) {
-            if let Some(name) = command.argv.first() {
-                let _ = write!(label, " · #{} {}", command.id, single_line(name));
-            }
-        }
-        return (label.into(), "F2", "F2 Review commands");
     }
     match app.phase {
         Phase::Ready if app.edits.applying() => ("Applying edit".into(), "", ""),
@@ -156,7 +139,6 @@ pub(super) fn current_work(app: &App) -> (Cow<'_, str>, &'static str, &'static s
         {
             ("Running approved command".into(), "F2", "F2 View command")
         }
-        Phase::Ready if app.edits.pending() => ("Edit staged".into(), "F3", "F3 Review edit"),
         Phase::Ready if app.improvement_suggestion.is_some() => {
             ("Improvement suggested".into(), "F6", "F6 Review")
         }
@@ -178,4 +160,72 @@ pub(super) fn current_work(app: &App) -> (Cow<'_, str>, &'static str, &'static s
         Phase::Paused => ("Paused".into(), "Ctrl+R", "Ctrl+R Resume"),
         _ => (app.phase.label().into(), "", ""),
     }
+}
+
+fn pending_action(app: &App) -> Option<(Cow<'_, str>, &'static str, &'static str)> {
+    if app.phase == Phase::Running
+        && app.access.is_none()
+        && app.question.is_none()
+        && !app.replaying
+        && !app.sending_prompt()
+        && app.suspended_children == 0
+        && (app.commands.pending() > 0 || app.edits.pending())
+    {
+        let work = app
+            .activity
+            .work_label(app.provider_label())
+            .unwrap_or_else(|| "Working".into());
+        let label = single_line(&work);
+        return Some(if app.empty_composer() {
+            (label.into(), "Enter", "Enter Review")
+        } else {
+            (label.into(), "Ctrl+P", "Ctrl+P Review")
+        });
+    }
+    if let Some(mut label) = app.pending_label().filter(|_| {
+        !app.replaying
+            && !app.sending_prompt()
+            && !matches!(
+                app.phase,
+                Phase::Disconnected | Phase::Connecting | Phase::Stopped(_) | Phase::Paused
+            )
+    }) {
+        if let Some(question) = app
+            .question
+            .as_ref()
+            .filter(|_| app.access.is_none() && !app.has_surface())
+        {
+            let text = single_line(&question.text);
+            let _ = write!(label, " · {text}");
+        }
+        if app.question.is_some()
+            && app.access.is_none()
+            && app.suspended_children == 0
+            && app.commands.pending() == 0
+            && !app.edits.pending()
+        {
+            return Some(if app.empty_composer() {
+                (label.into(), "Enter", "Enter Answer")
+            } else {
+                (label.into(), "Ctrl+P", "Ctrl+P Answer")
+            });
+        }
+        if app.access.is_none() && app.question.is_none() && app.commands.pending() == 1 {
+            if let Some(command) = app
+                .commands
+                .items
+                .iter()
+                .find(|command| command.state == CommandState::Pending)
+            {
+                if let Some(name) = command.argv.first() {
+                    let _ = write!(label, " · #{} {}", command.id, single_line(name));
+                }
+            }
+        }
+        if app.empty_composer() {
+            return Some((label.into(), "Enter", "Enter Review"));
+        }
+        return Some((label.into(), "Ctrl+P", "Ctrl+P Review"));
+    }
+    None
 }

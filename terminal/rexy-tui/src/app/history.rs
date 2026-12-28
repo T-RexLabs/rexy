@@ -38,7 +38,7 @@ impl App {
                 if self.workspace_history_call(action, &number, connection)? {
                     let previous = self.result.take();
                     if key.code == KeyCode::Enter {
-                        self.return_result = previous;
+                        self.result_stack.extend(previous);
                     }
                 }
             }
@@ -52,7 +52,7 @@ impl App {
             Call::HistorySearch { session, .. } if self.session.as_ref() == Some(session) => {
                 let results: rexy_protocol::HistoryResults = serde_json::from_value(result)?;
                 self.history_findings = results.findings;
-                self.return_result = None;
+                self.result_stack.clear();
                 self.show_result(
                     HISTORY_RESULTS_TITLE,
                     "No matching workspace history.".into(),

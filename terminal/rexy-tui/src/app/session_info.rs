@@ -4,6 +4,69 @@ use super::{clean, App, Phase};
 use std::path::PathBuf;
 
 impl App {
+    pub(crate) fn empty_composer(&self) -> bool {
+        self.composer.text.is_empty() && self.composer.images.is_empty()
+    }
+
+    pub(crate) fn access_label(&self) -> Option<&'static str> {
+        self.access.as_ref().map(|request| {
+            if request.assignments.is_empty() {
+                "Outside access requested"
+            } else {
+                "Use sub-agents?"
+            }
+        })
+    }
+
+    pub(crate) fn pending_label(&self) -> Option<String> {
+        let label = self.decision_label();
+        if self.suspended_children == 0 {
+            return label;
+        }
+        let stopped = match self.suspended_children {
+            1 => "1 sub-agent suspended".into(),
+            count => format!("{count} sub-agents suspended"),
+        };
+        Some(match label {
+            Some(label) => format!("{label} · {stopped}"),
+            None if self.phase != Phase::Ready => format!("{} · {stopped}", self.phase.label()),
+            None => stopped,
+        })
+    }
+
+    fn decision_label(&self) -> Option<String> {
+        if let Some(label) = self.access_label() {
+            return Some(if self.question.is_some() {
+                format!("{label} · 1 question")
+            } else {
+                label.into()
+            });
+        }
+        if let Some(question) = &self.question {
+            return Some(if question.blocking {
+                "Waiting for your answer".into()
+            } else {
+                format!("{} · 1 question", self.phase.label())
+            });
+        }
+        if let Some(label) = self.command_approval_status() {
+            return Some(label);
+        }
+        if self.commands.pending() > 0 || self.edits.pending() {
+            let action = if self.commands.pending() > 0 {
+                "Command review pending"
+            } else {
+                "Edit staged"
+            };
+            return Some(if self.phase == Phase::Ready {
+                action.into()
+            } else {
+                format!("{} · {action}", self.phase.label())
+            });
+        }
+        None
+    }
+
     pub(super) fn copy_session_info(&mut self) -> bool {
         let Some(summary) = self.session_info() else {
             self.error = Some("Open a session before copying its information.".into());
@@ -83,9 +146,10 @@ impl App {
             format!("\nPermissions: {}", value.label())
         });
         let status = match &self.phase {
+            Phase::Paused | Phase::Disconnected | Phase::Connecting => self.phase.label().into(),
             Phase::Stopped(reason) => format!("Stopped ({})", one_line(reason)),
             _ => self
-                .command_approval_status()
+                .pending_label()
                 .unwrap_or_else(|| self.phase.label().into()),
         };
         let context = self

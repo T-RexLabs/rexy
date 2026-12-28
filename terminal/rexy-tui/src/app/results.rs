@@ -25,23 +25,25 @@ impl App {
         let Some(result) = &mut self.result else {
             return Ok(());
         };
+        if result.choices.is_some() {
+            return self.choice_key(key, connection);
+        }
         if let Some(decision) = result
             .proposal
             .as_ref()
             .and_then(|proposal| proposal.decision(self.session.as_deref(), key))
         {
             connection.send(decision)?;
-            self.result = self.return_result.take();
+            self.result = self.result_stack.pop();
             return Ok(());
         }
         if result.task_edits.is_some() {
             return self.task_edit_key(key.code, connection);
         }
-        if let Some(source) = result
-            .task_source
-            .filter(|_| key.code == KeyCode::Char('e'))
-        {
-            return self.open_task_edits(source, connection);
+        if let Some(source) = result.task_source {
+            if matches!(key.code, KeyCode::Char('e' | 's' | 'c')) {
+                return self.task_link(source, key.code, connection);
+            }
         }
         if let Some(cursor) = &mut result.profile_cursor {
             match key.code {
@@ -59,7 +61,7 @@ impl App {
                     return Ok(());
                 }
                 KeyCode::F(2) => self.commands.open(),
-                KeyCode::Esc => self.result = self.return_result.take(),
+                KeyCode::Esc => self.result = self.result_stack.pop(),
                 KeyCode::PageUp => result.scroll = result.scroll.saturating_sub(8),
                 KeyCode::PageDown => result.scroll = result.scroll.saturating_add(8),
                 _ => {}
@@ -89,13 +91,13 @@ impl App {
             return self.request_improvement(request, connection).map(|_| ());
         }
         match key.code {
-            KeyCode::Esc => self.result = self.return_result.take(),
+            KeyCode::Esc => self.result = self.result_stack.pop(),
             KeyCode::Enter => {
                 if let Some(item) = result.shares.get(usize::from(result.scroll)) {
                     connection.send(Call::SharedRead {
                         id: item.id.clone(),
                     })?;
-                    self.return_result = self.result.take();
+                    self.result_stack.extend(self.result.take());
                 }
             }
             KeyCode::Down | KeyCode::PageDown => {
@@ -116,6 +118,7 @@ impl App {
 
     pub(super) fn show_result(&mut self, title: &'static str, text: String) {
         self.result = Some(ResultView {
+            choices: None,
             title,
             text,
             scroll: 0,
@@ -176,6 +179,19 @@ impl App {
         }
     }
 
+    fn task_link(&mut self, source: i64, key: KeyCode, connection: &Connection) -> io::Result<()> {
+        match key {
+            KeyCode::Char('e') => self.open_task_edits(source, connection)?,
+            KeyCode::Char('c') => self.commands.open(),
+            KeyCode::Char('s') => {
+                self.delegation_command(crate::actions::Action::Children, "", connection)?;
+                self.result_stack.extend(self.result.take());
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     fn open_task_edits(&mut self, source: i64, connection: &Connection) -> io::Result<()> {
         let Some(session) = self.session.clone() else {
             return Ok(());
@@ -185,7 +201,7 @@ impl App {
             source,
             before: None,
         })?;
-        self.return_result = self.result.take();
+        self.result_stack.extend(self.result.take());
         self.show_result(TASK_EDIT_TITLE, "Loading recorded edits…".into());
         if let Some(view) = &mut self.result {
             view.task_source = Some(source);
@@ -205,7 +221,7 @@ impl App {
             return Ok(());
         };
         if key == KeyCode::Esc {
-            self.result = self.return_result.take();
+            self.result = self.result_stack.pop();
             return Ok(());
         }
         if key == KeyCode::F(3) {

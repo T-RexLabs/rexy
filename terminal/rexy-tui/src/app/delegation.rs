@@ -9,7 +9,9 @@ use serde_json::Value;
 use std::{fmt::Write as _, io};
 
 #[derive(Deserialize)]
-struct Child {
+pub(crate) struct Child {
+    assignment: Option<String>,
+    suspension: Option<String>,
     parent_goal: i64,
     parent_attempt: i64,
     proposal_attempt: Option<i64>,
@@ -20,6 +22,7 @@ struct Child {
 
 #[derive(Deserialize)]
 struct SubAgentThread {
+    suspension: Option<String>,
     status: String,
     steering: Vec<Steering>,
     reply: Option<String>,
@@ -150,7 +153,16 @@ impl App {
         match call {
             Call::Children { session, .. } if self.session.as_ref() == Some(session) => {
                 let children: Vec<Child> = serde_json::from_value(result)?;
-                self.show_result("Sub-agents", list_detail(children));
+                if children.is_empty() {
+                    self.show_result("Sub-agents", "No sub-agents.".into());
+                } else {
+                    self.show_choices(
+                        "Sub-agents",
+                        String::new(),
+                        super::choices::Panel::Children(children),
+                        0,
+                    );
+                }
             }
             Call::SubAgentThread {
                 session,
@@ -218,45 +230,80 @@ impl App {
     }
 }
 
-fn list_detail(children: Vec<Child>) -> String {
-    let mut detail = String::new();
-    if children.is_empty() {
-        detail.push_str("No sub-agents.");
-    }
-    for child in children {
-        let _ = writeln!(
-            detail,
-            "Sub-agent {} · {} · Parent {} · Attempt {}",
-            child.goal_id, child.status, child.parent_goal, child.parent_attempt
+pub(super) fn state(status: &str, suspension: Option<&str>) -> String {
+    suspension.map_or_else(
+        || status.replace('_', " "),
+        |reason| {
+            if reason == "model_call_limit" {
+                "Suspended · Model call limit".into()
+            } else {
+                format!("Suspended · {}", reason.replace('_', " "))
+            }
+        },
+    )
+}
+
+impl Child {
+    pub(crate) fn row(&self) -> (String, String) {
+        let detail = state(&self.status, self.suspension.as_deref());
+        let label = self.assignment.as_ref().map_or_else(
+            || format!("Sub-agent {}", self.goal_id),
+            |assignment| format!("#{} · {assignment}", self.goal_id),
         );
-        let _ = writeln!(
-            detail,
-            "/inspect-sub-agent {} {} {}",
-            child.parent_goal, child.parent_attempt, child.goal_id
-        );
-        if let Some(attempt) = child.proposal_attempt {
-            let _ = writeln!(
-                detail,
-                "/inspect-sub-agent-proposal {} {} {} {attempt}",
-                child.parent_goal, child.parent_attempt, child.goal_id
-            );
-        }
-        if let Some(reply) = child.reply {
-            let _ = writeln!(detail, "Advice · {reply}");
-        } else if matches!(child.status.as_str(), "queued" | "running") {
-            let _ = writeln!(
-                detail,
-                "/cancel-sub-agent {} {} {}",
-                child.parent_goal, child.parent_attempt, child.goal_id
-            );
-        }
-        detail.push('\n');
+        let label = if self.proposal_attempt.is_some() {
+            format!("{label} · Patch ready")
+        } else if let Some(reply) = &self.reply {
+            format!("{label} · {reply}")
+        } else {
+            label
+        };
+        (label, detail)
     }
-    detail
+
+    pub(super) fn proposal(&self, session: String) -> Option<Call> {
+        Some(Call::SubAgentProposal {
+            session,
+            goal_id: self.parent_goal,
+            attempt: self.parent_attempt,
+            child_goal_id: self.goal_id,
+            child_attempt: self.proposal_attempt?,
+        })
+    }
+
+    pub(super) fn can_review(&self) -> bool {
+        self.proposal_attempt.is_some()
+    }
+
+    pub(super) fn can_cancel(&self) -> bool {
+        matches!(self.status.as_str(), "queued" | "running")
+            && self.reply.is_none()
+            && self.suspension.is_none()
+    }
+
+    pub(super) fn cancel(&self, session: String) -> Call {
+        Call::ChildCancel {
+            session,
+            goal_id: self.parent_goal,
+            attempt: self.parent_attempt,
+            child_goal_id: self.goal_id,
+        }
+    }
+
+    pub(super) fn inspect(&self, session: String) -> Call {
+        Call::SubAgentThread {
+            session,
+            goal_id: self.parent_goal,
+            attempt: self.parent_attempt,
+            child_goal_id: self.goal_id,
+        }
+    }
 }
 
 fn thread_detail(goal_id: i64, thread: SubAgentThread) -> String {
-    let mut detail = format!("Sub-agent {goal_id} · {}\n", thread.status);
+    let mut detail = format!(
+        "Sub-agent {goal_id} · {}\n",
+        state(&thread.status, thread.suspension.as_deref())
+    );
     for instruction in thread.steering {
         let state = if instruction.imported {
             "imported"

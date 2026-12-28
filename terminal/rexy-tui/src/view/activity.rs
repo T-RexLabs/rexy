@@ -81,7 +81,10 @@ pub(super) fn render_activity(
     let surface = &app.ui.theme.surface;
     let style = phase_style(&app.phase, &app.ui.theme.activity);
     let width = usize::from(area.width);
-    let action = if status.label.width() + status.action.width() + 3 <= width {
+    // Keep the action verb visible when a long question fills the status row.
+    let action = if (app.question.is_some() && width >= status.action.width() + 24)
+        || status.label.width() + status.action.width() + 3 <= width
+    {
         status.action
     } else {
         status.shortcut
@@ -135,6 +138,13 @@ pub(super) fn render_activity(
             ..area
         },
     );
+    if app.pending_label().is_some() && !app.replaying && !app.sending_prompt() {
+        viewport.pending = Some(Rect {
+            y: area.y + padding,
+            height: 1,
+            ..area
+        });
+    }
     viewport.redraw_after = status.spinner.as_ref().map(|spinner| spinner.redraw_after);
     if show_action {
         status.shortcut

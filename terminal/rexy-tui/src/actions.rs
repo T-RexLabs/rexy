@@ -128,7 +128,7 @@ pub(crate) const BUILTINS: &[Builtin] = &[
     Builtin {
         action: Action::Mode,
         name: "mode",
-        description: "Cycle Work, Read-only and Plan",
+        description: "Choose Work, Read-only or Plan",
         arguments: None,
     },
     Builtin {
@@ -483,7 +483,7 @@ impl From<&Builtin> for Entry {
             Action::OpenFinding => ("Open history result", "Workspace", None),
             Action::SendFinding => ("Send finding to this session", "Workspace", None),
             Action::Context => ("Inspect model context", "Session", None),
-            Action::Roadmap => ("View tasks", "Session", Some("F8")),
+            Action::Roadmap => ("Current task", "Session", Some("F8")),
             Action::Usage => ("Inspect session usage", "Session", None),
             Action::Queue => ("Manage queued prompts", "Session", Some("Ctrl+G")),
             Action::Steer => ("Steer current work", "Session", None),
@@ -522,7 +522,15 @@ impl From<&Builtin> for Entry {
             search_terms: builtin.action.search_terms(),
             name: builtin.name.into(),
             description: builtin.description.into(),
-            takes_arguments: builtin.arguments.is_some(),
+            takes_arguments: builtin.arguments.is_some()
+                && !matches!(
+                    builtin.action,
+                    Action::VerifyTask
+                        | Action::VerifyFile
+                        | Action::InspectSubAgent
+                        | Action::InspectSubAgentProposal
+                        | Action::CancelChild
+                ),
         }
     }
 }
@@ -550,6 +558,7 @@ impl Action {
 pub(crate) enum Priority {
     #[default]
     Regular,
+    Pending,
     Pause,
     Resume,
     Commands,
@@ -559,7 +568,7 @@ pub(crate) enum Priority {
 impl Priority {
     pub(crate) fn order(self, entries: &mut [Entry]) {
         let suggested = match self {
-            Self::Regular => "",
+            Self::Regular | Self::Pending => "",
             Self::Pause => "pause",
             Self::Resume => "resume",
             Self::Commands => "commands",

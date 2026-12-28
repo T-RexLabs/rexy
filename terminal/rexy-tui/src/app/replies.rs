@@ -143,12 +143,14 @@ impl App {
             Call::SessionDelegation { .. } => {
                 let mode: rexy_protocol::DelegationMode =
                     serde_json::from_value(result["mode"].clone())?;
+                self.delegation = Some(mode);
                 self.local_notice(format!(
                     "Sub-agent delegation is {} for this session.",
                     mode.name()
                 ));
             }
             Call::SessionVerification { enabled, .. } => {
+                self.verification = Some(enabled);
                 let setting = if enabled { "on" } else { "off" };
                 self.local_notice(format!("Task verification {setting} for this session."));
             }
@@ -174,6 +176,7 @@ impl App {
             Call::SharedCatalog => {
                 let shares = serde_json::from_value(result)?;
                 self.result = Some(ResultView {
+                    choices: None,
                     title: "Shared sessions",
                     text: "No transcripts shared with this workspace.".into(),
                     scroll: 0,
