@@ -8,13 +8,15 @@ trap 'if [[ -n "${server:-}" ]]; then kill "$server" || true; fi; rm -rf "$tmp"'
 mkdir -p "$output"
 cp -R Screenshots/Fieldwork "$tmp/"
 cp -R ../../build/Rexy.app "$tmp/"
-swift build --product RexyDesktop -Xswiftc -DREXY_SCREENSHOTS
-cp "$(swift build --show-bin-path)/RexyDesktop" "$tmp/RexyDesktop"
+# Keep the fixture build independent of the regular SwiftPM lock and build flags.
+swift build --scratch-path "$tmp/swift" --product RexyDesktop -Xswiftc -DREXY_SCREENSHOTS
+cp "$(swift build --scratch-path "$tmp/swift" --show-bin-path)/RexyDesktop" "$tmp/RexyDesktop"
 mv "$tmp/RexyDesktop" "$tmp/Rexy.app/Contents/MacOS/"
 # Isolate preferences so captures cannot show the developer’s project history.
 plutil -replace CFBundleIdentifier -string "dev.rexy.screenshots.$(uuidgen)" "$tmp/Rexy.app/Contents/Info.plist"
 codesign --force --sign - "$tmp/Rexy.app"
 python3 -m http.server 38471 --bind 127.0.0.1 --directory "$tmp/Fieldwork" &
 server=$!
+export NSUnbufferedIO=YES
 export REXY_SCREENSHOT_DIR="$output"
 "$tmp/Rexy.app/Contents/MacOS/RexyDesktop"
