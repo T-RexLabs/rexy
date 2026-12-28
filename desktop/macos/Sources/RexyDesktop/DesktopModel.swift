@@ -44,6 +44,7 @@ final class DesktopModel: ObservableObject {
     @Published var recent: [URL] = []
 
     private var workspace: Workspace?
+    private var activeProfile: ProviderProfile?
     private var stream: Task<Void, Never>?
     private struct Draft {
         let text: String
@@ -147,7 +148,9 @@ final class DesktopModel: ObservableObject {
 
     func openProject(_ url: URL, offline: Bool, setup: Setup? = nil) {
         guard !busy else { return }
-        if url == root, self.offline == offline, provider == nil, setup == nil, sessionID != nil { return }
+        let reconnect = url.standardizedFileURL == root?.standardizedFileURL &&
+            self.offline == offline && provider == setup?.profile.provider
+        if reconnect && setup == nil && sessionID != nil { return }
         guard confirmDiscard() else { return }
         tabs.cancelLookup()
         tabs.appWindow.stop()
@@ -156,23 +159,51 @@ final class DesktopModel: ObservableObject {
             defer { connecting = false }
             var candidate: Workspace?
             do {
+                let binary = try serverURL()
                 var state = try Self.support().appendingPathComponent("Sessions", isDirectory: true)
                 if let setup { state.appendPathComponent(setup.profile.provider.rawValue, isDirectory: true) }
-                let server = try await Workspace.connect(
-                    binary: serverURL(), root: url, state: state, offline: offline, profile: setup?.profile
-                )
-                candidate = server
-                let initial = try await prepare(server, offline: offline, selected: setup?.selected)
+                // Two servers cannot own the same project database. Release that lock only
+                // for a reconnect, and restore the old session if the replacement fails.
+                if reconnect {
+                    stream?.cancel()
+                    await workspace?.close()
+                    workspace = nil
+                }
+                let initial: Initial
+                let server: Workspace
+                do {
+                    server = try await Workspace.connect(
+                        binary: binary, root: url, state: state, offline: offline, profile: setup?.profile
+                    )
+                    candidate = server
+                    initial = try await prepare(server, offline: offline, selected: setup?.selected)
+                } catch {
+                    await candidate?.close()
+                    candidate = nil
+                    if reconnect, let sessionID {
+                        let restored = try await Workspace.connect(
+                            binary: binary, root: url, state: state, offline: offline, profile: activeProfile
+                        )
+                        candidate = restored
+                        let original = try await prepare(restored, offline: offline, session: sessionID)
+                        drafts[sessionID] = Draft(text: draft, annotations: annotations, tabs: tabs, pending: pending)
+                        install(restored, root: url, initial: original)
+                        candidate = nil
+                    }
+                    throw error
+                }
                 let previous = workspace
                 stream?.cancel()
                 reset()
                 self.offline = offline
+                activeProfile = setup?.profile
                 provider = setup?.profile.provider
                 providerModels = setup?.models ?? []
                 install(server, root: url, initial: initial)
                 await previous?.close()
             } catch {
                 await candidate?.close()
+                if workspace == nil { sessionID = nil }
                 self.error = error.localizedDescription
             }
         }
@@ -254,6 +285,10 @@ final class DesktopModel: ObservableObject {
     func serverURL() throws -> URL {
         let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/rexy-server")
         if FileManager.default.isExecutableFile(atPath: bundled.path) {
+            let checker = bundled.deletingLastPathComponent().appendingPathComponent("rexy-task-checker")
+            guard FileManager.default.isExecutableFile(atPath: checker.path) else {
+                throw ClientError("Rexy’s task checker is missing. Rebuild the app with desktop/macos/build.sh.")
+            }
             return bundled
         }
         if let path = ProcessInfo.processInfo.environment["REXY_DESKTOP_SERVER"], path.hasPrefix("/") {

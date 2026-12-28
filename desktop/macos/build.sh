@@ -12,7 +12,11 @@ bin="$(swift build --show-bin-path)"
 
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers"
 cp "$bin/RexyDesktop" "$app/Contents/MacOS/"
-cp "${CARGO_TARGET_DIR:-$root/target}/debug/rexy-server" "$app/Contents/Helpers/"
+# Online startup loads the task checker next to the server, even for Plan sessions.
+for helper in rexy-server rexy-task-checker; do
+    cp "${CARGO_TARGET_DIR:-$root/target}/debug/$helper" "$app/Contents/Helpers/"
+    codesign --force --sign - "$app/Contents/Helpers/$helper"
+done
 cp "${CARGO_TARGET_DIR:-$PWD/Highlight/target}/release/rexy-highlight" "$app/Contents/Helpers/"
 mkdir -p "$app/Contents/Resources" "$root/build/Rexy.iconset"
 cat Sources/RexyDesktop/{FlightDeck,RexyMark}.swift Icon.swift > "$root/build/icon.swift"
@@ -20,7 +24,6 @@ swift "$root/build/icon.swift" "$root/build/Rexy.iconset"
 iconutil -c icns "$root/build/Rexy.iconset" -o "$app/Contents/Resources/Rexy.icns"
 cp Info.plist "$app/Contents/"
 plutil -lint "$app/Contents/Info.plist"
-codesign --force --sign - "$app/Contents/Helpers/rexy-server"
 codesign --force --sign - "$app/Contents/Helpers/rexy-highlight"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
