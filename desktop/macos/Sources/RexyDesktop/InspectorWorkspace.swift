@@ -23,7 +23,7 @@ struct InspectorWorkspace: View {
                         } label: {
                             Label("\(tabs.items.count) tabs", systemImage: "square.on.square")
                         }
-                        .menuStyle(.borderlessButton).fixedSize()
+                        .menuStyle(.borderlessButton).tint(FlightDeck.muted).fixedSize()
                         .help("Switch workspace tabs")
                     }
                 }
@@ -35,7 +35,7 @@ struct InspectorWorkspace: View {
                     Button("App Window") { tabs.show(.app) }
                     Button("Changes") { tabs.show(.changes) }
                 } label: { Image(systemName: "plus") }
-                .menuStyle(.borderlessButton)
+                .menuStyle(.borderlessButton).tint(FlightDeck.muted)
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .help("Open in workspace")
@@ -50,8 +50,8 @@ struct InspectorWorkspace: View {
             }
             .padding(.leading, 8)
             .padding(.trailing, 16)
-            .frame(height: 50).background(TitleDragArea())
-            Divider()
+            .frame(height: FlightDeck.Spacing.header).background(TitleDragArea())
+            Hairline()
             content.id(tabs.active.id)
         }
         .background(FlightDeck.field)
@@ -85,7 +85,7 @@ struct InspectorWorkspace: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(selected ? FlightDeck.text : FlightDeck.muted)
-        .background(selected ? FlightDeck.selection.opacity(0.55) : .clear, in: RoundedRectangle(cornerRadius: 6))
+        .background(selected ? FlightDeck.active : .clear, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
         .contextMenu {
             Button("Close Tab") { tabs.close(tab) }
             if case .browser(let browser) = tab.content, let url = browser.webView.url,

@@ -28,7 +28,7 @@ struct BrowserPane: View {
                 .foregroundStyle(FlightDeck.warning)
                 .padding(8)
             }
-            Divider()
+            Hairline()
             ZStack {
                 WebContent(webView: browser.webView)
                     .allowsHitTesting(!browser.picking)
@@ -62,7 +62,7 @@ struct BrowserPane: View {
             .frame(maxWidth: browser.width.limit)
             .frame(maxWidth: .infinity)
             .background(FlightDeck.background)
-            Divider()
+            Hairline()
             footer
         }
         .onAppear { addressFocused = !browser.pageLoaded && !browser.loading }
@@ -87,6 +87,7 @@ struct BrowserPane: View {
                       browser.webView.url?.scheme == "https" && browser.address == browser.webView.url?.absoluteString
                       ? "lock" : "globe").foregroundStyle(FlightDeck.muted)
                 TextField("Website address", text: $browser.address)
+                    .font(FlightDeck.TypeScale.secondary)
                     .focused($addressFocused)
                     .multilineTextAlignment(addressFocused ? .leading : .center)
                     .textFieldStyle(.plain)
@@ -101,9 +102,9 @@ struct BrowserPane: View {
                     .allowsHitTesting(addressFocused).help("Go")
             }
             .padding(8)
-            .background(FlightDeck.background, in: RoundedRectangle(cornerRadius: 6))
+            .background(FlightDeck.background, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
             .overlay {
-                RoundedRectangle(cornerRadius: 6)
+                RoundedRectangle(cornerRadius: FlightDeck.Radius.compact)
                     .stroke(addressFocused ? FlightDeck.working : .clear)
                     .allowsHitTesting(false)
             }
@@ -112,12 +113,13 @@ struct BrowserPane: View {
                 browser.picking.toggle()
             } label: {
                 Label("Annotate", systemImage: "cursorarrow")
+                    .font(FlightDeck.TypeScale.secondary)
                     .fixedSize()
                     .padding(8)
                     .foregroundStyle(browser.picking ? FlightDeck.accent : FlightDeck.text)
                     .background(browser.picking ? FlightDeck.accent.opacity(0.1) : FlightDeck.panel,
-                                in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(
+                                in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
+                    .overlay(RoundedRectangle(cornerRadius: FlightDeck.Radius.compact).strokeBorder(
                         browser.picking ? FlightDeck.accent.opacity(0.42) : .clear))
             }
             .help(browser.picking ? "Exit annotation mode" : "Annotate page")
@@ -125,6 +127,7 @@ struct BrowserPane: View {
             .accessibilityAddTraits(browser.picking ? .isSelected : [])
         }
         .buttonStyle(.plain)
+        .font(FlightDeck.TypeScale.icon)
         .padding(.horizontal, 14)
         .frame(height: 46)
     }
@@ -154,7 +157,7 @@ struct BrowserPane: View {
                 Button("Reset to Actual Size") { browser.zoom = 100 }
                     .keyboardShortcut("0")
                     .disabled(browser.zoom == 100)
-                Divider()
+                Hairline()
                 Picker("Zoom", selection: $browser.zoom) {
                     ForEach([75, 90, 100, 110, 125, 150], id: \.self) { Text("\($0)%").tag($0) }
                 }
@@ -169,7 +172,7 @@ struct BrowserPane: View {
             }
             .buttonStyle(.plain).help("Review annotations")
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.borderlessButton).tint(FlightDeck.muted)
         .menuIndicator(.hidden)
         .fixedSize(horizontal: false, vertical: true)
         .font(.callout)

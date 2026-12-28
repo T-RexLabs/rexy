@@ -25,3 +25,37 @@ enum FlightDeck {
               blue: Double(rgb & 255) / 255)
     }
 }
+
+extension FlightDeck {
+    enum TypeScale {
+        static let body = Font.system(size: 16, weight: .regular)
+        static let sidebar = Font.system(size: 14)
+        static let icon = Font.system(size: 16)
+        static let secondary = Font.system(size: 13)
+    }
+
+    enum Radius {
+        static let compact: CGFloat = 5
+        static let row: CGFloat = 7
+        static let palette: CGFloat = 10
+        static let composer: CGFloat = 16
+    }
+
+    enum Spacing {
+        static let compact: CGFloat = 6
+        static let row: CGFloat = 12
+        static let panel: CGFloat = 16
+        static let transcript: CGFloat = 24
+        static let header: CGFloat = 50
+    }
+
+    static let rule = line.opacity(0.24)
+    static let active = selection.opacity(0.55)
+}
+
+struct Hairline: View {
+    @Environment(\.displayScale) private var scale
+    var body: some View {
+        FlightDeck.rule.frame(height: 1 / scale).accessibilityHidden(true)
+    }
+}

@@ -113,7 +113,7 @@ private struct DirectoryList: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(6)
                                 .background(file == entry.id ? FlightDeck.selection : .clear,
-                                            in: RoundedRectangle(cornerRadius: 6))
+                                            in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
                                 .contentShape(Rectangle())
                         }
                     }

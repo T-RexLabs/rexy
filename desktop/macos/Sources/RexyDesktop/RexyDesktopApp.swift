@@ -93,7 +93,7 @@ struct RexyDesktopApp: App {
                 Text("Shortcuts apply when the annotation canvas has focus.")
                     .foregroundStyle(FlightDeck.muted)
             }
-            .padding(24)
+            .padding(FlightDeck.Spacing.transcript)
             .frame(width: 420)
             .background(FlightDeck.panel)
             .foregroundStyle(FlightDeck.text)
@@ -119,7 +119,7 @@ private struct WorkspaceWindow: View {
                                            chatWidth: chatWidth)
             HStack(spacing: 0) {
                 if showsSidebar {
-                    sidebar.frame(width: columns.sidebar)
+                    sidebar.font(FlightDeck.TypeScale.sidebar).frame(width: columns.sidebar)
                     WorkspaceDivider(name: "Sidebar width", width: columns.sidebar, preference: $sidebarWidth)
                 }
                 if model.layout != .workspace {
@@ -191,12 +191,12 @@ private struct WorkspaceWindow: View {
                 .accessibilityLabel("Toggle sidebar")
         }
         .foregroundStyle(FlightDeck.muted)
-        .frame(height: 50).padding(.trailing, 8)
+        .frame(height: FlightDeck.Spacing.header).padding(.trailing, 8)
         .background(TitleDragArea())
     }
 
     private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: FlightDeck.Spacing.row) {
             windowControls
             Button {
                 model.select(UUID().uuidString)
@@ -235,7 +235,7 @@ private struct WorkspaceWindow: View {
             }
             .foregroundStyle(FlightDeck.muted)
             .padding(9)
-            .background(searching ? FlightDeck.field : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .background(searching ? FlightDeck.field : .clear, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
             HStack {
                 Text("Projects").font(.headline)
                 Spacer()
@@ -264,7 +264,7 @@ private struct WorkspaceWindow: View {
                         } label: {
                             Label(url.lastPathComponent, systemImage: "folder").lineLimit(1)
                         }
-                        .menuStyle(.borderlessButton).help(url.path)
+                        .menuStyle(.borderlessButton).tint(FlightDeck.muted).help(url.path)
                         .padding(8)
                     }
                 }
@@ -293,7 +293,7 @@ private struct WorkspaceWindow: View {
         } label: {
             Image(systemName: "folder.badge.plus")
         }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .menuStyle(.borderlessButton).tint(FlightDeck.muted).menuIndicator(.hidden).fixedSize()
         .disabled(model.connecting || model.sending)
         .help("Open project")
     }
@@ -319,7 +319,7 @@ private struct WorkspaceWindow: View {
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: 34)
-                .background(active ? FlightDeck.selection.opacity(0.55) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                .background(active ? FlightDeck.active : .clear, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
                 .contentShape(Rectangle())
             }
             .accessibilityAddTraits(active ? .isSelected : [])

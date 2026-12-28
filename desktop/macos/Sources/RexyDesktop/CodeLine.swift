@@ -108,7 +108,7 @@ private struct FencedCode: View {
             }
         }
         .padding(10)
-        .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: 6))
+        .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
         .task(id: [ext, source]) {
             syntax = nil
             let parsed = await Syntax.parse(source, extension: ext, binary: CodeLine.helper)

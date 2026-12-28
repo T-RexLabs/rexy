@@ -44,7 +44,7 @@ struct ModelMenu: View {
             Label(title, systemImage: model.refreshing ? "arrow.clockwise" : "sparkles")
                 .lineLimit(1).truncationMode(.middle)
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.borderlessButton).tint(FlightDeck.muted)
         .fixedSize(horizontal: false, vertical: true)
         .disabled(model.busy)
         .help(title + " · Choose a model or connect a provider")

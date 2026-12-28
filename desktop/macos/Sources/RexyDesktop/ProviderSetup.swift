@@ -113,7 +113,7 @@ struct ProviderSetup: View {
             }
             .disabled(operation != nil)
             .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-            .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: 8))
+            .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
             if operation != nil {
                 HStack { ProgressView().controlSize(.small); Text(status) }
             } else if let issue {

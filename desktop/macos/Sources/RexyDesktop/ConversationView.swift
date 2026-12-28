@@ -24,7 +24,7 @@ struct ConversationView: View {
                             NSPasteboard.general.setString(text, forType: .string)
                         }
                     } label: { Image(systemName: "ellipsis") }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .menuStyle(.borderlessButton).tint(FlightDeck.muted).menuIndicator(.hidden).fixedSize()
                     .accessibilityLabel("Conversation actions")
                     Button { model.layout = model.layout == .chat ? .split : .chat } label: {
                         Image(systemName: "sidebar.right")
@@ -33,8 +33,8 @@ struct ConversationView: View {
                     .help("Toggle workspace")
                 }
                 .padding(.horizontal, 18)
-                .frame(height: 50).background(TitleDragArea())
-                Divider()
+                .frame(height: FlightDeck.Spacing.header).background(TitleDragArea())
+                Hairline()
                 transcript
                 if model.review.pending > 0 {
                     Button { model.showEdits() } label: {
@@ -46,7 +46,7 @@ struct ConversationView: View {
                         }
                         .padding(12)
                         .foregroundStyle(FlightDeck.accent)
-                        .background(FlightDeck.panel, in: RoundedRectangle(cornerRadius: 6))
+                        .background(FlightDeck.panel, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
                     }
                     .buttonStyle(.plain)
                     .padding(.horizontal, 16)
@@ -69,7 +69,7 @@ struct ConversationView: View {
                     .font(.headline)
                     .padding(.horizontal, 15).padding(.vertical, 9)
                     .foregroundStyle(FlightDeck.background)
-                    .background(FlightDeck.accent, in: RoundedRectangle(cornerRadius: 6))
+                    .background(FlightDeck.accent, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
             }
             .buttonStyle(.plain)
             Button("Open Project Offline…") { model.chooseProject(offline: true) }
@@ -98,9 +98,9 @@ struct ConversationView: View {
                     }
                     Color.clear.frame(height: 1).id("end")
                 }
-                .padding(24)
+                .padding(FlightDeck.Spacing.transcript)
                 .lineSpacing(4)
-                .font(.system(size: 15))
+                .font(FlightDeck.TypeScale.body)
                 .textSelection(.enabled)
             }
             .onChange(of: model.transcript.messages.last?.sequence) {
@@ -145,7 +145,7 @@ struct ConversationView: View {
                         Image(systemName: "chevron.right")
                     }
                     .padding(10)
-                    .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: 6))
+                    .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
                 }
                 .buttonStyle(.plain)
             }
@@ -209,8 +209,8 @@ struct ConversationView: View {
                         }
                         .padding(.horizontal, 8).padding(.vertical, 5)
                         .foregroundStyle(FlightDeck.accent)
-                        .background(FlightDeck.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
-                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(FlightDeck.accent.opacity(0.38))
+                        .background(FlightDeck.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
+                        .overlay(RoundedRectangle(cornerRadius: FlightDeck.Radius.compact).strokeBorder(FlightDeck.accent.opacity(0.38))
                             .allowsHitTesting(false))
                     } else {
                         HStack {
@@ -223,7 +223,7 @@ struct ConversationView: View {
                             } label: {
                                 Label("\(model.annotations.count) attached notes", systemImage: "viewfinder")
                             }
-                            .menuStyle(.borderlessButton).fixedSize()
+                            .menuStyle(.borderlessButton).tint(FlightDeck.muted).fixedSize()
                             Spacer()
                             Button("Review all") { model.showNotes() }
                         }
@@ -237,7 +237,7 @@ struct ConversationView: View {
                     .onChange(of: model.composerRequest) { composing = true }
                     .lineLimit(2...7)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 15))
+                    .font(FlightDeck.TypeScale.body)
                 HStack {
                     Menu {
                         Button("New Browser Tab") { model.newBrowser() }
@@ -249,7 +249,7 @@ struct ConversationView: View {
                             model.showNotes()
                         }
                     } label: { Image(systemName: "plus") }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .menuStyle(.borderlessButton).tint(FlightDeck.muted).menuIndicator(.hidden).fixedSize()
                     ModelMenu()
                     Spacer()
                     Button { model.send() } label: {
@@ -274,9 +274,9 @@ struct ConversationView: View {
             }
             .buttonStyle(.plain)
             .disabled(model.busy)
-            .padding(14)
-            .background(FlightDeck.composer.opacity(0.72), in: RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14)
+            .padding(FlightDeck.Spacing.panel)
+            .background(FlightDeck.composer.opacity(0.72), in: RoundedRectangle(cornerRadius: FlightDeck.Radius.composer))
+            .overlay(RoundedRectangle(cornerRadius: FlightDeck.Radius.composer)
                 .strokeBorder(FlightDeck.line.opacity(composing ? 0.85 : 0.44)).allowsHitTesting(false))
             HStack {
                 Label(model.review.enabled ? "Review" : "Plan", systemImage: "shield")
@@ -295,9 +295,9 @@ struct ConversationView: View {
                     Text("\(4096 - bytes) bytes left").monospacedDigit()
                 }
             }
-            .font(.caption)
+            .font(FlightDeck.TypeScale.secondary)
             .foregroundStyle(FlightDeck.muted)
         }
-        .padding(16)
+        .padding(FlightDeck.Spacing.panel)
     }
 }

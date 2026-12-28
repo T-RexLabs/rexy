@@ -223,7 +223,7 @@ struct AnnotationPalette<Surface: AnnotationSurface>: View {
                         .frame(width: 32, height: 30)
                         .foregroundStyle(surface.tool == tool ? FlightDeck.background : FlightDeck.text)
                         .background(surface.tool == tool ? FlightDeck.accent : .clear,
-                                    in: RoundedRectangle(cornerRadius: 6))
+                                    in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
                 }
                 .accessibilityLabel(tool.rawValue)
                 .help("\(tool.rawValue) (\(tool.shortcut))")
@@ -242,8 +242,8 @@ struct AnnotationPalette<Surface: AnnotationSurface>: View {
         .frame(height: 32)
         .padding(6)
         .font(.system(size: 15))
-        .background(FlightDeck.field.opacity(0.97), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(FlightDeck.line.opacity(0.55)))
+        .background(FlightDeck.field.opacity(0.97), in: RoundedRectangle(cornerRadius: FlightDeck.Radius.palette))
+        .overlay(RoundedRectangle(cornerRadius: FlightDeck.Radius.palette).stroke(FlightDeck.line.opacity(0.55)))
         .shadow(color: .black.opacity(0.32), radius: 8, y: 3)
     }
 }

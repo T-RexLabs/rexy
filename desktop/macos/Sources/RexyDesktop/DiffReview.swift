@@ -56,7 +56,7 @@ struct DiffReview: View {
                             .padding(.horizontal, 10)
                             .frame(height: 29)
                             .background(edit.id == review.selected ? FlightDeck.selection : .clear,
-                                        in: RoundedRectangle(cornerRadius: 6))
+                                        in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
                             .contentShape(Rectangle())
                         }
                         .id(edit.id)
