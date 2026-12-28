@@ -563,3 +563,9 @@ The parent worker acts on newly imported results under its session lease after t
 The user can require review with `delegation.review_patches = true`. A project cannot grant this authority. Command approvals and the verification contract are unchanged. The displayed patch state describes the workspace edit and does not change the child goal verdict.
 
 A large successful private patch could also exhaust the next request budget because the model output repeated the recorded tool arguments. For a single successful large patch, the implementation worker keeps the tool intent and result in context and omits the duplicate model output. The original events, limits and evidence stay intact.
+
+## Keep failed drafts private and make automatic edits reversible
+
+A successful private patch is useful for further tests. It can become obsolete when a replacement fails. The implementation worker checks the final requested patch against the saved tool outcome before delivering a proposal. A failed or rejected replacement withholds the earlier draft. A failed check blocks delivery for its exact patch until that check succeeds. The parent receives the reason and can take over. This decision uses recorded calls and results. The wording of the child reply grants no authority.
+
+An automatically applied patch changes the workspace under the parent’s edit permission. The owning session can inspect and reverse it through the ordinary edit history. Pending proposals and operator decisions keep their separate review path. The reverse edit needs its own approval and the workspace must still match every file in the patch. No change to goal verification, contract identity or the database schema is required.

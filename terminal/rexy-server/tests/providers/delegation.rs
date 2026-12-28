@@ -522,10 +522,17 @@ fn check_applied_patch(call: &mut Call, reply: &Value) -> Result<(), Failure> {
     let mut after = 0;
     loop {
         let page = call("session.events", json!({"session":"shared","after":after}))?;
-        if page["sub_agent_results"]
+        if let Some(result) = page["sub_agent_results"]
             .as_array()
-            .is_some_and(|events| events.iter().any(|e| e["status"] == "patch_applied"))
+            .and_then(|events| events.iter().find(|e| e["status"] == "patch_applied"))
         {
+            assert_eq!(result["preview"], "static/app.js");
+            let id = result["edit_diff_id"].as_i64().ok_or("missing edit id")?;
+            let edit = json!({"session":"shared","id":id});
+            let diff = call("edit.diff", edit)?;
+            assert!(diff
+                .as_str()
+                .is_some_and(|text| text.contains("+const todos")));
             break;
         }
         assert_eq!(
@@ -582,6 +589,49 @@ fn submit_frontend(
     )?;
     let (parent, _, body) = read_provider_request(listener)?;
     Ok((parent, body))
+}
+
+#[test]
+fn failed_replacement_never_publishes_the_previous_draft() -> Result<(), Failure> {
+    for repair in [false, true] {
+        let (root, listener, _server, mut call) = session_fixture()?;
+        let frontend = root.path().join("project/static/app.js");
+        let (worker, body) = prepare_frontend(&mut call, &listener)?;
+        write_fixture_reply(
+            worker,
+            &body,
+            &add_file("subagent.patch", "unassigned.js", "bad"),
+        )?;
+        let (worker, _, body) = read_provider_request(&listener)?;
+        assert!(body.to_string().contains("implementation_patch_failed"));
+        let prepared = if repair {
+            write_fixture_reply(
+                worker,
+                &body,
+                &add_file("subagent.patch", "static/app.js", "fixed"),
+            )?;
+            let (worker, _, body) = read_provider_request(&listener)?;
+            (worker, body)
+        } else {
+            (worker, body)
+        };
+        let (parent, body) = submit_frontend(&listener, prepared)?;
+        let projection = model_projection(&body)?;
+        let patch = &work_state(&projection)?["host"]["delegation"]["patches"][0];
+        if repair {
+            assert_eq!(patch["state"], "applied");
+            assert_eq!(fs::read_to_string(frontend)?, "fixed\n");
+        } else {
+            assert!(!frontend.try_exists()?, "published obsolete first draft");
+            assert_eq!(patch["state"], "patch_failed");
+            let children = call("session.children", json!({"session":"shared"}))?;
+            assert!(children[0]["proposal_attempt"].is_null());
+            assert_eq!(children[0]["patch_issue"], "patch_failed");
+        }
+        write_openai_stream(parent, "openai-fixture", "Checked the frontend.")?;
+        wait_for_reply(&mut call, "Checked the frontend.")?;
+    }
+    Ok(())
 }
 
 #[test]

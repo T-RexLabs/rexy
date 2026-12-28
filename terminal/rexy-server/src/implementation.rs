@@ -18,6 +18,7 @@ use std::sync::{
     Arc,
 };
 
+mod delivery;
 pub(crate) mod patches;
 mod snapshots;
 mod tools;
@@ -299,6 +300,7 @@ impl Finalizer for Reply {
             Proposal::from_patch_result(patch, &assignment.base)
                 .map_err(|_| Error::SessionPolicyUnavailable)?;
         }
+        let issue = delivery::issue(store, lease.session(), patch.as_deref())?;
         if self.0.parent_session(store, goal)?.is_none() {
             return Err(Error::SessionPolicyUnavailable);
         }
@@ -306,7 +308,9 @@ impl Finalizer for Reply {
         if now >= deadline_ms {
             return Ok(false);
         }
-        if let Some(patch) = patch {
+        if let Some((code, detail)) = issue {
+            store.withhold_implementation_patch(lease, goal, code, &detail, now)?;
+        } else if let Some(patch) = patch {
             store.complete_implementation_reply(lease, goal, &patch, now)?;
         } else {
             store.complete_implementation_without_patch(lease, goal, now)?;

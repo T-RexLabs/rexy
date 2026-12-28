@@ -309,8 +309,9 @@ mod tests {
         let (_, edit) = edits.proposal_record(&review.parent, (2, 1), &review.digest)?;
         let edit = edit.ok_or("missing automatic record")?;
         assert!(edit.action.starts_with(super::super::AUTO_PROPOSAL_ACTION));
-        assert!(edits.list(&review.parent.session)?.is_empty());
-        assert!(edits.diff(&review.parent.session, edit.id)?.is_none());
+        assert_eq!(edits.list(&review.parent.session)?[0].id, edit.id);
+        assert!(edits.diff(&review.parent.session, edit.id)?.is_some());
+        assert!(!edits.decide(&review.parent.session, edit.id, &edit.digest, false)?);
         drop(edits);
         let live = review.workspace.path().join("source.txt");
         fs::write(&live, "external change")?;
@@ -318,6 +319,69 @@ mod tests {
         assert_eq!(review.decision(&reopened, true)?, Some(EditState::Applied));
         assert_eq!(review.decision(&reopened, false)?, None);
         assert_eq!(fs::read_to_string(live)?, "external change");
+        assert!(matches!(
+            reopened.revert(&review.parent.session, edit.id, &"1".repeat(32))?,
+            super::super::Revert::Changed(_)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn reversing_an_automatic_group_needs_review_and_rechecks_every_file() -> Result<(), Failure> {
+        use super::super::{ProposalDecision, Revert};
+        for changed in [false, true] {
+            let Plan::Single(original) = proposal() else {
+                return Err("Missing patch".into());
+            };
+            let added = Patch {
+                path: "added.txt".into(),
+                before: None,
+                after: Some(Image {
+                    text: "added".into(),
+                    executable: false,
+                }),
+            };
+            let review = Review::new(Plan::Group(vec![original, added]))?;
+            let edits = review.edits()?;
+            let session = &review.parent.session;
+            edits.decide_proposal(
+                &review.parent,
+                (2, 1),
+                &review.bytes,
+                &review.digest,
+                ProposalDecision::Automatic,
+            )?;
+            let id = edits.list(session)?[0].id;
+            let source = review.workspace.path().join("source.txt");
+            let added = review.workspace.path().join("added.txt");
+            assert!(matches!(
+                edits.revert("other", id, &"0".repeat(32))?,
+                Revert::Unavailable
+            ));
+            let Revert::Prepared(reverse) = edits.revert(session, id, &"0".repeat(32))? else {
+                return Err("No reverse diff".into());
+            };
+            assert_eq!(fs::read_to_string(&source)?, "proposed\n");
+            assert!(added.is_file());
+            let pending = edits
+                .ledger
+                .get(session, reverse)?
+                .ok_or("Missing reverse")?;
+            assert_eq!(pending.state, EditState::Pending);
+            if changed {
+                fs::write(&source, "later change")?;
+            }
+            assert!(edits.decide(session, reverse, &pending.digest, true)?);
+            assert_eq!(added.exists(), changed);
+            assert_eq!(
+                fs::read_to_string(source)?,
+                if changed {
+                    "later change"
+                } else {
+                    "original\n"
+                }
+            );
+        }
         Ok(())
     }
 

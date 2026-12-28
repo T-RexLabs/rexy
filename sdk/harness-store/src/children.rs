@@ -97,6 +97,9 @@ pub struct ChildStatus {
     /// Current attempt with a saved implementation proposal, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proposal_attempt: Option<i64>,
+    /// Host reason for withholding a private draft, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub patch_issue: Option<String>,
     /// Stored proposal identity for checking its disposition without loading the diff.
     #[serde(skip)]
     pub proposal_payload: Option<String>,
@@ -138,6 +141,8 @@ pub struct ImportedChildResult {
     pub parent_attempt: i64,
     /// Recorded settlement status, not the current goal status.
     pub status: String,
+    /// Host reason for withholding an implementation patch, if any.
+    pub patch_issue: Option<String>,
     /// Advisory reply, if settled with one.
     pub reply: Option<String>,
 }
@@ -190,7 +195,8 @@ impl Store {
                     link.parent_attempt, result.status,
                     CASE WHEN result.status = 'needs_review'
                            AND json_extract(CAST(p.bytes AS TEXT), '$.advisory') = 1
-                         THEN json_extract(CAST(p.bytes AS TEXT), '$.reply') END
+                         THEN json_extract(CAST(p.bytes AS TEXT), '$.reply') END,
+                    json_extract(CAST(p.bytes AS TEXT), '$.patch_issue')
              FROM events e
              JOIN inbox i ON i.ordinal = e.inbox_ordinal AND i.session_id = e.session_id
                          AND i.consumed_sequence = e.sequence AND i.payload_digest = e.payload_digest
@@ -209,6 +215,7 @@ impl Store {
                 parent_attempt: row.get(3)?,
                 status: row.get(4)?,
                 reply: row.get(5)?,
+                patch_issue: row.get(6)?,
             })
         }).optional()?)
     }
@@ -712,7 +719,7 @@ impl Store {
     /// # Errors
     /// Returns an error if the lease is stale or the transaction fails.
     pub fn complete_child_reply(&mut self, lease: &Lease, now_ms: i64) -> Result<bool, Error> {
-        self.settle_child_reply(lease, None, None, now_ms)
+        self.settle_child_reply(lease, None, None, None, now_ms)
     }
 
     /// Settles an implementation reply and its server-generated plan together.
@@ -730,7 +737,7 @@ impl Store {
         if plan.is_empty() {
             return Err(Error::InvalidInput("empty implementation proposal"));
         }
-        self.settle_child_reply(lease, Some(child_goal), Some(plan), now_ms)
+        self.settle_child_reply(lease, Some(child_goal), Some(plan), None, now_ms)
     }
 
     /// Settles an implementation reply when no patch was prepared.
@@ -742,7 +749,23 @@ impl Store {
         child_goal: i64,
         now_ms: i64,
     ) -> Result<bool, Error> {
-        self.settle_child_reply(lease, Some(child_goal), None, now_ms)
+        self.settle_child_reply(lease, Some(child_goal), None, None, now_ms)
+    }
+
+    /// Deliver a host diagnostic in place of a draft that cannot be published.
+    /// The original model reply and tool results stay in the private history.
+    ///
+    /// # Errors
+    /// Returns an error for a stale lease or transaction failure.
+    pub fn withhold_implementation_patch(
+        &mut self,
+        lease: &Lease,
+        child_goal: i64,
+        code: &str,
+        detail: &str,
+        now_ms: i64,
+    ) -> Result<bool, Error> {
+        self.settle_child_reply(lease, Some(child_goal), None, Some((code, detail)), now_ms)
     }
 
     fn settle_child_reply(
@@ -750,6 +773,7 @@ impl Store {
         lease: &Lease,
         implementation_goal: Option<i64>,
         proposal: Option<&[u8]>,
+        issue: Option<(&str, &str)>,
         now_ms: i64,
     ) -> Result<bool, Error> {
         let transaction = self.write()?;
@@ -768,7 +792,10 @@ impl Store {
         deliver_result(
             &transaction,
             goal_id,
-            GoalOutcome::ChildReply(&reply),
+            GoalOutcome::ChildReply(
+                issue.map_or(&reply, |(_, detail)| detail),
+                issue.map(|(code, _)| code),
+            ),
             now_ms,
         )?;
         if let Some(plan) = proposal {
@@ -818,7 +845,8 @@ fn query_children(
             ) END,
             CASE WHEN r.source = 'harness.delegation' AND json_valid(CAST(brief.bytes AS TEXT))
                  THEN substr(json_extract(CAST(brief.bytes AS TEXT), '$.question'), 1, 512) END,
-            proposal.payload_digest, i.consumed_sequence
+            proposal.payload_digest, i.consumed_sequence,
+            json_extract(CAST(p.bytes AS TEXT), '$.patch_issue')
          FROM child_sessions c JOIN goals g ON g.id = c.child_goal
          JOIN requests assignment ON assignment.id = g.request_id
          JOIN payloads brief ON brief.digest = assignment.payload_digest
@@ -847,6 +875,7 @@ fn query_children(
                 proposal_attempt: row.get(6)?,
                 proposal_payload: row.get(9)?,
                 proposal_sequence: row.get(10)?,
+                patch_issue: row.get(11)?,
                 assignment: row.get(8)?,
                 suspension: row
                     .get::<_, Option<String>>(7)?
@@ -1101,7 +1130,10 @@ pub(crate) fn deliver_result(
         "status": outcome.status(), "contract_digest": contract,
         "certificate_digest": certificate_digest, "uncertain_action_id": uncertain_action_id,
     });
-    if let GoalOutcome::ChildReply(text) = outcome {
+    if let GoalOutcome::ChildReply(text, issue) = outcome {
+        if let Some(code) = issue {
+            payload["patch_issue"] = serde_json::Value::String(code.into());
+        }
         payload["advisory"] = serde_json::Value::Bool(true);
         payload["reply"] = serde_json::Value::String(text.to_owned());
     }

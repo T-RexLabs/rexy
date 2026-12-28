@@ -868,13 +868,17 @@ Each implementation sub-agent works from a fixed copy of the filtered workspace 
 
 The parent reserves the assigned paths while the sub-agent works. If it stops without submitting a patch, the parent can take over. When the parent receives a finished patch for the current request, it checks that it can still edit the workspace. It checks the assigned paths and the original contents of every target before writing. A changed target or an existing file at a proposed new path blocks the whole patch. Edits to unrelated files can proceed.
 
-Each successful private patch replaces the previous proposal. The sub-agent can run tests only when project checks are available. Configure [project checks](#project-checks) and use `--workspace-config`. Each check runs on a disposable copy of the original files with the proposed patch. Test output cannot change the proposal. Run integration checks after applying the patch to test the combined changes.
+**Patch failed** means the final patch attempt failed. Rexy keeps earlier drafts private. **Check failed** means a check on the final patch failed or could not run. Rexy tells the parent which checks failed and leaves the workspace unchanged for that assignment. The parent can take over the files.
+
+The sub-agent can run tests only when project checks are available. Configure [project checks](#project-checks) and use `--workspace-config`. Each check runs on a disposable copy of the original files with the proposed patch. Test output cannot change the proposal. A successful rerun of the same check clears its failure for that patch. Changing the patch requires fresh checks. Run integration checks after applying the patch to test the combined changes.
 
 Each child run has default limits of eight model calls, twelve tool calls and 32,768 reported tokens. Each parent attempt can have up to four open sub-agents, including advice pending review. Use `/sub-agents` to see recent sub-agents, their status, and returned advice. Use `/sub-agents GOAL ATTEMPT` to filter the list. To cancel pending work, use the `/cancel-sub-agent GOAL ATTEMPT SUB_AGENT` command shown for that sub-agent. A request already sent to the provider may still consume quota.
 
 Use `/inspect-sub-agent GOAL ATTEMPT SUB_AGENT` from the list to see status, queued or imported steering, and a preview of settled findings. Imported means saved in the sub-agent's history, not necessarily seen by a model. Inspection does not switch sessions, expose raw tool or model data, or grant control of the sub-agent.
 
 Once the parent imports a settled result, its transcript shows the sub-agent's goal ID, attempt, and status alongside any advisory preview. **Patch submitted** records a proposal sent for review. Use `/sub-agents` to see the latest decision. **Patch applied** means the parent wrote the change. The parent still needs to check the combined result. **Patch outdated** means the proposal no longer matches the workspace. **Needs review** indicates an outstanding review. A cancelled result does not display a provisional reply.
+
+For an automatically applied patch, the transcript shows the edit ID and the files that changed. Click the result heading to open its diff. Alt+D opens the last visible edit. In Work mode, use `/revert-edit ID` to prepare a reverse diff for the whole patch. Review it before applying it. If any file has changed, Rexy blocks the reversal.
 
 For a pending proposal, open **Review patch** or select **Review sub-agent patch** in Ctrl+P. Press `A` to apply the displayed patch in Work mode, `R` to reject it or `Esc` to leave without deciding. The parent cannot rewrite pending, rejected or conflicting changes during the same request.
 

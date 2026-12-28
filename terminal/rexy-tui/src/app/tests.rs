@@ -1136,6 +1136,48 @@ fn mixed_edit_preview_shows_both_colors_and_marks_omissions() -> io::Result<()> 
 }
 
 #[test]
+fn delegated_edit_links_fetch_the_last_visible_patch_or_the_clicked_patch() -> io::Result<()> {
+    use ratatui_core::{backend::TestBackend, terminal::Terminal};
+    use serde_json::json;
+
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("parent".into());
+    let result = |id, files| {
+        json!({"sequence":id,"kind":"sub_agent_result","sub_agent_goal_id":id,
+        "sub_agent_attempt":1,"parent_goal_id":1,"parent_attempt":1,
+        "status":"patch_applied","edit_diff_id":id,"preview":files})
+    };
+    app.events(
+        serde_json::from_value(json!({
+            "through":3,"more":false,"paused":false,"edits":[],"commands":[],"events":[],
+            "sub_agent_results":[result(2,"index.html · app.js"),result(3,"app.py")]
+        }))?,
+        &connection,
+    )?;
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).map_err(io::Error::other)?;
+    let mut viewport = Viewport::default();
+    terminal
+        .draw(|frame| viewport = crate::view::draw(frame, &app))
+        .map_err(io::Error::other)?;
+    app.viewport = viewport;
+    assert!(app.transcript[0].text.contains("index.html · app.js"));
+    let (x, y) = (0..24)
+        .flat_map(|y| (0..80).map(move |x| (x, y)))
+        .find(|&(x, y)| app.viewport.edit_at(x, y) == Some(2))
+        .ok_or_else(|| io::Error::other("Missing delegated diff link"))?;
+    app.click_transcript(x, y, &connection)?;
+    assert!(matches!(calls.try_recv(), Ok(Call::EditDiff { id: 2, .. })));
+    app.key(KeyCode::Esc.into(), &connection)?;
+    app.input(
+        Input::Key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::ALT)),
+        &connection,
+    )?;
+    assert!(matches!(calls.try_recv(), Ok(Call::EditDiff { id: 3, .. })));
+    Ok(())
+}
+
+#[test]
 fn replayed_edit_links_open_their_own_read_only_patch() -> io::Result<()> {
     use ratatui_core::{backend::TestBackend, buffer::Cell, terminal::Terminal};
     use serde_json::json;

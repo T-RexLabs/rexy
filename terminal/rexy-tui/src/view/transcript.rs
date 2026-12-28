@@ -231,6 +231,9 @@ impl TranscriptBlock {
             lines.push(details);
         }
         let mut block = Self::new(lines, entry.kind, area, ui);
+        if let Some(id) = entry.delegated_edit {
+            block.link = Some((TranscriptLink::Edit(id), area.width));
+        }
         block.files = files;
         block
     }

@@ -16,6 +16,7 @@ pub(crate) struct Child {
     parent_attempt: i64,
     proposal_attempt: Option<i64>,
     patch_state: Option<EditState>,
+    patch_issue: Option<String>,
     reply: Option<String>,
     goal_id: i64,
     status: String,
@@ -24,6 +25,7 @@ pub(crate) struct Child {
 #[derive(Deserialize)]
 struct SubAgentThread {
     patch_state: Option<EditState>,
+    patch_issue: Option<String>,
     suspension: Option<String>,
     status: String,
     steering: Vec<Steering>,
@@ -258,7 +260,12 @@ pub(super) fn state(status: &str, suspension: Option<&str>) -> String {
 
 impl Child {
     pub(crate) fn row(&self) -> (String, String) {
-        let detail = patch_label(self.patch_state, &self.status, self.suspension.as_deref());
+        let detail = patch_label(
+            self.patch_state,
+            self.patch_issue.as_deref(),
+            &self.status,
+            self.suspension.as_deref(),
+        );
         let label = self.assignment.as_ref().map_or_else(
             || format!("Sub-agent {}", self.goal_id),
             |assignment| format!("#{} · {assignment}", self.goal_id),
@@ -319,12 +326,19 @@ impl Child {
     }
 }
 
-fn patch_label(patch: Option<EditState>, status: &str, suspension: Option<&str>) -> String {
+fn patch_label(
+    patch: Option<EditState>,
+    issue: Option<&str>,
+    status: &str,
+    suspension: Option<&str>,
+) -> String {
     match patch {
         Some(EditState::Applied) => "Patch applied".into(),
         Some(EditState::Stale) => "Patch outdated".into(),
         Some(EditState::Rejected) => "Patch rejected".into(),
         Some(other) => other.label().into(),
+        None if issue == Some("check_failed") => "Check failed".into(),
+        None if issue == Some("patch_failed") => "Patch failed".into(),
         None => state(status, suspension),
     }
 }
@@ -334,6 +348,7 @@ fn thread_detail(goal_id: i64, thread: SubAgentThread) -> String {
         "Sub-agent {goal_id} · {}\n",
         patch_label(
             thread.patch_state,
+            thread.patch_issue.as_deref(),
             &thread.status,
             thread.suspension.as_deref()
         )

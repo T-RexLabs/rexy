@@ -257,7 +257,7 @@ impl Edits {
     pub(crate) fn diff(&self, session: &str, id: i64) -> rusqlite::Result<Option<String>> {
         Ok(self
             .ledger
-            .ordinary_edit(session, id)?
+            .visible_edit(session, id)?
             .map(|edit| edit.plan.diff()))
     }
 
@@ -277,7 +277,7 @@ impl Edits {
         }
         let Some(original) = self
             .ledger
-            .ordinary_edit(session, id)?
+            .visible_edit(session, id)?
             .filter(|edit| edit.state == EditState::Applied)
         else {
             return Ok(Revert::Unavailable);
@@ -355,6 +355,32 @@ impl Edits {
     ) -> rusqlite::Result<EditState> {
         let (_, edit) = self.proposal_record(parent, child, digest)?;
         Ok(edit.map_or(EditState::Pending, |edit| edit.state))
+    }
+
+    /// Return the files actually changed, which can be a subset of the assignment.
+    pub(crate) fn applied_proposal(
+        &self,
+        parent: &harness_store::ParentLink,
+        child: (i64, i64),
+        bytes: &[u8],
+    ) -> rusqlite::Result<Option<(Option<i64>, String)>> {
+        let (_, edit) = self.proposal_record(parent, child, &proposal_digest(bytes))?;
+        Ok(edit
+            .filter(|edit| edit.state == EditState::Applied)
+            .map(|edit| {
+                let id = edit
+                    .action
+                    .starts_with(AUTO_PROPOSAL_ACTION)
+                    .then_some(edit.id);
+                let files = edit
+                    .plan
+                    .files()
+                    .iter()
+                    .map(|file| escape_review_text(&file.path))
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                (id, files)
+            }))
     }
 
     /// Show conflicts even when a pending proposal predates the current server.

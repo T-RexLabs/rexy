@@ -1993,8 +1993,11 @@ impl Server {
                     records.push(record);
                 }
             }
-            if let Some(projected) = projected {
+            if let Some(mut projected) = projected {
                 if matches!(projected.item, EventItem::SubAgentResult { .. }) {
+                    if origin.is_some() {
+                        projected.edit_diff_id = None;
+                    }
                     sub_agent_results.push(projected);
                 } else {
                     events.push(projected);
@@ -2120,6 +2123,9 @@ impl Server {
                 });
                 if let Some(state) = self.patch_state(&parent.session, &thread.child)? {
                     detail["patch_state"] = json!(state);
+                }
+                if let Some(issue) = thread.child.patch_issue {
+                    detail["patch_issue"] = json!(issue);
                 }
                 if let Some(reason) = thread.child.suspension {
                     detail["suspension"] = json!(reason);
@@ -2315,6 +2321,7 @@ impl Server {
         &self,
         session: &str,
         sequence: i64,
+        edit_id: &mut Option<i64>,
     ) -> Result<Option<EventItem>, RemoteError> {
         let result = self
             .store
@@ -2328,7 +2335,9 @@ impl Server {
             goal_id: result.parent_goal,
             attempt: result.parent_attempt,
         };
-        if let Some(bytes) = self
+        if let Some(issue) = result.patch_issue {
+            result.status = issue;
+        } else if let Some(bytes) = self
             .store
             .implementation_proposal(&parent, ACTOR, result.child_goal, result.child_attempt)
             .map_err(|error| store_error(&error))?
@@ -2341,6 +2350,16 @@ impl Server {
             // The private reply can ask for a decision that is already made.
             // Keep the transcript factual even after review in another terminal.
             result.reply = None;
+            if state == EditState::Applied {
+                if let Some((id, files)) = self
+                    .edits
+                    .applied_proposal(&parent, (result.child_goal, result.child_attempt), &bytes)
+                    .map_err(|error| edit_error(&error))?
+                {
+                    *edit_id = id;
+                    result.reply = Some(files);
+                }
+            }
             result.status = match state {
                 EditState::Applied => "patch_applied",
                 EditState::Applying => "patch_applying",
@@ -2435,6 +2454,7 @@ impl Server {
         let mut generation = None;
         let mut operator_command = None;
         let mut edit_diff = None;
+        let mut proposal_edit_id = None;
         let item = match event.kind {
             EventKind::Request
             | EventKind::TaskQualificationStarted
@@ -2481,7 +2501,9 @@ impl Server {
                 item
             }
             EventKind::ChildResult => {
-                let Some(item) = self.project_sub_agent_result(session, event.sequence)? else {
+                let Some(item) =
+                    self.project_sub_agent_result(session, event.sequence, &mut proposal_edit_id)?
+                else {
                     return Ok(None);
                 };
                 item
@@ -2523,7 +2545,7 @@ impl Server {
             generation,
             turn_elapsed_ms: crate::activity::elapsed(&self.store, session, event, &item)?,
             edit_diff,
-            edit_diff_id,
+            edit_diff_id: edit_diff_id.or(proposal_edit_id),
             operator_command,
             item,
         }))

@@ -72,6 +72,10 @@ fn integrate(
     let bytes = store
         .implementation_proposal(&parent, ACTOR, child.goal_id, attempt)?
         .ok_or("Missing implementation proposal")?;
+    // A previous server may have settled this result before the upgrade.
+    if super::delivery::issue(store, &child.session, Some(&bytes))?.is_some() {
+        return Ok(());
+    }
     let proposal = Proposal::from_patch_result(&bytes, &assignment.base)?;
     if !proposal
         .paths()
@@ -190,6 +194,15 @@ pub(crate) fn describe(
         let Ok(Some(assignment)) = assignment(store, child) else {
             continue;
         };
+        if let Some(issue) = &child.patch_issue {
+            patches.push(json!({
+                "goal_id": child.goal_id,
+                "files": assignment.files,
+                "state": issue,
+                "reason": child.reply,
+            }));
+            continue;
+        }
         let state = match state(store, session, edits, child) {
             Ok(Some(state)) => json!(state),
             Ok(None) if child.suspension.is_some() => json!("suspended"),
@@ -209,6 +222,7 @@ pub(crate) fn describe(
             "Files are assignments. Verify applied changes in the workspace. ",
             "Wait for active assignments. Pending requires operator review. ",
             "Do not duplicate pending, rejected or conflicting changes. ",
+            "patch_failed or check_failed means nothing was published. Take over those files and verify the repair. ",
             "Report suspensions, conflicts and replacement work. ",
             "Credit only patches actually used."
         ));
