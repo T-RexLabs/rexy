@@ -158,6 +158,12 @@ In a separate experiment, two disposable databases used a partial index on `even
 
 In a read-only trial with `gpt-6.2-sol` on ChatGPT and the OpenAI API, a second session contained a different release code for the same search term. The expected code was outside the search snippet. An initial comparison exposed different tools because the baseline lacked its companion executables. With matching executables, both builds sent the same initial request to each provider, returned identical search and read results and recovered the correct code in three model calls. This checks retrieval on one fixture. It does not establish a live speed improvement.
 
+### Temporary history index
+
+At `73aeae4` each insert into the in-memory full-text index committed separately. The offline release comparison on macOS arm64 used the same saved databases and seven searches for `sample` with the message filter. Each workspace supplied 512 records. One transaction per search reduced median time from 6.69 ms to 2.36 ms for one workspace, from 52.10 ms to 17.14 ms for eight and from 107.88 ms to 33.84 ms for sixteen.
+
+A separate comparison used 69 searches over mixed-language messages, including ties in event time and a session owned by another user. Both builds returned the same 512 findings across the queries, with identical order, excerpts, references and partial results. The other owner's messages stayed private. The unreadable-ledger test checks that an unrestricted search still returns the available events in order and marks the result partial.
+
 ### Session recovery and catalog indexes
 
 The [offline benchmark](development.md#session-storage) compared release builds with the same scoped history queries on macOS arm64. The fixture used 501 sessions, 1,000 messages in each synthetic session, an inbox row for every tenth message and 50,000 internal events after the original reply. Each lookup is the median of seven calls after restore. Archive and restore ran once per build.

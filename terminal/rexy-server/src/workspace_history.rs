@@ -122,7 +122,7 @@ impl History {
     ) -> Result<HistoryResults, Failure> {
         let expression =
             expression(&query.query).ok_or("Enter a search query of up to 256 bytes.")?;
-        let projection = Connection::open_in_memory()?;
+        let mut projection = Connection::open_in_memory()?;
         projection.execute_batch(
             "CREATE VIRTUAL TABLE history USING fts5(text, refs, record UNINDEXED, at_ms UNINDEXED);"
         )?;
@@ -131,7 +131,9 @@ impl History {
         sources.sort_by_key(|source| source.root != self.root);
         partial |= sources.len() > 32;
 
-        let mut insert = projection.prepare("INSERT INTO history VALUES (?1, ?2, ?3, ?4)")?;
+        // Build one FTS index per search. The source databases stay read-only.
+        let batch = projection.transaction()?;
+        let mut insert = batch.prepare("INSERT INTO history VALUES (?1, ?2, ?3, ?4)")?;
         let mut records = Vec::new();
         let mut remaining = INDEX_TEXT_BYTES;
         let request = ReadRecords {
@@ -173,6 +175,9 @@ impl History {
                 }
             }
         }
+
+        drop(insert);
+        batch.commit()?;
 
         let mut statement = projection.prepare(
             "SELECT record, snippet(history, 0, '', '', ' … ', 28) FROM history WHERE history MATCH ?1
@@ -584,7 +589,26 @@ mod tests {
         let root = dir.path().canonicalize()?;
         let database = root.join(format!("offline-{}.sqlite3", workspace_identity(&root)));
         let history = History::register(&root, &database, true)?;
-        Store::open(&database)?.open_session("main", "owner")?;
+        let mut store = Store::open(&database)?;
+        store.open_session("main", "owner")?;
+        for id in ["first", "second"] {
+            store.enqueue_owned(
+                &Message {
+                    session: "main",
+                    actor: "owner",
+                    id,
+                    payload: b"migration notes",
+                },
+                1,
+            )?;
+        }
+        store.activate("main", 1)?;
+        let lease = store.claim_next(1, 100)?.ok_or("missing lease")?;
+        assert_eq!(store.import_inbox(&lease, 2)?, 2);
+        let (last, _) = store
+            .latest_user_message("main")?
+            .ok_or("missing message")?;
+        drop(store);
         std::fs::write(
             database.with_extension("sqlite3-commands"),
             b"broken ledger",
@@ -596,11 +620,17 @@ mod tests {
             session: None,
             kind: Some("event".into()),
         };
-        assert!(!history.search("owner", &query)?.partial);
+        let events = history.search("owner", &query)?;
+        assert!(!events.partial);
+        assert_eq!(events.findings.len(), 2);
+        assert_eq!(events.findings[0].source.record, last);
+        assert_eq!(events.findings[1].source.record, last - 1);
         query.kind = Some("command".into());
         assert!(history.search("owner", &query)?.partial);
         query.kind = None;
-        assert!(history.search("owner", &query)?.partial);
+        let combined = history.search("owner", &query)?;
+        assert!(combined.partial);
+        assert_eq!(json!(combined.findings), json!(events.findings));
         Ok(())
     }
 
