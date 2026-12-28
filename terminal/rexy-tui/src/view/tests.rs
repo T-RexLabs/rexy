@@ -979,6 +979,30 @@ fn collapsed_program_issues_keep_causes_and_expansion_keeps_each_record() -> io:
 }
 
 #[test]
+fn applied_edit_replaces_review_status_without_a_new_tool_event() -> io::Result<()> {
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Running;
+    let page = serde_json::from_value(serde_json::json!({
+        "tool_calls":[{"sequence":1,"turn":1,"name":"workspace.edit","id":"a","label":"Edit summary.txt"}],
+        "records":[{"sequence":2,"turn":1,"kind":"tool","name":"workspace.edit","call_id":"a",
+                    "outcome":"succeeded","edit_id":42,"summary":"Needs approval"}]
+    }))?;
+    app.activity.ingest(page, 0, 2);
+    assert!(screen(&app, 80, 17)?.contains("Edit summary.txt · Needs approval"));
+    app.activity.observe_edits(&[rexy_protocol::EditSummary {
+        id: 42,
+        path: "summary.txt".into(),
+        digest: "fixture".into(),
+        state: rexy_protocol::EditState::Applied,
+        detail: None,
+    }]);
+    let display = screen(&app, 80, 17)?;
+    assert!(display.contains("Edit summary.txt · Applied"), "{display}");
+    assert!(!display.contains("Needs approval"));
+    Ok(())
+}
+
+#[test]
 fn mixed_activity_colors_the_failure_count_and_failed_row_only() -> io::Result<()> {
     let mut app = App::new(None, Ui::default());
     app.phase = Phase::Running;
@@ -999,16 +1023,14 @@ fn mixed_activity_colors_the_failure_count_and_failed_row_only() -> io::Result<(
             .find(|span| span.content.contains(text))
             .and_then(|span| span.style.fg)
     };
-    assert_eq!(style_for(0, "workspace.replace"), Some(colors.summary));
+    assert_eq!(style_for(0, "1 replacement"), Some(colors.summary));
     assert_eq!(style_for(0, "1 failed"), Some(colors.error));
     assert_eq!(style_for(0, "Toggle"), Some(colors.summary));
     assert_eq!(style_for(1, "Ambiguous"), Some(colors.error));
     Ok(())
 }
 
-#[test]
-fn activity_modes_keep_tool_failures_and_review_prompts_visible() -> io::Result<()> {
-    use crate::activity::ToolVisibility;
+fn app_with_failed_search_and_pending_edit() -> App {
     use rexy_protocol::{
         ActivityItem, ActivityPage, ActivityRecord, EditState, EditSummary, ToolOutcome, WorkStep,
     };
@@ -1037,6 +1059,7 @@ fn activity_modes_keep_tool_failures_and_review_prompts_visible() -> io::Result<
                 name: name.into(),
                 outcome,
                 call_id: None,
+                edit_id: None,
                 summary: None,
             },
         })
@@ -1058,6 +1081,14 @@ fn activity_modes_keep_tool_failures_and_review_prompts_visible() -> io::Result<
         0,
         5,
     );
+    app
+}
+
+#[test]
+fn activity_modes_keep_tool_failures_and_review_prompts_visible() -> io::Result<()> {
+    use crate::activity::ToolVisibility;
+
+    let mut app = app_with_failed_search_and_pending_edit();
     let display = screen(&app, 88, 22)?;
     assert!(display.contains("Waiting for model"), "{display}");
     assert!(

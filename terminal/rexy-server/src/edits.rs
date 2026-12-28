@@ -224,6 +224,14 @@ impl Edits {
             .state)
     }
 
+    pub(crate) fn action_state(
+        &self,
+        session: &str,
+        action: &str,
+    ) -> rusqlite::Result<Option<(i64, EditState)>> {
+        self.ledger.action_state(session, action)
+    }
+
     pub(crate) fn applied_preview(
         &self,
         session: &str,

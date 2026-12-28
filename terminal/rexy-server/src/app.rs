@@ -1828,7 +1828,8 @@ impl Server {
                 if event.kind == EventKind::ToolIntent {
                     tool_calls.extend(crate::activity::dispatch(&self.store, session, &event)?);
                 }
-                if let Some(record) = crate::activity::project(&self.store, session, &event, item)?
+                if let Some(record) =
+                    crate::activity::project(&self.store, &self.edits, session, &event, item)?
                 {
                     records.push(record);
                 }

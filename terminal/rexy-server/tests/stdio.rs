@@ -842,7 +842,7 @@ fn tool_history_links_dispatches_and_returns_owned_outputs() -> Result<()> {
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].turn, prompt.sequence);
     assert!(matches!(&records[0].item,
-        ActivityItem::Tool { name, outcome: ToolOutcome::Succeeded, call_id, summary }
+        ActivityItem::Tool { name, outcome: ToolOutcome::Succeeded, call_id, edit_id: None, summary }
             if name == "workspace.read" && call_id.as_ref() == Some(&call.id)
                 && summary.as_deref() == Some("Line 1")
     ));
@@ -5525,6 +5525,20 @@ fn applied_edit_links_survive_restart_and_fetch_the_full_patch() -> Result<()> {
         .filter_map(|event| event.edit_diff_id)
         .collect();
     assert_eq!(replayed, [id, second]);
+    let activity = history.activity.ok_or("missing edit activity")?;
+    let applied: Vec<_> = activity
+        .records
+        .iter()
+        .filter_map(|record| match &record.item {
+            ActivityItem::Tool {
+                edit_id: Some(edit),
+                summary: Some(label),
+                ..
+            } if label == "Applied" => Some(*edit),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(applied, [id, second]);
     for (id, expected) in [(id, "+First edit"), (second, "+Second edit 表")] {
         let diff = server.call(&Call::EditDiff {
             session: "edits".into(),
@@ -5931,7 +5945,7 @@ fn check_failed_command_display(server: &mut Server, policy: &str) -> Result<()>
         .ok_or("Missing command dispatch")?;
     assert_eq!(dispatch.label.as_deref(), Some("Run /bin/sh"));
     assert!(activity.records.iter().any(|record| matches!(&record.item,
-        ActivityItem::Tool { name, outcome: ToolOutcome::Failed, call_id, summary }
+        ActivityItem::Tool { name, outcome: ToolOutcome::Failed, call_id, edit_id: None, summary }
             if name == "workspace.command" && call_id.as_ref() == Some(&dispatch.id)
                 && summary.as_deref() == Some("Exit code 7")
     )));

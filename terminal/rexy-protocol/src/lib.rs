@@ -1326,6 +1326,9 @@ pub enum ActivityItem {
         /// Action ID of the corresponding dispatch, when available.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         call_id: Option<String>,
+        /// Workspace edit whose review state can change after the tool returns.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edit_id: Option<i64>,
         /// Short description of the recorded result, when available.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         summary: Option<String>,

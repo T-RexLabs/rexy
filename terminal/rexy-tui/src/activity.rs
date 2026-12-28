@@ -61,6 +61,7 @@ pub(crate) struct Activity {
     summarizing: bool,
     pub(crate) started_at_ms: Option<i64>,
     pub(crate) paused_elapsed_ms: Option<u64>,
+    edit_states: BTreeMap<i64, EditState>,
     applied: Option<BTreeSet<i64>>,
     /// Becomes true after the first complete history page for a session.
     pub(crate) live: bool,
@@ -97,6 +98,7 @@ impl Activity {
             summarizing: false,
             started_at_ms: None,
             paused_elapsed_ms: None,
+            edit_states: BTreeMap::new(),
             applied: None,
             live: false,
             events: Vec::new(),
@@ -235,6 +237,7 @@ impl Activity {
                 name,
                 outcome,
                 call_id: None,
+                edit_id: None,
                 summary: None,
             },
         });
@@ -290,6 +293,8 @@ impl Activity {
     }
 
     pub(crate) fn observe_edits(&mut self, edits: &[EditSummary]) {
+        self.edit_states
+            .extend(edits.iter().map(|edit| (edit.id, edit.state)));
         let applied = edits.iter().filter(|edit| edit.state == EditState::Applied);
         let Some(known) = &mut self.applied else {
             self.applied = Some(applied.map(|edit| edit.id).collect());
@@ -379,6 +384,7 @@ impl Activity {
                         name,
                         outcome,
                         call_id,
+                        edit_id,
                         summary,
                     } => {
                         if matches!(outcome, ToolOutcome::Failed) {
@@ -387,7 +393,10 @@ impl Activity {
                         let result = Some(ToolResult {
                             sequence,
                             outcome: *outcome,
-                            summary: summary.as_deref(),
+                            summary: edit_id
+                                .and_then(|id| self.edit_states.get(&id))
+                                .map(|state| state.label())
+                                .or(summary.as_deref()),
                         });
                         if let Some(&index) = call_id.as_deref().and_then(|id| calls.get(id)) {
                             turn.tools[index].result = result;
@@ -657,7 +666,9 @@ impl Turn<'_> {
                 "workspace.search" => count(amount, "search", "searches"),
                 "workspace.git" => count(amount, "Git inspection", "Git inspections"),
                 "workspace.command" => count(amount, "command call", "command calls"),
-                "workspace.edit" => count(amount, "Edit proposed", "Edits proposed"),
+                "workspace.edit" => count(amount, "file edit", "file edits"),
+                "workspace.replace" => count(amount, "replacement", "replacements"),
+                "workspace.apply_patch" => count(amount, "patch", "patches"),
                 "workspace.command_result" => format!(
                     "Checked {}",
                     count(amount, "command result", "command results")
@@ -767,7 +778,7 @@ fn tool_label(name: &str) -> &str {
         "web.fetch" => "Read web page",
         "workspace.git" => "Inspected Git repository",
         "workspace.command" => "Workspace command",
-        "workspace.edit" => "Proposed workspace edit",
+        "workspace.edit" => "Workspace edit",
         "workspace.command_result" => "Read command outcome",
         "session.tool_result" => "Retrieved saved tool result",
         "session.search_context" => "Searched saved context",
