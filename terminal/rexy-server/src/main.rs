@@ -365,11 +365,19 @@ fn serve_workspace(
                 .map_err(|error| error.to_string())?;
             knowledge::register(&mut gateway, &workspace, &worker_knowledge)
                 .map_err(|error| error.to_string())?;
+            let patch_edits = implementation::patches::install(
+                &mut gateway,
+                &config.database,
+                &workspace,
+                implementation_policy.clone(),
+                config.delegation,
+            )
+            .map_err(|error| error.to_string())?;
             gateway.set_session_host_status_source(move |store, session| {
                 let mut status = worker_readiness.host_status(host_commands);
                 let mode = crate::mode::get(store, session).ok();
                 status["workspace_mode"] = serde_json::json!(mode);
-                status["delegation"] = config.delegation.status(store, session);
+                status["delegation"] = config.delegation.status(store, session, &patch_edits);
                 let profile = crate::mode::profile(store, session).ok();
                 status["command"]["reviewer"] = reviewer.into();
                 if reviewer == "automatic_with_escalation"

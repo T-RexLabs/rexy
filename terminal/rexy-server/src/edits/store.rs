@@ -170,11 +170,14 @@ impl Ledger {
 
     pub(super) fn list(&self, session: &str) -> rusqlite::Result<Vec<EditSummary>> {
         let sql = format!(
-            "SELECT {SUMMARY} FROM edits WHERE session = ?1 AND instr(action, ?2) != 1
+            "SELECT {SUMMARY} FROM edits WHERE session = ?1 AND instr(action, ?2) != 1 AND instr(action, ?3) != 1
              ORDER BY CASE WHEN state IN ('pending','applying') THEN 0 ELSE 1 END, id DESC LIMIT 32"
         );
         let mut statement = self.connection.prepare(&sql)?;
-        let rows = statement.query_map(params![session, super::PROPOSAL_ACTION], summary)?;
+        let rows = statement.query_map(
+            params![session, super::PROPOSAL_ACTION, super::AUTO_PROPOSAL_ACTION],
+            summary,
+        )?;
         rows.collect()
     }
 
@@ -189,9 +192,10 @@ impl Ledger {
     }
 
     pub(super) fn ordinary_edit(&self, session: &str, id: i64) -> rusqlite::Result<Option<Edit>> {
-        Ok(self
-            .get(session, id)?
-            .filter(|edit| !edit.action.starts_with(super::PROPOSAL_ACTION)))
+        Ok(self.get(session, id)?.filter(|edit| {
+            !edit.action.starts_with(super::PROPOSAL_ACTION)
+                && !edit.action.starts_with(super::AUTO_PROPOSAL_ACTION)
+        }))
     }
 
     pub(super) fn decide(

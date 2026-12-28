@@ -231,6 +231,38 @@ impl Store {
         ).optional()?)
     }
 
+    /// First proposal in this page that the parent may still be integrating.
+    /// The next worker event after an import batch, or the end of the lease,
+    /// closes this window even if the worker did not apply the proposal.
+    ///
+    /// # Errors
+    /// Returns an error if delivery history cannot be read.
+    pub fn pending_proposal_delivery(
+        &self,
+        session: &str,
+        after: i64,
+        through: i64,
+    ) -> Result<Option<i64>, Error> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT e.sequence FROM events e
+             JOIN implementation_proposals p ON p.result_inbox = e.inbox_ordinal
+             JOIN runs r ON r.id = e.run_id AND r.status = 'leased'
+             WHERE e.session_id = ?1 AND e.sequence > ?2 AND e.sequence <= ?3
+               AND e.kind = 'child_result'
+               AND NOT EXISTS (
+                 SELECT 1 FROM events next
+                 WHERE next.session_id = e.session_id AND next.sequence > e.sequence
+                   AND next.inbox_ordinal IS NULL
+               )
+             ORDER BY e.sequence LIMIT 1",
+                params![session, after, through],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// Derives turn boundaries and pending messages from durable records.
     ///
     /// # Errors

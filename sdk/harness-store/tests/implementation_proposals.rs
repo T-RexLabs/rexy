@@ -221,7 +221,16 @@ fn settled_proposal_is_durable_and_only_visible_to_exact_parent() -> TestResult 
     ));
     drop(store);
 
-    let store = Store::open(&path)?;
+    let mut store = Store::open(&path)?;
+    assert_eq!(store.import_inbox(&parent, 14)?, 1);
+    let seq = store.event_cursor("parent")?;
+    assert_eq!(
+        store.pending_proposal_delivery("parent", 0, seq)?,
+        Some(seq)
+    );
+    assert_eq!(store.pending_proposal_delivery("parent", 0, seq - 1)?, None);
+    store.record_model_response(&parent, input, b"{}", false, 15)?;
+    assert_eq!(store.pending_proposal_delivery("parent", 0, seq)?, None);
     assert_eq!(
         store
             .implementation_proposal(&scope, "owner", child, 1)?

@@ -166,6 +166,8 @@ pub enum Error {
     Store(#[from] harness_store::Error),
 }
 
+type InboxHandler<'a> =
+    dyn Fn(&Store, &str, std::ops::RangeInclusive<i64>) -> Result<(), harness_store::Error> + 'a;
 type HostStatus<'a> = dyn Fn(&Store, &str) -> Value + 'a;
 
 /// Publication of a reply immediately following an asynchronous tool request.
@@ -191,6 +193,7 @@ pub struct Gateway<'a> {
     turn_tools: Vec<Box<dyn TurnTool + 'a>>,
     reply_guard: Option<Box<ReplyPolicy<'a>>>,
     host_status: Option<Box<HostStatus<'a>>>,
+    inbox_handler: Option<Box<InboxHandler<'a>>>,
     turn_policy: Option<Box<turn::TurnPolicy<'a>>>,
 }
 
@@ -233,6 +236,30 @@ impl<'a> Gateway<'a> {
         self.host_status
             .as_ref()
             .map(|status| status(store, session))
+    }
+
+    /// Process newly imported events under the session lease before the next turn.
+    /// The inbox transaction has committed. A restart does not repeat this callback.
+    pub fn set_inbox_handler(
+        &mut self,
+        handler: impl Fn(&Store, &str, std::ops::RangeInclusive<i64>) -> Result<(), harness_store::Error>
+            + 'a,
+    ) {
+        self.inbox_handler = Some(Box::new(handler));
+    }
+
+    pub(crate) fn handle_import(
+        &self,
+        store: &Store,
+        session: &str,
+        count: usize,
+    ) -> Result<(), harness_store::Error> {
+        if let Some(handler) = &self.inbox_handler {
+            let last = store.event_cursor(session)?;
+            let count = i64::try_from(count).map_err(|_| harness_store::Error::TurnState)?;
+            handler(store, session, last - count + 1..=last)?;
+        }
+        Ok(())
     }
 
     /// Adds one host-owned tool adapter.

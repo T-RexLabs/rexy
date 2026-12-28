@@ -1052,7 +1052,11 @@ fn implementation_proposal_stays_private_until_approved() -> Result<(), Failure>
     let config = root.path().join("user.lua");
     fs::write(
         &config,
-        settings("openai", "chat/completions", listener.local_addr()?.port()),
+        settings("openai", "chat/completions", listener.local_addr()?.port()).replacen(
+            "return {",
+            "return { delegation = { review_patches = true },",
+            1,
+        ),
     )?;
     let sandbox = std::env::var_os("REXY_TEST_TASK_SANDBOX");
     let (_server, mut call) =

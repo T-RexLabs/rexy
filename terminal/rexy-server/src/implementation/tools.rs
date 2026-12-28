@@ -91,7 +91,7 @@ impl TurnTool for Tool {
             Operation::Read(Kind::List) => "List files in the fixed assignment snapshot. An empty listing is valid. For new files, use subagent.patch directly. Repeating the listing cannot reveal parent edits.",
             Operation::Read(Kind::Read) => "Read text and its revision from the original filtered assignment snapshot.",
             Operation::Read(Kind::Search) => "Search text in the original filtered assignment snapshot.",
-            Operation::Patch => "Prepare a complete private patch against the original snapshot. Each success replaces the prior proposal. Use *** Begin Patch and *** End Patch, with *** Add File: PATH and + lines, *** Update File: PATH with @@ hunks, or *** Delete File: PATH. Missing parent directories are created on application. Supply revisions only for existing files, or {} for additions. Only the operator can apply the patch.",
+            Operation::Patch => "Prepare a complete private patch against the original snapshot. Each success replaces the prior proposal. Use *** Begin Patch and *** End Patch, with *** Add File: PATH and + lines, *** Update File: PATH with @@ hunks, or *** Delete File: PATH. Missing parent directories are created on application. Supply revisions only for existing files, or {} for additions. The parent host controls application. Finish with a brief report.",
             Operation::Test => "Run an operator-configured check on the latest successful patch in a disposable snapshot. A replacement patch must be tested separately.",
         }
     }
@@ -105,7 +105,8 @@ impl TurnTool for Tool {
     }
 
     fn available_for(&self, store: &Store, session: &str) -> bool {
-        self.policy.authorizes(store, session).unwrap_or(false)
+        (!matches!(self.operation, Operation::Test) || self.policy.checks.available())
+            && self.policy.authorizes(store, session).unwrap_or(false)
     }
 
     fn validate(&self, arguments: &Value) -> Result<(), &'static str> {

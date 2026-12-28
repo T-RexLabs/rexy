@@ -18,6 +18,7 @@ use std::sync::{
     Arc,
 };
 
+pub(crate) mod patches;
 mod snapshots;
 mod tools;
 pub(crate) use tools::register;
@@ -57,6 +58,8 @@ struct Assignment {
     selection: Selection,
     generation: Option<[u8; 16]>,
     base: Base,
+    #[serde(default)]
+    auto_apply: bool,
 }
 
 impl Policy {
@@ -185,7 +188,7 @@ impl TurnTool for Spawn {
     }
 
     fn description(&self) -> &'static str {
-        "Delegate an independent private patch and configured checks. Use the same delegation rules as subagent.spawn. Only the operator can apply it."
+        "Delegate an independent private patch and configured checks. Use the same delegation rules as subagent.spawn. Keep assigned files exclusive. Wait for host.delegation.patches before integration. Never recreate pending or rejected changes."
     }
 
     fn argument_schema(&self) -> Value {
@@ -226,6 +229,7 @@ impl TurnTool for Spawn {
             context: brief.context,
             selection: policy.selection.clone(),
             generation: policy.generation,
+            auto_apply: !self.1.review_patches,
             base,
         };
         let Ok(payload) = serde_json::to_vec(&assignment) else {

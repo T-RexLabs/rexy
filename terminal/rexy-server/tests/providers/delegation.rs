@@ -389,6 +389,31 @@ fn add_file(tool: &str, file: &str, content: &str) -> Value {
     }}]})
 }
 
+fn check_child_history(root: &std::path::Path) -> Result<(), Failure> {
+    let store = workspace_store(&root.join("state"))?;
+    let children = store.recent_children("shared", "rexy-user")?;
+    let session = &children[0].session;
+    let input = store
+        .latest_model_turn(session)?
+        .ok_or("Missing child call")?
+        .input_sequence;
+    let after_patch: Value = serde_json::from_slice(&store.event_payload(session, input)?)?;
+    let records = after_patch["messages"]
+        .as_array()
+        .ok_or("Missing child history")?;
+    for kind in ["tool_intent", "tool_result"] {
+        assert!(records.iter().any(|m| m["kind"] == kind
+            && m["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("const todos"))));
+    }
+    assert!(!records.iter().any(|m| m["kind"] == "model_output"
+        && m["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("const todos"))));
+    Ok(())
+}
+
 #[test]
 fn parent_builds_backend_while_child_prepares_frontend() -> Result<(), Failure> {
     let (root, listener, _server, mut call) = session_fixture()?;
@@ -418,6 +443,14 @@ fn parent_builds_backend_while_child_prepares_frontend() -> Result<(), Failure> 
     write_openai_stream(
         parent.0,
         "openai-fixture",
+        &add_file("workspace.apply_patch", "static/app.js", "duplicate").to_string(),
+    )?;
+    let (parent, _, response) = read_provider_request(&listener)?;
+    assert!(response.to_string().contains("subagent_files_assigned"));
+    assert!(!frontend.try_exists()?);
+    write_openai_stream(
+        parent,
+        "openai-fixture",
         &add_file("workspace.apply_patch", "app.py", "todos = []").to_string(),
     )?;
     let (parent, _, _) =
@@ -446,35 +479,167 @@ fn parent_builds_backend_while_child_prepares_frontend() -> Result<(), Failure> 
         .ok_or("Missing list result")?;
     let text = listing["text"].as_str().ok_or("Missing listing")?;
     assert!(text.contains("items") && !text.contains("app.py"), "{text}");
+    assert!(!projection["turn_tools"]
+        .to_string()
+        .contains("subagent.test"));
+    let source = format!("const todos = []; // {}", "x".repeat(14_600));
     write_fixture_reply(
         worker,
         &body,
-        &add_file("subagent.patch", "static/app.js", "const todos = [];"),
+        &add_file("subagent.patch", "static/app.js", &source),
     )?;
     let (worker, _, body) =
         read_provider_request(&listener).map_err(|e| format!("child patch {e}"))?;
-    assert!(body.to_string().contains("const todos"));
+    check_child_history(root.path())?;
     assert!(!body.to_string().contains("implementation_patch_failed"));
     write_fixture_reply(
         worker,
         &body,
         &json!({"finish":"reply","text":"Ready for review."}),
     )?;
-    let (parent, _, _) =
+    let (parent, _, request) =
         read_provider_request(&listener).map_err(|e| format!("parent delivery {e}"))?;
-    write_openai_stream(parent, "openai-fixture", "Review the frontend.")?;
-    let reply = wait_for_reply(&mut call, "Review the frontend.")?;
-    inspect_and_apply_frontend(&mut call, &reply["through"], &frontend)?;
-    assert_eq!(fs::read_to_string(frontend)?, "const todos = [];\n");
+    assert!(frontend.is_file(), "Parent received an unapplied patch");
+    let status = &work_state(&model_projection(&request)?)?["host"]["delegation"]["patches"][0];
+    assert_eq!(status["state"], "applied");
+    assert_eq!(status["files"], json!(["static/app.js"]));
+    write_openai_stream(parent, "openai-fixture", "Integrated the frontend.")?;
+    let reply = wait_for_reply(&mut call, "Integrated the frontend.")?;
+    check_applied_patch(&mut call, &reply)?;
+    assert_eq!(fs::read_to_string(frontend)?, format!("{source}\n"));
     assert_eq!(fs::read_to_string(backend)?, "todos = []\n");
     Ok(())
 }
 
-fn inspect_and_apply_frontend(
+fn check_applied_patch(call: &mut Call, reply: &Value) -> Result<(), Failure> {
+    let page = call(
+        "session.events",
+        json!({"session":"shared","after":reply["through"]}),
+    )?;
+    assert!(page.get("child_reviews").is_none());
+    let children = call("session.children", json!({"session":"shared"}))?;
+    assert_eq!(children[0]["patch_state"], "applied");
+    let mut after = 0;
+    loop {
+        let page = call("session.events", json!({"session":"shared","after":after}))?;
+        if page["sub_agent_results"]
+            .as_array()
+            .is_some_and(|events| events.iter().any(|e| e["status"] == "patch_applied"))
+        {
+            break;
+        }
+        assert_eq!(
+            page["more"], true,
+            "missing patch outcome: {}",
+            page["sub_agent_results"]
+        );
+        after = page["through"].as_i64().ok_or("Missing cursor")?;
+    }
+    Ok(())
+}
+
+fn prepare_frontend(
     call: &mut Call,
-    through: &Value,
-    frontend: &std::path::Path,
-) -> Result<(), Failure> {
+    listener: &TcpListener,
+) -> Result<(TcpStream, Value), Failure> {
+    let proposal = json!({"finish":"turn_tools","calls":[{"name":"subagent.implement",
+        "arguments":{"files":["static/app.js"],"question":"Build the frontend",
+                     "benefit":"Work independently while I build the API"}}]});
+    propose(
+        call,
+        listener,
+        "review",
+        "Use sub-agents to build the app",
+        &proposal,
+    )?;
+    let first = read_provider_request(listener)?;
+    let second = read_provider_request(listener)?;
+    let (parent, child) = if first.2.to_string().contains("child_goal_id") {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    write_openai_stream(parent.0, "openai-fixture", "Waiting for the frontend.")?;
+    wait_for_reply(call, "Waiting for the frontend.")?;
+    write_fixture_reply(
+        child.0,
+        &child.2,
+        &add_file("subagent.patch", "static/app.js", "const todos = [];"),
+    )?;
+    let (worker, _, body) = read_provider_request(listener)?;
+    Ok((worker, body))
+}
+
+fn submit_frontend(
+    listener: &TcpListener,
+    prepared: (TcpStream, Value),
+) -> Result<(TcpStream, Value), Failure> {
+    let (worker, body) = prepared;
+    write_fixture_reply(
+        worker,
+        &body,
+        &json!({"finish":"reply","text":"Ready for review."}),
+    )?;
+    let (parent, _, body) = read_provider_request(listener)?;
+    Ok((parent, body))
+}
+
+#[test]
+fn automatic_patch_preserves_a_file_created_during_the_assignment() -> Result<(), Failure> {
+    let (root, listener, _server, mut call) = session_fixture()?;
+    let frontend = root.path().join("project/static/app.js");
+    let prepared = prepare_frontend(&mut call, &listener)?;
+    fs::create_dir_all(root.path().join("project/static"))?;
+    fs::write(&frontend, "external change")?;
+    let (parent, body) = submit_frontend(&listener, prepared)?;
+    assert_eq!(
+        work_state(&model_projection(&body)?)?["host"]["delegation"]["patches"][0]["state"],
+        "stale"
+    );
+    write_openai_stream(parent, "openai-fixture", "The frontend changed.")?;
+    let reply = wait_for_reply(&mut call, "The frontend changed.")?;
+    let page = call(
+        "session.events",
+        json!({"session":"shared","after":reply["through"]}),
+    )?;
+    assert!(page.get("child_reviews").is_none());
+    let children = call("session.children", json!({"session":"shared"}))?;
+    let child = &children[0];
+    assert_eq!(child["patch_state"], "stale");
+    let review = call(
+        "session.sub_agent_proposal",
+        json!({
+            "session":"shared","goal_id":child["parent_goal"],"attempt":child["parent_attempt"],
+            "child_goal_id":child["goal_id"],"child_attempt":child["proposal_attempt"]
+        }),
+    )?;
+    assert_eq!(review["state"], "stale");
+    assert_eq!(fs::read_to_string(frontend)?, "external change");
+    Ok(())
+}
+
+#[test]
+fn explicit_patch_review_keeps_files_private() -> Result<(), Failure> {
+    let (root, listener, _server, mut call) =
+        session_with_settings("delegation = { review_patches = true },")?;
+    let frontend = root.path().join("project/static/app.js");
+    let prepared = prepare_frontend(&mut call, &listener)?;
+    let (parent, body) = submit_frontend(&listener, prepared)?;
+    assert_eq!(
+        work_state(&model_projection(&body)?)?["host"]["delegation"]["patches"][0]["state"],
+        "pending"
+    );
+    write_openai_stream(
+        parent,
+        "openai-fixture",
+        &add_file("workspace.apply_patch", "static/app.js", "duplicate").to_string(),
+    )?;
+    let (parent, _, response) = read_provider_request(&listener)?;
+    assert!(response.to_string().contains("subagent_patch_pending"));
+    assert!(!frontend.try_exists()?);
+    write_openai_stream(parent, "openai-fixture", "Review the frontend.")?;
+    let reply = wait_for_reply(&mut call, "Review the frontend.")?;
+    let through = &reply["through"];
     let children = call("session.children", json!({"session":"shared"}))?;
     let child = &children[0];
     let mut ids = json!({"session":"shared","goal_id":child["parent_goal"],"attempt":child["parent_attempt"],

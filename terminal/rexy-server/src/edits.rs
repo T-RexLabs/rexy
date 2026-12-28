@@ -153,6 +153,13 @@ pub(crate) enum Revert {
 
 const INVALID_REVISION: &str = "invalid_revision_use_64_lowercase_hex_from_workspace.read";
 const PROPOSAL_ACTION: &str = "operator-sub-agent-proposal:";
+const AUTO_PROPOSAL_ACTION: &str = "automatic-sub-agent-proposal:";
+
+#[derive(Clone, Copy)]
+pub(crate) enum ProposalDecision {
+    Operator(bool),
+    Automatic,
+}
 
 fn valid_revision(revision: &str) -> bool {
     revision.len() == 64
@@ -327,16 +334,17 @@ impl Edits {
         digest: &str,
     ) -> rusqlite::Result<(String, Option<store::Edit>)> {
         let (goal, attempt) = child;
-        let action = format!(
-            "{PROPOSAL_ACTION}{}:{}:{goal}:{attempt}:{digest}",
-            parent.goal_id, parent.attempt,
+        let key = format!(
+            "{}:{}:{goal}:{attempt}:{digest}",
+            parent.goal_id, parent.attempt
         );
-        let session = &parent.session;
-        let existing = match self.ledger.find_action(&action)? {
-            Some(id) => self.ledger.get(session, id)?,
-            None => None,
-        };
-        Ok((action, existing))
+        // Both decision paths share one result, including across restarts.
+        for prefix in [AUTO_PROPOSAL_ACTION, PROPOSAL_ACTION] {
+            if let Some(id) = self.ledger.find_action(&format!("{prefix}{key}"))? {
+                return Ok((key, self.ledger.get(&parent.session, id)?));
+            }
+        }
+        Ok((key, None))
     }
 
     pub(crate) fn proposal_state(
@@ -349,6 +357,24 @@ impl Edits {
         Ok(edit.map_or(EditState::Pending, |edit| edit.state))
     }
 
+    /// Show conflicts even when a pending proposal predates the current server.
+    /// The write path checks the same targets again under the edit lock.
+    pub(crate) fn patch_state(
+        &self,
+        parent: &harness_store::ParentLink,
+        child: (i64, i64),
+        bytes: &[u8],
+    ) -> Result<EditState, crate::Failure> {
+        let state = self.proposal_state(parent, child, &proposal_digest(bytes))?;
+        if state == EditState::Pending {
+            let proposal: implementation::Proposal = serde_json::from_slice(bytes)?;
+            if proposal.base.scoped && proposal.check_targets(&self.workspace).is_err() {
+                return Ok(EditState::Stale);
+            }
+        }
+        Ok(state)
+    }
+
     /// Only call after authorizing the exact parent and sub-agent attempts.
     pub(crate) fn decide_proposal(
         &self,
@@ -356,8 +382,12 @@ impl Edits {
         child: (i64, i64),
         bytes: &[u8],
         digest: &str,
-        approve: bool,
+        decision: ProposalDecision,
     ) -> Result<Option<EditState>, crate::Failure> {
+        let (prefix, approve) = match decision {
+            ProposalDecision::Operator(approve) => (PROPOSAL_ACTION, approve),
+            ProposalDecision::Automatic => (AUTO_PROPOSAL_ACTION, true),
+        };
         let Some((proposal, _)) = implementation::Proposal::for_review(bytes) else {
             return Ok(None);
         };
@@ -370,7 +400,7 @@ impl Edits {
         self.recover()?;
 
         let session = &parent.session;
-        let (action, existing) = self.proposal_record(parent, child, digest)?;
+        let (key, existing) = self.proposal_record(parent, child, digest)?;
         if existing
             .as_ref()
             .is_none_or(|edit| edit.state == EditState::Pending)
@@ -383,7 +413,7 @@ impl Edits {
         } else {
             let id = self
                 .ledger
-                .request_plan(&action, session, &proposal.plan)?
+                .request_plan(&format!("{prefix}{key}"), session, &proposal.plan)?
                 .ok_or("Resolve pending edits before applying a sub-agent proposal.")?;
             self.ledger
                 .get(session, id)?
@@ -706,6 +736,12 @@ impl Propose {
         }
         if self.capability == PATCH_PIN {
             let plan = patch::Arguments::parse(arguments)?.plan(&self.edits.workspace)?;
+            crate::implementation::patches::guard_write(
+                context.store(),
+                context.session,
+                &self.edits,
+                plan.files(),
+            )?;
             return self
                 .edits
                 .ledger
@@ -718,6 +754,12 @@ impl Propose {
         } else {
             self.whole_file_patch(arguments)?
         };
+        crate::implementation::patches::guard_write(
+            context.store(),
+            context.session,
+            &self.edits,
+            std::slice::from_ref(&patch),
+        )?;
         self.edits
             .ledger
             .request(context.action_id, context.session, &patch)

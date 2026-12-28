@@ -1229,6 +1229,15 @@ impl Run<'_, '_> {
         Ok(true)
     }
 
+    fn import_deliveries(&mut self) -> Result<(), Error> {
+        let imported = self.store.import_inbox(&self.lease, (self.clock)())?;
+        if imported > 0 && self.stop_requested()?.is_none() {
+            self.gateway
+                .handle_import(self.store, self.lease.session(), imported)?;
+        }
+        Ok(())
+    }
+
     fn advance(&mut self) -> Result<Outcome, Error> {
         loop {
             if let Some(reason) = self.stop_requested()? {
@@ -1248,7 +1257,7 @@ impl Run<'_, '_> {
             self.renew_operation(self.limits.duration_ms)?;
             self.store
                 .finish_cancellations(&self.lease, (self.clock)())?;
-            self.store.import_inbox(&self.lease, (self.clock)())?;
+            self.import_deliveries()?;
             // These isolated sessions own exactly one child request. Import it
             // for the audit trail, but never start a cancelled model call.
             if matches!(
@@ -1667,6 +1676,9 @@ impl Run<'_, '_> {
         }
         for record in &mut context {
             saved_context::project(self.store, session, &turn_tools, record)?;
+        }
+        if self.claim_scope == harness_store::ClaimScope::Implementation {
+            saved_context::compact_patch_calls(session, &mut context);
         }
         cap_history(&mut context, &conversation, remaining_history);
         let mut messages = context
