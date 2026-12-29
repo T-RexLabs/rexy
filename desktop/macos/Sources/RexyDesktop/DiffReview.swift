@@ -43,8 +43,13 @@ struct DiffReview: View {
             if review.items.isEmpty && (review.waiting != nil || review.responseWithoutEdit != nil) {
                 Spacer()
             } else if review.items.isEmpty {
-                ContentUnavailableView("No proposals yet", systemImage: "arrow.triangle.branch",
-                    description: Text("Use Propose changes with an attached annotation. Check chat if Rexy needs more information."))
+                ContentUnavailableView {
+                    Label("No proposals yet", systemImage: "arrow.triangle.branch")
+                } description: {
+                    Text("Review the diff here before you decide whether to apply it.")
+                } actions: {
+                    proposalStart
+                }
             } else {
                 list
                 Divider()
@@ -64,6 +69,39 @@ struct DiffReview: View {
                 } else {
                     Spacer()
                 }
+            }
+        }
+    }
+
+    @ViewBuilder private var proposalStart: some View {
+        if model.disconnected {
+            Button("Reconnect") { model.reconnect() }
+        } else if model.paused {
+            Button("Resume") { model.resumeGeneration() }
+        } else if model.generating {
+            Text(model.progress ?? "Waiting for a response")
+        } else if !model.hasProject {
+            Menu("Move Chat to Project") { ProjectChoices() }.fixedSize()
+        } else if model.localDraft {
+            Button("Connect provider…") { model.setupProvider(for: model.root) }
+        } else if !model.annotations.isEmpty {
+            if let issue = model.proposalIssue {
+                Text(issue)
+                Button("Review notes") { model.showNotes() }
+            } else {
+                Button(model.proposalAction) { model.requestProposal() }
+            }
+        } else if let request = model.latestDiscussion {
+            Button("Prepare changes from last answer…") { model.review.preparing = request }
+        } else {
+            if model.offline {
+                Text("Drag a page element and attach the move to try an offline proposal.")
+            } else {
+                Text("Discuss a change in chat or attach a selection.")
+            }
+            Button("Go to chat") {
+                model.revealConversation()
+                model.composerRequest = UUID()
             }
         }
     }
@@ -180,15 +218,16 @@ struct DiffReview: View {
     private func decisionStatus(_ edit: EditSummary) -> some View {
         HStack {
             Text("#\(edit.id) · \(review.status(edit))").foregroundStyle(edit.state.color)
-            Text(String(edit.digest.prefix(8))).font(FlightDeck.TypeScale.caption.monospaced())
-                .foregroundStyle(FlightDeck.muted)
-                .textSelection(.enabled).help(edit.digest)
-                .contextMenu {
-                    Button("Copy Full Digest") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(edit.digest, forType: .string)
-                    }
+            Menu {
+                Text(edit.digest)
+                Button("Copy Full Digest") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(edit.digest, forType: .string)
                 }
+            } label: { Label("Proposal details", systemImage: "info.circle").labelStyle(.iconOnly) }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .accessibilityLabel("Proposal details")
+            .help("Show proposal digest")
             if !model.disconnected, !review.deciding, review.issue == nil, let next = review.nextPending {
                 Button("Next pending") { model.showEdits(next) }
                     .disabled(review.loading)

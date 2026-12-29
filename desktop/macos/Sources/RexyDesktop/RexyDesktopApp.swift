@@ -179,6 +179,9 @@ struct WorkspaceWindow: View {
             ProviderSetup().environmentObject(model)
         }
         .sheet(item: $model.sourceQuery) { query in SourceResults(query: query).environmentObject(model) }
+        .sheet(item: Binding(get: { model.review.preparing }, set: { model.review.preparing = $0 }), onDismiss: {
+            if !model.busy { model.composerRequest = UUID() }
+        }) { ProposalSheet(previous: $0) }
         .sheet(isPresented: $model.proposing) { ProposalSheet() }
         .sheet(item: Binding(get: { model.review.revision }, set: { model.review.revision = $0 })) {
             ProposalSheet(revision: $0)

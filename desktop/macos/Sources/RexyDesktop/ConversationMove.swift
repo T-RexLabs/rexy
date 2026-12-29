@@ -18,6 +18,18 @@ struct EarlierChat: Codable, Identifiable {
 
     static let marker = "\n\nEarlier conversation for context only (previous project access has ended):\n"
 
+    // A moved chat has no provider turns in its new session. Reuse an
+    // intact exchange only when it fits inside the disclosed context.
+    func lastExchange(in context: String) -> String? {
+        guard lines.count >= 2, let answer = lines.last, !answer.user else { return nil }
+        let question = lines[lines.count - 2]
+        guard question.user, !question.text.isEmpty, !answer.text.isEmpty else { return nil }
+        let pair = "User: " + question.text + "\nRexy: " + answer.text
+        guard context.hasSuffix(pair) else { return nil }
+        return "User: " + DesktopAction.userText(question.text) +
+            "\nRexy: " + answer.text
+    }
+
     static func visibleText(_ text: String, prior: [EarlierChat]) -> String {
         let prompt = DesktopAction.userText(text)
         guard !prior.isEmpty, let markerRange = prompt.range(of: marker, options: .backwards),
@@ -138,6 +150,14 @@ struct PreviousConversation: View {
         if !model.continuation.isEmpty {
             Toggle("Include recent messages with next reply", isOn: $model.includePrevious)
                 .font(FlightDeck.TypeScale.secondary)
+            if let request = model.latestDiscussion {
+                Button { model.review.preparing = request } label: {
+                    Label("Prepare changes…", systemImage: "arrow.triangle.branch")
+                }
+                .buttonStyle(.plain).foregroundStyle(FlightDeck.muted)
+                .font(FlightDeck.TypeScale.secondary)
+                .disabled(model.busy || model.disconnected || model.generating || model.paused)
+            }
             DisclosureGroup("Preview context") {
                 Text(verbatim: model.continuation).textSelection(.enabled)
             }

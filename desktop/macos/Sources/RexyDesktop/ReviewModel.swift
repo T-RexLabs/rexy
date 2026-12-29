@@ -11,7 +11,19 @@ final class ReviewModel {
     var split = false
     var showingDraft = false
     var highlightedNote: UUID?
+    var preparing: Discussion?
     var revision: EditSummary?
+    private var feedback: [Int64: (digest: String, text: String)] = [:]
+
+    func feedback(for edit: EditSummary) -> String {
+        guard let entry = feedback[edit.id], entry.digest == edit.digest else { return "" }
+        return entry.text
+    }
+
+    func setFeedback(_ text: String, for edit: EditSummary) {
+        feedback[edit.id] = text.isEmpty ? nil : (edit.digest, text)
+    }
+
     var section = Section.notes
     private(set) var enabled = false
     private(set) var items: [EditSummary] = []
@@ -59,6 +71,7 @@ final class ReviewModel {
     }
 
     func requested(_ id: String, revising parent: EditSummary?) {
+        if let parent { setFeedback("", for: parent) }
         enabled = true
         section = .edits
         issue = nil

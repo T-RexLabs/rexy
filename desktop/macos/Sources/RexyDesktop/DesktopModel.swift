@@ -1021,21 +1021,32 @@ final class DesktopModel: ObservableObject {
         }
     }
 
-    func prepareChanges(from event: Event, feedback: String) throws -> Prompt {
-        guard !offline, !paused, !generating, let last = transcript.rows.indices.last,
+    var latestDiscussion: Discussion? {
+        guard hasProject, !offline, !localDraft, let sessionID else { return nil }
+        if transcript.messages.isEmpty {
+            guard includePrevious, let chat = previous.last, isChats(URL(fileURLWithPath: chat.path)),
+                  let text = chat.lastExchange(in: continuation) else { return nil }
+            return Discussion(id: sessionID, source: .moved(chat: chat.id), text: text)
+        }
+        guard let last = transcript.rows.indices.last,
               transcript.rows[last].first.kind == "assistant",
               let request = ConversationRow.reviewRequest(at: last, in: transcript.rows),
-              request.messageId != nil, request.messageId == event.messageId,
-              request.sequence == event.sequence, let text = request.text,
+              let messageId = request.messageId, let text = request.text,
               review.linkedEdits(for: request.sequence).isEmpty,
-              ReviewRequest.caption(text, offline: false) == nil else {
+              ReviewRequest.caption(text, offline: false) == nil else { return nil }
+        return Discussion(id: sessionID, source: .current(sequence: request.sequence, messageId: messageId),
+                          text: DesktopAction.userText(text))
+    }
+
+    func prepareChanges(from discussion: Discussion, feedback: String) throws -> Prompt {
+        guard !paused, !generating, latestDiscussion == discussion else {
             throw ClientError("Open the latest reply to prepare changes.")
         }
-        return try ReviewRequest.prepare(request: DesktopAction.userText(text), feedback: feedback)
+        return try ReviewRequest.prepare(request: discussion.request, feedback: feedback)
     }
 
     func send(proposal: Prompt? = nil, revising revision: EditSummary? = nil,
-              previous: Event? = nil, feedback: String = "") {
+              previous: Discussion? = nil, feedback: String = "", includeDraft: Bool = false) {
         guard !disconnected, let workspace, let sessionID, !busy, !generating, !paused else { return }
         if localDraft { setupProvider(for: root); return }
         if proposal != nil && !hasProject {
@@ -1053,13 +1064,18 @@ final class DesktopModel: ObservableObject {
                 return
             }
         }
+        let submitted: [Annotation]
         if let revision {
-            guard !generating, !paused, revisionIssue(for: revision) == nil,
-                  let expected = try? ReviewRequest.revision(of: revision, feedback: reviewMessage),
+            let input = revisionInput(for: revision, feedback: feedback, includeDraft: includeDraft)
+            submitted = input.notes
+            guard revisionIssue(for: revision) == nil,
+                  let expected = try? ReviewRequest.revision(of: revision, feedback: input.message),
                   expected.text == proposal?.text else {
                 error = "Check the selected proposal and feedback before sending."
                 return
             }
+        } else {
+            submitted = previous == nil ? annotations : []
         }
         guard offline || catalog != nil else {
             error = "Refresh models or reconnect before sending."
@@ -1067,7 +1083,7 @@ final class DesktopModel: ObservableObject {
         }
         let prompt: Prompt
         do {
-            let images = previous == nil ? annotations.compactMap(\.image) : []
+            let images = submitted.compactMap(\.image)
             let input = try Prompt(proposal?.text ?? message, images: images)
             if let pending, pending.text == input.text, pending.images == images {
                 prompt = pending
@@ -1079,7 +1095,6 @@ final class DesktopModel: ObservableObject {
             return
         }
 
-        let submitted = previous == nil ? annotations : []
         let original = previous?.messageId ?? revision.flatMap { sourceRequest(for: $0) }
         messageLocation = nil
         pending = prompt
@@ -1098,7 +1113,11 @@ final class DesktopModel: ObservableObject {
                     revealProposals()
                 }
                 pending = nil
-                if previous == nil {
+                if revision != nil && !includeDraft {
+                    let ids = Set(submitted.map(\.id))
+                    annotations.removeAll { ids.contains($0.id) }
+                    checkpointDrafts()
+                } else if previous == nil {
                     draft = ""
                     if proposal == nil { options.plan = false }
                     annotations = []

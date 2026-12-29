@@ -12,7 +12,6 @@ struct ConversationView: View {
     @State private var following = true
     @State private var lastFrame: CGRect?
     @State private var editingGoal = false
-    @State private var preparing: Event?
     @AppStorage("desktop.bodySize") private var bodySize = FlightDeck.TypeScale.Conversation.defaultSize
     private var fonts: FlightDeck.TypeScale.Conversation { .init(size: bodySize) }
 
@@ -61,11 +60,6 @@ struct ConversationView: View {
         .background(FlightDeck.background)
         .sheet(isPresented: $editingGoal) {
             ChatGoalEditor(goal: model.options.goal).environmentObject(model)
-        }
-        .sheet(item: $preparing, onDismiss: {
-            if !model.busy { model.composerRequest = UUID() }
-        }) { request in
-            ProposalSheet(previous: request)
         }
     }
 
@@ -310,13 +304,10 @@ struct ConversationView: View {
                     .disabled(event.text?.isEmpty != false)
                     .accessibilityLabel("Copy response")
                     .help("Copy response")
-                if latest, model.hasProject, !model.offline, let request, let text = request.text,
-                   request.messageId != nil, ReviewRequest.caption(text, offline: false) == nil,
-                   model.review.linkedEdits(for: request.sequence).isEmpty {
-                    Button { preparing = request } label: {
-                        Image(systemName: "arrow.triangle.branch")
+                if latest, let request = model.latestDiscussion {
+                    Button { model.review.preparing = request } label: {
+                        Label("Prepare changes…", systemImage: "arrow.triangle.branch")
                     }
-                    .accessibilityLabel("Prepare changes…")
                     .help("Prepare changes from this answer…")
                     .disabled(model.busy || model.disconnected || model.generating || model.paused)
                 }
@@ -463,7 +454,7 @@ struct ConversationView: View {
                 if model.hasProject && !model.localDraft { WorkspaceStatus() }
                 if model.hasProject && !model.localDraft && !model.disconnected && !model.annotations.isEmpty {
                     if let issue = model.proposalIssue {
-                        Text("Offline requires one web move")
+                        Text(issue).lineLimit(1)
                             .help(issue).accessibilityLabel(issue)
                     } else {
                         Button(model.proposalAction) { model.requestProposal() }

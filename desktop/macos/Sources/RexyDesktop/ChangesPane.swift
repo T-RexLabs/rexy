@@ -1,6 +1,15 @@
 import RexyClient
 import SwiftUI
 
+extension Annotation {
+    // The title already identifies the proposal and line. Keep the digest
+    // in the actual request and show only the code in the comment editor.
+    var displayContext: String {
+        guard reviewLine != nil, let end = context.firstIndex(of: "\n") else { return context }
+        return String(context[context.index(after: end)...])
+    }
+}
+
 struct ChangesPane: View {
     @EnvironmentObject private var model: DesktopModel
     @Bindable var tabs: WorkspaceTabs
@@ -64,8 +73,8 @@ struct DraftReview: View {
                 Hairline()
             }
             if model.annotations.isEmpty {
-                ContentUnavailableView("No draft changes", systemImage: "bubble.left",
-                    description: Text("Add a comment, drag an element or edit text on the page."))
+                ContentUnavailableView("No notes yet", systemImage: "bubble.left",
+                    description: Text("Attach a file, select lines of code or comment on a page or app window. You can ask a question before proposing changes."))
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
@@ -143,7 +152,7 @@ struct DraftReview: View {
             HStack {
                 Text("\(number) · \(pin.targetTitle)").font(FlightDeck.TypeScale.label).foregroundStyle(FlightDeck.accent)
                 Spacer()
-                if hasSource(pin), pin.surfaceID != nil || pin.file != nil {
+                if hasSource(pin), pin.surfaceID != nil || pin.file != nil || pin.reviewLine != nil {
                     Button {
                         model.review.showingDraft = false
                         model.reveal(pin)
@@ -187,7 +196,7 @@ struct DraftReview: View {
                     })).foregroundStyle(FlightDeck.muted)
                 }
             } else {
-                Text(verbatim: pin.context).foregroundStyle(FlightDeck.muted).textSelection(.enabled)
+                Text(verbatim: pin.displayContext).foregroundStyle(FlightDeck.muted).textSelection(.enabled)
             }
         }
         .onHover { model.review.highlightedNote = $0 ? pin.id : nil }
@@ -270,7 +279,7 @@ struct AnnotationEditor: View {
                                 : "This selection is from an earlier view. The replacement will be attached without a preview.")
                     .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
             }
-            ConversationField(prompt: editingText ? "Add a comment (optional)" : "What should change?", text: $annotation.note)
+            ConversationField(prompt: editingText || annotation.file != nil ? "Add a comment (optional)" : "What should change?", text: $annotation.note)
                 .lineLimit(2...5)
                 .focused($focus, equals: .comment)
                 .fixedSize(horizontal: false, vertical: true)
@@ -339,10 +348,10 @@ struct AnnotationEditor: View {
 
     private var context: some View {
         ScrollView {
-            Text(verbatim: annotation.context).font(FlightDeck.TypeScale.code).textSelection(.enabled)
+            Text(verbatim: annotation.displayContext).font(FlightDeck.TypeScale.code).textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .foregroundStyle(FlightDeck.muted)
         }
-        .frame(height: annotation.selection == nil ? 90 : 54)
+        .frame(maxHeight: 90).scrollBounceBehavior(.basedOnSize)
     }
 }
