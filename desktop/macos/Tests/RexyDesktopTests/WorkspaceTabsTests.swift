@@ -6,6 +6,30 @@ import XCTest
 
 final class WorkspaceTabsTests: XCTestCase {
     @MainActor
+    func testComposerMenuKeepsThreeStableLabelsAndReflectsPlanState() async throws {
+        _ = NSApplication.shared
+        let model = DesktopModel()
+        defer { model.tabs.shutDown() }
+        let composer = ComposerAddMenu(model: model, editingGoal: .constant(false))
+        let commands = composer.makeCoordinator()
+        let menu = ComposerAddMenu.makeMenu(commands)
+        func titles() -> [String] {
+            // Opening a pull-down invokes the delegate. NSMenu.update() only validates items.
+            menu.delegate?.menuNeedsUpdate?(menu)
+            return menu.items.dropFirst().filter { !$0.isSeparatorItem }.map(\.title)
+        }
+        XCTAssertEqual(titles(), ["Files", "Goal", "Plan"])
+        XCTAssertGreaterThanOrEqual(menu.size.width, 212)
+        XCTAssertEqual(menu.item(withTitle: "Files")?.keyEquivalent, "")
+        let plan = try XCTUnwrap(menu.item(withTitle: "Plan"))
+        XCTAssertEqual(plan.state, .off)
+        model.options.goal = "Read the project brief"
+        commands.plan()
+        XCTAssertEqual(titles(), ["Files", "Goal", "Plan"])
+        XCTAssertEqual(plan.state, .on)
+    }
+
+    @MainActor
     func testFileDropValidatesEveryItemBeforeChangingTabsOrDraft() async throws {
         guard let server = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else {
             throw XCTSkip("Set REXY_TEST_SERVER to the matching executable.")

@@ -8,6 +8,7 @@ struct ConversationView: View {
     @EnvironmentObject private var model: DesktopModel
 
     @FocusState private var composing: Bool
+    @State private var editingGoal = false
     @State private var preparing: Event?
     @AppStorage("desktop.bodySize") private var bodySize = FlightDeck.TypeScale.Conversation.defaultSize
     private var fonts: FlightDeck.TypeScale.Conversation { .init(size: bodySize) }
@@ -74,6 +75,9 @@ struct ConversationView: View {
             }
         }
         .background(FlightDeck.background)
+        .sheet(isPresented: $editingGoal) {
+            ChatGoalEditor(goal: model.options.goal).environmentObject(model)
+        }
         .sheet(item: $preparing) { request in
             ProposalSheet(previous: request)
         }
@@ -98,6 +102,10 @@ struct ConversationView: View {
                 Menu {
                     Button("New Chat") { model.newChat() }
                     Menu("Move to Project") { ProjectChoices() }
+                    if !model.offline {
+                        Toggle("Suggest Workspace Actions", isOn: $model.suggestActions)
+                            .help("Ask for action buttons in replies. You choose which actions to run.")
+                    }
                     Button("Copy Conversation") {
                         let text = model.conversationText
                         NSPasteboard.general.clearContents()
@@ -309,17 +317,26 @@ struct ConversationView: View {
             if !operations.isEmpty { ActivityRow(events: operations) }
             AssistantText(text: event.text ?? "", fonts: fonts,
                           hasReview: request.map { !model.review.linkedEdits(for: $0.sequence).isEmpty } ?? false)
-            ResponseActions(event: event, session: model.sessionID ?? "")
+            Button { copyText(event) } label: { Image(systemName: "square.on.square") }
+                .buttonStyle(.plain)
+                .font(FlightDeck.TypeScale.secondary)
+                .foregroundStyle(FlightDeck.muted)
+                .disabled(event.text?.isEmpty != false)
+                .accessibilityLabel("Copy response")
+                .help("Copy response")
         }
         .contextMenu { copyMessage(event) }
     }
 
+    private func copyText(_ event: Event) {
+        guard let text = event.text, !text.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
     private func copyMessage(_ event: Event) -> some View {
-        Button("Copy Message") {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(event.text ?? "", forType: .string)
-        }
-        .disabled(event.text?.isEmpty != false)
+        Button("Copy Message") { copyText(event) }
+            .disabled(event.text?.isEmpty != false)
     }
 
     private var composer: some View {
@@ -327,6 +344,7 @@ struct ConversationView: View {
         let canSend = !model.editingWebNote && !model.disconnected && (1...4096).contains(bytes)
         return VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
+                ComposerChips(editingGoal: $editingGoal)
                 let pending = model.editingWebNote ? nil : model.pendingWebSelection
                 let others = model.otherWebMoves
                 if !model.annotations.isEmpty || pending != nil || !others.isEmpty {
@@ -341,6 +359,21 @@ struct ConversationView: View {
                 }
                 ConversationField(prompt: "Ask Rexy or describe a change…", text: $model.draft)
                     .focused($composing)
+                    .onKeyPress(keys: [.return], phases: [.down, .repeat]) { key in
+                        guard composing, key.modifiers.intersection([.command, .control, .option]).isEmpty,
+                              let editor = NSApp.keyWindow?.firstResponder as? NSTextView,
+                              !editor.hasMarkedText() else { return .ignored }
+                        if key.modifiers.contains(.shift) {
+                            // SwiftUI's vertical field can select the entire draft on Return.
+                            editor.insertText("\n", replacementRange: editor.selectedRange())
+                            return .handled
+                        }
+                        if key.phase == .down && canSend && !model.busy && !model.generating && !model.paused {
+                            model.send()
+                        }
+                        return .handled
+                    }
+                    .help("Return to send · Shift Return for a new line")
                     .task(id: model.sessionID) {
                         await Task.yield()
                         if !Task.isCancelled, !model.editingWebNote, model.transcript.messages.isEmpty { composing = true }
@@ -350,40 +383,10 @@ struct ConversationView: View {
                     .onPasteCommand(of: [.image]) { _ in model.pasteImage() }
                     .padding(.horizontal, 5).padding(.vertical, 6)
                 HStack {
-                    Menu {
-                        if !model.offline {
-                            Toggle("Ask Rexy for workspace actions", isOn: $model.suggestActions)
-                        }
-                        Button("Attach Project Files…") { model.pickAttachments() }
-                        Button("Paste Image") { model.pasteImage() }
-                        if model.canAttachPreview {
-                            Button("Attach Page Screenshot…") { model.reviewPageImage() }
-                        }
-                        Divider()
-                        Button("New Browser Tab") { model.newBrowser() }
-                        Button("Open App Window") {
-                            model.revealWorkspace()
-                            model.tabs.show(.app)
-                        }
-                        Button("Review Annotations") {
-                            model.showNotes()
-                        }
-                    } label: { Image(systemName: "plus") }
-                    .menuStyle(.borderlessButton).tint(FlightDeck.muted).menuIndicator(.hidden).fixedSize()
+                    ComposerAddMenu(model: model, editingGoal: $editingGoal)
+                        .frame(width: 24, height: 24)
                     ModelMenu()
                     Spacer(minLength: 0)
-                    if !model.offline {
-                        Toggle(isOn: $model.suggestActions) {
-                            ViewThatFits(in: .horizontal) {
-                                Label("Actions", systemImage: "macwindow")
-                                Image(systemName: "macwindow")
-                            }
-                        }
-                        .toggleStyle(.button)
-                        .controlSize(.small)
-                        .accessibilityLabel("Suggest workspace actions")
-                        .help("Ask Rexy to offer buttons to open a page or file, select an element or preview a move. You choose which actions to run.")
-                    }
                     if model.paused {
                         Button { model.resumeGeneration() } label: {
                             Label("Resume", systemImage: "play.fill").foregroundStyle(FlightDeck.accent)
@@ -416,8 +419,8 @@ struct ConversationView: View {
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(!canSend || model.sending)
                     .help(bytes > 4096 ? "Shorten your message to send" :
-                        model.review.enabled ? "Send message (⌘ Return)" : "Ask in Plan without editing files (⌘ Return)")
-                    .accessibilityLabel(model.review.enabled ? "Send message" : "Ask in Plan")
+                        "Send message (Return)")
+                    .accessibilityLabel("Send message")
                     }
                 }
                 .foregroundStyle(FlightDeck.muted)
@@ -530,35 +533,5 @@ private struct ActivityRow: View {
             }
         } label: { Label(summary, systemImage: "checklist") }
         .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
-    }
-}
-
-private struct ResponseActions: View {
-    let event: Event
-    let session: String
-    @State private var vote = 0
-    private var key: String { "feedback.\(session).\(event.id)" }
-
-    var body: some View {
-        HStack(spacing: 14) {
-            Button {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(event.text ?? "", forType: .string)
-            } label: { Image(systemName: "square.on.square") }
-            .accessibilityLabel("Copy response")
-            .help("Copy response")
-            ForEach([1,-1], id: \.self) { value in
-                Button {
-                    vote = vote == value ? 0 : value
-                    UserDefaults.standard.set(vote, forKey: key)
-                } label: {
-                    Image(systemName: (value == 1 ? "hand.thumbsup" : "hand.thumbsdown") + (vote == value ? ".fill" : ""))
-                }
-                .help(value == 1 ? "Mark helpful on this Mac" : "Mark unhelpful on this Mac")
-                .accessibilityAddTraits(vote == value ? .isSelected : [])
-            }
-        }
-        .task(id: key) { vote = UserDefaults.standard.integer(forKey: key) }
-        .font(FlightDeck.TypeScale.secondary).buttonStyle(.plain).foregroundStyle(FlightDeck.muted)
     }
 }

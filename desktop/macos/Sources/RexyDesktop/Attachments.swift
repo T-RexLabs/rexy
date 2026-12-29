@@ -31,13 +31,34 @@ extension DesktopModel {
 
     func pickAttachments() {
         let panel = NSOpenPanel()
-        panel.directoryURL = root
+        if hasProject {
+            panel.directoryURL = root
+            panel.message = "Attach project file references to this message."
+        } else {
+            panel.message = "Attach the contents of small UTF-8 text files. Review the draft before sending."
+        }
         panel.allowsMultipleSelection = true
-        if panel.runModal() == .OK { _ = attachFiles(panel.urls) }
+        if panel.runModal() == .OK, attachFiles(panel.urls, openTabs: false) { revealConversation() }
     }
 
-    func attachFiles(_ urls: [URL]) -> Bool {
+    func attachFiles(_ urls: [URL], openTabs: Bool = true) -> Bool {
         guard !busy, sessionID != nil, let root, !urls.isEmpty else { return false }
+        if !hasProject {
+            var pending = [Annotation]()
+            for url in urls {
+                guard let item = Self.textAttachment(url) else {
+                    error = "Choose small, regular UTF-8 text files without credentials. Nothing was attached."
+                    return false
+                }
+                pending.append(item)
+                guard message(with: annotations + pending).utf8.count <= 4096 else {
+                    error = "These files would exceed the 4096-byte message limit. Nothing was attached."
+                    return false
+                }
+            }
+            for item in pending { attach(item) }
+            return true
+        }
         let base = root.resolvingSymlinksInPath().standardizedFileURL
         var files: [(url: URL, path: String)] = []
         for url in urls {
@@ -57,10 +78,31 @@ extension DesktopModel {
 
         // Opening a tab changes the active selection. Validate the entire drop first.
         for file in files {
-            tabs.show(.files(file.url))
-            attach(Annotation(tabID: tabs.active.id, file: file.url, path: file.path))
+            if openTabs { tabs.show(.files(file.url)) }
+            attach(Annotation(tabID: openTabs ? tabs.active.id : UUID(), file: file.url, path: file.path))
         }
         return true
+    }
+
+    // A standalone conversation has no file tools. Snapshot only the selected
+    // text, without granting access to a directory or forwarding the local path.
+    private static func textAttachment(_ url: URL) -> Annotation? {
+        let name = url.lastPathComponent
+        guard url.isFileURL, !name.lowercased().hasPrefix(".env"),
+              !["pem", "key", "p12"].contains(url.pathExtension.lowercased()),
+              !name.hasPrefix("id_rsa"), !name.hasPrefix("id_ed25519") else { return nil }
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? file.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              (1...4096).contains(info.st_size),
+              let data = try? file.read(upToCount: 4097), data.count == info.st_size,
+              !data.contains(0), let text = String(data: data, encoding: .utf8) else { return nil }
+        var item = Annotation(tabID: UUID(), control: "Attached file: " + name + "\n" + text)
+        item.localLabel = name
+        return item
     }
 
     func pasteImage() {
@@ -128,7 +170,7 @@ extension DesktopModel {
             showEdits(edit, line: target.lineID)
             return
         }
-        if pin.image != nil || (pin.selection != nil && pin.surfaceID == nil) { editor = pin; return }
+        if pin.file == nil && pin.surfaceID == nil { editor = pin; return }
         if let file = pin.file {
             guard let root, file.pathComponents.starts(with: root.pathComponents),
                   WorkspaceReference.isAvailable(file) else {

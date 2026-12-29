@@ -23,7 +23,7 @@ public enum DesktopAction: Equatable, Sendable {
 
     public static func pageRequest(in text: String) -> (url: URL, selector: String?)? {
         let prose = userText(text).components(separatedBy: "\n\n").first ?? ""
-        guard !prose.contains(" · Web "), !prose.hasPrefix("Project file: "),
+        guard !prose.contains(" · Web "), !prose.hasPrefix("Project file: "), !prose.hasPrefix("Attached file: "),
               !prose.hasPrefix("Review #"), !prose.contains("```") else { return nil }
         let punctuation = CharacterSet(charactersIn: ".,!?;()<>\"‘’“”`")
         var page: URL?

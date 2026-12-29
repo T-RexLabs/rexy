@@ -54,6 +54,8 @@ struct RexyDesktopApp: App {
                     .keyboardShortcut("n")
                     .disabled(model.busy)
                 Divider()
+                Button("Attach Files to Message…") { model.pickAttachments() }
+                    .disabled(model.busy || model.sessionID == nil || model.editingWebNote)
                 Button("Reopen Closed Tab") {
                     if let issue = model.tabs.reopen() { model.error = issue }
                     else { model.revealWorkspace() }

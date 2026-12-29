@@ -435,6 +435,73 @@ extension ProjectRestorationTests {
         XCTAssertEqual(model.connectionName(for: .openai), "")
     }
 
+    func testPlanAndGoalRequireARequestAndKeepTheFullInstructionsAvailable() {
+        let options = ComposerOptions(goal: "Plan a book swap", plan: true)
+        XCTAssertEqual(options.applying(to: "  "), "  ")
+        let message = options.applying(to: "How do I start?")
+        XCTAssertTrue(message.contains("Conversation goal: Plan a book swap"))
+        XCTAssertTrue(message.contains("step-by-step plan"))
+        XCTAssertEqual(ComposerOptions.caption(message + "\n" + DesktopAction.instructions),
+                       "How do I start?\n\nConversation goal: Plan a book swap\n\nPlan requested")
+        XCTAssertNil(ComposerOptions.caption("My plan is ready."))
+    }
+
+    @MainActor
+    func testStandaloneFileSelectionIsBoundedAtomicAndOpensNoTabs() async throws {
+        guard let path = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else {
+            throw XCTSkip("Set REXY_TEST_SERVER to the matching executable.")
+        }
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = DesktopModel(server: URL(fileURLWithPath: path), sessionsDirectory: root.appendingPathComponent("state"),
+                                 historyDefaults: defaults)
+        model.newChat()
+        try await waitForProject(model)
+        let file = project.appendingPathComponent("brief.txt")
+        let content = "Read https://example.com and summarize it"
+        try Data(content.utf8).write(to: file)
+        let symbolic = project.appendingPathComponent("indirect.txt")
+        try FileManager.default.createSymbolicLink(at: symbolic, withDestinationURL: file)
+        let secret = project.appendingPathComponent(".env")
+        let binary = project.appendingPathComponent("binary")
+        let big = project.appendingPathComponent("large")
+        try Data("test".utf8).write(to: secret)
+        try Data([0, 1]).write(to: binary)
+        try Data(repeating: 65, count: 4097).write(to: big)
+        for invalid in [symbolic, project, secret, binary, big] {
+            XCTAssertFalse(model.attachFiles([file, invalid], openTabs: false))
+            XCTAssertTrue(model.annotations.isEmpty)
+            model.error = nil
+        }
+        model.draft = String(repeating: "a", count: 4090)
+        XCTAssertFalse(model.attachFiles([file]))
+        XCTAssertTrue(model.annotations.isEmpty)
+        model.error = nil
+        model.draft = ""
+        XCTAssertTrue(model.attachFiles([file], openTabs: false))
+        XCTAssertEqual(model.message, "Attached file: brief.txt\n" + content)
+        XCTAssertNil(DesktopAction.requestedPage(in: model.message))
+        XCTAssertTrue(model.tabs.items.isEmpty)
+        let chats = try XCTUnwrap(model.chatsURL)
+        let original = try XCTUnwrap(model.sessionID)
+        model.useProject(project, movingChat: false)
+        try await waitForProject(model)
+        XCTAssertTrue(model.annotations.isEmpty)
+        XCTAssertNotEqual(model.projects[chats.path]?.relocated?.contains(original), true)
+        model.openHistory(chats, id: original)
+        try await waitForProject(model)
+        XCTAssertEqual(model.message, "Attached file: brief.txt\n" + content)
+        model.useProject(project, movingChat: true)
+        try await waitForProject(model)
+        XCTAssertTrue(model.attachFiles([file], openTabs: false))
+        XCTAssertEqual(model.annotations.last?.context, "Project file: brief.txt")
+        XCTAssertTrue(model.tabs.items.isEmpty)
+        await model.workspace?.close()
+        model.tabs.shutDown()
+    }
+
     @MainActor
     func testTrashExcludesActiveChatFromSearchAndRestoreKeepsTheDraft() async throws {
         guard let path = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else {

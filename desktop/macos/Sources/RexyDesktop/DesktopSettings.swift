@@ -114,7 +114,7 @@ struct DesktopSettings: View {
             Button("Open Accessibility Settings") { openPrivacy("Privacy_Accessibility") }
             Button("Open Screen Recording Settings") { openPrivacy("Privacy_ScreenCapture") }
         case "Keyboard Shortcuts":
-            Text("⌘ N   New chat       ⌘ K   Search\n⌘ T   New tab      ⇧ ⌘ T   Reopen tab\n⌘ L   Address       ⌘ Return   Send\nV   Move     C   Comment     R   Region\nArrows   Nudge     Shift + arrows   Nudge by 10\nReturn   Add note      Esc   Cancel").lineSpacing(10)
+            Text("⌘ N   New chat       ⌘ K   Search\n⌘ T   New tab      ⇧ ⌘ T   Reopen tab\n⌘ L   Address\nReturn   Send     Shift Return   New line\nV   Move     C   Comment     R   Region\nArrows   Nudge     Shift + arrows   Nudge by 10\nReturn   Add note      Esc   Cancel").lineSpacing(10)
         default:
             Text("Private local Rexy server · Protocol 7")
             Button("Show Desktop Data in Finder") {
