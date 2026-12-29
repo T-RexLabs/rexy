@@ -616,6 +616,16 @@ pub enum Call {
         /// Saved edit ID.
         id: i64,
     },
+    /// Compare a pending review with the checkout without recording a decision.
+    #[serde(rename = "edit.check_base")]
+    EditCheckBase {
+        /// Session that owns the edit.
+        session: String,
+        /// Saved edit ID.
+        id: i64,
+        /// Digest shown with the saved diff.
+        digest: String,
+    },
     /// Prepare a new reviewed edit that reverses an applied edit.
     #[serde(rename = "edit.revert")]
     EditRevert {

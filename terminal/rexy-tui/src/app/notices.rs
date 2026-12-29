@@ -186,7 +186,7 @@ impl App {
         connection: &Connection,
     ) -> io::Result<()> {
         match call {
-            Call::Goal { .. } | Call::Improvement { .. } => {}
+            Call::Goal { .. } | Call::Improvement { .. } | Call::EditCheckBase { .. } => {}
             call @ (Call::HistorySearch { .. }
             | Call::HistoryRead { .. }
             | Call::HistorySend { .. }) => self.history_search_reply(&call, result)?,

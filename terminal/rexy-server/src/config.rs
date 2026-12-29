@@ -94,6 +94,14 @@ pub(crate) enum Command {
     SetupModels(setup::ModelOptions),
     #[command(hide = true)]
     Supervise(crate::supervise::Options),
+    /// Check the desktop session directories without loading any provider.
+    #[command(hide = true)]
+    DesktopPending {
+        #[arg(long)]
+        worktree: PathBuf,
+        #[arg(long)]
+        sessions: PathBuf,
+    },
     /// Create a Lua plugin directory from a working template.
     #[command(hide = true)]
     PluginNew(crate::lua_check::NewOptions),

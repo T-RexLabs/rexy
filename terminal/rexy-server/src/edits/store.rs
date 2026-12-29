@@ -27,6 +27,20 @@ pub(crate) fn path(database: &Path) -> PathBuf {
     database.with_extension("sqlite3-edits")
 }
 
+pub(crate) fn pending_sessions(database: &Path) -> Result<Vec<String>, crate::Failure> {
+    let path = path(database);
+    if !path.try_exists()? {
+        return Ok(Vec::new());
+    }
+    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    connection.busy_timeout(Duration::from_millis(250))?;
+    let mut statement = connection.prepare(
+        "SELECT DISTINCT session FROM edits WHERE state IN ('pending', 'applying') ORDER BY session",
+    )?;
+    let sessions = statement.query_map([], |row| row.get(0))?;
+    Ok(sessions.collect::<rusqlite::Result<_>>()?)
+}
+
 pub(super) fn task_list(
     database: &Path,
     session: &str,
@@ -97,7 +111,7 @@ impl Ledger {
         session: &str,
         patch: &Patch,
     ) -> rusqlite::Result<Option<i64>> {
-        self.record(action, session, &patch.path, patch)
+        self.record(action, session, &patch.path, patch, None)
     }
 
     pub(super) fn request_plan(
@@ -106,7 +120,27 @@ impl Ledger {
         session: &str,
         plan: &Plan,
     ) -> rusqlite::Result<Option<i64>> {
-        self.record(action, session, &plan.label(), plan)
+        self.record(action, session, &plan.label(), plan, None)
+    }
+
+    pub(super) fn request_review(
+        &self,
+        action: &str,
+        session: &str,
+        plan: &Plan,
+        base: &serde_json::Value,
+    ) -> rusqlite::Result<Option<i64>> {
+        self.record(action, session, &plan.label(), plan, Some(base))
+    }
+
+    pub(super) fn review_base(&self, id: i64) -> rusqlite::Result<Option<String>> {
+        self.connection
+            .query_row(
+                "SELECT metadata FROM edit_review_base WHERE edit = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()
     }
 
     fn record(
@@ -115,10 +149,15 @@ impl Ledger {
         session: &str,
         label: &str,
         plan: &impl serde::Serialize,
+        base: Option<&serde_json::Value>,
     ) -> rusqlite::Result<Option<i64>> {
         let bytes = serde_json::to_string(plan)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))?;
         let digest = format!("{:x}", Sha256::digest(bytes.as_bytes()));
+        // A replay must never replace the base of an earlier proposal.
+        let transaction = base
+            .map(|_| self.connection.unchecked_transaction())
+            .transpose()?;
         let id = self.connection.query_row(
             "INSERT INTO edits(action, session, path, patch, digest, state, created_at)
              SELECT ?1, ?2, ?3, ?4, ?5, 'pending', ?6
@@ -127,10 +166,18 @@ impl Ledger {
             params![action, session, label, bytes, digest, crate::now_ms()],
             |row| row.get(0),
         ).optional()?;
-        if id.is_some() {
-            Ok(id)
-        } else {
-            self.find_action(action)
+        if let (Some(id), Some(base)) = (id, base) {
+            self.connection.execute(
+                "INSERT INTO edit_review_base(edit, metadata) VALUES (?1, ?2)",
+                params![id, base.to_string()],
+            )?;
+        }
+        if let Some(transaction) = transaction {
+            transaction.commit()?;
+        }
+        match id {
+            Some(_) => Ok(id),
+            None => self.find_action(action),
         }
     }
 
@@ -178,6 +225,21 @@ impl Ledger {
         Ok(self
             .get(session, id)?
             .filter(|edit| !edit.action.starts_with(super::PROPOSAL_ACTION)))
+    }
+
+    pub(super) fn stale_review(
+        &self,
+        session: &str,
+        id: i64,
+        digest: &str,
+    ) -> rusqlite::Result<bool> {
+        let changed = self.connection.execute(
+            "UPDATE edits SET state = 'stale', decision = 1, decided_at = ?4, resolved_at = ?4,
+                 detail = 'The Git checkout no longer matches this proposal. Request a new diff.'
+             WHERE session = ?1 AND id = ?2 AND digest = ?3 AND state = 'pending'",
+            params![session, id, digest, crate::now_ms()],
+        )?;
+        Ok(changed == 1)
     }
 
     pub(super) fn decide(

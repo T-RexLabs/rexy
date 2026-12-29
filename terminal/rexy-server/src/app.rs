@@ -453,6 +453,7 @@ impl Server {
             | Call::CommandOutput { .. }
             | Call::TaskEdits { .. }
             | Call::EditDiff { .. }
+            | Call::EditCheckBase { .. }
             | Call::EditRevert { .. }
             | Call::EditDecide { .. }) => self.review(call),
             Call::SessionShare {
@@ -697,6 +698,37 @@ impl Server {
         }
     }
 
+    fn decide_edit(
+        &self,
+        session: &str,
+        id: i64,
+        digest: &str,
+        approve: bool,
+    ) -> Result<Value, RemoteError> {
+        use rexy_protocol::WorkspaceMode;
+
+        self.require_review_session(session)?;
+        let mode = crate::mode::get(&self.store, session).map_err(|error| store_error(&error))?;
+        if approve && !matches!(mode, WorkspaceMode::Work | WorkspaceMode::Review) {
+            return Err(rpc_error(
+                -32006,
+                "An edit decision requires Work or Review mode.",
+            ));
+        }
+        let accepted = self
+            .edits
+            .decide_in_mode(session, id, digest, approve, mode)
+            .map_err(|error| edit_error(&*error))?;
+        if accepted {
+            Ok(json!({ "accepted": true }))
+        } else {
+            Err(rpc_error(
+                -32005,
+                "The edit or digest is unavailable for that decision.",
+            ))
+        }
+    }
+
     fn review(&mut self, call: Call) -> Result<Value, RemoteError> {
         match call {
             Call::CommandDecide {
@@ -732,6 +764,24 @@ impl Server {
                         .diff(&session, id)
                         .map_err(|error| edit_error(&error))?,
                 )
+            }
+            Call::EditCheckBase {
+                session,
+                id,
+                digest,
+            } => {
+                self.require_review_session(&session)?;
+                let mode =
+                    crate::mode::get(&self.store, &session).map_err(|error| store_error(&error))?;
+                if mode != rexy_protocol::WorkspaceMode::Review {
+                    return Err(rpc_error(-32006, "Open the session in Review mode."));
+                }
+                let status = self
+                    .edits
+                    .check_base(&session, id, &digest)
+                    .map_err(|error| edit_error(&*error))?
+                    .ok_or_else(|| rpc_error(-32005, "Pending review unavailable."))?;
+                encode(status)
             }
             Call::EditRevert {
                 session,
@@ -773,27 +823,7 @@ impl Server {
                 id,
                 digest,
                 approve,
-            } => {
-                self.require_review_session(&session)?;
-                if approve && !crate::mode::edits_allowed(&self.store, &session) {
-                    return Err(rpc_error(
-                        -32006,
-                        "An edit decision requires Work or Review mode.",
-                    ));
-                }
-                let accepted = self
-                    .edits
-                    .decide(&session, id, &digest, approve)
-                    .map_err(|error| edit_error(&*error))?;
-                if accepted {
-                    Ok(json!({ "accepted": true }))
-                } else {
-                    Err(rpc_error(
-                        -32005,
-                        "The edit or digest is unavailable for that decision.",
-                    ))
-                }
-            }
+            } => self.decide_edit(&session, id, &digest, approve),
             _ => Err(rpc_error(-32600, "Invalid review method")),
         }
     }

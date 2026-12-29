@@ -30,6 +30,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+pub(crate) use store::pending_sessions;
 use store::Ledger;
 
 const PIN: Capability<'static> = Capability {
@@ -298,6 +299,50 @@ impl Edits {
         digest: &str,
         approve: bool,
     ) -> Result<bool, crate::Failure> {
+        self.decide_in_mode(session, id, digest, approve, WorkspaceMode::Work)
+    }
+
+    fn review_base(&self) -> Value {
+        crate::workspace_history::git::observe(self.workspace.path(), ".").unwrap_or(Value::Null)
+    }
+
+    fn same_checkout(&self, id: i64) -> Result<bool, crate::Failure> {
+        let metadata = self.ledger.review_base(id)?;
+        // Legacy proposals have no branch evidence. Require a fresh proposal in Git.
+        let saved = serde_json::from_str::<Value>(metadata.as_deref().unwrap_or("null"))?;
+        Ok(saved == self.review_base())
+    }
+
+    /// A read-only observation. Approval repeats the checks under the edit lock.
+    pub(crate) fn check_base(
+        &self,
+        session: &str,
+        id: i64,
+        digest: &str,
+    ) -> Result<Option<&'static str>, crate::Failure> {
+        let Some(edit) = self.ledger.ordinary_edit(session, id)? else {
+            return Ok(None);
+        };
+        if edit.state != EditState::Pending || edit.digest != digest {
+            return Ok(None);
+        }
+        if !self.same_checkout(id)? {
+            return Ok(Some("checkoutChanged"));
+        }
+        if !edit.plan.matches_base(&self.workspace)? {
+            return Ok(Some("filesChanged"));
+        }
+        Ok(Some("current"))
+    }
+
+    pub(crate) fn decide_in_mode(
+        &self,
+        session: &str,
+        id: i64,
+        digest: &str,
+        approve: bool,
+        mode: WorkspaceMode,
+    ) -> Result<bool, crate::Failure> {
         let Some(edit) = self
             .ledger
             .ordinary_edit(session, id)?
@@ -309,6 +354,13 @@ impl Edits {
             return Err("Another workspace edit is being applied.".into());
         };
         self.recover()?;
+        if approve
+            && mode == WorkspaceMode::Review
+            && edit.state == EditState::Pending
+            && !self.same_checkout(id)?
+        {
+            return Ok(self.ledger.stale_review(session, id, digest)?);
+        }
         self.decide_locked(session, &edit, approve)
     }
 
@@ -702,28 +754,25 @@ impl Propose {
         {
             return Ok(id);
         }
-        if self.capability == PATCH_PIN {
+        let base = review.then(|| self.edits.review_base());
+        let plan = if self.capability == PATCH_PIN {
             let args = patch::Arguments::parse(arguments)?;
-            let plan = if review {
+            if review {
                 args.private_plan(&self.edits.workspace)?
             } else {
                 args.plan(&self.edits.workspace)?
-            };
-            return self
-                .edits
-                .ledger
-                .request_plan(context.action_id, context.session, &plan)
-                .map_err(|_| "edit_storage")?
-                .ok_or("edit_request_limit");
-        }
-        let patch = if self.capability == REPLACE_PIN {
-            replace::Arguments::parse(arguments)?.patch(&self.edits.workspace)?
+            }
+        } else if self.capability == REPLACE_PIN {
+            Plan::Single(replace::Arguments::parse(arguments)?.patch(&self.edits.workspace)?)
         } else {
-            self.whole_file_patch(arguments, review)?
+            Plan::Single(self.whole_file_patch(arguments, review)?)
         };
-        self.edits
-            .ledger
-            .request(context.action_id, context.session, &patch)
+        let ledger = &self.edits.ledger;
+        let request = match base {
+            Some(base) => ledger.request_review(context.action_id, context.session, &plan, &base),
+            None => ledger.request_plan(context.action_id, context.session, &plan),
+        };
+        request
             .map_err(|_| "edit_storage")?
             .ok_or("edit_request_limit")
     }

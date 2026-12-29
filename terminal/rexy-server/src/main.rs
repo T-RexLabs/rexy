@@ -75,6 +75,10 @@ fn main() -> ExitCode {
             config::Command::Configure(options) => config::configure(&options),
             config::Command::SetupModels(options) => config::setup_models(&options),
             config::Command::Supervise(options) => supervise::run(&options),
+            config::Command::DesktopPending { worktree, sessions } => {
+                workspace_history::desktop_pending(&worktree, &sessions)
+                    .map(|pending| println!("{pending}"))
+            }
             config::Command::PluginNew(options) => lua_check::new(&options),
             config::Command::PluginCheck(options) => lua_check::plugin(&options),
             config::Command::HooksCheck(options) => lua_check::hooks(&options),

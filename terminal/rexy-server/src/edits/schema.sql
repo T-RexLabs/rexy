@@ -31,3 +31,9 @@ CREATE TABLE IF NOT EXISTS edit_git (
     edit INTEGER PRIMARY KEY REFERENCES edits(id),
     metadata TEXT NOT NULL CHECK(json_valid(metadata))
 ) STRICT;
+
+-- Keep the proposal base separate from the Git observation made at apply time.
+CREATE TABLE IF NOT EXISTS edit_review_base (
+    edit INTEGER PRIMARY KEY REFERENCES edits(id),
+    metadata TEXT NOT NULL CHECK(json_valid(metadata))
+) STRICT;

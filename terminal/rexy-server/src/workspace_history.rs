@@ -50,6 +50,54 @@ struct Source {
     database: PathBuf,
 }
 
+/// Return only routing information to the local desktop. Never load a provider,
+/// follow a provider directory link or expose titles, prompts or edit contents.
+pub(crate) fn desktop_pending(worktree: &Path, sessions: &Path) -> Result<Value, Failure> {
+    let root = worktree.canonicalize()?;
+    let mut states = Vec::new();
+    if sessions.join("history/workspaces.sqlite3").try_exists()? {
+        states.push(sessions.to_owned());
+    }
+    for entry in std::fs::read_dir(sessions)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir()
+            && entry
+                .path()
+                .join("history/workspaces.sqlite3")
+                .try_exists()?
+        {
+            states.push(entry.path());
+        }
+    }
+
+    if states.is_empty() {
+        return Err("Missing desktop history catalog".into());
+    }
+    states.sort();
+    let mut routes = Vec::new();
+    for state in states {
+        let connection = state.strip_prefix(sessions)?.file_name();
+        for mode in ["offline", "workspace"] {
+            let history = History {
+                root: root.clone(),
+                state: state.clone(),
+                mode,
+            };
+            for source in history.sources(None)? {
+                for session in crate::edits::pending_sessions(&source.database)? {
+                    routes.push(json!({
+                        "project": source.root.to_str().ok_or("Invalid project path")?,
+                        "connection": connection.map(|name| name.to_str().ok_or("Invalid provider name")).transpose()?,
+                        "offline": mode == "offline",
+                        "session": session,
+                    }));
+                }
+            }
+        }
+    }
+    Ok(Value::Array(routes))
+}
+
 impl History {
     pub(crate) fn register(root: &Path, database: &Path, offline: bool) -> Result<Self, Failure> {
         let mode = if offline { "offline" } else { "workspace" };
@@ -81,7 +129,11 @@ impl History {
     }
 
     fn sources(&self, id: Option<&str>) -> Result<Vec<Source>, Failure> {
-        let connection = self.catalog()?;
+        let connection = Connection::open_with_flags(
+            self.state.join("history/workspaces.sqlite3"),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        connection.busy_timeout(Duration::from_millis(250))?;
         let mut query = connection.prepare(
             "SELECT id, root FROM workspaces WHERE mode = ?1 AND (?2 IS NULL OR id = ?2) ORDER BY id"
         )?;

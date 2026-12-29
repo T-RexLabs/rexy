@@ -6194,3 +6194,170 @@ fn review_stages_even_direct_writes_and_binds_decisions_across_restart() -> Resu
     );
     Ok(())
 }
+
+#[test]
+fn review_base_check_is_read_only_and_bound_to_the_pending_diff() -> Result<()> {
+    use rexy_protocol::{EditState, WorkspaceMode};
+
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start(root.path(), 0)?;
+    let file = root.path().join("project/page.css");
+    let original = "h1 { margin: 0; }\n";
+    fs::write(&file, original)?;
+    server.open("review")?;
+    for mode in [WorkspaceMode::Plan, WorkspaceMode::Review] {
+        server.call(&Call::SessionMode {
+            session: "review".into(),
+            mode,
+        })?;
+    }
+    server.send(
+        "review",
+        "move",
+        r#":review-css {"path":"page.css","selector":"h1","x":0,"y":-20}
+
+Move up"#,
+    )?;
+    let cursor = server.until("review", 0, |_, events| ended(events))?.0;
+    let history = server.history("review", cursor)?;
+    let edit = history.edits.first().ok_or("Missing proposal")?;
+    let check = |digest: &str| Call::EditCheckBase {
+        session: "review".into(),
+        id: edit.id,
+        digest: digest.into(),
+    };
+    assert!(server.call(&check("wrong")).is_err());
+    let inspect = check(&edit.digest);
+    assert_eq!(server.call(&inspect)?, "current");
+    fs::write(&file, "h1 { margin: 4px; }\n")?;
+    assert_eq!(server.call(&inspect)?, "filesChanged");
+    assert_eq!(
+        server.history("review", cursor)?.edits[0].state,
+        EditState::Pending
+    );
+    assert_eq!(fs::read_to_string(&file)?, "h1 { margin: 4px; }\n");
+    fs::write(&file, original)?;
+    assert_eq!(server.call(&inspect)?, "current");
+    server.call(&Call::EditDecide {
+        session: "review".into(),
+        id: edit.id,
+        digest: edit.digest.clone(),
+        approve: false,
+    })?;
+    assert!(server.call(&inspect).is_err());
+    Ok(())
+}
+
+fn desktop_pending(worktree: &Path, sessions: &Path) -> Result<Value> {
+    let output = Command::new(env!("CARGO_BIN_EXE_rexy-server"))
+        .args(["desktop-pending", "--worktree"])
+        .arg(worktree)
+        .arg("--sessions")
+        .arg(sessions)
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+#[test]
+fn review_rejects_an_identical_file_on_another_branch_after_restart() -> Result<()> {
+    use rexy_protocol::{EditState, WorkspaceMode};
+
+    let root = tempfile::tempdir()?;
+    let project = root.path().join("project");
+    fs::create_dir(&project)?;
+    let git = |args: &[&str]| -> Result<()> {
+        let status = Command::new("git")
+            .current_dir(&project)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(args)
+            .status()?;
+        assert!(status.success());
+        Ok(())
+    };
+    git(&["init", "-q", "-b", "main"])?;
+    fs::write(project.join("page.css"), "button {}\n")?;
+    git(&["add", "page.css"])?;
+    git(&["commit", "-qm", "fixture"])?;
+    git(&["branch", "alternate"])?;
+
+    let mut server = Server::start(root.path(), 0)?;
+    server.open("review")?;
+    for mode in [WorkspaceMode::Plan, WorkspaceMode::Review] {
+        server.call(&Call::SessionMode {
+            session: "review".into(),
+            mode,
+        })?;
+    }
+    server.send(
+        "review",
+        "move",
+        r#":review-css {"path":"page.css","selector":"button","x":0,"y":-28}
+
+Move up"#,
+    )?;
+    let cursor = server.until("review", 0, |_, events| ended(events))?.0;
+    let history = server.history("review", cursor)?;
+    let edit = history.edits.first().ok_or("Missing proposal")?;
+    assert_eq!(edit.state, EditState::Pending);
+    server.open("another-chat")?;
+    let state = root.path().join("state");
+    let mut routes = json!([{
+        "project": project.canonicalize()?, "connection": null, "offline": true, "session": "review"
+    }]);
+    assert_eq!(desktop_pending(&project, &state)?, routes);
+    let sibling = root.path().join("other-project");
+    fs::create_dir(&sibling)?;
+    assert_eq!(desktop_pending(&sibling, &state)?, json!([]));
+    drop(server);
+    assert_eq!(desktop_pending(&project, &state)?, routes);
+    // A named provider stores its history one directory below Sessions.
+    routes[0]["connection"] = json!("state");
+    assert_eq!(desktop_pending(&project, root.path())?, routes);
+
+    git(&["switch", "-q", "alternate"])?;
+    let mut server = Server::start(root.path(), 0)?;
+    server.open("review")?;
+    let inspect = Call::EditCheckBase {
+        session: "review".into(),
+        id: edit.id,
+        digest: edit.digest.clone(),
+    };
+    assert_eq!(server.call(&inspect)?, "checkoutChanged");
+    assert_eq!(
+        server.history("review", cursor)?.edits[0].state,
+        EditState::Pending
+    );
+    let approval = Call::EditDecide {
+        session: "review".into(),
+        id: edit.id,
+        digest: edit.digest.clone(),
+        approve: true,
+    };
+    server.call(&approval)?;
+    server.call(&approval)?;
+    assert_eq!(fs::read_to_string(project.join("page.css"))?, "button {}\n");
+    let history = server.history("review", cursor)?;
+    assert_eq!(history.edits[0].state, EditState::Stale);
+    assert_eq!(desktop_pending(&project, &state)?, json!([]));
+    assert!(history.edits[0]
+        .detail
+        .as_deref()
+        .is_some_and(|text| text.contains("Git")));
+    Ok(())
+}
