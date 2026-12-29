@@ -125,7 +125,7 @@ struct PreviousConversation: View {
                         } else {
                             VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
                                 RexyWordmark().foregroundStyle(FlightDeck.text)
-                                Text(AssistantText.render(line.text, fonts: fonts))
+                                Text(AssistantText.render(line.text, fonts: fonts, projectLinks: false))
                                     .lineSpacing(fonts.lineSpacing)
                             }
                         }

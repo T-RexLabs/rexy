@@ -974,3 +974,27 @@ fn focus_can_change_without_repeating_the_objective_or_task_status() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn desktop_capabilities_follow_the_chat_and_project_permissions() {
+    let mut chat = request(vec![state(
+        &json!({"host":{"workspace_mode":"plan","desktop":"no_project"}}),
+    )]);
+    chat.turn_tools.clear();
+    assert!(Catalog::of(&chat).definitions().is_empty());
+    let instructions = prompt::system(prompt::BASE, &chat);
+    assert!(instructions.contains("No project") && instructions.contains("+ → Files"));
+    assert!(!instructions.contains("request_user_input") && !instructions.contains("update_plan"));
+    assert!(!instructions.contains("Work mode") && !instructions.contains("Plan mode:"));
+
+    for (mode, expected) in [("plan", "Read-only"), ("review", "Review edits")] {
+        let project = request(vec![state(
+            &json!({"host":{"workspace_mode":mode,"desktop":"project"}}),
+        )]);
+        let text = prompt::system(prompt::BASE, &project);
+        assert!(text.contains(expected));
+        assert!(!text.contains("Plan mode:") && !text.contains("Work mode"));
+        assert!(!text.contains("No project"));
+        assert!(tool_names(&Catalog::of(&project)).contains(&"workspace_read"));
+    }
+}

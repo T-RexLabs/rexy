@@ -156,8 +156,8 @@ struct ProposalSheet: View {
 
     private var reviewNotice: some View {
         Text(model.review.enabled
-             ? "This chat stays in Review. Changes need your approval."
-             : "Submitting switches this chat from Plan to Review. Changes need your approval.")
+             ? "You approve each edit before Rexy applies it."
+             : "Sending enables edit proposals for the rest of this chat. Each edit needs your approval.")
             .foregroundStyle(FlightDeck.muted)
     }
 

@@ -456,7 +456,7 @@ struct ConversationView: View {
                 }
                 .fixedSize().frame(maxWidth: 168, alignment: .leading).clipped()
                 .menuStyle(.borderlessButton)
-                .help("Move conversation to or from a project")
+                .help(model.hasProject ? "Move conversation to or from a project" : "This chat has no project file access. Choose a project to move it.")
                 if model.hasProject && !model.localDraft { WorkspaceStatus() }
                 if model.hasProject && !model.disconnected && !model.annotations.isEmpty {
                     if model.localDraft {

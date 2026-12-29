@@ -96,7 +96,7 @@ struct ComposerChips: View {
                     }
                     if model.options.plan {
                         Button("Plan ×") { model.options.plan = false }
-                            .help("Remove the plan request from this message")
+                            .help("Request a plan for this message only. Click to remove.")
                     }
                     if model.suggestActions {
                         Button("Suggest actions ×") { model.suggestActions = false }

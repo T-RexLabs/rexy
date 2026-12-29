@@ -352,14 +352,36 @@ fn serve_workspace(
                 .map_err(|error| error.to_string())?;
             // Standalone desktop chats have a private history but no project authority.
             // Apply this at dispatch too, including retries of saved tool requests.
-            if std::env::var_os("REXY_CHAT_ONLY").is_some_and(|value| value == "1") {
+            let chat_only = std::env::var_os("REXY_CHAT_ONLY").is_some_and(|value| value == "1");
+            let desktop = std::env::var_os("REXY_DESKTOP").is_some_and(|value| value == "1");
+            if chat_only {
                 gateway.set_session_tool_filter(|_, _, _| false);
             } else {
                 gateway.set_session_tool_filter(crate::mode::tool_allowed);
             }
             gateway.set_session_host_status_source(move |store, session| {
-                let mut status = worker_readiness.host_status(host_commands);
                 let mode = crate::mode::get(store, session).ok();
+                // A desktop chat cannot use the terminal's development guest.
+                // Keep the actual mode for enforcement and omit unavailable tools.
+                if chat_only {
+                    return serde_json::json!({"workspace_mode":mode,"desktop":"no_project"});
+                }
+                if desktop
+                    && matches!(
+                        mode,
+                        Some(
+                            rexy_protocol::WorkspaceMode::Plan
+                                | rexy_protocol::WorkspaceMode::Review
+                        )
+                    )
+                {
+                    let mut status = serde_json::json!({"workspace_mode":mode,"desktop":"project"});
+                    if let Some(changes) = workspace_changes::observe(&workspace, store, session) {
+                        status["workspace_changes"] = serde_json::json!(changes);
+                    }
+                    return status;
+                }
+                let mut status = worker_readiness.host_status(host_commands);
                 status["workspace_mode"] = serde_json::json!(mode);
                 let profile = crate::mode::profile(store, session).ok();
                 status["command"]["reviewer"] = reviewer.into();

@@ -33,6 +33,7 @@ final class Connection: @unchecked Sendable {
             env = profile.environment(env)
         }
         if !offline { env["REXY_EMBEDDED_SETUP"] = "1" }
+        env["REXY_DESKTOP"] = "1"
         env["REXY_CHAT_ONLY"] = chatOnly ? "1" : nil
         child.environment = env
         child.standardError = FileHandle.nullDevice

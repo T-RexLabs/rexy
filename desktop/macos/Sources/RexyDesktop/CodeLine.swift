@@ -141,7 +141,7 @@ struct AssistantText: View {
     }
 
     private func paragraph(_ value: String) -> some View {
-        let rendered = Self.render(value, fonts: fonts)
+        let rendered = Self.render(value, fonts: fonts, projectLinks: model.hasProject)
         return Text(rendered)
             .tint(FlightDeck.inlineCode)
             .accessibilityActions {
@@ -189,7 +189,7 @@ struct AssistantText: View {
         }
     }
 
-    static func render(_ text: String, fonts: FlightDeck.TypeScale.Conversation) -> AttributedString {
+    static func render(_ text: String, fonts: FlightDeck.TypeScale.Conversation, projectLinks: Bool = true) -> AttributedString {
         var result = AttributedString()
         for (index, line) in text.components(separatedBy: "\n").enumerated() {
             if index > 0 { result += AttributedString("\n") }
@@ -205,7 +205,9 @@ struct AssistantText: View {
                 part[run.range].font = fonts.code
                 part[run.range].foregroundColor = FlightDeck.inlineCode
                 part[run.range].backgroundColor = FlightDeck.field
-                let link = WorkspaceReference.link(value)
+                let link = WorkspaceReference.link(value).flatMap { url in
+                    url.scheme == "rexy-file" && !projectLinks ? nil : url
+                }
                 part[run.range].link = link
                 if link != nil { part[run.range].underlineStyle = .single }
             }

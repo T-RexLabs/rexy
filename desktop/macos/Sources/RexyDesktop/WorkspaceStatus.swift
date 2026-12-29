@@ -46,22 +46,22 @@ struct WorkspaceStatus: View {
             }
             Menu {
                 if model.review.enabled {
-                    Text("Review is permanent for this conversation.")
-                    Button("New Plan Conversation") { model.select(UUID().uuidString) }
+                    Text("Edits need your approval for this entire chat.")
+                    Button("New Read-Only Chat") { model.select(UUID().uuidString) }
                 } else {
-                    Text("Plan · inspect files without changes")
-                    Button("Enter Review…") { review = true }
+                    Text("Rexy can read project files.")
+                    Button("Allow Edit Proposals…") { review = true }
                 }
             } label: {
-                Label(model.review.enabled ? "Review" : "Plan", systemImage: "shield")
+                Label(model.review.enabled ? "Review edits" : "Read-only", systemImage: "shield")
             }.fixedSize()
         }
         .disabled(model.disconnected || model.busy || model.generating)
         .menuStyle(.borderlessButton).tint(FlightDeck.muted)
         .font(FlightDeck.TypeScale.secondary)
-        .confirmationDialog("Enter Review for this chat?", isPresented: $review) {
-            Button("Enter Review") { model.enterReview() }
-        } message: { Text("Review requires approval for edits. Start a new conversation to return to Plan.") }
+        .confirmationDialog("Allow edit proposals for this chat?", isPresented: $review) {
+            Button("Allow Proposals") { model.enterReview() }
+        } message: { Text("You approve each edit before Rexy applies it. To return to read-only access, start a new chat.") }
         .confirmationDialog("Switch Git branches?", isPresented: Binding(get: { branch != nil },
             set: { if !$0 { branch = nil } }), presenting: branch) { name in
             Button("Switch to " + name) { model.switchBranch(name) }

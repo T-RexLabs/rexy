@@ -53,6 +53,14 @@ final class TypographyTests: XCTestCase {
     }
 
     @MainActor
+    func testStandaloneChatKeepsWebLinksWithoutTurningDottedNamesIntoFiles() {
+        let text = AssistantText.render("`functions.request_user_input` `multi_tool_use.parallel` `site.css` `https://example.com`",
+                                        fonts: .init(size: 14), projectLinks: false)
+        XCTAssertTrue(AssistantText.sourceLinks(in: text).isEmpty)
+        XCTAssertEqual(text.runs.compactMap { $0.link?.host }, ["example.com"])
+    }
+
+    @MainActor
     func testReplyOffersOneSourceActionPerLineAndIgnoresCSSValues() {
         let text = AssistantText.render("Use `-.065em` in `site.css:5`. See `site.css:5` and `site.css:6`.",
                                         fonts: .init(size: 14))

@@ -295,7 +295,7 @@ final class DesktopModel: ObservableObject {
             tabs.openPage(url)
             return
         }
-        guard let root else { return }
+        guard hasProject, let root else { return }
         let path = url.scheme == "rexy-file" ? String(url.path.dropFirst()) : url.relativeString
         guard let file = WorkspaceReference.file(path, root: root) else {
             error = "This link is outside the project or the file is unavailable."

@@ -28,6 +28,10 @@ pub(super) fn offered(request: &Request) -> Vec<NativeTool> {
     let Some(state) = wire::work_state(request) else {
         return Vec::new();
     };
+    // A standalone conversation asks follow-up questions as ordinary replies.
+    if state["host"]["desktop"] == "no_project" {
+        return Vec::new();
+    }
     let present = |key: &str| state.get(key).is_some_and(|value| !value.is_null());
     let host_owned = state["host_owned_verification"] == true;
     let mut tools = Vec::new();
