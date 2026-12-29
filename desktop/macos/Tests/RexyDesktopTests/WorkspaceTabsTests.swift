@@ -700,6 +700,16 @@ extension WorkspaceTabsTests {
     }
 
     @MainActor
+    func testEarlierSummariesAreScopedByFolderAndKeepVisitOrder() {
+        let visits = ["/one/Ridge", "/two/Ridge", "/one/Ridge"].enumerated().map { index, path in
+            EarlierChat(id: String(index), path: path, name: "Ridge", title: "Test", pending: 0, lines: [])
+        }
+        let folder = URL(fileURLWithPath: "/one/Ridge", isDirectory: true)
+        XCTAssertEqual(ConversationChanges.visits(visits, project: folder).map(\.id), ["0", "2"])
+        XCTAssertTrue(ConversationChanges.visits(visits, project: nil).isEmpty)
+    }
+
+    @MainActor
     func testComparisonSurvivesReviewButDoesNotFollowAnotherPage() async throws {
         _ = NSApplication.shared
         let tabs = WorkspaceTabs()
@@ -1721,6 +1731,10 @@ extension WorkspaceTabsTests {
             XCTAssertEqual(model.review.access, .editFiles)
             model.changeAccess(.readOnly)
             try await waitFor { model.review.access == .readOnly && !model.busy }
+            let prior = try await server.earlierChanges(session)
+            XCTAssertEqual(prior.first?.path, "title.txt")
+            XCTAssertEqual(model.sessionID, next)
+            XCTAssertEqual(model.review.access, .readOnly)
             model.select(session)
             try await waitFor { model.sessionID == session && model.review.diff != nil }
             XCTAssertEqual(model.review.access, .editFiles)

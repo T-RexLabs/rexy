@@ -52,14 +52,33 @@ struct UndoEditButton: View {
 struct ConversationChanges: View {
     @EnvironmentObject private var model: DesktopModel
     let review: ReviewModel
-    @State private var files: [FileChange]?
-    @State private var error: String?
-    @State private var collapsed = Set<String>()
+    @State private var selectedVisit: String?
+
+    static func visits(_ chats: [EarlierChat], project: URL?) -> [EarlierChat] {
+        guard let project else { return [] }
+        return chats.filter { $0.path == project.path }
+    }
 
     var body: some View {
+        let visits = Self.visits(model.previous, project: model.hasProject ? model.root : nil)
+        let prior = visits.first { $0.id == selectedVisit }
         VStack(spacing: 0) {
             HStack {
-                Text("Changes in this chat").font(FlightDeck.TypeScale.heading)
+                if visits.isEmpty {
+                    Text(model.previous.isEmpty || !model.hasProject ? "Changes in this chat" : "Changes since moving here")
+                        .font(FlightDeck.TypeScale.heading)
+                } else {
+                    Picker("Compare changes", selection: $selectedVisit) {
+                        Text("Since returning to \(model.projectName)").tag(String?.none)
+                        ForEach(Array(visits.enumerated()), id: \.element.id) { index, visit in
+                            let suffix = visits.count > 1 ? " · Visit \(index + 1)" : ""
+                            Text("Earlier in \(model.projectName)\(suffix)").tag(Optional(visit.id))
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 320)
+                    if prior != nil { Text("Read only").foregroundStyle(FlightDeck.muted) }
+                }
                 Spacer()
                 Button { review.update = UUID() } label: {
                     Label("Refresh comparison", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
@@ -67,13 +86,32 @@ struct ConversationChanges: View {
                 .buttonStyle(.plain)
                 .help("Check the current files")
             }.padding(12)
+            // Replace the entire file list on a scope change. Old revert
+            // controls must never be shown against a different comparison.
+            ChangeList(review: review, earlier: prior?.id).id(prior?.id)
+        }
+    }
+}
+
+private struct ChangeList: View {
+    @EnvironmentObject private var model: DesktopModel
+    let review: ReviewModel
+    let earlier: String?
+    @State private var files: [FileChange]?
+    @State private var error: String?
+    @State private var collapsed = Set<String>()
+
+    var body: some View {
+        VStack(spacing: 0) {
             if let error {
                 ContentUnavailableView("Comparison unavailable", systemImage: "exclamationmark.triangle",
                                        description: Text(error))
             } else if let files {
                 if files.isEmpty {
                     ContentUnavailableView("No net changes", systemImage: "doc.on.doc",
-                                           description: Text("Applied edits appear here. Pending proposals are in Edits."))
+                        description: Text(earlier != nil ? "No changes remain from that visit." :
+                            review.items.contains { $0.state == .applied } ? "The applied edits cancel each other out." :
+                            "Applied edits appear here. Pending proposals are in Edits."))
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 12) {
@@ -112,10 +150,17 @@ struct ConversationChanges: View {
                 return
             }
             do {
-                let result = try await workspace.changes(session)
+                let result: [FileChange]
+                if let earlier {
+                    result = try await workspace.earlierChanges(earlier)
+                } else {
+                    result = try await workspace.changes(session)
+                }
                 guard !Task.isCancelled, review === model.review else { return }
                 error = nil
-                review.changedOutside = Set(result.filter { $0.blocked != nil && $0.digest != nil }.map(\.path))
+                if earlier == nil {
+                    review.changedOutside = Set(result.filter { $0.blocked != nil && $0.digest != nil }.map(\.path))
+                }
                 files = result
             } catch {
                 if !Task.isCancelled { self.error = error.localizedDescription }
@@ -135,7 +180,7 @@ struct ConversationChanges: View {
             if file.status == "created" { Text("Added").foregroundStyle(FlightDeck.success) }
             if file.status == "deleted" { Text("Deleted").foregroundStyle(FlightDeck.error) }
             Spacer()
-            if let target = UndoTarget(file: file), review.access != .readOnly {
+            if earlier == nil, let target = UndoTarget(file: file), review.access != .readOnly {
                 let proposal = review.access == .review || file.status == "created"
                 Button(proposal ? "Propose revert" : "Revert file") { model.undoEdit(target) }
                     .disabled(!model.canUndoEdit)
@@ -155,7 +200,7 @@ struct ConversationChanges: View {
                 Text("+\(diff.additions)").foregroundStyle(FlightDeck.success)
                 Text("−\(diff.deletions)").foregroundStyle(FlightDeck.error)
                 Spacer()
-                if file.status == "modified", (file.blocks?.count ?? 0) > 1, review.access != .readOnly,
+                if earlier == nil, file.status == "modified", (file.blocks?.count ?? 0) > 1, review.access != .readOnly,
                    let target = UndoTarget(file: file, section: index) {
                     let action = review.access == .review ? "Propose revert" : "Revert change"
                     Button(action) { model.undoEdit(target) }

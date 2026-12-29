@@ -100,7 +100,7 @@ With **Edit files**, ask for a change and follow up in the same conversation. Fo
 
 ## Review and undo chat edits
 
-Choose **Tools → Changes → Summary** to compare each file’s first recorded contents with the result of the applied edits in this chat. A file disappears from the summary when its edits cancel out. **Edits** keeps individual diffs, decisions and reversals. Select a numbered change in the conversation to open its diff.
+Choose **Tools → Changes → Summary** to compare each file’s first recorded contents with the result of the applied edits in this chat. A file disappears from the summary when its edits cancel out. If you move the chat away and back, the summary starts when you return. Select **Earlier in** with the project name to inspect an earlier visit in read-only mode. **Edits** keeps individual diffs, decisions and reversals for the current visit. Select a numbered change in the conversation to open its diff.
 
 - Choose **Undo** in chat for the last applied edit. If a request produced multiple edits, **Undo 2 edits** (or the matching count) reverses them together. Open an individual diff to target just that edit before a group reversal. Group undo requires a complete request in the latest 32 entries, up to eight files, and matching file contents. A conflict blocks the request. Choose **Redo** on the undone edit to restore it. Each action creates a new entry in Edits.
 - In Summary, use **Revert change** to restore one of several separate blocks in a file. **Revert file** restores the whole file to its state before the first edit in this conversation.

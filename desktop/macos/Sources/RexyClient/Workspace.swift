@@ -303,6 +303,15 @@ extension Workspace {
         return try await connection.call("edit.changes", ["session": session])
     }
 
+    // A prior visit is a read-only comparison. Never open, create, or enable
+    // decisions on that session as a side effect of reading the summary.
+    public func earlierChanges(_ session: String) async throws -> [FileChange] {
+        guard try await sessions().contains(where: { $0.id == session }) else {
+            throw ClientError("These earlier changes are unavailable in this project.")
+        }
+        return try await connection.call("edit.changes", ["session": session])
+    }
+
     public func undo(_ target: UndoTarget, in session: String, request: UUID = UUID()) async throws -> Int64 {
         struct Undo: Encodable {
             let session: String
