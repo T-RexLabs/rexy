@@ -243,7 +243,7 @@ impl History {
     ) -> Result<HistoryResults, Failure> {
         let expression =
             expression(&query.query).ok_or("Enter a search query of up to 256 bytes.")?;
-        let projection = Connection::open_in_memory()?;
+        let mut projection = Connection::open_in_memory()?;
         projection.execute_batch(
             "CREATE VIRTUAL TABLE history USING fts5(text, refs, record UNINDEXED, at_ms UNINDEXED);"
         )?;
@@ -252,21 +252,19 @@ impl History {
         sources.sort_by_key(|source| source.root != self.root);
         partial |= sources.len() > 32;
 
-        let mut insert = projection.prepare("INSERT INTO history VALUES (?1, ?2, ?3, ?4)")?;
+        // Build one FTS index per search. The source databases stay read-only.
+        let batch = projection.transaction()?;
+        let mut insert = batch.prepare("INSERT INTO history VALUES (?1, ?2, ?3, ?4)")?;
         let mut records = Vec::new();
         let mut remaining = INDEX_TEXT_BYTES;
+        let request = ReadRecords {
+            actor,
+            session: query.session.as_deref(),
+            record: None,
+            kind: query.kind.as_deref(),
+        };
         'sources: for source in sources.into_iter().take(32) {
-            let request = ReadRecords {
-                actor,
-                session: query.session.as_deref(),
-                record: None,
-                kind: query.kind.as_deref(),
-            };
-            for kind in [
-                HistoryRecord::Event,
-                HistoryRecord::Command,
-                HistoryRecord::Edit,
-            ] {
+            for &kind in request.search_kinds() {
                 if let Ok(findings) = self.records(&source, &request, kind) {
                     partial |= findings.len() >= RECORD_LIMIT as usize;
                     for finding in findings {
@@ -298,6 +296,9 @@ impl History {
                 }
             }
         }
+
+        drop(insert);
+        batch.commit()?;
 
         let mut statement = projection.prepare(
             "SELECT record, snippet(history, 0, '', '', ' … ', 28) FROM history WHERE history MATCH ?1
@@ -378,10 +379,10 @@ impl History {
         request: &ReadRecords<'_>,
         kind: HistoryRecord,
     ) -> Result<Vec<HistoryFinding>, Failure> {
-        let (extension, sql) = match kind {
-            HistoryRecord::Event => (None, EVENTS),
-            HistoryRecord::Command => (Some("sqlite3-commands"), COMMANDS),
-            HistoryRecord::Edit => (Some("sqlite3-edits"), EDITS),
+        let extension = match kind {
+            HistoryRecord::Event => None,
+            HistoryRecord::Command => Some("sqlite3-commands"),
+            HistoryRecord::Edit => Some("sqlite3-edits"),
         };
         let connection =
             Connection::open_with_flags(&source.database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -397,40 +398,31 @@ impl History {
             )?;
         }
 
-        let mut statement = connection.prepare(sql)?;
+        let mut statement = connection.prepare(&request.sql(kind))?;
         let path = source.root.strip_prefix(&self.root)?.to_string_lossy();
         let workspace_path = if path.is_empty() { "." } else { &path };
-        let rows = statement.query_map(
-            params![
-                request.actor,
-                request.session,
-                request.record,
-                RECORD_LIMIT,
-                request.kind
-            ],
-            |row| {
-                let git: Option<String> = row.get(5)?;
-                let command: Option<String> = row.get(7)?;
-                let text = row.get_ref(4)?.as_bytes()?;
-                let text = String::from_utf8_lossy(text);
-                Ok(HistoryFinding {
-                    source: HistorySource {
-                        workspace: source.id.clone(),
-                        session: row.get(0)?,
-                        record: row.get(1)?,
-                        kind,
-                    },
-                    workspace_path: workspace_path.to_owned(),
-                    at_ms: row.get(2)?,
-                    kind: row.get(3)?,
-                    excerpt: text.into_owned(),
-                    reason: "Recorded workspace history".into(),
-                    git: git.and_then(|value| serde_json::from_str(&value).ok()),
-                    snapshot: row.get(6)?,
-                    command: command.and_then(|value| serde_json::from_str(&value).ok()),
-                })
-            },
-        )?;
+        let rows = statement.query_map(request.params(), |row| {
+            let git: Option<String> = row.get(5)?;
+            let command: Option<String> = row.get(7)?;
+            let text = row.get_ref(4)?.as_bytes()?;
+            let text = String::from_utf8_lossy(text);
+            Ok(HistoryFinding {
+                source: HistorySource {
+                    workspace: source.id.clone(),
+                    session: row.get(0)?,
+                    record: row.get(1)?,
+                    kind,
+                },
+                workspace_path: workspace_path.to_owned(),
+                at_ms: row.get(2)?,
+                kind: row.get(3)?,
+                excerpt: text.into_owned(),
+                reason: "Recorded workspace history".into(),
+                git: git.and_then(|value| serde_json::from_str(&value).ok()),
+                snapshot: row.get(6)?,
+                command: command.and_then(|value| serde_json::from_str(&value).ok()),
+            })
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 }
@@ -442,6 +434,51 @@ struct ReadRecords<'a> {
     kind: Option<&'a str>,
 }
 
+impl ReadRecords<'_> {
+    fn search_kinds(&self) -> &'static [HistoryRecord] {
+        use HistoryRecord::{Command, Edit, Event};
+        match self.kind {
+            None => &[Event, Command, Edit],
+            Some("event" | "message" | "model_output" | "verification") => &[Event],
+            Some("command") => &[Command],
+            Some("edit") => &[Edit],
+            Some(_) => &[],
+        }
+    }
+
+    fn params(&self) -> [&dyn rusqlite::ToSql; 5] {
+        [
+            &self.actor,
+            &self.session,
+            &self.record,
+            &self.kind,
+            &RECORD_LIMIT,
+        ]
+    }
+
+    fn sql(&self, kind: HistoryRecord) -> String {
+        let (select, by_id, order) = match kind {
+            HistoryRecord::Event => (EVENTS, " AND e.sequence = ?3", "e.at_ms DESC, e.rowid DESC"),
+            HistoryRecord::Command => (COMMANDS, " AND c.id = ?3", "c.resolved_at DESC, c.id DESC"),
+            HistoryRecord::Edit => (EDITS, " AND e.id = ?3", "e.resolved_at DESC, e.id DESC"),
+        };
+        // SQLite can seek through the session join when the filter is a direct equality.
+        let session = if self.session.is_some() {
+            " AND s.id = ?2"
+        } else {
+            ""
+        };
+        let record = if self.record.is_some() { by_id } else { "" };
+        // An equality predicate lets SQLite select a partial index for the requested kind.
+        let filter = match (kind, self.kind) {
+            (HistoryRecord::Event, Some("verification")) => " AND e.kind = 'verification'",
+            (HistoryRecord::Event, Some("message" | "model_output")) => " AND e.kind = ?4",
+            _ => "",
+        };
+        format!("{select}{session}{record}{filter} ORDER BY {order} LIMIT ?5")
+    }
+}
+
 const EVENTS: &str = "
     SELECT e.session_id, e.sequence, e.at_ms, e.kind,
            substr(CASE e.kind
@@ -449,13 +486,11 @@ const EVENTS: &str = "
              ELSE CAST(p.bytes AS TEXT) END, 1, 16384) AS excerpt,
            NULL, NULL, NULL
     FROM events e JOIN sessions s ON s.id = e.session_id JOIN payloads p ON p.digest = e.payload_digest
-    WHERE s.owner = ?1 AND (?2 IS NULL OR e.session_id = ?2) AND (?3 IS NULL OR e.sequence = ?3)
+    WHERE s.owner = ?1
       AND e.kind IN ('message', 'model_output', 'verification')
-      AND (?5 IS NULL OR ?5 = 'event' OR e.kind = ?5)
       AND NOT EXISTS (SELECT 1 FROM model_turns t WHERE t.session_id = e.session_id
                       AND t.output_sequence = e.sequence AND t.suppressed = 1)
-      AND (?3 IS NOT NULL OR trim(excerpt, char(9,10,11,12,13,32)) <> '')
-    ORDER BY e.at_ms DESC, e.rowid DESC LIMIT ?4";
+      AND (?3 IS NOT NULL OR trim(excerpt, char(9,10,11,12,13,32)) <> '')";
 
 const EDITS: &str = "
     SELECT e.session, e.id, e.resolved_at, 'edit',
@@ -463,10 +498,7 @@ const EDITS: &str = "
            g.metadata, e.digest, NULL
     FROM ledger.edits e JOIN sessions s ON s.id = e.session
     LEFT JOIN ledger.edit_git g ON g.edit = e.id
-    WHERE s.owner = ?1 AND (?2 IS NULL OR e.session = ?2) AND (?3 IS NULL OR e.id = ?3)
-      AND (?5 IS NULL OR ?5 = 'edit')
-      AND e.resolved_at IS NOT NULL
-    ORDER BY e.resolved_at DESC, e.id DESC LIMIT ?4";
+    WHERE s.owner = ?1 AND e.resolved_at IS NOT NULL";
 
 const COMMANDS: &str = "
     SELECT c.session, c.id, c.resolved_at, 'command',
@@ -479,10 +511,7 @@ const COMMANDS: &str = "
     FROM ledger.commands c JOIN sessions s ON s.id = c.session
     LEFT JOIN ledger.command_git g ON g.command = c.id
     LEFT JOIN ledger.command_observations o ON o.command = c.id
-    WHERE s.owner = ?1 AND (?2 IS NULL OR c.session = ?2) AND (?3 IS NULL OR c.id = ?3)
-      AND (?5 IS NULL OR ?5 = 'command')
-      AND c.state IN ('succeeded', 'failed') AND c.resolved_at IS NOT NULL
-    ORDER BY c.resolved_at DESC, c.id DESC LIMIT ?4";
+    WHERE s.owner = ?1 AND c.state IN ('succeeded', 'failed') AND c.resolved_at IS NOT NULL";
 
 fn matches_repository(query: &HistoryQuery, finding: &HistoryFinding) -> bool {
     query.repository.as_ref().is_none_or(|repository| {
@@ -704,6 +733,151 @@ mod tests {
     }
 
     #[test]
+    fn event_search_ignores_an_unreadable_command_ledger() -> Result<(), Failure> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let database = root.join(format!("offline-{}.sqlite3", workspace_identity(&root)));
+        let history = History::register(&root, &database, true)?;
+        let mut store = Store::open(&database)?;
+        store.open_session("main", "owner")?;
+        for id in ["first", "second"] {
+            store.enqueue_owned(
+                &Message {
+                    session: "main",
+                    actor: "owner",
+                    id,
+                    payload: b"migration notes",
+                },
+                1,
+            )?;
+        }
+        store.activate("main", 1)?;
+        let lease = store.claim_next(1, 100)?.ok_or("missing lease")?;
+        assert_eq!(store.import_inbox(&lease, 2)?, 2);
+        let (last, _) = store
+            .latest_user_message("main")?
+            .ok_or("missing message")?;
+        drop(store);
+        std::fs::write(
+            database.with_extension("sqlite3-commands"),
+            b"broken ledger",
+        )?;
+
+        let mut query = HistoryQuery {
+            query: "migration".into(),
+            repository: None,
+            session: None,
+            kind: Some("event".into()),
+        };
+        let events = history.search("owner", &query)?;
+        assert!(!events.partial);
+        assert_eq!(events.findings.len(), 2);
+        assert_eq!(events.findings[0].source.record, last);
+        assert_eq!(events.findings[1].source.record, last - 1);
+        query.kind = Some("command".into());
+        assert!(history.search("owner", &query)?.partial);
+        query.kind = None;
+        let combined = history.search("owner", &query)?;
+        assert!(combined.partial);
+        assert_eq!(json!(combined.findings), json!(events.findings));
+        Ok(())
+    }
+
+    #[test]
+    fn verification_search_skips_newer_messages() -> Result<(), Failure> {
+        use rusqlite::StatementStatus;
+
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("history.sqlite3");
+        Store::open(&path)?.open_session("main", "owner")?;
+        let db = Connection::open(path)?;
+        db.execute_batch(
+            "INSERT INTO payload_records(digest, bytes) VALUES ('data', x'6869');
+             INSERT INTO runs(id, session_id, token, started_at_ms, expires_at_ms, ended_at_ms, status)
+                 VALUES (1, 'main', 'token', 1, 100, 90, 'succeeded');
+             INSERT INTO events(session_id, sequence, schema_version, run_id, kind, at_ms, payload_digest)
+                 VALUES ('main', 1, 1, 1, 'verification', 1, 'data'),
+                        ('main', 2, 1, 1, 'verification', 1, 'data');",
+        )?;
+
+        let search = |session| -> Result<i32, Failure> {
+            let request = ReadRecords {
+                actor: "owner",
+                session,
+                record: None,
+                kind: Some("verification"),
+            };
+            let mut statement = db.prepare(&request.sql(HistoryRecord::Event))?;
+            let records = statement
+                .query(request.params())?
+                .mapped(|row| row.get::<_, i64>(1))
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            assert_eq!(records, [2, 1]);
+            Ok(statement.get_status(StatementStatus::VmStep))
+        };
+        let scopes = [None, Some("main")];
+        let before = scopes.map(search);
+        db.execute_batch(
+            "WITH RECURSIVE n(i) AS (VALUES(3) UNION ALL SELECT i+1 FROM n WHERE i < 2050)
+             INSERT INTO events(session_id, sequence, schema_version, run_id, kind, at_ms, payload_digest)
+                 SELECT 'main', i, 1, 1, 'message', i, 'data' FROM n;",
+        )?;
+        for (scope, steps) in scopes.into_iter().zip(before) {
+            let after = search(scope)?;
+            assert!(after <= steps? + 100, "{scope:?} used {after} steps");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn scoped_event_queries_do_not_scan_unrelated_history() -> Result<(), Failure> {
+        let dir = tempfile::tempdir()?;
+        let database = dir.path().join("history.sqlite3");
+        let mut store = Store::open(&database)?;
+        for session in ["main", "other"] {
+            store.open_session(session, "owner")?;
+            for index in 1..=2 {
+                store.enqueue_owned(
+                    &Message {
+                        session,
+                        actor: "owner",
+                        id: &format!("{session}-{index}"),
+                        payload: b"migration",
+                    },
+                    1,
+                )?;
+            }
+            store.activate(session, 1)?;
+            let lease = store.claim_next(1, 100)?.ok_or("missing lease")?;
+            assert_eq!(store.import_inbox(&lease, 2)?, 2);
+        }
+        let (last, _) = store.latest_user_message("main")?.ok_or("missing prompt")?;
+        drop(store);
+
+        let connection = Connection::open_with_flags(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        for (record, expected) in [(Some(last), vec![last]), (None, vec![last, last - 1])] {
+            let request = ReadRecords {
+                actor: "owner",
+                session: Some("main"),
+                record,
+                kind: None,
+            };
+            let mut statement = connection.prepare(&request.sql(HistoryRecord::Event))?;
+            let sequences = statement
+                .query(request.params())?
+                .mapped(|row| row.get::<_, i64>(1))
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            assert_eq!(sequences, expected);
+            assert_eq!(
+                statement.get_status(rusqlite::StatementStatus::FullscanStep),
+                0,
+                "full scan for record {record:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn tool_turns_do_not_hide_searchable_events() -> Result<(), Failure> {
         let dir = tempfile::tempdir()?;
         let root = dir.path().canonicalize()?;
@@ -740,7 +914,7 @@ mod tests {
             store.finish_model_turn(&lease, input, true, 5)?;
         }
         let input = store.begin_model_turn(&lease, source, b"{}", 6)?;
-        store.record_superseded_reply(
+        let hidden = store.record_superseded_reply(
             &lease,
             input,
             br#"{"content":{"finish":"reply","text":"Hidden migration"}}"#,
@@ -748,6 +922,23 @@ mod tests {
             None,
         )?;
         drop(store);
+
+        let mut reference = HistorySource {
+            workspace: workspace_identity(&root),
+            session: "main".into(),
+            record: hidden,
+            kind: HistoryRecord::Event,
+        };
+        assert!(history.read("owner", &reference)?.is_none());
+        reference.record = source;
+        assert!(history.read("other", &reference)?.is_none());
+        assert_eq!(
+            history
+                .read("owner", &reference)?
+                .ok_or("lost prompt")?
+                .excerpt,
+            "Include migration"
+        );
 
         for (kind, count) in [
             (None, 2),

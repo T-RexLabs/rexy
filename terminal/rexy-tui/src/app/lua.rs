@@ -156,6 +156,9 @@ impl App {
         if let Some(workspace) = &viewport.workspace {
             self.workspace_scroll = workspace.scroll;
         }
+        if let Some(review) = self.inline.as_mut() {
+            review.scroll = viewport.review_scroll;
+        }
         self.viewport = viewport;
     }
 }

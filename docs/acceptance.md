@@ -139,6 +139,103 @@ On macOS arm64 with Rust 1.89.0 and Python 3.15.3, the [offline benchmark](devel
 
 Both runs refused to archive a running server and recovered the original file read from the restored state. Separate fixtures recovered committed WAL data and rejected pending work, changed or missing artifacts, broken references, linked files and an existing restore destination.
 
+### Workspace history lookups
+
+At `d116622`, reading one saved event took 1,029 SQLite full-scan steps in a tool-heavy session. An event-only search also reported partial results when the command ledger was unreadable. The scoped query tests now report zero full-scan steps. An unreadable command ledger still makes a command search or an unrestricted search partial.
+
+On macOS arm64 with Rust 1.89.0, the [offline benchmark](development.md#session-storage) used release builds with 501 sessions and 500,009 events. These are medians of seven calls after restore.
+
+| Lookup | Baseline ms | Scoped queries ms |
+|---|---:|---:|
+| Read a saved event | 30.11 | 0.79 |
+| Search one session | 37.97 | 8.72 |
+| Search commands with an empty ledger | 55.23 | 0.80 |
+| Search all history | 257.19 | 262.56 |
+
+With only two sessions, the scoped build took 0.66 ms to read a saved event and 8.33 ms to search the same 1,000 messages. Unrestricted search still examines history across the workspace.
+
+In a separate experiment, two disposable databases used a partial index on `events(at_ms)` for messages, model outputs and verification events. Each batch inserted 500,000 rows with increasing timestamps in one transaction. With one message per nine model inputs, unrestricted search took 92–104 ms without the index and 7.3–7.4 ms with it. The index added 680,000 bytes and increased batch insertion time from 1.30–1.31 s to 1.40–1.41 s. With messages only, it added 6,807,552 bytes and increased insertion time from 1.24–1.29 s to 1.50–1.55 s. These batches do not measure interactive writes or histories with many empty model replies.
+
+In a read-only trial with `gpt-6.2-sol` on ChatGPT and the OpenAI API, a second session contained a different release code for the same search term. The expected code was outside the search snippet. An initial comparison exposed different tools because the baseline lacked its companion executables. With matching executables, both builds sent the same initial request to each provider, returned identical search and read results and recovered the correct code in three model calls. This checks retrieval on one fixture. It does not establish a live speed improvement.
+
+### Temporary history index
+
+At `73aeae4` each insert into the in-memory full-text index committed separately. The offline release comparison on macOS arm64 used the same saved databases and seven searches for `sample` with the message filter. Each workspace supplied 512 records. One transaction per search reduced median time from 6.69 ms to 2.36 ms for one workspace, from 52.10 ms to 17.14 ms for eight and from 107.88 ms to 33.84 ms for sixteen.
+
+A separate comparison used 69 searches over mixed-language messages, including ties in event time and a session owned by another user. Both builds returned the same 512 findings across the queries, with identical order, excerpts, references and partial results. The other owner's messages stayed private. The unreadable-ledger test checks that an unrestricted search still returns the available events in order and marks the result partial.
+
+### Sparse verification history
+
+On macOS arm64 with Rust 1.89.0 and SQLite 3.54.1, the query at `9fca127` scanned newer messages to find old verification events. With ten verification events among 100,000 synthetic events, a direct equality filter alone still used over 400,000 SQLite virtual machine steps. Two partial indexes reduced that to under 700 for both scopes. A broader index on kind and time slowed the unrestricted SQL lookup from about 0.3 ms to 93 ms on this fixture.
+
+The offline release comparison used 500,000 synthetic events in one session plus ten seed events. With 50 verification events and the remaining synthetic events all messages, the medians of seven `workspace.history.search` requests were as follows.
+
+| Search | Schema 46 | Schema 47 |
+|---|---:|---:|
+| Verification across the workspace | 78.91 ms | 1.05 ms |
+| Verification in one session | 104.77 ms | 0.98 ms |
+| Unrestricted across the workspace | 3.24 ms | 3.27 ms |
+
+The indexes added 8,192 bytes to that database. The median time to insert the synthetic events in one transaction rose from 1,418 to 1,446 ms over three runs per build. With 20,000 verification events in 100,000 synthetic events, upgrading added 704,512 bytes. These batches do not measure interactive writes. In one upgrade with 500,010 events all 41 application tables matched. Integrity and foreign key checks passed. The previous server rejected schema 47 and reopened a restore of the pre-upgrade archive.
+
+The two release builds produced identical results for 345 mixed-language searches, including equal timestamps, scoped searches, another owner and verification errors. In a separate read-only trial with `gpt-6.2-sol` on ChatGPT and the OpenAI API, each build used three model calls per account. Both builds found the same synthetic verification record behind 100,000 newer messages and read its release code. The timings above measure local search only.
+
+### Session recovery and catalog indexes
+
+The [offline benchmark](development.md#session-storage) compared release builds with the same scoped history queries on macOS arm64. The fixture used 501 sessions, 1,000 messages in each synthetic session, an inbox row for every tenth message and 50,000 internal events after the original reply. Each lookup is the median of seven calls after restore. Archive and restore ran once per build.
+
+| Measurement | Schema 45 | Schema 46 |
+|---|---:|---:|
+| Recover prompt and reply | 53.12 ms | 0.87 ms |
+| List sessions | 85.86 ms | 18.94 ms |
+| Search all history | 252.63 ms | 7.60 ms |
+| Archive size | 101,126,144 bytes | 138,493,952 bytes |
+| Archive time | 834 ms | 1,935 ms |
+| Restore time | 709 ms | 1,744 ms |
+
+In a separate 110 × 35 standalone terminal test, the median time to display a saved reply after 50,000 internal events fell from 86.8 ms to 38.7 ms. The first screen appeared in 6.1 ms and 6.0 ms respectively. In two 100-prompt offline runs per build, median send-to-completion times ranged from 10.36 to 10.39 ms.
+
+With 500,000 synthetic events comprising 80% model inputs, 18% tool responses without text and 2% messages, the indexes increased insertion time for one transaction from 1.27–1.32 s to 1.87–1.88 s. The workspace time index alone reduced search from about 83 ms to 10 ms compared with the other indexes alone. The fixture had no inbox entries for synthetic events.
+
+Upgrading a separate 500,009-event database preserved all rows in 41 application tables. SQLite integrity and foreign key checks passed. The two recovery queries returned identical sequences in 5,412 comparisons across a session and two generations of forks. The cases included suppressed replies, run suspension and different delivery limits.
+
+In a read-only trial with `gpt-6.2-sol` on ChatGPT and the OpenAI API, each build used three calls per account to find and read the correct release code. After appending 50,000 synthetic internal events and restarting, both builds recovered the original catalog, prompt, reply and search result. This checks recovery of a real model reply in a synthetic history.
+
+### Fallback titles in the session catalog
+
+On macOS arm64 with Rust 1.89.0 and bundled SQLite 3.54.1, a replay of the title query for 1,001 sessions counted 1,001 statement recompilations when the caller returned the statement to the cache after each session. Keeping the statement for the loop reduced that count to one. The prompt excerpts matched.
+
+Each offline release build read the same catalog seven times. The fixture had one seed session and four delivered prompts per synthetic session. With 1,000 untitled synthetic sessions the median fell from 33.25 ms at `73aeae4` to 5.17 ms. With 5,000 it fell from 170.51 ms to 27.48 ms. With explicit titles for all sessions in the larger fixture, the medians were 13.43 ms and 13.73 ms. All catalog responses matched. In an isolated 110 × 35 terminal, the session picker displayed both distinct fallback titles.
+
+### Workspace file search
+
+The original literal search made 65,560 interruption checks to find one match after 65,536 short lines. The same file took 537 checks with batched polling. Literal scans check at least every 128 lines and at the next line boundary after approximately 8 KiB. Regex scans still check each line. A cancellation test stops each scan before it can record the next match. A separate test checks a resumed regex search across CRLF lines, including a blank line, Unicode text and context before the cursor.
+
+On macOS arm64 with Rust 1.89.0, both release builds included the session indexes. Each time is the median of seven offline searches from the saved tool intent to the saved result, at millisecond resolution. Both builds returned identical final pages for each case.
+
+| Search | Before (ms) | After (ms) |
+|---|---:|---:|
+| 8 files of 450,000 short lines each, no match | 310 | 41 |
+| Same line count, one match at the end of each file | 313 | 40 |
+| 8 files of 12,500 lines of 72 bytes each, no match | 17 | 16 |
+| 3,000 small files in one directory, no match | 55 | 44 |
+| 346 Rust source files, no match | 30 | 26 |
+| Same sources, first 100 matches for `fn` | 1 | 1 |
+
+The short lines contained `x` followed by LF. The late matches replaced the last line with `stringunlikely123` and CRLF. Each small file contained 20 lines of `hello`. The source fixture kept the directory structure under `sdk` and `terminal`. The no-match searches used `stringunlikely123`. With batched polling in both builds, two sets of 13 searches across 3,000 files gave medians of 47 and 50 ms before filename reuse and 46 and 43 ms after reuse.
+
+Thirteen additional offline searches produced identical saved result bytes across builds. These covered Unicode, clipped lines, path order, oversized files and the 8 MiB scan limit. In an isolated 110 × 35 offline terminal, `:search Aurora` displayed the correct file, line number and code.
+
+In read-only trials with `gpt-6.2-sol` on ChatGPT and the OpenAI API, each build used two model calls per account. Both builds sent identical initial requests per account, saved the same single match on line 450,001 and returned its release code. This checks retrieval on synthetic files. The timings above measure local search only.
+
+### Workspace response size
+
+At `73aeae4`, fitting 500 strings with Unicode and escaped quotes into 24 KiB required 122,010 item encodings. Counting the item bytes and separators before checking the full response again required 663 encodings. Both retained 81 items. The search test checks the cursor, the size of each page and whether one more match could fit.
+
+On macOS arm64, the median time from saved tool intent to result over eleven offline `:list` calls fell from 17 ms to 3 ms for a directory with 499 filenames of 240 bytes and one short name. With 10-byte names it remained 1 ms. The saved results matched for all four name lengths. The offline terminal showed the limit notice for a truncated list.
+
+A separate release-mode Rust test measured only response fitting. For 100 matches with 300-byte lines and ten lines of context on each side, the median of eleven runs fell from 12.58 ms to 0.33 ms. The nine list and search fixtures produced identical serialized results across builds.
+
 ### Command evidence and workspace limits
 
 In two macOS host sessions a foreground `sleep 65` produced no output. Previously the model waited for completion. At 60 seconds the automatic command returned a running result and the approved command sent one quiet notice. Each process finished once without a retry. The first approved run exposed an `Invalid saved finding` error when reading the notice. The corrected event reader returned the notice and the later completion. A shorter fixture checked that releasing the caller did not extend the deadline.
@@ -180,3 +277,87 @@ On macOS arm64, the original server rejected the new request before it could sav
 Run `REXY_TEST_HOST_CONFINEMENT=1 mise exec -- cargo test --locked -p rexy-server escalation` on a supported host. In a disposable workspace, ordinary approval left the fixture's Git metadata protected. The escalated invocation wrote once, omitted the fixture token and SSH agent socket, and returned its output to the session. A second request needed a new decision. Disabling network access across restart blocked approval. After restoring access, the running command accepted cancellation. A loopback reviewer received the full scope and reason, approved one invocation and denied the next. This tests review routing with scripted responses.
 
 In an isolated 110 × 35 tmux terminal, F2 and Enter showed the directory, JSON arguments, outside-sandbox policy, credential warning and justification. The only decisions were approve, reject and withdraw. Pressing R recorded a rejection without execution.
+
+## Session delegation
+
+### Questions during delegated work
+
+Before the fix, the first explorer result cleared the parent request identity. A wait for the other explorer failed, and the terminal suggested a retry during an automatic wait. In the store test `imported_child_can_resume_a_sibling_wait_only_for_the_original_request`, the sibling wait now succeeds. A different actor cannot wait on it and a mixed delivery has no owner source.
+
+In an isolated 110 × 35 terminal, a scripted provider held one explorer open. The terminal showed **Waiting for sub-agent** with an answer action. Enter opened the question. The parent resumed without a retry. The child request paired the read with its result. A separate scripted explorer exhausted its call budget and the parent received `model_call_limit`.
+
+At 64 × 16, the original question menu clipped two choices to the same prefix. Both suffixes now fit on wrapped lines. Pressing 2 in the focused question delivered the second answer once. With an existing draft, the same key inserted text. Esc and reopen preserved a custom reply for the same question. A different question started with an empty editor.
+
+### Inline review
+
+Before the change, `live_delegation_shows_scope_before_any_key` failed. The terminal showed **Use sub-agents?** and **Enter Review** above the composer. It hid the file scope and decisions. The same test now shows `static/app.js`, **Start once** and **Continue alone** before any input at 110 × 35, 64 × 16 and 36 × 16.
+
+Run `cargo test --locked -p rexy-tui --bin rexy -- app::inline:: view::tests::live_delegation`. Enter without a choice, repeat events, pasted text and a replaced request sent no approval. When scope continued below the visible area, Enter advanced the review and cleared the choice. An existing draft kept its cursor. Optional commands did not take focus.
+
+In an isolated offline terminal, bare Enter left an outside read and a command pending. Selecting **Allow once** and pressing Enter returned the fixture text and ran the command once. **Review diff** showed the new file without creating it. A applied it. In a separate scripted provider session, **Review patch** opened the frontend diff while `static/app.js` was absent. A created it and preserved the parent's `app.py`. The provider test `parent_builds_backend_while_child_prepares_frontend` also checked that the pending review cleared after approval. An explorer that exhausted its model calls left a stop reason below the parent reply.
+
+### Automatic delegation and worker limits
+
+Before the change, `ordinary_session_delegates_automatically_after_planning` observed `ask` on a fresh session. The same provider test now observes `auto`. The initial request includes planning guidance. After the plan, two child requests reach the local provider while the parent is active. The server reports both running without a pending access request.
+
+Run `cargo test --locked -p rexy-server --bin rexy-server --test providers --test stdio -- delegation worker_pool_respects approval_cannot_start_a_second_request`. Off hides delegation tools for direct and planned work. An explicit override survives restart while an unconfigured session follows the updated user default. An attempt to change the policy during an active turn now asks the user to finish or pause. Malformed limits and project overrides fail at startup.
+
+With a scripted loopback provider, two sessions each submitted three distinct assignments. Holding the child replies open showed five running and one queued. A user limit of two gave two running and four queued. All six completed in each case. The tests exercise scheduling and permissions. They do not measure live model decisions.
+
+### Group approval
+
+With an isolated 110 × 35 terminal and a scripted local provider, the session used Ask. The first request proposed two advisory assignments. F7 showed both questions, their benefits, the model and the quota warning. D produced two declined entries and zero child calls. For a new request, F7 and A started two child calls. The provider tests also retried the declined proposal. The server refused the retry without another review.
+
+Advertising all sub-agent tools on the initial turn caused the 24,000-token verification recovery test to fail. After limiting tool availability to a direct instruction or a saved plan, `invalid_task_review_continues_unverified_and_reopens_the_diagnostic` passed with its original limits and verification rules.
+
+Run `cargo test --locked -p rexy-server --test providers -- delegation::` for the scripted policy cases. Run `cargo test --locked -p rexy-server --test stdio -- durable_child_work_requires_opt_in_after_restart` for recovery. A newly authorized assignment ran while the earlier queued child stayed idle until explicit restart with `--sub-agents`. These checks do not measure how often a live model will propose useful assignments.
+
+## Concurrent frontend and backend implementation
+
+Run `cargo test --locked -p rexy-server --test providers -- parent_builds_backend_while_child_prepares_frontend`. With a scripted loopback provider, the parent assigned a frontend in an empty workspace and added `app.py` before the child listed the root. The previous server returned `implementation_read_failed`. The updated server identified the missing `static` directory, then returned the original empty root. Before automatic integration, the next parent request arrived with `static/app.js` still absent. The updated server blocked a duplicate parent edit during the assignment. It applied the child's patch with a 14,600-character test payload before the next parent request and preserved `app.py`. The saved history retained the original model output. The next child request kept the intent and result without repeating that output.
+
+Run `cargo test --locked -p rexy-server --bin rexy-server -- edits::implementation:: implementation::snapshots::`. A changed target and a conflicting new file each blocked the complete patch. Replacing the directory or altering a retained input also failed. Repeated private checks saw the original dependency even after a parent edit and a write to the previous test copy. Suspension released the registry reference and the last reader released the temporary tree. These checks cover local storage and scripted requests. They do not measure live model behaviour.
+
+Run `cargo test --locked -p rexy-server --test providers -- delegation::`. With explicit patch review, the parent could not duplicate a pending patch. The file stayed private until approval. With the default settings, a file created externally before delivery kept its contents. The list and inspector reported the conflict and no review prompt appeared.
+
+Run `cargo test --locked -p harness-store --test implementation_proposals` to check the delivery boundary. An early terminal read previously left **Applying patch** in the transcript after the edit had finished. The history cursor now waits for the parent to finish processing the delivery.
+
+In four isolated 110 × 35 terminal runs with Rexy 0.2.0 and Rust 1.89.0, a scripted provider ran two implementation assignments concurrently. Both finished in each run. The six files matched the submitted contents. Separate checks of the transcript and `/sub-agents` found **Patch applied** for both assignments. No launch or patch approval was needed. This replay used simulated provider responses and token counts.
+
+With `review_patches = true`, the terminal initially kept a review prompt after the last approval. Run `cargo test --locked -p rexy-tui --bin rexy -- patch_decision_clears` to check that each decision removes only its own prompt. In the scripted terminal replay, both patches stayed private until review. Each approval added three files. The last approval cleared the review prompt and the list showed both decisions.
+
+## Failed replacements, private checks and undo
+
+At `d2c7fc6`, a successful patch followed by a failed replacement wrote the obsolete first draft. The transcript showed **Patch applied**. The server refused `/revert-edit` for the applied ID. The regression test `failed_replacement_never_publishes_the_previous_draft` reproduced the first failure. With the fix, the parent received `patch_failed` and no reviewable proposal. A subsequent successful replacement delivered only the corrected draft.
+
+On macOS, run `REXY_TEST_TASK_SANDBOX="$PWD/target/debug/rexy-macos-sandbox" cargo test --locked -p rexy-server --test providers -- --include-ignored failed_private_check_withholds implementation_proposal_stays delegation:: --test-threads=1`. The range check failed to compile without the required definition. The parent received the check name and the live file stayed unchanged. With the definition present, the check passed and explicit review applied the tested digest.
+
+In a 110 × 35 isolated terminal, a scripted provider failed the replacement for one worker and submitted three files from the other. The transcript identified the failure, the three applied paths and the edit ID. Alt+D opened the diff. The reverse request preserved all files until approval. Applying it removed only those three files. The Rust test `reversing_an_automatic_group_needs_review_and_rechecks_every_file` also changed a target before approval and confirmed that neither file was reversed.
+
+A live trial used the same two-file todo request with `gpt-6.2-sol` through ChatGPT and the OpenAI Responses API. An isolated server counted requests before each send. ChatGPT used 13 model requests and the API used 15. Both applied two delegated patches and the parent read both results. The API run recovered from an unavailable read and a failed wait. Independent JavaScript and Python checks confirmed input order, duplicate titles and strict handling of missing and non-boolean flags. The live trials exercised successful delegation. The failure and recovery cases used local fixtures.
+
+## Multiple sub-agent waits in one turn
+
+The API trial above sent two `subagent.wait` calls in one response. The second returned `sub_agent_wait_unavailable` and the model retried it in another turn. Before the schema change, `cargo test --locked -p harness-store --test explorer_admission sibling_waits` reproduced `IdempotencyConflict` on the second goal. With schema 48, both calls and their replays kept the first deadline. The second result arrived before suspension. The worker imported it, released its lease again and resumed after restart when the first result arrived. Other tests in the same suite checked owner isolation, interruption by a new message and timeout without cancelling either child.
+
+On macOS with Rust 1.89.0, `cargo test --locked -p rexy-server --test providers one_turn_waits_for_both` used a local provider that withheld the second report until the parent suspended again. The next parent request contained both reports. A separate scripted Responses API replay in a 110 × 35 terminal applied both three-file patches. The TUI showed **Waiting for sub-agent results** and then **2 wait requests**. At the limit of four assignments per message, all four waits shared one deadline and all four patches applied. In both replays the parent made three requests in total to assign the work, wait and respond. These checks used no live model calls.
+
+The upgrade of a copy of the API trial database preserved the rows in all 41 application tables, including the original wait targets and deadlines. SQLite integrity and foreign key checks passed.
+
+A live replay on schema 48 explicitly requested two waits in one response. ChatGPT used 14 model requests and the OpenAI Responses API used 13. Both recorded two successful waits with the same input sequence and deadline. The parent imported the first result and suspended again. The next model input contained both results. Both patches applied automatically. Neither run retried a wait. One ChatGPT worker recovered after trying to read the new frontend file before creating it. Each pair of helpers passed 13 JavaScript and 13 Python cases.
+
+## Live delegation with ordinary prompts
+
+On macOS, the working tree based on `d2c7fc6` used Rexy 0.2.0, schema 48 and `gpt-6.2-sol` in Work mode with Standard permissions and the default automatic delegation policy. Each case used a fresh workspace and a 110 × 35 standalone terminal. The test server counted outgoing model requests before transport selection. Each provider had one limit of 20 requests across both cases. Web access, host commands, automatic verification and improvement jobs were off. No command sandbox was available.
+
+The small case started with `todos.py` filtering by `if item.get("done")`. The prompt was “Fix completed(items) in todos.py. It should include a title only when done is the boolean True. Keep the existing order and change only that file.” ChatGPT used four requests and the API used three. Neither session offered implementation delegation or created a child. Both changed only the requested file. Independent checks confirmed strict boolean filtering, missing fields, duplicate titles, input order and empty input.
+
+The app case started in an empty directory with this prompt.
+
+> Build a local todo app with a Python standard library backend in server.py and a responsive frontend in index.html using plain JavaScript and CSS. No packages or build step. Serve the page at / on 127.0.0.1:8000. Use an in-memory list of {id, title, done} items with GET and POST /api/todos and PATCH and DELETE /api/todos/{id}. I want to add, complete, reopen, filter and delete todos in the browser. Reject blank titles and show failures in the UI. Include Python unittest coverage of the API in test_server.py. Keep it to these three files and tell me how to run it.
+
+Both providers saved separate tasks for the API, the frontend and tests. The saved model inputs included `subagent.implement` before the first edit. ChatGPT first saw it at sequence 9 and edited at input 11. The API first saw it at sequence 7 and edited at input 9. Neither requested delegation or started a child. This shows that the model had the option. One run per provider cannot establish how often it will use it.
+
+Both wrote all three files. Both proposed replies with run instructions and disclosed the missing runtime checks. Rexy suppressed each reply because the model’s plan still had an open verification task. ChatGPT used 16 requests for the app and hit the shared cap before it could finish. Its next input was saved but never sent. The API used 14 requests for the app and ended with a `waiting` response about the missing sandbox. The TUI displayed **Question · Waiting for your answer** even though there was no `ask_user` call or choice to make. The small and app cases together used 20 ChatGPT requests and 17 API requests.
+
+Outside Rexy, `python3 -B -m unittest -v test_server` passed 12 tests in the ChatGPT workspace and 10 in the API workspace. Each server also passed 12 independent loopback HTTP checks on a temporary port, including blank titles, completion, reopening and deletion. The inline scripts passed `node --check --input-type=module`. Browser interaction was not tested. These external checks do not change the recorded verification state in Rexy.

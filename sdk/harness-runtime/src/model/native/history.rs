@@ -20,7 +20,14 @@ const TAIL_KINDS: [&str; 8] = [
     "work_state",
 ];
 
-const USER_KINDS: [&str; 5] = ["message", "request", "timer", "goal_retry", "child_result"];
+const USER_KINDS: [&str; 6] = [
+    "message",
+    "user_answer",
+    "request",
+    "timer",
+    "goal_retry",
+    "child_result",
+];
 
 /// Renders the request's messages and memory as a native conversation.
 ///

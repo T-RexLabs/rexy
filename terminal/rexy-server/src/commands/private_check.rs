@@ -24,6 +24,10 @@ impl PrivateChecks {
         }
     }
 
+    pub(crate) fn available(&self) -> bool {
+        !self.checks.is_empty()
+    }
+
     pub(crate) fn schema(&self) -> Value {
         let mut schema = json!({
             "type":"object", "additionalProperties":false, "required":["check"],

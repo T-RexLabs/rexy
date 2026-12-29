@@ -89,7 +89,7 @@ fn upgrade_v1_preserves_the_event_log_and_delivery_positions(
 
     let direct = Connection::open(&path)?;
     let version = direct.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
-    assert_eq!(version, 46);
+    assert_eq!(version, 49);
     let runs = upgraded.run_timings("s")?;
     assert_eq!(runs[0].ready_at_ms, None);
     assert_eq!(runs[1].ready_at_ms, Some(25));
@@ -108,7 +108,7 @@ fn upgrades_existing_tags_when_the_previous_build_recorded_version_16(
     drop(metadata);
 
     let upgraded = Store::open(&path)?;
-    assert_eq!(upgraded.schema_version()?, 46);
+    assert_eq!(upgraded.schema_version()?, 49);
     assert_eq!(upgraded.session_tags("owner")?["session"], ["review"]);
     assert!(upgraded.session_tags("another-owner")?.is_empty());
     Ok(())
@@ -393,7 +393,7 @@ fn schema_thirty_pending_prompts_remain_immediately_deliverable(
     )?;
     drop(previous);
     let mut store = Store::open(&path)?;
-    assert_eq!(store.schema_version()?, 46);
+    assert_eq!(store.schema_version()?, 49);
     assert!(!store.queued_messages("session", "owner", 32)?[0].deferred);
     assert!(store.user_message_pending("session")?);
     store.activate("session", 2)?;
@@ -528,7 +528,7 @@ fn both_schema_40_layouts_resume_owner_delivery() -> Result<(), Box<dyn std::err
         for _ in 0..2 {
             let store = Store::open(&path)?;
             assert_eq!(store.model_delivery_owner_source("session", 0, 1)?, None);
-            assert_eq!(store.schema_version()?, 46);
+            assert_eq!(store.schema_version()?, 49);
         }
 
         let direct = Connection::open(&path)?;
@@ -559,7 +559,7 @@ fn schema_41_adds_no_wait_to_an_existing_turn() -> Result<(), Box<dyn std::error
     drop(previous);
 
     let upgraded = Store::open(&path)?;
-    assert_eq!(upgraded.schema_version()?, 46);
+    assert_eq!(upgraded.schema_version()?, 49);
     let turn = upgraded.latest_model_turn("session")?.ok_or("lost turn")?;
     assert_eq!(turn.input_sequence, 1);
     assert_eq!(turn.output_sequence, None);
@@ -567,6 +567,115 @@ fn schema_41_adds_no_wait_to_an_existing_turn() -> Result<(), Box<dyn std::error
     let db = Connection::open(path)?;
     let waits: i64 = db.query_row("SELECT count(*) FROM child_waits", [], |row| row.get(0))?;
     assert_eq!(waits, 0);
+    Ok(())
+}
+
+#[test]
+fn schema_47_keeps_the_wait_target_and_original_deadline() -> Result<(), Box<dyn std::error::Error>>
+{
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("previous.db");
+    let previous = previous_schema(&path, 47)?;
+    previous.execute_batch(
+        "INSERT INTO sessions(id, owner) VALUES ('child','owner');
+         INSERT INTO payload_records (digest,bytes) VALUES ('input',x'7b7d');
+         INSERT INTO runs(id,session_id,token,started_at_ms,expires_at_ms,ended_at_ms,status)
+         VALUES (1,'session','token',1,20,15,'suspended');
+         INSERT INTO events(session_id,sequence,schema_version,run_id,kind,payload_digest,at_ms)
+         VALUES ('session',1,1,1,'model_input','input',2);
+         INSERT INTO model_turns(session_id,input_sequence,source_through) VALUES ('session',1,0);
+         INSERT INTO requests VALUES (1,'session','owner','fixture','root','input',1),
+                                     (2,'child','owner','fixture','task','input',2);
+         INSERT INTO goals (id,request_id,kind,contract_id,contract_digest,status) VALUES
+               (1,1,'case','check','pinned','active'), (2,2,'case','check','pinned','active');
+         INSERT INTO child_sessions VALUES ('child',2,1,1);
+         INSERT INTO child_waits VALUES ('session',1,2,1,30005);",
+    )?;
+    drop(previous);
+
+    let upgraded = Store::open(&path)?;
+    assert_eq!(upgraded.schema_version()?, 49);
+    let db = Connection::open(path)?;
+    let deadline: i64 = db.query_row(
+        "SELECT deadline_ms FROM child_waits WHERE session_id='session' AND input_sequence=1
+           AND child_goal=2 AND child_attempt=1",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(deadline, 30_005);
+    Ok(())
+}
+
+#[test]
+fn session_indexes_preserve_recovery_and_activity_across_upgrade(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("previous.db");
+    let previous = previous_schema(&path, 45)?;
+    previous.execute_batch(
+        r#"INSERT INTO payload_records(digest,bytes) VALUES
+               ('prompt', x'6869'), ('input', x'7b7d'),
+               ('reply', CAST('{"content":{"finish":"waiting","text":"ok"}}' AS BLOB));
+           INSERT INTO runs(id,session_id,token,started_at_ms,expires_at_ms,ended_at_ms,status)
+               VALUES (1,'session','token',1,100,90,'succeeded');
+           INSERT INTO events(session_id,sequence,schema_version,run_id,kind,at_ms,payload_digest)
+               VALUES ('session',1,1,1,'run_started',1,'input'),
+                      ('session',2,1,1,'message',2,'prompt'),
+                      ('session',3,1,1,'model_input',3,'input'),
+                      ('session',4,1,1,'model_output',80,'reply'),
+                      ('session',5,1,1,'message',5,'prompt'),
+                      ('session',6,1,1,'model_input',6,'input'),
+                      ('session',7,1,1,'model_output',7,'reply'),
+                      ('session',8,1,1,'message',8,'prompt'),
+                      ('session',9,1,1,'run_ended',9,'input');
+           INSERT INTO model_turns(session_id,input_sequence,source_through,output_sequence,handled,suppressed)
+               VALUES ('session',3,2,4,1,0), ('session',6,5,7,1,1);
+           INSERT INTO sessions(id,owner) VALUES ('queued','owner'), ('private','other');
+           INSERT INTO inbox(session_id,kind,message_id,actor,payload_digest,arrived_at_ms)
+               VALUES ('queued','message','first','owner','prompt',100),
+                      ('queued','message','second','owner','input',10);"#,
+    )?;
+    drop(previous);
+
+    let mut store = Store::open(&path)?;
+    assert_eq!(store.schema_version()?, 49);
+    assert_eq!(store.resume_events("session", 9, 5)?, [1, 2, 4, 5, 8, 9]);
+    assert_eq!(store.resume_events("session", 3, 8)?, [1, 2]);
+    let catalog = store.session_details("owner")?;
+    assert_eq!(catalog.len(), 2);
+    assert_eq!(catalog[0].id, "queued");
+    assert_eq!(catalog[0].activity_ms, Some(100));
+    assert_eq!(catalog[0].preview.as_deref(), Some(b"hi".as_slice()));
+    assert_eq!(catalog[1].activity_ms, Some(80));
+
+    store.fork_conversation("owner", "session", 4, "fork")?;
+    drop(store);
+    let reopened = Store::open(&path)?;
+    assert_eq!(reopened.resume_events("fork", 9, 8)?, [2, 4]);
+    assert_eq!(reopened.resume_events("fork", 3, 8)?, [2]);
+    assert_eq!(reopened.event_payload("session", 2)?, b"hi");
+    Ok(())
+}
+
+#[test]
+fn verification_history_survives_schema_46_upgrade() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("previous.db");
+    let previous = previous_schema(&path, 46)?;
+    previous.execute_batch(
+        "INSERT INTO payload_records(digest, bytes) VALUES ('report', x'7b7d');
+         INSERT INTO runs(id, session_id, token, started_at_ms, expires_at_ms, ended_at_ms, status)
+             VALUES (1, 'session', 'token', 1, 100, 90, 'succeeded');
+         INSERT INTO events(session_id, sequence, schema_version, run_id, kind, at_ms, payload_digest)
+             VALUES ('session', 1, 1, 1, 'verification', 1, 'report');",
+    )?;
+    drop(previous);
+
+    for _ in 0..2 {
+        let store = Store::open(&path)?;
+        assert_eq!(store.schema_version()?, 49);
+        assert_eq!(store.event_payload("session", 1)?, b"{}");
+    }
     Ok(())
 }
 
@@ -632,5 +741,33 @@ fn message_images_survive_upgrade_retry_and_reopen() -> Result<(), Box<dyn std::
     );
     assert!(store.message_images("session", &[sequence], 1)?[&sequence].is_empty());
     assert!(store.message_images("other", &[sequence], 1024)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn desktop_and_main_history_layouts_upgrade_without_losing_sessions(
+) -> Result<(), Box<dyn std::error::Error>> {
+    for version in [45, 46, 48] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("history.db");
+        let previous = previous_schema(&path, version)?;
+        if version == 45 {
+            // The desktop preview used 46 for deletion before main shipped lookup indexes.
+            previous.execute_batch(include_str!("../migrations/049_delete_conversation.sql"))?;
+            previous.pragma_update(None, "user_version", 46)?;
+        }
+        drop(previous);
+        let store = Store::open(&path)?;
+        assert_eq!(store.schema_version()?, 49);
+        assert_eq!(store.session_details("owner")?.len(), 1);
+        drop(store);
+        let connection = Connection::open(&path)?;
+        connection.execute_batch(
+            "SELECT * FROM events INDEXED BY session_event_activity LIMIT 0;
+            INSERT INTO conversation_deletion(session_id, owner) VALUES ('session','owner');",
+        )?;
+        drop(connection);
+        assert!(Store::open(&path)?.session_details("owner")?.is_empty());
+    }
     Ok(())
 }

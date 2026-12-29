@@ -77,7 +77,7 @@ fn empty_session() -> io::Result<()> {
 
   ▏  Write a prompt
   ▏
-    Ctrl+P Commands  Ctrl+S Sessions  Ctrl+L Model
+    Ctrl+P Actions  Ctrl+S Sessions  Ctrl+L Model
 ",
     );
     Ok(())
@@ -109,8 +109,8 @@ fn streamed_reply_mid_draft() -> io::Result<()> {
     ⠋ Working                                           Ctrl+C Pause
 
   ▏  Write a follow-up
-  ▏ Enter queue
-    Ctrl+P Commands
+  ▏ Enter Steer
+    Ctrl+P Actions
 ",
     );
     Ok(())
@@ -205,7 +205,7 @@ fn command_palette() -> io::Result<()> {
 
 
   ╭──────────────────────────────────────────────────────────────────╮
-  │ Commands                                                         │
+  │ Actions                                                          │
   │                                                                  │
   │  › mod                                                           │
   │                                                                  │
@@ -218,9 +218,9 @@ fn command_palette() -> io::Result<()> {
   │                                                                  │
   │                                                                  │
   │                                                                  │
-  │ ↑↓  Enter Run  Esc Back                                          │
+  │ ↑↓  Enter Open  Esc Back                                         │
   ╰──────────────────────────────────────────────────────────────────╯
-    Ctrl+P Commands  Ctrl+S Sessions  Ctrl+L Model
+    Ctrl+P Actions  Ctrl+S Sessions  Ctrl+L Model
 ",
     );
     Ok(())

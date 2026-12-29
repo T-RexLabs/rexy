@@ -672,3 +672,68 @@ fn assert_reopened_notices(path: &std::path::Path, store: Store, child: i64) -> 
 
     Ok(())
 }
+
+#[test]
+fn imported_child_can_resume_a_sibling_wait_only_for_the_original_request() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path().join("lineage.sqlite3"))?;
+    store.open_session("parent", "owner")?;
+    let message = |id| Message {
+        session: "parent",
+        actor: "owner",
+        id,
+        payload: b"Review the two reports",
+    };
+    store.enqueue_owned(&message("first"), 1)?;
+    store.activate("parent", 1)?;
+    let parent = store
+        .claim_next_in(ClaimScope::Root, 1, 100)?
+        .ok_or("parent")?;
+    store.import_inbox(&parent, 2)?;
+    let (source, _) = store.latest_user_message("parent")?.ok_or("message")?;
+    let turn = store.begin_model_turn_for_owner_source(&parent, source, Some(source), b"{}", 3)?;
+    let brief = |session| Submission {
+        kind: GoalKind::new(harness_store::ADVISORY_KIND),
+        contract: harness_store::ADVISORY_CONTRACT,
+        ..request(session, "owner", session)
+    };
+    let first = store.submit_turn_child(&parent, turn, &brief("first"), 4)?;
+    let second = store.submit_turn_child(&parent, turn, &brief("second"), 4)?;
+    store.record_model_response(&parent, turn, b"{}", false, 5)?;
+    store.finish_model_turn(&parent, turn, true, 5)?;
+
+    let child = store
+        .claim_next_in(ClaimScope::Child, 6, 100)?
+        .ok_or("child")?;
+    let link = store.child_parent(first.goal_id)?.ok_or("parent link")?;
+    assert_eq!(child.session(), "first");
+    store.cancel_child(&link, "owner", first.goal_id, 7)?;
+    store.finish_cancellations(&child, 8)?;
+    store.import_inbox(&parent, 9)?;
+    let event = store
+        .events("parent", source)?
+        .into_iter()
+        .find(|e| e.kind == EventKind::ChildResult)
+        .ok_or("child result")?;
+    let owner = store.model_delivery_owner_source("parent", source, event.sequence)?;
+    assert_eq!(owner, Some(source));
+    let resumed =
+        store.begin_model_turn_for_owner_source(&parent, event.sequence, owner, b"{}", 10)?;
+    store.wait_for_turn_child(&parent, resumed, "owner", second.goal_id, 11)?;
+    assert!(store
+        .wait_for_turn_child(&parent, resumed, "other", second.goal_id, 11)
+        .is_err());
+
+    store.enqueue_owned(&message("new"), 12)?;
+    store.import_inbox(&parent, 13)?;
+    let (latest, _) = store.latest_user_message("parent")?.ok_or("new request")?;
+    assert_eq!(
+        store.model_delivery_owner_source("parent", source, latest)?,
+        None
+    );
+    assert_eq!(
+        store.model_delivery_owner_source("parent", event.sequence, latest)?,
+        Some(latest)
+    );
+    Ok(())
+}

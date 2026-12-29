@@ -58,6 +58,28 @@ const COLUMNS: &str =
     "id, session_id, coalesce(turn_input_sequence, 0), actor, tool, tool_version, input_digest, state, program_parent, operator_command";
 
 impl Store {
+    /// Check for a prior dispatch of a tool for the same owner message.
+    /// Failed and interrupted dispatches count, including earlier calls in this batch.
+    ///
+    /// # Errors
+    /// Returns an error if the dispatch history cannot be read.
+    pub fn has_other_dispatch(
+        &self,
+        session: &str,
+        owner_source: i64,
+        tool: &str,
+        except: &str,
+    ) -> Result<bool, Error> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM actions a JOIN model_turns t
+             ON t.session_id = a.session_id AND t.input_sequence = a.turn_input_sequence
+             WHERE a.session_id = ?1 AND t.owner_source = ?2 AND a.tool = ?3 AND a.id != ?4
+               AND a.turn_input_sequence > ?2)",
+            params![session, owner_source, tool, except],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Records versioned tools allowed for future turns in an owned session.
     ///
     /// Existing pins keep their original versions. Only trusted hosts can call this method.

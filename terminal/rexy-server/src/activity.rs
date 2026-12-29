@@ -106,6 +106,7 @@ pub(crate) fn elapsed(
 
 pub(crate) fn project(
     store: &Store,
+    edits: &crate::edits::Edits,
     session: &str,
     event: &Event,
     projected: Option<&EventItem>,
@@ -120,13 +121,29 @@ pub(crate) fn project(
             let turn = store
                 .tool_source(session, id)
                 .map_err(|error| store_error(&error))?;
-            let (outcome, summary) = result_activity(store, event, name, *outcome)?;
+            let edit = if matches!(outcome, ToolOutcome::Succeeded)
+                && matches!(
+                    name.as_str(),
+                    "workspace.edit" | "workspace.replace" | "workspace.apply_patch"
+                ) {
+                edits
+                    .action_state(session, id)
+                    .map_err(|_| rpc_error(-32603, "Cannot read edit status"))?
+            } else {
+                None
+            };
+            let (outcome, summary) = if let Some((_, state)) = edit {
+                (*outcome, Some(state.label().to_owned()))
+            } else {
+                result_activity(store, event, name, *outcome)?
+            };
             (
                 turn.unwrap_or(sequence),
                 ActivityItem::Tool {
                     name: name.clone(),
                     outcome,
                     call_id: Some(id.clone()),
+                    edit_id: edit.map(|(id, _)| id),
                     summary,
                 },
             )
@@ -207,6 +224,7 @@ fn call_label(store: &Store, event: &Event, name: &str) -> Result<Option<String>
             | "web.fetch"
             | "workspace.git"
             | "workspace.edit"
+            | "workspace.replace"
             | "workspace.apply_patch"
             | "workspace.command"
             | "workspace.command_result"
@@ -268,7 +286,7 @@ fn argument_label(name: &str, args: &Value) -> Option<String> {
             let directory = args["directory"].as_str().unwrap_or(".");
             format!("Git {} in {}", short_text(operation), short_text(directory))
         }),
-        "workspace.edit" => path().map(|path| format!("Propose edit to {path}")),
+        "workspace.edit" | "workspace.replace" => path().map(|path| format!("Edit {path}")),
         "workspace.apply_patch" => Some("Apply workspace patch".into()),
         "workspace.command" => args["argv"][0].as_str().map(|program| {
             let program = short_text(program);
@@ -342,6 +360,7 @@ fn result_activity(
                 "invalid_revision_use_64_lowercase_hex_from_workspace.read" => {
                     "Invalid file revision · read the file again".into()
                 }
+                "delegation_declined_continue_alone" => "Declined".into(),
                 "program_read_failed" => "A nested read failed".into(),
                 "program_lua_syntax" => "Invalid Lua syntax".into(),
                 "program_invalid_escape" => "Invalid Lua escape sequence".into(),

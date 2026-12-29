@@ -273,6 +273,6 @@ pub(super) fn add_progress(messages: &mut Vec<Message>, progress: &[ContextRecor
 pub(super) fn delivery(kind: &str) -> bool {
     matches!(
         kind,
-        "request" | "message" | "timer" | "goal_retry" | "child_result"
+        "request" | "message" | "user_answer" | "timer" | "goal_retry" | "child_result"
     )
 }

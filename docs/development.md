@@ -43,9 +43,16 @@ After `make build`, use Python 3.9 or later on macOS or Linux. Both scripts use 
 python3 -B scripts/test-session-storage.py
 python3 -B scripts/benchmark-session-storage.py --sessions 50 --events 1000
 python3 -B scripts/benchmark-session-storage.py --sessions 500 --events 1000
+python3 -B scripts/benchmark-session-storage.py --sessions 501 --events 1000 --inbox-every 10 --internal-events 50000
 ```
 
-The benchmark starts an offline server, checks that the archive refuses its lock and saves a real file read. Each additional session has the requested number of synthetic events with the same payload. The script [archives and restores](rexy.md#archive-a-workspace) the stopped workspace, checks the catalog and event page, then reads the saved tool result again. It reports one archive and restore time and the median of seven local calls each to `session.catalog`, recent `session.open` and `session.events`. Archive bytes exclude the manifest. Compare runs on the same host and build. The fixture measures row growth and does not model unique tool payloads or concurrent writes.
+The benchmark starts an offline server, checks that the archive refuses its lock and saves a real file read. Each additional session has the requested number of synthetic events with the same payload. The script [archives and restores](rexy.md#archive-a-workspace) the stopped workspace, checks the catalog and event page, then reads the saved tool result again. It reports one archive and restore time and the median of seven local calls for each lookup. Archive bytes exclude the manifest.
+
+To check the cost of unrelated history, compare `--sessions 2` and `--sessions 501` with `--events 1000` on the same host and build. Both runs search the same 1,000 messages in `synthetic-1` and read one result by its saved reference. The command search has an empty command ledger. The unrestricted search covers all sessions. The fixture measures row growth and does not model unique tool payloads or concurrent writes.
+
+To measure a search for a rare event kind, run the benchmark with `--sessions 2 --events 500000`. The workspace has no verification events. Both `verification_search_ms` and `session_verification_search_ms` measure the time to confirm an empty result without a partial coverage warning.
+
+The last command in the example adds a delivered inbox row for every tenth synthetic message. It also appends 50,000 internal events to the original session. Check `resume_ms` for the time to recover its prompt and reply outside the opening page. The separate `open_recent_ms` measurement opens a synthetic session. To compare release builds, run `cargo build --locked --release -p rexy-server` for each revision and supply its executable with `--server`.
 
 ### Integration checks
 

@@ -84,6 +84,12 @@ pub struct ChildStatus {
     pub goal_id: i64,
     /// Current child goal status.
     pub status: GoalStatus,
+    /// Delegated assignment, without the attached private context.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assignment: Option<String>,
+    /// Reason the most recent run stopped without a scheduled continuation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suspension: Option<String>,
     /// Parent goal and attempt needed to cancel this child.
     pub parent_goal: i64,
     /// Attempt that admitted this child.
@@ -91,6 +97,15 @@ pub struct ChildStatus {
     /// Current attempt with a saved implementation proposal, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proposal_attempt: Option<i64>,
+    /// Host reason for withholding a private draft, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub patch_issue: Option<String>,
+    /// Stored proposal identity for checking its disposition without loading the diff.
+    #[serde(skip)]
+    pub proposal_payload: Option<String>,
+    /// Parent event that imported this proposal, if already delivered.
+    #[serde(skip)]
+    pub proposal_sequence: Option<i64>,
     /// Advisory text already delivered to this parent, when available.
     pub reply: Option<String>,
 }
@@ -126,6 +141,8 @@ pub struct ImportedChildResult {
     pub parent_attempt: i64,
     /// Recorded settlement status, not the current goal status.
     pub status: String,
+    /// Host reason for withholding an implementation patch, if any.
+    pub patch_issue: Option<String>,
     /// Advisory reply, if settled with one.
     pub reply: Option<String>,
 }
@@ -178,7 +195,8 @@ impl Store {
                     link.parent_attempt, result.status,
                     CASE WHEN result.status = 'needs_review'
                            AND json_extract(CAST(p.bytes AS TEXT), '$.advisory') = 1
-                         THEN json_extract(CAST(p.bytes AS TEXT), '$.reply') END
+                         THEN json_extract(CAST(p.bytes AS TEXT), '$.reply') END,
+                    json_extract(CAST(p.bytes AS TEXT), '$.patch_issue')
              FROM events e
              JOIN inbox i ON i.ordinal = e.inbox_ordinal AND i.session_id = e.session_id
                          AND i.consumed_sequence = e.sequence AND i.payload_digest = e.payload_digest
@@ -197,6 +215,7 @@ impl Store {
                 parent_attempt: row.get(3)?,
                 status: row.get(4)?,
                 reply: row.get(5)?,
+                patch_issue: row.get(6)?,
             })
         }).optional()?)
     }
@@ -337,6 +356,21 @@ impl Store {
         )?)
     }
 
+    /// Whether the latest owner message has child assignments to control.
+    ///
+    /// # Errors
+    /// Returns an error if the child links cannot be read.
+    pub fn current_request_has_children(&self, session: &str) -> Result<bool, Error> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM requests r JOIN goals g ON g.request_id=r.id
+                JOIN child_sessions c ON c.parent_goal=g.id WHERE r.session_id=?1
+                AND g.owner_source = (SELECT max(sequence) FROM events
+                  WHERE session_id=?1 AND kind='message' AND actor=r.actor))",
+            [session],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Lists children admitted by the owning session's current parent attempt.
     ///
     /// # Errors
@@ -354,6 +388,7 @@ impl Store {
             &parent.session,
             actor,
             Some(parent.goal_id),
+            None,
             None,
         )
     }
@@ -377,6 +412,7 @@ impl Store {
             actor,
             Some(parent.goal_id),
             Some(child_goal),
+            None,
         )?
         .pop()
         .ok_or(Error::GoalUnavailable)?;
@@ -389,7 +425,19 @@ impl Store {
     /// # Errors
     /// Returns an error when the database cannot read the relationships.
     pub fn recent_children(&self, session: &str, actor: &str) -> Result<Vec<ChildStatus>, Error> {
-        query_children(&self.connection, session, actor, None, None)
+        query_children(&self.connection, session, actor, None, None, None)
+    }
+
+    /// Lists assignments linked to one original owner message.
+    /// # Errors
+    /// Returns an error if the child history cannot be read.
+    pub fn children_for_request(
+        &self,
+        session: &str,
+        actor: &str,
+        source: i64,
+    ) -> Result<Vec<ChildStatus>, Error> {
+        query_children(&self.connection, session, actor, None, None, Some(source))
     }
 
     /// Requests cancellation of a child in the owning session's current parent attempt.
@@ -508,8 +556,8 @@ impl Store {
         Ok(true)
     }
 
-    /// Records a bounded wait for one child of the saved model input's owner source.
-    /// An exact replay keeps the original deadline rather than extending it.
+    /// Adds a child of the saved model input's owner source to the wait.
+    /// Siblings and replays share the first call's deadline.
     ///
     /// # Errors
     /// Returns an error for an invalid lease, target, or conflicting wait.
@@ -540,8 +588,11 @@ impl Store {
             .ok_or(Error::GoalUnavailable)?;
         let deadline = now_ms.saturating_add(WAIT_MS);
         transaction.execute(
-            "INSERT INTO child_waits VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT (session_id, input_sequence) DO NOTHING",
+            "INSERT INTO child_waits (session_id, input_sequence, child_goal, child_attempt, deadline_ms)
+             VALUES (?1, ?2, ?3, ?4, COALESCE((
+                 SELECT MIN(deadline_ms) FROM child_waits WHERE session_id = ?1 AND input_sequence = ?2
+             ), ?5))
+             ON CONFLICT (session_id, input_sequence, child_goal) DO NOTHING",
             params![session, input_sequence, child_goal, child_attempt, deadline],
         )?;
         let deadline = transaction
@@ -557,8 +608,8 @@ impl Store {
         Ok(deadline)
     }
 
-    /// Releases the lease if the just-handled turn is waiting for an imported child result.
-    /// The result transaction can advance the timeout activation; no polling is needed.
+    /// Releases the lease while any requested child result still needs to be imported.
+    /// Each result can advance the timeout activation so the worker can import it.
     ///
     /// # Errors
     /// Returns an error if the lease is stale or the store cannot suspend the run.
@@ -582,11 +633,11 @@ impl Store {
         require_lease(&transaction, lease, now_ms)?;
         let Some((deadline, arrived)) = transaction
             .query_row(
-                "SELECT w.deadline_ms, EXISTS (
+                "SELECT MIN(w.deadline_ms), MAX(EXISTS (
                      SELECT 1 FROM child_results r JOIN inbox i ON i.ordinal = r.inbox_ordinal
                      WHERE r.child_goal = w.child_goal AND r.child_attempt = w.child_attempt
                        AND i.session_id = w.session_id
-                 )
+                 ))
                  FROM child_waits w JOIN model_turns t USING (session_id, input_sequence)
                  WHERE w.session_id = ?1 AND w.input_sequence = ?2 AND w.deadline_ms > ?3
                    AND t.handled = 1 AND t.followup = 1 AND t.suppressed = 0
@@ -598,7 +649,8 @@ impl Store {
                        SELECT 1 FROM child_results r JOIN inbox i ON i.ordinal = r.inbox_ordinal
                        WHERE r.child_goal = w.child_goal AND r.child_attempt = w.child_attempt
                          AND i.session_id = w.session_id AND i.consumed_sequence IS NOT NULL
-                   )",
+                   )
+                 GROUP BY w.session_id, w.input_sequence",
                 params![lease.session(), input_sequence, now_ms],
                 |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?)),
             )
@@ -671,7 +723,7 @@ impl Store {
     /// # Errors
     /// Returns an error if the lease is stale or the transaction fails.
     pub fn complete_child_reply(&mut self, lease: &Lease, now_ms: i64) -> Result<bool, Error> {
-        self.settle_child_reply(lease, None, None, now_ms)
+        self.settle_child_reply(lease, None, None, None, now_ms)
     }
 
     /// Settles an implementation reply and its server-generated plan together.
@@ -689,7 +741,7 @@ impl Store {
         if plan.is_empty() {
             return Err(Error::InvalidInput("empty implementation proposal"));
         }
-        self.settle_child_reply(lease, Some(child_goal), Some(plan), now_ms)
+        self.settle_child_reply(lease, Some(child_goal), Some(plan), None, now_ms)
     }
 
     /// Settles an implementation reply when no patch was prepared.
@@ -701,7 +753,23 @@ impl Store {
         child_goal: i64,
         now_ms: i64,
     ) -> Result<bool, Error> {
-        self.settle_child_reply(lease, Some(child_goal), None, now_ms)
+        self.settle_child_reply(lease, Some(child_goal), None, None, now_ms)
+    }
+
+    /// Deliver a host diagnostic in place of a draft that cannot be published.
+    /// The original model reply and tool results stay in the private history.
+    ///
+    /// # Errors
+    /// Returns an error for a stale lease or transaction failure.
+    pub fn withhold_implementation_patch(
+        &mut self,
+        lease: &Lease,
+        child_goal: i64,
+        code: &str,
+        detail: &str,
+        now_ms: i64,
+    ) -> Result<bool, Error> {
+        self.settle_child_reply(lease, Some(child_goal), None, Some((code, detail)), now_ms)
     }
 
     fn settle_child_reply(
@@ -709,6 +777,7 @@ impl Store {
         lease: &Lease,
         implementation_goal: Option<i64>,
         proposal: Option<&[u8]>,
+        issue: Option<(&str, &str)>,
         now_ms: i64,
     ) -> Result<bool, Error> {
         let transaction = self.write()?;
@@ -727,7 +796,10 @@ impl Store {
         deliver_result(
             &transaction,
             goal_id,
-            GoalOutcome::ChildReply(&reply),
+            GoalOutcome::ChildReply(
+                issue.map_or(&reply, |(_, detail)| detail),
+                issue.map(|(code, _)| code),
+            ),
             now_ms,
         )?;
         if let Some(plan) = proposal {
@@ -753,6 +825,7 @@ fn query_children(
     actor: &str,
     parent: Option<i64>,
     child: Option<i64>,
+    owner_source: Option<i64>,
 ) -> Result<Vec<ChildStatus>, Error> {
     let mut statement = connection.prepare(
         "SELECT c.session_id, c.child_goal,
@@ -763,8 +836,24 @@ fn query_children(
             CASE WHEN json_extract(CAST(p.bytes AS TEXT), '$.advisory') = 1
                  THEN json_extract(CAST(p.bytes AS TEXT), '$.reply') END,
             CASE WHEN proposal.result_inbox IS NOT NULL AND g.status = 'needs_review'
-                 THEN result.child_attempt END
+                 THEN result.child_attempt END,
+            CASE WHEN g.status = 'queued' AND NOT EXISTS (
+                 SELECT 1 FROM activations WHERE session_id = c.session_id AND status = 'pending'
+            ) THEN (
+                SELECT CAST(reason.bytes AS TEXT)
+                FROM events stop JOIN payloads reason ON reason.digest = stop.payload_digest
+                WHERE stop.session_id = c.session_id AND stop.kind = 'run_suspended'
+                  AND stop.run_id = (SELECT id FROM runs WHERE session_id = c.session_id
+                                     ORDER BY id DESC LIMIT 1)
+                ORDER BY stop.sequence DESC LIMIT 1
+            ) END,
+            CASE WHEN r.source = 'harness.delegation' AND json_valid(CAST(brief.bytes AS TEXT))
+                 THEN substr(json_extract(CAST(brief.bytes AS TEXT), '$.question'), 1, 512) END,
+            proposal.payload_digest, i.consumed_sequence,
+            json_extract(CAST(p.bytes AS TEXT), '$.patch_issue')
          FROM child_sessions c JOIN goals g ON g.id = c.child_goal
+         JOIN requests assignment ON assignment.id = g.request_id
+         JOIN payloads brief ON brief.digest = assignment.payload_digest
          JOIN goals anchor ON anchor.id = c.parent_goal AND anchor.current_attempt = c.parent_attempt
          JOIN requests r ON r.id = anchor.request_id
          LEFT JOIN child_results result ON result.child_goal = c.child_goal
@@ -774,19 +863,30 @@ fn query_children(
          LEFT JOIN payloads p ON p.digest = i.payload_digest
          WHERE r.session_id = ?1 AND r.actor = ?2 AND (?3 IS NULL OR c.parent_goal = ?3)
            AND (?4 IS NULL OR c.child_goal = ?4)
+           AND (?5 IS NULL OR anchor.owner_source = ?5)
           ORDER BY c.child_goal DESC LIMIT CASE WHEN ?3 IS NULL THEN 32 ELSE -1 END",
     )?;
-    let rows = statement.query_map(params![session, actor, parent, child], |row| {
-        Ok(ChildStatus {
-            session: row.get(0)?,
-            goal_id: row.get(1)?,
-            status: read_status(row, 2)?,
-            parent_goal: row.get(3)?,
-            parent_attempt: row.get(4)?,
-            reply: row.get(5)?,
-            proposal_attempt: row.get(6)?,
-        })
-    })?;
+    let rows = statement.query_map(
+        params![session, actor, parent, child, owner_source],
+        |row| {
+            Ok(ChildStatus {
+                session: row.get(0)?,
+                goal_id: row.get(1)?,
+                status: read_status(row, 2)?,
+                parent_goal: row.get(3)?,
+                parent_attempt: row.get(4)?,
+                reply: row.get(5)?,
+                proposal_attempt: row.get(6)?,
+                proposal_payload: row.get(9)?,
+                proposal_sequence: row.get(10)?,
+                patch_issue: row.get(11)?,
+                assignment: row.get(8)?,
+                suspension: row
+                    .get::<_, Option<String>>(7)?
+                    .and_then(|value| value.lines().next().map(str::to_owned)),
+            })
+        },
+    )?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -1034,7 +1134,10 @@ pub(crate) fn deliver_result(
         "status": outcome.status(), "contract_digest": contract,
         "certificate_digest": certificate_digest, "uncertain_action_id": uncertain_action_id,
     });
-    if let GoalOutcome::ChildReply(text) = outcome {
+    if let GoalOutcome::ChildReply(text, issue) = outcome {
+        if let Some(code) = issue {
+            payload["patch_issue"] = serde_json::Value::String(code.into());
+        }
         payload["advisory"] = serde_json::Value::Bool(true);
         payload["reply"] = serde_json::Value::String(text.to_owned());
     }

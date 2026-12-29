@@ -111,6 +111,34 @@ pub struct ModelCatalogSnapshot {
     pub pending: bool,
 }
 
+/// Policy for launching sub-agents on a session's behalf.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DelegationMode {
+    /// Require a direct owner or trusted project instruction.
+    Manual,
+    /// Review the proposed group before dispatch.
+    Ask,
+    /// Allow eligible independent assignments without a review prompt.
+    #[default]
+    Auto,
+    /// Do not start new assignments for this session.
+    Off,
+}
+
+impl DelegationMode {
+    /// Stable setting used by the terminal and session preferences.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Ask => "ask",
+            Self::Auto => "auto",
+            Self::Off => "off",
+        }
+    }
+}
+
 /// Workspace access for a Rexy session.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -381,6 +409,14 @@ pub enum Call {
         /// Session owned in this workspace.
         session: String,
     },
+    /// Read or set the delegation policy for this session.
+    #[serde(rename = "session.delegation")]
+    SessionDelegation {
+        /// Session owned in this workspace.
+        session: String,
+        /// Omit to inspect the effective policy.
+        mode: Option<DelegationMode>,
+    },
     /// Turn independent task verification on or off for later runs of a session.
     #[serde(rename = "session.verification")]
     SessionVerification {
@@ -423,6 +459,16 @@ pub enum Call {
         message_id: String,
         /// Executable and quoted arguments, without the leading bang.
         command: String,
+    },
+    /// Answer one outstanding decision without starting a new task.
+    #[serde(rename = "session.answer")]
+    Answer {
+        /// Owned session.
+        session: String,
+        /// Sequence of the question in this session.
+        question: i64,
+        /// User's decision.
+        text: String,
     },
     /// Admit a user message once by its stable ID.
     #[serde(rename = "session.send")]
@@ -995,7 +1041,10 @@ pub struct AccessRequest {
     pub id: String,
     /// Operation shown to the operator.
     pub operation: String,
-    /// Canonical target.
+    /// Sub-agent assignments awaiting a single decision, if applicable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assignments: Vec<String>,
+    /// Canonical target or delegated model.
     pub path: String,
     /// Required revision for an edit.
     pub revision: Option<String>,
@@ -1072,9 +1121,57 @@ pub struct WorkGoal {
     pub proposed: bool,
 }
 
+/// An outstanding question belonging to the current request.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Question {
+    /// Immutable event sequence used to reject stale replies.
+    pub sequence: i64,
+    /// Question for the operator.
+    pub text: String,
+    /// Suggested answers. Free text is always available.
+    pub choices: Vec<String>,
+    /// All remaining work depends on this decision.
+    pub blocking: bool,
+}
+
+/// Current delegated work that warrants inspection. Never authorizes an edit.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ChildReview {
+    /// Parent goal that started this child.
+    pub parent_goal: i64,
+    /// Parent attempt that admitted the assignment.
+    pub parent_attempt: i64,
+    /// Child goal for inspection.
+    pub child_goal: i64,
+    /// True while the child holds a worker lease.
+    #[serde(default)]
+    pub running: bool,
+    /// Short assignment text without the private context.
+    pub assignment: Option<String>,
+    /// Reason a worker stopped without a pending continuation.
+    pub suspension: Option<String>,
+    /// Attempt with an undecided private patch, if present.
+    pub proposal_attempt: Option<i64>,
+}
+
 /// The result of scanning a page, including events hidden from the client.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct EventPage {
+    /// Number of suspended child runs for the latest request.
+    #[serde(default)]
+    pub suspended_children: usize,
+    /// Current request only. Older servers provide just the suspension count.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub child_reviews: Vec<ChildReview>,
+    /// Decision awaiting an answer, including after reconnect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<Question>,
+    /// Current sub-agent policy when supported by the server.
+    #[serde(default)]
+    pub delegation: Option<DelegationMode>,
+    /// Session preference for independent task verification.
+    #[serde(default)]
+    pub verification: Option<bool>,
     /// Current roadmap on the last page, when tracking multi-task work.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_goal: Option<WorkGoal>,
@@ -1325,6 +1422,9 @@ pub enum ActivityItem {
         /// Action ID of the corresponding dispatch, when available.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         call_id: Option<String>,
+        /// Workspace edit whose review state can change after the tool returns.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edit_id: Option<i64>,
         /// Short description of the recorded result, when available.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         summary: Option<String>,

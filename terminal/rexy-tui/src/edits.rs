@@ -232,6 +232,8 @@ impl Edits {
                 return "A Apply  R Reject  ↑↓ Scroll  Esc Back";
             }
             "↑↓ Scroll   Esc Back"
+        } else if self.items.is_empty() {
+            "Esc Back"
         } else {
             "↑↓ Move   Enter Review   Esc Back"
         }

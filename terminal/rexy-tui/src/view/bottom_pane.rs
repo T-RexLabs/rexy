@@ -239,6 +239,8 @@ fn footer_shortcuts(app: &App, width: u16, visible_shortcut: &str) -> Cow<'stati
         } else {
             "Ctrl+R Restart server  Ctrl+Q Quit"
         }
+    } else if app.inline.is_some() {
+        ""
     } else if app.edits.visible {
         app.edits.shortcuts()
     } else if app.commands.visible {
@@ -246,58 +248,7 @@ fn footer_shortcuts(app: &App, width: u16, visible_shortcut: &str) -> Cow<'stati
     } else if app.show_workspace {
         "↑↓ Scroll  Esc Back"
     } else if let Some(result) = &app.result {
-        if result.profile_cursor.is_some() {
-            return Cow::Borrowed(
-                if app.commands.items.iter().any(|row| !row.state.settled()) {
-                    "F2 Commands  ↑↓ Move  Enter Apply  Esc Back"
-                } else if width < 54 {
-                    "↑↓ Move  Enter Apply  Esc Back"
-                } else {
-                    "↑↓ Move  Enter Apply  PgUp/PgDn Scroll  Esc Back"
-                },
-            );
-        }
-        let mut actions = result.improvement_actions.hints().collect::<Vec<_>>();
-        if result.proposal.as_ref().is_some_and(|p| p.pending) {
-            actions.extend(["A Apply", "R Reject"]);
-        }
-        if let Some(suggestion) = &result.suggestion {
-            if suggestion.can_draft {
-                actions.insert(0, "Enter Draft");
-            }
-            actions.extend(["D Dismiss", "R Refresh"]);
-        }
-        if !actions.is_empty() {
-            actions.extend(["↑↓ Scroll", "Esc Back"]);
-            return Cow::Owned(actions.join("  "));
-        } else if result.title == crate::app::HISTORY_RESULTS_TITLE
-            && !app.history_findings.is_empty()
-        {
-            "↑↓ Move  Enter Open  F5 Send to this session  Esc Back"
-        } else if let Some(page) = &result.task_edits {
-            let Some(data) = page.data.as_ref().filter(|data| !data.edits.is_empty()) else {
-                return Cow::Borrowed("Esc Back");
-            };
-            let mut hints = vec!["↑↓ Move", "Enter Diff"];
-            if data
-                .edits
-                .get(usize::from(result.scroll))
-                .is_some_and(|edit| edit.state == rexy_protocol::EditState::Applied)
-            {
-                hints.push("R Prepare reverse");
-            }
-            if data.before.is_some() {
-                hints.push("N Older");
-            }
-            hints.push("Esc Back");
-            return Cow::Owned(hints.join("  "));
-        } else if result.task_source.is_some() {
-            "E Task edits  ↑↓ Scroll  Esc Back"
-        } else if result.shares.is_empty() {
-            "↑↓ Scroll  Esc Back"
-        } else {
-            "↑↓ Move  Enter Open  Esc Back"
-        }
+        return result_shortcuts(app, result, width);
     } else if app.slash.is_some() {
         "↑↓ Move  Tab Fill"
     } else if app.phase == Phase::Connecting {
@@ -308,6 +259,8 @@ fn footer_shortcuts(app: &App, width: u16, visible_shortcut: &str) -> Cow<'stati
         } else {
             "PgUp/PgDn Scroll  Esc Latest"
         }
+    } else if app.access_review.is_some() {
+        ""
     } else if review_command && review_edit {
         "F2 Review command  F3 Review edit"
     } else if review_command {
@@ -319,13 +272,13 @@ fn footer_shortcuts(app: &App, width: u16, visible_shortcut: &str) -> Cow<'stati
     } else if width < 22 && app.phase == Phase::Paused {
         "Ctrl+R Resume"
     } else if matches!(app.phase, Phase::Running | Phase::Pausing | Phase::Paused) {
-        "Ctrl+P Commands"
+        "Ctrl+P Actions"
     } else if matches!(app.phase, Phase::Stopped(_)) {
-        "Ctrl+R Resume  Ctrl+P Commands"
+        "Ctrl+R Resume  Ctrl+P Actions"
     } else if width < 58 {
         "Ctrl+P Menu  Ctrl+S Sessions  Ctrl+L Model"
     } else {
-        "Ctrl+P Commands  Ctrl+S Sessions  Ctrl+L Model"
+        "Ctrl+P Actions  Ctrl+S Sessions  Ctrl+L Model"
     };
     Cow::Borrowed(shortcuts)
 }
@@ -353,6 +306,9 @@ fn instrument_hints<'a>(mut text: &'a str, surface: &SurfaceColors, width: usize
 }
 
 pub(super) fn command_shortcuts(app: &App, width: u16) -> &'static str {
+    if app.commands.items.is_empty() {
+        return "Esc Back";
+    }
     if !app.commands.reviewing() {
         return "↑↓ Move   Enter Review   Esc Back";
     }
@@ -494,7 +450,9 @@ impl Editor {
             });
         let offset = (self.row + 1).saturating_sub(usize::from(input.height));
         let lines: Vec<_> = if focused && app.composer.text.is_empty() {
-            let placeholder = if app.transcript.is_empty() {
+            let placeholder = if app.question.is_some() {
+                "Type a reply or press Enter to review"
+            } else if app.transcript.is_empty() {
                 "Write a prompt"
             } else {
                 "Write a follow-up"
@@ -545,10 +503,11 @@ fn composer_context(frame: &mut Frame, app: &App, area: Rect, focused: bool, bor
     } else if focused
         && !app.replaying
         && app.slash.is_none()
+        && (!app.empty_composer() || app.pending_label().is_none())
         && width >= 42
         && (app.phase.can_pause() || app.phase == Phase::Pausing)
     {
-        "Enter queue"
+        "Enter Steer"
     } else {
         ""
     };
@@ -571,7 +530,9 @@ fn composer_context(frame: &mut Frame, app: &App, area: Rect, focused: bool, bor
         + 2 * usize::from(!action.is_empty())
         + mode.width()
         + 2 * usize::from(!mode.is_empty());
-    let provider = app.provider_label();
+    let provider = app
+        .provider_label()
+        .and_then(|label| label.split(" · ").next());
     let room = if border.is_some() {
         width.saturating_sub(2)
     } else {
@@ -642,4 +603,66 @@ pub(super) fn model_label(
         ));
     }
     label
+}
+
+fn result_shortcuts(app: &App, result: &crate::app::ResultView, width: u16) -> Cow<'static, str> {
+    if let Some(panel) = &result.choices {
+        return Cow::Borrowed(panel.hints(usize::from(result.scroll)));
+    }
+    if result.profile_cursor.is_some() {
+        return Cow::Borrowed(
+            if app.commands.items.iter().any(|row| !row.state.settled()) {
+                "F2 Commands  ↑↓ Move  Enter Apply  Esc Back"
+            } else if width < 54 {
+                "↑↓ Move  Enter Apply  Esc Back"
+            } else {
+                "↑↓ Move  Enter Apply  PgUp/PgDn Scroll  Esc Back"
+            },
+        );
+    }
+    let mut actions = result.improvement_actions.hints().collect::<Vec<_>>();
+    if result.proposal.as_ref().is_some_and(|p| p.pending) {
+        actions.extend(["A Apply", "R Reject"]);
+    }
+    if let Some(suggestion) = &result.suggestion {
+        if suggestion.can_draft {
+            actions.insert(0, "Enter Draft");
+        }
+        actions.extend(["D Dismiss", "R Refresh"]);
+    }
+    let hints = if !actions.is_empty() {
+        actions.extend(["↑↓ Scroll", "Esc Back"]);
+        return Cow::Owned(actions.join("  "));
+    } else if result.title == crate::app::HISTORY_RESULTS_TITLE && !app.history_findings.is_empty()
+    {
+        "↑↓ Move  Enter Open  F5 Send to this session  Esc Back"
+    } else if let Some(page) = &result.task_edits {
+        let Some(data) = page.data.as_ref().filter(|data| !data.edits.is_empty()) else {
+            return Cow::Borrowed("Esc Back");
+        };
+        let mut hints = vec!["↑↓ Move", "Enter Diff"];
+        if data
+            .edits
+            .get(usize::from(result.scroll))
+            .is_some_and(|edit| edit.state == rexy_protocol::EditState::Applied)
+        {
+            hints.push("R Prepare reverse");
+        }
+        if data.before.is_some() {
+            hints.push("N Older");
+        }
+        hints.push("Esc Back");
+        return Cow::Owned(hints.join("  "));
+    } else if result.task_source.is_some() {
+        if width < 60 {
+            "E Edits  S Agents  C Commands  Esc Back"
+        } else {
+            "E Task edits  S Sub-agents  C Commands  ↑↓ Scroll  Esc Back"
+        }
+    } else if result.shares.is_empty() {
+        "↑↓ Scroll  Esc Back"
+    } else {
+        "↑↓ Move  Enter Open  Esc Back"
+    };
+    Cow::Borrowed(hints)
 }

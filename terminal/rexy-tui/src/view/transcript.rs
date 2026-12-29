@@ -231,6 +231,9 @@ impl TranscriptBlock {
             lines.push(details);
         }
         let mut block = Self::new(lines, entry.kind, area, ui);
+        if let Some(id) = entry.delegated_edit {
+            block.link = Some((TranscriptLink::Edit(id), area.width));
+        }
         block.files = files;
         block
     }
@@ -606,11 +609,24 @@ pub(super) fn transcript_blocks(
         app.ui.max_width,
     ));
     let today = Zoned::now().date();
+    // A blocking reply may repeat an earlier ask_user prompt. Hide only
+    // the latest identical reply while the inline question is visible.
+    let inline_question = app.result.as_ref().and_then(|view| {
+        let crate::app::choices::Panel::Answer { sequence, .. } = view.choices.as_ref()? else {
+            return None;
+        };
+        let last = app.transcript.last()?;
+        (last.sequence >= *sequence
+            && matches!(last.kind, LineKind::Assistant)
+            && last.text == view.text)
+            .then_some(last.sequence)
+    });
     let mut messages: Vec<_> = app
         .transcript
         .iter()
         .filter(|entry| {
             entry.sequence <= through
+                && inline_question != Some(entry.sequence)
                 && (!matches!(entry.kind, LineKind::User)
                     || boundary.is_none_or(|limit| entry.sequence <= limit))
         })
@@ -674,5 +690,30 @@ pub(super) fn transcript_blocks(
                 TranscriptBlock::new(preview, LineKind::Tool, area, &app.ui),
             )
         });
-    blocks.chain(draft).chain(queued)
+    blocks
+        .chain(draft)
+        .chain(stopped_children(app, area, following))
+        .chain(queued)
+}
+
+fn stopped_children(
+    app: &App,
+    area: Rect,
+    following: bool,
+) -> impl DoubleEndedIterator<Item = (i64, TranscriptBlock)> + '_ {
+    app.child_reviews.iter().filter_map(move |child| {
+        let reason = child.suspension.as_deref()?;
+        if !following || !app.child_stop_in_history() {
+            return None;
+        }
+        let text = format!(
+            "Sub-agent #{} stopped · {}",
+            child.child_goal,
+            clean(reason).replace('_', " ")
+        );
+        Some((
+            i64::MAX,
+            TranscriptBlock::new(vec![Line::raw(text)], LineKind::Tool, area, &app.ui),
+        ))
+    })
 }

@@ -171,7 +171,7 @@ pub struct TaskQualification {
 pub struct ContextRecord {
     /// Sequence used to bind the projection to the event log.
     pub sequence: i64,
-    /// Persisted event kind.
+    /// Model-facing event kind. Validated owner replies use `user_answer`.
     pub kind: String,
     /// Goal affected by this record.
     pub goal_id: Option<i64>,
@@ -211,23 +211,57 @@ macro_rules! clipped_payload {
     };
 }
 
+// Both context paths must distinguish a validated decision from advisory
+// data. Only answer_question can enqueue the reserved ID for an open question.
+macro_rules! context_kind {
+    () => {
+        "CASE WHEN e.kind = 'related_finding'
+               AND e.message_id GLOB 'answer:[1-9]*'
+               AND e.message_id = 'answer:' || CAST(substr(e.message_id,8) AS INTEGER)
+               AND e.actor = (SELECT owner FROM sessions WHERE id=e.session_id)
+               AND EXISTS (SELECT 1 FROM related_findings f
+                           WHERE f.inbox_ordinal=e.inbox_ordinal AND f.wakes=1)
+               THEN 'user_answer' ELSE e.kind END"
+    };
+}
+
+// A bounded child request must carry the same call identity as continuous
+// conversation history. A result alone cannot reconstruct a native call.
+macro_rules! context_payload {
+    () => {
+        concat!(
+            "CASE WHEN e.kind = 'tool_intent' THEN CAST(json_object(
+                        'name', a.tool, 'arguments', CAST(substr(p.bytes, 1, ?3) AS TEXT),
+                        'turn_input_sequence', a.turn_input_sequence,
+                        'origin', CASE WHEN a.operator_command IS NOT NULL THEN 'operator'
+                                       WHEN a.turn_input_sequence IS NOT NULL THEN 'model' ELSE 'goal' END
+                    ) AS BLOB) ELSE ",
+            clipped_payload!(),
+            " END"
+        )
+    };
+}
+
 const CONTEXT_SELECT: &str = concat!(
-    "SELECT e.sequence, e.kind,
+    "SELECT e.sequence, ", context_kind!(), ",
       COALESCE(e.goal_id, CASE WHEN e.kind = 'request' THEN (
           SELECT g.id FROM goals g WHERE g.request_id = CAST(e.message_id AS INTEGER)
       ) END),
       ",
-    clipped_payload!(),
+    context_payload!(),
     ", length(p.bytes) > ?3,
       delivery.sequence IS NOT NULL, e.action_id, a.state
       FROM events e JOIN payloads p ON p.digest = e.payload_digest
       LEFT JOIN context_deliveries delivery ON delivery.session_id = e.session_id AND delivery.sequence = e.sequence
       LEFT JOIN actions a ON a.id = e.action_id
       LEFT JOIN goals action_goal ON action_goal.id = a.goal_id
-      WHERE e.session_id = ?1 AND a.program_parent IS NULL AND e.kind IN (
+      WHERE e.session_id = ?1 AND a.program_parent IS NULL AND (
+         (e.kind = 'tool_intent' AND a.turn_input_sequence IS NOT NULL AND EXISTS (
+             SELECT 1 FROM child_sessions c WHERE c.session_id = e.session_id))
+         OR e.kind IN (
          'request', 'message', 'timer', 'goal_retry', 'child_result', 'model_output', 'tool_result',
          'tool_rejected', 'goal_proposal_rejected', 'related_finding', 'work_review_required'
-      ) AND (e.kind <> 'tool_result' OR a.turn_input_sequence IS NOT NULL OR a.operator_command IS NOT NULL
+      )) AND (e.kind <> 'tool_result' OR a.turn_input_sequence IS NOT NULL OR a.operator_command IS NOT NULL
              OR a.attempt_number = action_goal.current_attempt)
       AND NOT EXISTS (SELECT 1 FROM model_turns t WHERE t.session_id = e.session_id
                       AND t.output_sequence = e.sequence AND t.suppressed = 1)"
@@ -595,18 +629,11 @@ impl Store {
             return Ok(records);
         }
         let mut query = self.connection.prepare(concat!(
-            "SELECT e.sequence, e.kind, COALESCE(e.goal_id, CASE WHEN e.kind = 'request' THEN (
+            "SELECT e.sequence, ", context_kind!(), ", COALESCE(e.goal_id, CASE WHEN e.kind = 'request' THEN (
                        SELECT admitted.id FROM goals admitted WHERE admitted.request_id = CAST(e.message_id AS INTEGER)
                     ) END),
-                    CASE WHEN e.kind = 'tool_intent' THEN CAST(json_object(
-                        'name', a.tool, 'arguments', CAST(substr(p.bytes, 1, ?3) AS TEXT),
-                        'turn_input_sequence', a.turn_input_sequence,
-                        'origin', CASE WHEN a.operator_command IS NOT NULL THEN 'operator'
-                                       WHEN a.turn_input_sequence IS NOT NULL THEN 'model' ELSE 'goal' END
-                    ) AS BLOB) ELSE ",
-            clipped_payload!(),
-            " END,
-                    length(p.bytes) > ?3,
+                    ", context_payload!(),
+            ", length(p.bytes) > ?3,
                     delivery.sequence IS NOT NULL,
                     e.action_id, CASE WHEN e.kind = 'tool_result' THEN a.state END
              FROM events e JOIN payloads p ON p.digest = e.payload_digest
@@ -696,7 +723,7 @@ impl Store {
             "SELECT p.bytes FROM model_turns t JOIN events e ON e.session_id = t.session_id
                AND e.sequence = t.output_sequence JOIN payloads p ON p.digest = e.payload_digest
              WHERE t.session_id = ?1 AND t.handled = 1 AND t.suppressed = 0
-               AND t.output_sequence > ?2 AND e.kind = 'model_output'
+               AND t.owner_source = ?2 AND t.output_sequence > ?2 AND e.kind = 'model_output'
                AND CASE WHEN json_valid(CAST(p.bytes AS TEXT))
                  THEN json_extract(CAST(p.bytes AS TEXT), '$.content.finish') = 'work'
                  AND json_array_length(CAST(p.bytes AS TEXT), '$.content.progress.intent.steps') >= 2

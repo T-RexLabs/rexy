@@ -974,6 +974,27 @@ fn collapsed_program_issues_keep_causes_and_expansion_keeps_each_record() -> io:
 }
 
 #[test]
+fn applied_edit_replaces_review_status_without_a_new_tool_event() -> io::Result<()> {
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Running;
+    let page = serde_json::from_value(serde_json::json!({
+        "tool_calls":[{"sequence":1,"turn":1,"name":"workspace.edit","id":"a","label":"Edit summary.txt"}],
+        "records":[{"sequence":2,"turn":1,"kind":"tool","name":"workspace.edit","call_id":"a",
+                    "outcome":"succeeded","edit_id":42,"summary":"Needs approval"}]
+    }))?;
+    app.activity.ingest(page, 0, 2);
+    assert!(screen(&app, 80, 17)?.contains("Edit summary.txt · Needs approval"));
+    app.activity.observe_edits(&[rexy_protocol::EditSummary {
+        state: rexy_protocol::EditState::Applied,
+        ..pending_edit(42, "summary.txt", "fixture".into())
+    }]);
+    let display = screen(&app, 80, 17)?;
+    assert!(display.contains("Edit summary.txt · Applied"), "{display}");
+    assert!(!display.contains("Needs approval"));
+    Ok(())
+}
+
+#[test]
 fn mixed_activity_colors_the_failure_count_and_failed_row_only() -> io::Result<()> {
     let mut app = App::new(None, Ui::default());
     app.phase = Phase::Running;
@@ -994,16 +1015,14 @@ fn mixed_activity_colors_the_failure_count_and_failed_row_only() -> io::Result<(
             .find(|span| span.content.contains(text))
             .and_then(|span| span.style.fg)
     };
-    assert_eq!(style_for(0, "workspace.replace"), Some(colors.summary));
+    assert_eq!(style_for(0, "1 replacement"), Some(colors.summary));
     assert_eq!(style_for(0, "1 failed"), Some(colors.error));
     assert_eq!(style_for(0, "Toggle"), Some(colors.summary));
     assert_eq!(style_for(1, "Ambiguous"), Some(colors.error));
     Ok(())
 }
 
-#[test]
-fn activity_modes_keep_tool_failures_and_review_prompts_visible() -> io::Result<()> {
-    use crate::activity::ToolVisibility;
+fn app_with_failed_search_and_pending_edit() -> App {
     use rexy_protocol::{ActivityItem, ActivityPage, ActivityRecord, ToolOutcome, WorkStep};
 
     let mut app = App::new(None, crate::ui::Ui::default());
@@ -1025,6 +1044,7 @@ fn activity_modes_keep_tool_failures_and_review_prompts_visible() -> io::Result<
                 name: name.into(),
                 outcome,
                 call_id: None,
+                edit_id: None,
                 summary: None,
             },
         })
@@ -1046,6 +1066,14 @@ fn activity_modes_keep_tool_failures_and_review_prompts_visible() -> io::Result<
         0,
         5,
     );
+    app
+}
+
+#[test]
+fn activity_modes_keep_tool_failures_and_review_prompts_visible() -> io::Result<()> {
+    use crate::activity::ToolVisibility;
+
+    let mut app = app_with_failed_search_and_pending_edit();
     let display = screen(&app, 88, 22)?;
     assert!(display.contains("Waiting for model"), "{display}");
     assert!(
@@ -2010,6 +2038,38 @@ fn picker_shows_selected_session_and_quit_restores_composer() -> io::Result<()> 
 }
 
 #[test]
+fn delegation_review_names_the_tasks_and_both_choices() -> io::Result<()> {
+    let mut app = App::new(None, crate::ui::Ui::default());
+    app.phase = Phase::Ready;
+    app.access = Some(rexy_protocol::AccessRequest {
+        id: "batch".into(),
+        operation: "Two tasks".into(),
+        assignments: vec!["Check parser".into(), "Review API".into()],
+        path: "fixture".into(),
+        revision: None,
+        expected_text: None,
+        replacement: None,
+    });
+    let display = screen(&app, 70, 18)?;
+    assert!(
+        display.contains("Use sub-agents?") && display.contains("Enter Review"),
+        "{display}"
+    );
+    app.access_review = Some(("batch".into(), 0));
+    let display = screen(&app, 70, 18)?;
+    for item in [
+        "Check parser",
+        "Review API",
+        "A Use sub-agents",
+        "D Continue alone",
+    ] {
+        assert!(display.contains(item), "{display}");
+    }
+    assert!(!display.contains("outside access"));
+    Ok(())
+}
+
+#[test]
 fn edit_review_shows_the_diff_and_waits_to_allow_apply() -> io::Result<()> {
     let mut app = App::new(None, crate::ui::Ui::default());
     app.phase = Phase::Ready;
@@ -2019,7 +2079,7 @@ fn edit_review_shows_the_diff_and_waits_to_allow_apply() -> io::Result<()> {
     assert!(
         display
             .lines()
-            .any(|line| line.contains("Edit staged") && line.contains("F3 Review edit")),
+            .any(|line| line.contains("Edit staged") && line.contains("Enter Review")),
         "{display}"
     );
     assert_eq!(display.matches("F3").count(), 1, "{display}");
@@ -2058,7 +2118,7 @@ fn waiting_command_approvals_are_visible_when_the_worker_is_idle() -> io::Result
         display.contains("Waiting for 2 command approvals"),
         "{display}"
     );
-    assert!(display.contains("F2 Review commands"), "{display}");
+    assert!(display.contains("Enter Review"), "{display}");
     assert_eq!(display.matches("F2").count(), 1, "{display}");
 
     app.commands.update(vec![pending(2)]);
@@ -2181,7 +2241,7 @@ fn composer_keeps_one_footer_row_during_command_review() -> io::Result<()> {
             before.lines().take(23).eq(after.lines().take(23)),
             "{after}"
         );
-        assert_eq!(after.matches("F2").count(), 1, "{after}");
+        assert_eq!(after.matches("Enter").count(), 1, "{after}");
     }
     Ok(())
 }
@@ -2802,4 +2862,146 @@ fn pending_edit(id: i64, path: &str, digest: String) -> rexy_protocol::EditSumma
         undo_of: None,
         undo_edits: Vec::new(),
     }
+}
+
+#[test]
+fn pending_input_and_suspended_children_stay_visible_after_a_reply() -> io::Result<()> {
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.question = Some(rexy_protocol::Question {
+        sequence: 10,
+        text: "Which storage?".into(),
+        choices: vec![],
+        blocking: true,
+    });
+    let display = screen(&app, 80, 17)?;
+    assert!(
+        display.contains("Waiting for your answer · Which storage?"),
+        "{display}"
+    );
+    assert!(display.contains("Enter Answer"), "{display}");
+    app.phase = Phase::Running;
+    app.question = Some(rexy_protocol::Question {
+        sequence: 11,
+        text: "Which format should I use for the paid-orders export? I’ll prepare summary.txt while you decide.".into(),
+        choices: vec!["CSV".into(), "JSON".into()],
+        blocking: false,
+    });
+    for width in [64, 80, 110] {
+        let display = screen(&app, width, 17)?;
+        assert!(display.contains("Enter Answer"), "{display}");
+    }
+    app.composer = crate::composer::Composer::at_end("Unsaved work".into());
+    let display = screen(&app, 80, 17)?;
+    assert!(display.contains("Ctrl+P Answer"), "{display}");
+    app.composer = crate::composer::Composer::default();
+    app.phase = Phase::Ready;
+    app.question = None;
+    app.suspended_children = 1;
+    let display = screen(&app, 64, 16)?;
+    assert!(display.contains("1 sub-agent suspended"), "{display}");
+    assert!(display.contains("Enter Review"), "{display}");
+    Ok(())
+}
+
+#[test]
+fn answer_options_wrap_distinct_suffixes_at_split_pane_width() -> io::Result<()> {
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    let prefix = "Use the current production export format with the approved settings for";
+    app.question = Some(rexy_protocol::Question {
+        sequence: 17,
+        text: "Which format?".into(),
+        choices: vec![format!("{prefix} CSV"), format!("{prefix} JSON")],
+        blocking: true,
+    });
+    let (connection, _calls) = crate::connection::Connection::test_requests();
+    app.input(
+        crate::app::Input::Key(crossterm::event::KeyCode::Enter.into()),
+        &connection,
+    )?;
+    let display = screen(&app, 64, 16)?;
+    for label in ["1. Use", "CSV", "2. Use", "JSON", "3. Write another answer"] {
+        assert!(display.contains(label), "{display}");
+    }
+    Ok(())
+}
+
+#[test]
+fn blocking_reply_is_visible_once_in_the_question_and_remains_in_history() -> io::Result<()> {
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    let prompt = "Which format should I send?";
+    app.transcript.push(TranscriptLine::message(
+        19,
+        19,
+        LineKind::Assistant,
+        prompt.into(),
+        MessageMetadata::default(),
+    ));
+    app.question = Some(rexy_protocol::Question {
+        sequence: 17,
+        text: prompt.into(),
+        choices: vec![],
+        blocking: true,
+    });
+    let (connection, _calls) = crate::connection::Connection::test_requests();
+    app.input(
+        crate::app::Input::Key(crossterm::event::KeyCode::Enter.into()),
+        &connection,
+    )?;
+    let display = screen(&app, 80, 20)?;
+    assert_eq!(display.matches(prompt).count(), 1, "{display}");
+    assert_eq!(app.transcript[0].text, prompt);
+    Ok(())
+}
+
+#[test]
+fn live_assignment_keeps_the_composer_and_parent_status_visible() -> io::Result<()> {
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("parent".into());
+    app.phase = Phase::Running;
+    app.composer = Composer::at_end("Keep this draft".into());
+    app.child_reviews = serde_json::from_value(serde_json::json!([
+        {"parent_goal":1, "parent_attempt":1, "child_goal":2, "running":true,"assignment":"Build the frontend"}
+    ]))?;
+    for (width, height) in [(110, 35), (64, 16)] {
+        let display = screen(&app, width, height)?;
+        for item in [
+            "Sub-agent #2 working",
+            "Build the frontend",
+            "Keep this draft",
+        ] {
+            assert!(display.contains(item), "{display}");
+        }
+        assert!(!display.contains("Start once"));
+    }
+    app.child_reviews[0].running = false;
+    assert!(!screen(&app, 110, 35)?.contains("Sub-agent #2 working"));
+    Ok(())
+}
+
+#[test]
+fn live_delegation_shows_scope_before_any_key() -> io::Result<()> {
+    let (connection, calls) = crate::connection::Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("parent".into());
+    app.phase = Phase::Running;
+    app.notice(crate::connection::Notice::Reply(
+        rexy_protocol::Call::Events {session:"parent".into(),after:0},
+        serde_json::json!({
+            "through":1, "more":false,"paused":false,"commands":[],"edits":[],
+            "events":[{"kind":"user","text":"Build both in parallel","sequence":1,"message_id":"u"}],
+            "access":{"id":"proposal","operation":"1 proposed · uses model quota",
+            "path":"fixture","assignments":["Private patch — Build frontend\nstatic/app.js"]}
+        })), &connection)?;
+    for (width, height) in [(110, 35), (64, 16), (36, 16)] {
+        let display = screen(&app, width, height)?;
+        for item in ["static/app.js", "Start once", "Continue alone", "Esc"] {
+            assert!(display.contains(item), "{display}");
+        }
+        assert!(!display.contains("Write a follow-up"), "{display}");
+    }
+    assert!(calls.try_recv().is_err());
+    Ok(())
 }

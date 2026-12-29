@@ -14,7 +14,26 @@ impl App {
         connection: &Connection,
     ) -> io::Result<()> {
         match call {
-            Call::CommandDecide { .. } => {
+            Call::CommandDecide {
+                session,
+                id,
+                decision,
+                ..
+            } => {
+                if self.session.as_ref() != Some(&session) {
+                    return Ok(());
+                }
+                if result["accepted"] == true {
+                    use rexy_protocol::CommandDecision;
+                    let message = match decision {
+                        CommandDecision::Approve => "Approved once",
+                        CommandDecision::Reject => "Rejected",
+                        CommandDecision::Withdraw => "Withdrawn",
+                        CommandDecision::Cancel => "Cancellation requested",
+                        _ => "Approved with saved permission",
+                    };
+                    self.local_notice(format!("Command #{id} · {message}"));
+                }
                 self.commands.deciding = false;
                 self.error = None;
                 self.refresh(connection)?;
@@ -25,7 +44,10 @@ impl App {
                         .save_output(id, serde_json::from_value(result)?);
                 }
             }
-            Call::EditDecide { .. } => {
+            Call::EditDecide { session, .. } => {
+                if self.session.as_ref() != Some(&session) {
+                    return Ok(());
+                }
                 self.edits.deciding = false;
                 self.error = None;
                 self.refresh(connection)?;
@@ -81,8 +103,15 @@ impl App {
             .iter()
             .filter_map(|line| line.edit.as_ref())
             .find(|preview| preview.id == Some(id));
-        if let Some(preview) = preview {
-            let path = preview.patch.path().map(str::to_owned);
+        if preview.is_some()
+            || self
+                .transcript
+                .iter()
+                .any(|line| line.delegated_edit == Some(id))
+        {
+            let path = preview
+                .and_then(|item| item.patch.path())
+                .map(str::to_owned);
             let action = self.edits.open_applied(id, path);
             self.edit_action(action, connection)?;
         }

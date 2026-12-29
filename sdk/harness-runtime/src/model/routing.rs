@@ -104,7 +104,10 @@ impl ToolProfile {
                 | "knowledge.read"
                 | "knowledge.outline"
         );
-        let utility = matches!(name, "session.tool_result" | "session.search_context");
+        let utility = matches!(
+            name,
+            "ask_user" | "session.tool_result" | "session.search_context"
+        );
         match self {
             Self::General => true,
             Self::Answer => false,
@@ -114,7 +117,13 @@ impl ToolProfile {
                     || utility
                     || matches!(
                         name,
-                        "workspace.apply_patch"
+                        "subagent.spawn"
+                            | "subagent.explore"
+                            | "subagent.implement"
+                            | "subagent.wait"
+                            | "subagent.cancel"
+                            | "subagent.steer"
+                            | "workspace.apply_patch"
                             | "workspace.edit"
                             | "workspace.replace"
                             | "knowledge.init"

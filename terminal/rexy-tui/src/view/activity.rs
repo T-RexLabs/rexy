@@ -62,6 +62,27 @@ fn progress(frame: &mut Frame, app: &App, work: &mut Rect, padding: u16) -> Opti
     Some(area)
 }
 
+fn running_agents(
+    frame: &mut Frame,
+    app: &App,
+    status: &WorkStatus<'_>,
+    area: Rect,
+) -> Option<Rect> {
+    let label = status.agents.as_deref()?;
+    if area.is_empty() || (area.height < 3 && !status.label.is_empty()) {
+        return None;
+    }
+    let y = if status.label.is_empty() {
+        area.y + area.height / 2
+    } else {
+        area.bottom() - 1
+    };
+    let text = trim_menu_text(label, usize::from(area.width));
+    let row = Rect::new(area.x, y, u16::try_from(text.width()).ok()?, 1);
+    frame.render_widget(Line::styled(text, muted(&app.ui.theme.surface)), row);
+    Some(row)
+}
+
 /// Record the clickable counts and spinner delay, and return the visible shortcut.
 pub(super) fn render_activity(
     frame: &mut Frame,
@@ -75,13 +96,17 @@ pub(super) fn render_activity(
     if viewport.goal.is_some() && !area.is_empty() {
         viewport.progress = progress(frame, app, &mut area, padding);
     }
+    viewport.agents = running_agents(frame, app, status, area);
     if status.label.is_empty() || area.is_empty() {
         return "";
     }
     let surface = &app.ui.theme.surface;
     let style = phase_style(&app.phase, &app.ui.theme.activity);
     let width = usize::from(area.width);
-    let action = if status.label.width() + status.action.width() + 3 <= width {
+    // Keep the action verb visible when a long question fills the status row.
+    let action = if (app.question.is_some() && width >= status.action.width() + 24)
+        || status.label.width() + status.action.width() + 3 <= width
+    {
         status.action
     } else {
         status.shortcut
@@ -135,6 +160,27 @@ pub(super) fn render_activity(
             ..area
         },
     );
+    if app.pending_label().is_some() && !app.replaying && !app.sending_prompt() {
+        let mut height = 1;
+        if let Some(question) = app
+            .question
+            .as_ref()
+            .filter(|q| !q.choices.is_empty() && app.access.is_none() && area.height > padding + 1)
+        {
+            let options = question.choices.join("   ·   ");
+            let preview = trim_menu_text(&options, width);
+            frame.render_widget(
+                Line::styled(preview, muted(surface)),
+                Rect::new(area.x, area.y + padding + 1, area.width, 1),
+            );
+            height += 1;
+        }
+        viewport.pending = Some(Rect {
+            y: area.y + padding,
+            height,
+            ..area
+        });
+    }
     viewport.redraw_after = status.spinner.as_ref().map(|spinner| spinner.redraw_after);
     if show_action {
         status.shortcut

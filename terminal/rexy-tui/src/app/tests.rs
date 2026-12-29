@@ -422,6 +422,9 @@ fn shift_tab_cycles_modes_and_lua_can_remap_it() -> io::Result<()> {
     key(&mut app, KeyCode::BackTab, KeyModifiers::SHIFT)?;
     assert!(calls.try_recv().is_err());
     key(&mut app, KeyCode::Char('m'), KeyModifiers::ALT)?;
+    assert!(calls.try_recv().is_err());
+    key(&mut app, KeyCode::Down, KeyModifiers::NONE)?;
+    key(&mut app, KeyCode::Enter, KeyModifiers::NONE)?;
     assert!(matches!(
         calls.try_recv().map_err(io::Error::other)?,
         Call::SessionMode {
@@ -474,6 +477,38 @@ fn knowledge_tab_completes_init_without_creating_anything() -> io::Result<()> {
 }
 
 #[test]
+fn delegation_mode_inspects_and_updates_only_the_current_session() -> io::Result<()> {
+    use rexy_protocol::DelegationMode::{Ask, Auto, Manual, Off};
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    app.session = Some("parent".into());
+    for mode in [None, Some(Manual), Some(Ask), Some(Auto), Some(Off)] {
+        let text = mode.map_or_else(
+            || "/delegation".to_owned(),
+            |value| format!("/delegation {}", value.name()),
+        );
+        app.composer = Composer::at_end(text);
+        app.refresh_slash();
+        app.key(KeyCode::Enter.into(), &connection)?;
+        if mode.is_none() {
+            assert!(calls.try_recv().is_err());
+            assert!(app.result.is_some());
+            app.key(KeyCode::Esc.into(), &connection)?;
+            continue;
+        }
+        assert!(matches!(
+            calls.try_recv().map_err(io::Error::other)?,
+            Call::SessionDelegation { session, mode: actual } if session == "parent" && actual == mode
+        ));
+    }
+    app.composer = Composer::at_end("/delegation unknown".into());
+    app.key(KeyCode::Enter.into(), &connection)?;
+    assert!(calls.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
 fn verify_task_asks_the_server_to_verify_this_session_only_when_told() -> io::Result<()> {
     let (connection, calls) = Connection::test_requests();
     let mut app = App::new(None, Ui::default());
@@ -495,10 +530,13 @@ fn verify_task_asks_the_server_to_verify_this_session_only_when_told() -> io::Re
     }
     enter(&mut app, "/verify-task")?;
     assert!(calls.try_recv().is_err());
-    assert!(app
-        .error
-        .as_deref()
-        .is_some_and(|error| error.contains("/verify-task on")));
+    assert!(app.result.is_some());
+    app.key(KeyCode::Down.into(), &connection)?;
+    app.key(KeyCode::Enter.into(), &connection)?;
+    assert!(matches!(
+        calls.try_recv(),
+        Ok(Call::SessionVerification { enabled: false, .. })
+    ));
     Ok(())
 }
 
@@ -550,24 +588,37 @@ fn child_commands_target_the_current_session_and_selected_attempt() -> io::Resul
         serde_json::json!([
             {"parent_goal": 12, "parent_attempt": 3, "goal_id": 19, "status": "queued"},
             {"parent_goal": 12, "parent_attempt": 3, "goal_id": 18, "status": "needs_review", "reply": "Two entries"},
-            {"parent_goal": 12, "parent_attempt": 3, "goal_id": 17, "status": "needs_review", "proposal_attempt": 1}
+            {"parent_goal": 12, "parent_attempt": 3, "goal_id": 17, "status": "needs_review", "proposal_attempt": 1},
+            {"parent_goal": 12, "parent_attempt": 3, "goal_id": 16, "status": "needs_review", "proposal_attempt": 1, "patch_state":"applied","reply":"Ready for review."},
+            {"parent_goal": 12, "parent_attempt": 3, "goal_id": 15, "status": "needs_review", "proposal_attempt": 1, "patch_state":"stale"}
         ]),
     )?;
     let result = app
         .result
         .as_ref()
         .ok_or_else(|| io::Error::other("Missing sub-agent list"))?;
-    assert!(result.text.contains("Sub-agent 19"));
-    assert!(result.text.contains("/inspect-sub-agent 12 3 19"));
-    assert!(result.text.contains("/cancel-sub-agent 12 3 19"));
-    assert!(result.text.contains("Advice · Two entries"));
-    assert!(result
-        .text
-        .contains("/inspect-sub-agent-proposal 12 3 17 1"));
-    assert_eq!(
-        result.text.matches("/inspect-sub-agent-proposal").count(),
-        1
-    );
+    let rows = result
+        .choices
+        .as_ref()
+        .ok_or_else(|| io::Error::other("no child picker"))?
+        .rows();
+    assert_eq!(rows[0].0, "Sub-agent 19");
+    assert!(rows[1].0.contains("Two entries"));
+    assert!(rows[2].0.contains("Patch ready"));
+    assert_eq!(rows[3].0, "Sub-agent 16");
+    assert_eq!(rows[3].1, "Patch applied");
+    assert_eq!(rows[4].1, "Patch outdated");
+    app.key(KeyCode::Down.into(), &connection)?;
+    app.key(KeyCode::Enter.into(), &connection)?;
+    assert!(matches!(
+        calls.try_recv(),
+        Ok(Call::SubAgentThread {
+            goal_id: 12,
+            attempt: 3,
+            child_goal_id: 18,
+            ..
+        })
+    ));
     Ok(())
 }
 
@@ -1083,6 +1134,48 @@ fn mixed_edit_preview_shows_both_colors_and_marks_omissions() -> io::Result<()> 
                 .contains("Alt+D")));
         }
     }
+    Ok(())
+}
+
+#[test]
+fn delegated_edit_links_fetch_the_last_visible_patch_or_the_clicked_patch() -> io::Result<()> {
+    use ratatui_core::{backend::TestBackend, terminal::Terminal};
+    use serde_json::json;
+
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("parent".into());
+    let result = |id, files| {
+        json!({"sequence":id,"kind":"sub_agent_result","sub_agent_goal_id":id,
+        "sub_agent_attempt":1,"parent_goal_id":1,"parent_attempt":1,
+        "status":"patch_applied","edit_diff_id":id,"preview":files})
+    };
+    app.events(
+        serde_json::from_value(json!({
+            "through":3,"more":false,"paused":false,"edits":[],"commands":[],"events":[],
+            "sub_agent_results":[result(2,"index.html · app.js"),result(3,"app.py")]
+        }))?,
+        &connection,
+    )?;
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).map_err(io::Error::other)?;
+    let mut viewport = Viewport::default();
+    terminal
+        .draw(|frame| viewport = crate::view::draw(frame, &app))
+        .map_err(io::Error::other)?;
+    app.viewport = viewport;
+    assert!(app.transcript[0].text.contains("index.html · app.js"));
+    let (x, y) = (0..24)
+        .flat_map(|y| (0..80).map(move |x| (x, y)))
+        .find(|&(x, y)| app.viewport.edit_at(x, y) == Some(2))
+        .ok_or_else(|| io::Error::other("Missing delegated diff link"))?;
+    app.click_transcript(x, y, &connection)?;
+    assert!(matches!(calls.try_recv(), Ok(Call::EditDiff { id: 2, .. })));
+    app.key(KeyCode::Esc.into(), &connection)?;
+    app.input(
+        Input::Key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::ALT)),
+        &connection,
+    )?;
+    assert!(matches!(calls.try_recv(), Ok(Call::EditDiff { id: 3, .. })));
     Ok(())
 }
 
@@ -2104,6 +2197,16 @@ fn copied_session_info_reports_pending_command_reviews() -> io::Result<()> {
     };
     app.context_window_tokens = Some(272_000);
     app.commands.update(vec![command.clone()]);
+    app.suspended_children = 1;
+    for priority in [
+        crate::actions::Priority::Pending,
+        crate::actions::Priority::Commands,
+    ] {
+        let entries = app.command_entries(priority);
+        assert_eq!(entries[0].name, "commands");
+        assert_eq!(entries[1].name, "sub-agents");
+    }
+    app.suspended_children = 0;
     let summary = app
         .session_info()
         .ok_or_else(|| io::Error::other("missing summary"))?;
@@ -2135,7 +2238,10 @@ fn copied_session_info_reports_pending_command_reviews() -> io::Result<()> {
     let summary = app
         .session_info()
         .ok_or_else(|| io::Error::other("missing summary"))?;
-    assert!(summary.contains("Status: Working\n"), "{summary}");
+    assert!(
+        summary.contains("Status: Working · Command review pending\n"),
+        "{summary}"
+    );
 
     command.state = rexy_protocol::CommandState::Rejected;
     app.commands.update(vec![command]);
@@ -2603,5 +2709,208 @@ fn mixed_file_pastes_number_images_in_order_and_reject_invalid_images() -> io::R
         Some(Err(_))
     ));
     assert!(crate::paste::files(&workspace, "explain one.jpg").is_none());
+    Ok(())
+}
+
+#[test]
+fn slash_suggests_frequent_actions_and_finds_the_full_catalog_by_prefix() {
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Ready;
+    let entries = app.slash_entries("");
+    assert_eq!(entries.len(), 6);
+    assert!(!entries.iter().any(|entry| entry.name == "reload-ui"));
+    app.phase = Phase::Running;
+    assert_eq!(app.slash_entries("").len(), 8);
+    let entries = app.slash_entries("reload");
+    assert_eq!(
+        crate::actions::slash_matches("reload", &entries)[0].name,
+        "reload-ui"
+    );
+}
+
+#[test]
+fn pending_decisions_are_discoverable_and_opening_never_grants_access() -> io::Result<()> {
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Running;
+    app.session = Some("parent".into());
+    app.access = Some(rexy_protocol::AccessRequest {
+        id: "proposal".into(),
+        operation: "Delegate".into(),
+        assignments: vec!["Review".into()],
+        path: "fixture".into(),
+        revision: None,
+        expected_text: None,
+        replacement: None,
+    });
+    app.key(KeyCode::Enter.into(), &connection)?;
+    assert!(app.access_review.is_some());
+    app.key(KeyCode::Esc.into(), &connection)?;
+    app.question = Some(rexy_protocol::Question {
+        sequence: 17,
+        text: "Which storage?".into(),
+        choices: vec!["SQLite".into()],
+        blocking: false,
+    });
+    app.key(KeyCode::Enter.into(), &connection)?;
+    let palette = app
+        .palette
+        .as_ref()
+        .ok_or_else(|| io::Error::other("missing decisions"))?;
+    let entries = app.command_entries(palette.priority);
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].title, "Review sub-agent request");
+    app.key(KeyCode::Esc.into(), &connection)?;
+    app.composer = Composer::from_draft("Draft text".into(), 5);
+    app.open_command_palette();
+    app.input(Input::Paste("approve".into()), &connection)?;
+    app.key(KeyCode::Enter.into(), &connection)?;
+    assert!(app.access_review.is_some());
+    app.key(KeyCode::Esc.into(), &connection)?;
+    app.access = None;
+    app.open_command_palette();
+    app.key(KeyCode::Enter.into(), &connection)?;
+    app.key(KeyCode::Down.into(), &connection)?;
+    app.key(KeyCode::Enter.into(), &connection)?;
+    app.input(Input::Paste("JSON".into()), &connection)?;
+    assert!(calls.try_recv().is_err());
+    app.key(KeyCode::Enter.into(), &connection)?;
+    assert!(
+        matches!(calls.try_recv(),Ok(Call::Answer {question:17, session, text}) if session=="parent" && text=="JSON")
+    );
+    assert_eq!(app.composer.text, "Draft text");
+    assert_eq!(app.composer.cursor, 5);
+    Ok(())
+}
+
+#[test]
+fn queue_after_current_prepares_the_draft_without_submitting_it() -> io::Result<()> {
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Running;
+    app.session = Some("parent".into());
+    app.composer = Composer::at_end("Review the tests".into());
+    app.open_command_palette();
+    app.input(Input::Paste("queue-next".into()), &connection)?;
+    app.key(KeyCode::Enter.into(), &connection)?;
+    assert_eq!(app.composer.text, "/queue-next Review the tests");
+    assert!(calls.try_recv().is_err());
+    app.key(KeyCode::Enter.into(), &connection)?;
+    assert!(matches!(calls.try_recv(),Ok(Call::SendAfter{text,..}) if text=="Review the tests"));
+    Ok(())
+}
+
+fn export_question() -> rexy_protocol::Question {
+    rexy_protocol::Question {
+        sequence: 17,
+        text: "Which format?".into(),
+        choices: vec!["CSV".into(), "JSON".into()],
+        blocking: true,
+    }
+}
+
+#[test]
+fn blocking_question_focuses_once_after_the_run_ends() -> io::Result<()> {
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("parent".into());
+    app.phase = Phase::Running;
+    app.update_question(Some(export_question()));
+    assert!(app.result.is_none());
+    app.phase = Phase::Ready;
+    app.update_question(Some(export_question()));
+    assert!(app.result.is_some());
+    app.key(KeyCode::Esc.into(), &connection)?;
+    app.update_question(Some(export_question()));
+    assert!(app.result.is_none());
+    app.key(KeyCode::Enter.into(), &connection)?;
+    assert!(calls.try_recv().is_err());
+    app.key(KeyCode::Char('2').into(), &connection)?;
+    assert!(
+        matches!(calls.try_recv(), Ok(Call::Answer { question:17, session, text }) if session=="parent" && text=="JSON")
+    );
+    app.update_question(Some(export_question()));
+    assert!(app.result.is_none());
+    assert!(calls.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn answer_draft_survives_back_and_later_only_for_the_same_question() -> io::Result<()> {
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("parent".into());
+    app.phase = Phase::Ready;
+    app.update_question(Some(export_question()));
+    app.input(Input::Paste("Use JSON.".into()), &connection)?;
+    for key in [
+        KeyCode::Left,
+        KeyCode::Esc,
+        KeyCode::Esc,
+        KeyCode::Enter,
+        KeyCode::Char('3'),
+    ] {
+        app.key(key.into(), &connection)?;
+    }
+    let editor = app
+        .choice_editor()
+        .ok_or_else(|| io::Error::other("missing draft"))?;
+    assert_eq!(editor.text, "Use JSON.");
+    assert_eq!(editor.cursor, 8);
+    app.update_question(Some(rexy_protocol::Question {
+        sequence: 18,
+        choices: Vec::new(),
+        ..export_question()
+    }));
+    assert!(app
+        .choice_editor()
+        .is_some_and(|editor| editor.text.is_empty()));
+    app.key(KeyCode::Char('2').into(), &connection)?;
+    assert!(calls.try_recv().is_err());
+    app.key(KeyCode::Enter.into(), &connection)?;
+    assert!(matches!(calls.try_recv(), Ok(Call::Answer {question:18, text, ..}) if text=="2"));
+    Ok(())
+}
+
+#[test]
+fn a_question_during_typing_keeps_focus_and_requires_an_explicit_destination() -> io::Result<()> {
+    let (connection, calls) = Connection::test_requests();
+    let mut app = App::new(None, Ui::default());
+    app.session = Some("parent".into());
+    app.phase = Phase::Ready;
+    app.composer = Composer::at_end("Draft".into());
+    app.update_question(Some(export_question()));
+    app.key(KeyCode::Char('2').into(), &connection)?;
+    assert_eq!(app.composer.text, "Draft2");
+    app.key(KeyCode::Enter.into(), &connection)?;
+    assert!(calls.try_recv().is_err());
+    app.key(KeyCode::Esc.into(), &connection)?;
+    assert_eq!(app.composer.text, "Draft2");
+    app.key(KeyCode::Enter.into(), &connection)?;
+    app.key(KeyCode::Enter.into(), &connection)?;
+    assert!(matches!(calls.try_recv(),Ok(Call::Answer {question:17, text,..}) if text=="Draft2"));
+    assert!(calls.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn scheduled_child_wait_does_not_turn_into_a_failure() -> io::Result<()> {
+    let mut app = App::new(None, Ui::default());
+    app.phase = Phase::Running;
+    for (sequence, kind) in [(1, "suspended"), (2, "ended")] {
+        let event = serde_json::from_value(serde_json::json!({
+            "sequence":sequence, "kind":kind, "reason":"subagent_wait"
+        }))?;
+        app.append_event(event, sequence, false);
+    }
+    assert!(app.phase == Phase::WaitingForAgent);
+    app.update_question(Some(rexy_protocol::Question {
+        blocking: false,
+        ..export_question()
+    }));
+    assert_eq!(
+        app.pending_label().as_deref(),
+        Some("Waiting for sub-agent results · 1 question")
+    );
     Ok(())
 }

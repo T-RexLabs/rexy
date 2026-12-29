@@ -17,6 +17,8 @@ use std::{
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "providers/coding_checks.rs"]
 mod coding_checks;
+#[path = "providers/delegation.rs"]
+mod delegation;
 #[path = "providers/knowledge.rs"]
 mod knowledge;
 #[path = "providers/native.rs"]
@@ -28,6 +30,8 @@ mod programs;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "providers/qualification.rs"]
 mod qualification;
+#[path = "providers/questions.rs"]
+mod questions;
 #[path = "providers/routing.rs"]
 mod routing;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -788,6 +792,47 @@ fn run_session(
     );
     wait_for_reply(&mut call, &format!("reply from {provider}"))?;
     Ok(())
+}
+
+fn workspace_store(state: &Path) -> Result<harness_store::Store, Failure> {
+    let database = fs::read_dir(state)?
+        .filter_map(Result::ok)
+        .find(|entry| {
+            entry.file_name().to_str().is_some_and(|name| {
+                name.strip_prefix("workspace-")
+                    .and_then(|name| name.strip_suffix(".sqlite3"))
+                    .is_some_and(|digest| digest.len() == 64)
+            })
+        })
+        .ok_or("Missing task database")?;
+    Ok(harness_store::Store::open_read_only(database.path())?)
+}
+
+fn session_fixture() -> Result<(tempfile::TempDir, TcpListener, Server, Call), Failure> {
+    session_with_settings("")
+}
+
+fn session_with_settings(
+    extra: &str,
+) -> Result<(tempfile::TempDir, TcpListener, Server, Call), Failure> {
+    let root = tempfile::tempdir()?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()).replacen(
+            "return {",
+            &format!("return {{{extra}"),
+            1,
+        ),
+    )?;
+    let project = root.path().join("project");
+    fs::create_dir(&project)?;
+    let (server, mut call) = connect(root.path(), &project, &config, false)?;
+    call("initialize", json!({"version":VERSION}))?;
+    call("session.open", json!({"session":"shared"}))?;
+    Ok((root, listener, server, call))
 }
 
 fn connect(
@@ -1868,8 +1913,9 @@ fn serve_targeted_edit(listener: &TcpListener, legacy_replacement: &str) -> Resu
     let (connection, _, body) = read_provider_request(listener)?;
     let projection = model_projection(&body)?.to_string();
     assert!(projection.contains("approval_required"));
-    assert!(projection
-        .contains("Press F3, select the edit, press Enter to open the diff, then A to apply."));
+    assert!(projection.contains(
+        "Open Review diff, or select the edit in F3 and press Enter. Press A in the diff to apply."
+    ));
     reply(
         connection,
         json!({"finish":"reply","text":"The paragraph change is ready to review."}),
@@ -4035,19 +4081,9 @@ fn autonomous_task(case: TaskCase) -> Result<(), Failure> {
 fn assert_task_executions(state: &Path, updates: &[Value], bundled: bool) -> Result<(), Failure> {
     use harness_store::{
         verification::{CheckerExecution, ExecutionStatus},
-        Store, Verdict,
+        Verdict,
     };
-    let database = fs::read_dir(state)?
-        .filter_map(Result::ok)
-        .find(|entry| {
-            entry.file_name().to_str().is_some_and(|name| {
-                name.strip_prefix("workspace-")
-                    .and_then(|name| name.strip_suffix(".sqlite3"))
-                    .is_some_and(|digest| digest.len() == 64)
-            })
-        })
-        .ok_or("Missing task database")?;
-    let store = Store::open_read_only(database.path())?;
+    let store = workspace_store(state)?;
     let goal = updates
         .last()
         .and_then(|update| update["goal_id"].as_i64())
@@ -5300,7 +5336,7 @@ fn improvement_drafts_and_preview_inherit_the_selected_session_model_by_default(
 
 #[test]
 fn advisory_request_is_isolated_and_runs_alongside_its_parent() -> Result<(), Failure> {
-    const PRIVATE: &str = "parent-only-marker";
+    const PRIVATE: &str = "Use sub-agents to check parent-only-marker";
     const ADVICE: &str = "The excerpt has two entries.";
     let root = tempfile::tempdir()?;
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
@@ -5316,6 +5352,10 @@ fn advisory_request_is_isolated_and_runs_alongside_its_parent() -> Result<(), Fa
         })?;
     call("initialize", json!({"version":VERSION}))?;
     call("session.open", json!({"session":"shared"}))?;
+    call(
+        "session.delegation",
+        json!({"session":"shared","mode":"ask"}),
+    )?;
     call(
         "session.send",
         json!({"session":"shared","message_id":"scope","text":PRIVATE}),
@@ -5342,6 +5382,7 @@ fn advisory_request_is_isolated_and_runs_alongside_its_parent() -> Result<(), Fa
     ]});
     write_openai_stream(connection, "openai-fixture", &spawn.to_string())?;
 
+    delegation::decide(&mut call, true, 1)?;
     // Neither response is released until both workers have reached the provider.
     let first = read_provider_request(&listener).map_err(|e| format!("first {e}"))?;
     let second = read_provider_request(&listener).map_err(|e| format!("second {e}"))?;
