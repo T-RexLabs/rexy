@@ -204,3 +204,33 @@ extension ConversationTests {
         XCTAssertEqual(transcript.rows.first?.operations.count, 500)
     }
 }
+
+extension ConversationTests {
+    private func page(_ json: String) throws -> EventPage {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(EventPage.self, from: Data(json.utf8))
+    }
+
+    func testResumedReplyKeepsItsRequestAndActivity() throws {
+        var transcript = Transcript()
+        transcript.receive(try page("""
+        {"through":4,"more":false,"paused":true,"events":[
+          {"sequence":1,"kind":"user","text":"Which rule wins?"},
+          {"sequence":2,"kind":"tool","name":"workspace.read","outcome":"succeeded"},
+          {"sequence":3,"kind":"suspended","reason":"user_paused"},
+          {"sequence":4,"kind":"ended"}]}
+        """))
+        transcript.receive(try page("""
+        {"through":8,"more":false,"events":[
+          {"sequence":5,"kind":"started"},
+          {"sequence":6,"kind":"tool","name":"workspace.search","outcome":"succeeded"},
+          {"sequence":7,"kind":"assistant","text":"The last rule."},
+          {"sequence":8,"kind":"ended"}]}
+        """))
+        XCTAssertEqual(transcript.messages.map(\.sequence), [1, 2, 3, 6, 7])
+        XCTAssertEqual(transcript.rows.map(\.id), [1, 2, 7])
+        XCTAssertEqual(transcript.rows[1].operations.map(\.sequence), [2, 6])
+        XCTAssertEqual(ConversationRow.reviewRequest(at: transcript.rows.count - 1, in: transcript.rows)?.sequence, 1)
+    }
+}

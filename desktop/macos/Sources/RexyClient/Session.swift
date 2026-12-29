@@ -21,6 +21,20 @@ public struct Event: Decodable, Identifiable, Sendable {
     public let reason: String?
     public let detail: String?
     public let messageId: String?
+    public private(set) var outcome: String?
+    public private(set) var toolLabel: String?
+    public private(set) var toolSummary: String?
+
+    fileprivate mutating func describe(_ record: EventPage.Activity.Record, call: EventPage.Activity.Call?) {
+        outcome = record.outcome ?? outcome
+        toolSummary = record.summary
+        if call?.name == name { toolLabel = call?.label }
+    }
+
+    public var isProviderFailure: Bool {
+        needsProviderSignIn || (reason?.hasPrefix("provider_") == true && reason != "provider_retry_scheduled")
+    }
+
     public var id: Int64 { sequence }
 
     public var needsProviderSignIn: Bool {
@@ -31,8 +45,28 @@ public struct Event: Decodable, Identifiable, Sendable {
 public struct EventPage: Decodable, Sendable {
     public struct Conversation: Decodable, Sendable { public let waiting: Int }
     public let conversation: Conversation?
-    public struct Activity: Decodable, Sendable { public struct Work: Decodable, Sendable {}
+    public struct Activity: Decodable, Sendable {
+        public struct Work: Decodable, Sendable {
+            public let step: String?
+            public let name: String?
+        }
+        struct Call: Decodable, Sendable {
+            let id: String
+            let name: String
+            let label: String?
+        }
+        struct Record: Decodable, Sendable {
+            let sequence: Int64
+            let kind: String
+            let name: String?
+            let outcome: String?
+            let callId: String?
+            let summary: String?
+        }
+        let toolCalls: [Call]?
+        let records: [Record]?
         public let work: Work?
+        public let summarizing: Bool?
     }
     public let activity: Activity?
     public let paused: Bool?
@@ -51,6 +85,7 @@ public struct Transcript: Sendable {
     public private(set) var rows: [ConversationRow] = []
     public private(set) var messages: [Event] = []
     public private(set) var draft: String?
+    private var calls: [String: EventPage.Activity.Call] = [:]
     private var stopped: Event?
     private var replaying = false
 
@@ -68,13 +103,27 @@ public struct Transcript: Sendable {
         replaying = page.more
         // Draft changes can arrive without a new durable event.
         draft = page.draft
-        for event in page.events where event.sequence > cursor {
+        // A dispatch and its result can arrive on separate pages or finish out of order.
+        for call in page.activity?.toolCalls ?? [] { calls[call.id] = call }
+        var records: [Int64: EventPage.Activity.Record] = [:]
+        for record in page.activity?.records ?? [] where record.kind == "tool" {
+            records[record.sequence] = record
+        }
+        for var event in page.events where event.sequence > cursor {
+            if event.kind == "tool", let record = records[event.sequence], record.name == event.name {
+                let call = record.callId.flatMap { calls.removeValue(forKey: $0) }
+                event.describe(record, call: call)
+            }
             // A suspended run also emits "ended". Only a new turn supersedes its retry.
             switch event.kind {
             case "suspended":
-                let provider = event.reason?.hasPrefix("provider_") == true && event.reason != "provider_retry_scheduled"
-                stopped = provider || event.needsProviderSignIn ? event : nil
-            case "started", "user", "assistant":
+                stopped = event.isProviderFailure ? event : nil
+            case "started", "assistant", "user":
+                // Leave the suspension in history, but join the resumed work to the same question.
+                if event.kind != "user", let last = rows.last?.first, last.kind == "suspended",
+                   last.reason == "user_paused" || last.reason == "provider_retry_scheduled" || last.isProviderFailure {
+                    rows.removeLast()
+                }
                 stopped = nil
             default:
                 break
