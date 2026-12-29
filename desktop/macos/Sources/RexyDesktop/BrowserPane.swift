@@ -13,13 +13,12 @@ struct BrowserPane: View {
     let tabID: UUID
     @Bindable var browser: BrowserModel
     @FocusState private var addressFocused: Bool
-    @State private var inspecting = false
     @State private var reference: NSImage?
     @State private var compare = false
 
     var body: some View {
         VStack(spacing: 0) {
-            addressBar
+            addressBar.disabled(browser.noteEditor != nil)
                 .overlay(alignment: .bottomLeading) {
                     if browser.loading { ProgressView(value: browser.progress).progressViewStyle(.linear) }
                 }
@@ -63,7 +62,12 @@ struct BrowserPane: View {
                     if browser.guides, let info = browser.layout, let target = browser.history.current, !target.isRegion {
                         LayoutGuides(info: info, target: target, previewing: browser.previewing)
                     }
-                    SelectionCanvas(tabID: tabID, surface: browser)
+                    SelectionCanvas(tabID: tabID, surface: browser, previewDrag: browser.previewDrag,
+                                    previewing: browser.previewing, rendered: browser.renderedFrames)
+                        .overlay {
+                            WebAnnotationMenu(browser: browser, tabID: tabID, model: model)
+                                .allowsHitTesting(browser.noteEditor == nil)
+                        }
                 }
             }
             .clipped()
@@ -71,11 +75,16 @@ struct BrowserPane: View {
             .frame(maxWidth: .infinity)
             .background(FlightDeck.background)
             Hairline()
-            footer
+            footer.disabled(browser.noteEditor != nil)
         }
         .onAppear { addressFocused = !browser.pageLoaded && !browser.loading }
         .onChange(of: model.tabs.focusAddress) { addressFocused = true }
-        .onDisappear { browser.cancelLookup(); if browser.previewing { browser.preview(nil) } }
+        .onDisappear {
+            // The tab owns the paused preview. Replaying it while WebKit is between
+            // windows measures a transient viewport and can invalidate a valid pin.
+            browser.cancelLookup()
+            browser.previewDrag(nil)
+        }
         .sheet(isPresented: $compare) {
             VStack {
                 HStack {
@@ -88,32 +97,37 @@ struct BrowserPane: View {
     }
 
     private var addressBar: some View {
-        HStack(spacing: 10) {
-            Button { browser.webView.goBack() } label: { Image(systemName: "chevron.left") }
+        HStack(spacing: 3) {
+            Button { browser.webView.goBack() } label: { Image(systemName: "chevron.left").frame(width: 27, height: 30) }
                 .disabled(!browser.canGoBack).help("Back")
-            Button { browser.webView.goForward() } label: { Image(systemName: "chevron.right") }
+            Button { browser.webView.goForward() } label: { Image(systemName: "chevron.right").frame(width: 27, height: 30) }
                 .disabled(!browser.canGoForward).help("Forward")
             Button {
-                if browser.loading { browser.stopLoading() } else { browser.webView.reload() }
-            } label: { Image(systemName: browser.loading ? "xmark" : "arrow.clockwise") }
+                if browser.loading { browser.stopLoading() } else { browser.reload() }
+            } label: { Image(systemName: browser.loading ? "xmark" : "arrow.clockwise").frame(width: 27, height: 30) }
                 .disabled(!browser.loading && !browser.pageLoaded)
                 .help(browser.loading ? "Stop loading" : "Reload")
                 .accessibilityLabel(browser.loading ? "Stop loading" : "Reload")
             HStack {
-                Image(systemName: !addressFocused && browser.webView.hasOnlySecureContent &&
-                      browser.webView.url?.scheme == "https" && browser.address == browser.webView.url?.absoluteString
-                      ? "lock" : "globe").foregroundStyle(FlightDeck.muted)
+                // Reserve the same width as the actions menu to center the origin.
+                Color.clear.frame(width: 16, height: 1)
                 TextField("Website address", text: $browser.address)
                     .font(FlightDeck.TypeScale.secondary)
+                    // Changing text alignment during focus transfer can replace the field editor.
                     .focused($addressFocused)
-                    .opacity(addressFocused ? 1 : 0.001)
+                    .foregroundStyle(addressFocused ? FlightDeck.text : Color.clear)
                     .overlay {
                         if !addressFocused {
-                            Text(verbatim: browser.displayAddress).font(.body).lineLimit(1)
-                                .truncationMode(.middle).allowsHitTesting(false)
+                            HStack(spacing: 7) {
+                                Image(systemName: browser.webView.hasOnlySecureContent &&
+                                      browser.webView.url?.scheme == "https" && browser.address == browser.webView.url?.absoluteString
+                                      ? "lock" : "globe")
+                                    .font(FlightDeck.TypeScale.caption).foregroundStyle(FlightDeck.muted)
+                                Text(verbatim: browser.displayAddress).lineLimit(1).truncationMode(.middle)
+                            }
+                            .font(FlightDeck.TypeScale.secondary).allowsHitTesting(false).accessibilityHidden(true)
                         }
                     }
-                    .multilineTextAlignment(addressFocused ? .leading : .center)
                     .textFieldStyle(.plain)
                     .onSubmit { addressFocused = false; browser.navigate() }
                     .onKeyPress(.tab) {
@@ -140,34 +154,37 @@ struct BrowserPane: View {
                     ForEach(browser.recentSites.origins, id: \.self) { origin in
                         Button(origin) { browser.address = origin; browser.navigate() }
                     }
-                    Button("Clear Recent Sites") {
-                        browser.recentSites.clear()
-                    }
+                    Button("Clear Recent Sites") { browser.recentSites.clear() }
                 } label: { Image(systemName: "ellipsis") }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().tint(FlightDeck.muted)
                 .accessibilityLabel("Browser actions and recent sites")
             }
-            .padding(8)
-            .background(FlightDeck.background, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
+            .padding(.horizontal, 10).frame(height: 30)
+            .background(FlightDeck.background, in: RoundedRectangle(cornerRadius: 8))
             .overlay {
-                RoundedRectangle(cornerRadius: FlightDeck.Radius.compact)
-                    .stroke(addressFocused ? FlightDeck.working : .clear)
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(addressFocused ? FlightDeck.working : FlightDeck.rule)
                     .allowsHitTesting(false)
             }
+            .padding(.horizontal, 6)
             Button {
                 addressFocused = false
                 browser.picking.toggle()
             } label: {
-                Label("Annotate", systemImage: "cursorarrow")
+                HStack(spacing: 5) {
+                    PickTool.select.icon.scaleEffect(0.86)
+                    Text("Annotate")
+                }
                     .font(FlightDeck.TypeScale.secondary)
                     .fixedSize()
-                    .padding(8)
+                    .padding(.horizontal, 10).frame(height: 30)
                     .foregroundStyle(browser.picking ? FlightDeck.accent : FlightDeck.text)
                     .background(browser.picking ? FlightDeck.accent.opacity(0.1) : FlightDeck.panel,
                                 in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
                     .overlay(RoundedRectangle(cornerRadius: FlightDeck.Radius.compact).strokeBorder(
                         browser.picking ? FlightDeck.accent.opacity(0.42) : .clear))
             }
+            .accessibilityLabel("Annotate")
             .help(browser.picking ? "Exit annotation mode" : "Annotate page")
             .disabled(!browser.pageLoaded)
             .accessibilityAddTraits(browser.picking ? .isSelected : [])
@@ -175,7 +192,8 @@ struct BrowserPane: View {
         .buttonStyle(.plain)
         .font(FlightDeck.TypeScale.icon)
         .padding(.horizontal, 14)
-        .frame(height: 46)
+        .frame(height: 48)
+        .background(FlightDeck.panel.opacity(0.44))
     }
 
     private var footer: some View {
@@ -202,27 +220,36 @@ struct BrowserPane: View {
                         Button { model.execute(.find(label)) } label: { Image(systemName: "doc.text.magnifyingglass") }
                             .buttonStyle(.plain).help("Find this text in project source")
                     }
-                    Button { inspecting.toggle() } label: { Image(systemName: "ruler") }
-                        .buttonStyle(.plain).help("Inspect layout and navigate the DOM")
-                        .popover(isPresented: $inspecting) {
+                    Button { browser.inspecting.toggle() } label: { Image(systemName: "ruler") }
+                        .buttonStyle(.plain).accessibilityLabel("Inspect").help("Inspect layout and navigate the DOM")
+                        .popover(isPresented: $browser.inspecting) {
                             LayoutDetails(browser: browser, info: info, selection: selection)
                         }
-                    if selection.offset != .zero || selection.proposedSize != nil {
-                        Button(browser.previewing ? "Reset" : "Preview") {
+                    if selection.editableText != nil {
+                        Button { model.editPageText(browser, tabID: tabID, selection: selection) } label: {
+                            Image(systemName: "character.cursor.ibeam")
+                        }
+                        .buttonStyle(.plain).accessibilityLabel("Edit text").help("Edit text")
+                    }
+                    if selection.hasChanges {
+                        Button(browser.previewing ? "Original" : "Preview") {
                             browser.preview(browser.previewing ? nil : selection)
-                        }.buttonStyle(.plain)
+                        }
+                        .buttonStyle(.plain)
+                        .help(browser.previewing ? "Show the original element and keep the other previews" : "Show the proposed change on the page")
                     }
                 }
+                let saved = model.attachedNote(on: browser.surfaceID, for: selection)
                 Button {
-                    edit(selection)
+                    model.editNote(saved ?? browser.annotation(tabID: tabID, selection: selection))
                 } label: {
-                    Label("Note · \(selection.tag)", systemImage: "plus.bubble")
+                    Label(saved?.note.isEmpty == false ? "Edit note" : "Comment", systemImage: "bubble.left")
                         .foregroundStyle(FlightDeck.accent).lineLimit(1)
                 }
                 .buttonStyle(.plain)
             }
             Spacer()
-            Menu("\(browser.zoom)%") {
+            Menu {
                 Button("Reset to Actual Size") { browser.zoom = 100 }
                     .keyboardShortcut("0")
                     .disabled(browser.zoom == 100)
@@ -230,30 +257,35 @@ struct BrowserPane: View {
                 Picker("Zoom", selection: $browser.zoom) {
                     ForEach([75, 90, 100, 110, 125, 150], id: \.self) { Text("\($0)%").tag($0) }
                 }
+            } label: {
+                Text("\(browser.zoom)%")
             }
             .fixedSize()
             .help("Page zoom")
             .accessibilityLabel("Page zoom, \(browser.zoom) percent")
             Button {
-                model.showNotes()
+                model.review.showingDraft.toggle()
             } label: {
-                Label("\(model.annotations.count)", systemImage: "bubble.left")
+                let count = model.annotations.count
+                if model.layout == .workspace && count > 0 {
+                    Label(count == 1 ? "Review 1 note" : "Review \(count) notes", systemImage: "bubble.left")
+                        .foregroundStyle(FlightDeck.accent).fixedSize()
+                } else {
+                    Label("\(count)", systemImage: "bubble.left")
+                }
             }
             .buttonStyle(.plain).help("Review annotations")
+            .disabled(browser.noteEditor != nil || model.annotations.isEmpty)
         }
         .menuStyle(.borderlessButton).tint(FlightDeck.muted)
-        .menuIndicator(.hidden)
+        .menuIndicator(.visible)
         .fixedSize(horizontal: false, vertical: true)
-        .font(.callout)
+        .font(FlightDeck.TypeScale.secondary)
         .foregroundStyle(FlightDeck.muted)
         .padding(.horizontal, 14)
-        .frame(height: 36)
+        .frame(height: FlightDeck.Spacing.footer)
     }
 
-    private func edit(_ selection: SurfaceSelection) {
-        model.editor = Annotation(tabID: tabID, surfaceID: browser.surfaceID,
-                                  selection: selection, origin: browser.webView.url)
-    }
 }
 
 private struct ComparisonSnapshot: View {

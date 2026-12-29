@@ -215,7 +215,7 @@ struct AttachmentStrip: View {
                         }
                     }
                     .help(pin.note.isEmpty ? pin.targetTitle : pin.note)
-                    Button { model.editor = pin } label: { Image(systemName: "pencil") }
+                    Button { model.editNote(pin) } label: { Image(systemName: "pencil") }
                         .accessibilityLabel("Edit annotation \(label)")
                     Button { model.remove(pin) } label: { Image(systemName: "xmark") }
                         .accessibilityLabel("Remove attachment \(label)")

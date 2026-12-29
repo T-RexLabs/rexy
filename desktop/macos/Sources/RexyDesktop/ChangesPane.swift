@@ -141,7 +141,7 @@ struct DraftReview: View {
                     } label: { Image(systemName: "scope") }
                         .accessibilityLabel("Locate attachment \(number)").help("Show in workspace")
                 }
-                Button { model.editor = pin } label: { Image(systemName: "pencil") }
+                Button { model.editNote(pin) } label: { Image(systemName: "pencil") }
                     .accessibilityLabel("Edit attachment \(number)").help("Edit note")
                 Button { model.remove(pin) } label: { Image(systemName: "trash") }
                     .help("Remove from draft")

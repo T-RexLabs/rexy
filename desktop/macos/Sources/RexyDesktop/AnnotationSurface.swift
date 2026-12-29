@@ -12,11 +12,23 @@ enum PickTool: String, CaseIterable {
         }
     }
 
-    var symbol: String {
+    @ViewBuilder var icon: some View {
         switch self {
-        case .select: "cursorarrow"
-        case .comment: "bubble.left"
-        case .region: "viewfinder"
+        case .select:
+            Path { path in
+                path.move(to: CGPoint(x: 2, y: 2))
+                path.addLine(to: CGPoint(x: 15, y: 7.5))
+                path.addLine(to: CGPoint(x: 9, y: 9))
+                path.addLine(to: CGPoint(x: 7.5, y: 15))
+                path.closeSubpath()
+            }
+            .stroke(style: StrokeStyle(lineWidth: 1.4, lineJoin: .round))
+            .frame(width: 18, height: 18)
+        case .comment: Image(systemName: "bubble.left")
+        case .region:
+            RoundedRectangle(cornerRadius: 2)
+                .stroke(style: StrokeStyle(lineWidth: 1.3, lineCap: .round, dash: [5, 8.15], dashPhase: 2.5))
+                .frame(width: 14, height: 14)
         }
     }
 }
@@ -57,29 +69,38 @@ extension AnnotationSurface {
         history.record(current.nudged(by: delta))
     }
 
-    func pick(start: CGPoint, delta: CGSize, in viewport: CGSize, comment: @escaping (SurfaceSelection) -> Void) {
+    func pick(start: CGPoint, delta: CGSize, in viewport: CGSize,
+              onMove: ((SurfaceSelection) -> Void)? = nil, comment: @escaping (SurfaceSelection) -> Void) {
         guard picking else { return }
         cancelLookup()
         issue = nil
         let moved = hypot(delta.width, delta.height) >= 4
         if moved, tool == .select, let value = history.current, let corner = value.corner(at: start) {
-            history.record(value.resize(corner: corner, by: delta))
+            let resized = value.resize(corner: corner, by: delta)
+            history.record(resized)
+            onMove?(resized)
             return
         }
         if moved, tool == .select, let value = history.current, !value.isRegion,
            value.destination.contains(start) {
-            history.record(value.moved(by: delta))
+            let changed = value.moved(by: delta)
+            history.record(changed)
+            onMove?(changed)
             return
         }
         let region = tool == .region ? CGRect(origin: start, size: delta) : nil
         inspect(at: start, in: viewport, region: region) { [weak self] result in
             guard let self else { return }
             guard let result else {
-                self.issue = region == nil ? self.missedTarget : "Draw a region at least 5 points wide and high."
+                if self.issue == nil {
+                    self.issue = region == nil ? self.missedTarget : "Draw a region at least 5 points wide and high."
+                }
                 return
             }
             if self.tool == .select && moved {
-                self.history.record(result.moved(by: delta))
+                let changed = result.moved(by: delta)
+                self.history.record(changed)
+                onMove?(changed)
             } else {
                 self.history.record(result)
             }

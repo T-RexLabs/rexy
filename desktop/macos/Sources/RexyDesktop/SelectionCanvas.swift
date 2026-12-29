@@ -1,16 +1,66 @@
 import RexyClient
 import SwiftUI
 
+struct AnnotationPin: Identifiable {
+    let annotation: Annotation
+    let number: Int
+    let center: CGPoint
+    var id: UUID { annotation.id }
+
+    static func layout(_ notes: [Annotation], on surface: UUID, size: CGSize,
+                       selected: SurfaceSelection?, rendered: [Int: CGRect] = [:]) -> [AnnotationPin] {
+        var pins = [AnnotationPin]()
+        for (index, note) in notes.enumerated() {
+            guard note.surfaceID == surface, let target = note.selection?.resized(to: size) else { continue }
+            let frame: CGRect
+            if let id = target.webTargetID {
+                frame = rendered[id] ?? (selected?.webTargetID == id ? (selected?.destination ?? target.destination) : target.destination)
+            } else {
+                frame = target == selected ? target.destination : target.bounds
+            }
+            let x = max(14, min(frame.maxX, size.width - 14))
+            let y = max(14, min(frame.minY >= 36 ? frame.minY - 22 : frame.minY + 16, size.height - 14))
+            let center = position(near: CGPoint(x: x, y: y), width: size.width, avoiding: pins)
+            pins.append(AnnotationPin(annotation: note, number: index + 1, center: center))
+        }
+        return pins
+    }
+
+    // Keep adjacent pins separately clickable when targets share a corner.
+    private static func position(near anchor: CGPoint, width: CGFloat, avoiding pins: [AnnotationPin]) -> CGPoint {
+        let neighbors = pins.filter { abs($0.center.y - anchor.y) < 27 }
+        for step in 0...neighbors.count {
+            let offset = CGFloat(step) * 30
+            for x in [anchor.x - offset, anchor.x + offset] where x >= 14 && x <= width - 14 {
+                if neighbors.allSatisfy({ abs($0.center.x - x) >= 27 }) {
+                    return CGPoint(x: x, y: anchor.y)
+                }
+            }
+        }
+        return anchor
+    }
+}
+
 @MainActor
 struct SelectionCanvas<Surface: AnnotationSurface>: View {
     @EnvironmentObject private var model: DesktopModel
     let tabID: UUID
     let surface: Surface
     var floatingTools = true
+    var previewDrag: ((SurfaceSelection?) -> Void)?
+    var previewing = false
+    var rendered: [Int: CGRect] = [:]
+
+    private func frame(for target: SurfaceSelection) -> CGRect {
+        if drag == nil, let id = target.webTargetID, let frame = rendered[id] { return frame }
+        return target.destination
+    }
     @GestureState private var drag: DragGesture.Value?
     @FocusState private var focused: Bool
     @State private var cancelled = false
     @State private var measuring = false
+
+    private var browser: BrowserModel? { surface as? BrowserModel }
 
     var body: some View {
         GeometryReader { proxy in
@@ -19,7 +69,10 @@ struct SelectionCanvas<Surface: AnnotationSurface>: View {
                     .contentShape(Rectangle())
                     .gesture(gesture(in: proxy.size))
                     .simultaneousGesture(TapGesture(count: 2).onEnded {
-                        if let current = surface.history.current { edit(current) }
+                        guard let current = surface.history.current else { return }
+                        if let browser, browser.tool == .select, current.editableText != nil {
+                            model.editPageText(browser, tabID: tabID, selection: current)
+                        } else { edit(current) }
                     })
                     .onContinuousHover { phase in
                         guard drag == nil else { return }
@@ -37,25 +90,45 @@ struct SelectionCanvas<Surface: AnnotationSurface>: View {
                     .accessibilityLabel("Annotation canvas")
                     .accessibilityHint("V to move, C to comment, R to mark a region, Escape to exit.")
                 outlines(in: proxy.size).allowsHitTesting(false)
-                if let value = preview, drag == nil,
+                if let value = preview, drag == nil, browser?.noteEditor == nil,
                    !model.annotations.contains(where: {
                        $0.surfaceID == surface.surfaceID && $0.selection?.resized(to: proxy.size) == value
                    }) {
                     noteButton(for: value, in: proxy.size)
                 }
                 pins(in: proxy.size)
-                if floatingTools {
+                if floatingTools, browser?.noteEditor == nil {
                     let toTop = surface.history.current?.prefersTopPalette(in: proxy.size) == true
                     AnnotationPalette(surface: surface) { focused = true }
-                        .padding(.vertical, 12)
+                        .padding(.vertical, 24)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: toTop ? .top : .bottom)
                         .opacity(drag == nil ? 1 : 0)
                         .allowsHitTesting(drag == nil)
                 }
+                if let browser, drag == nil, !measuring || browser.noteEditor != nil {
+                    WebAnnotationOverlay(browser: browser, size: proxy.size, selected: surface.history.current,
+                                         rendered: rendered)
+                }
             }
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
-            .onAppear { focused = true }
+            .onAppear {
+                focused = true
+                // The workspace can be resized while this tab is hidden.
+                if let viewport = surface.history.current?.viewport, viewport != proxy.size {
+                    surface.sizeChanged(proxy.size)
+                }
+            }
+            .onChange(of: browser?.noteEditor?.id) { if browser?.noteEditor == nil { focused = true } }
             .onChange(of: proxy.size) { surface.sizeChanged(proxy.size) }
+            .onChange(of: drag?.translation) {
+                guard let previewDrag else { return }
+                if let drag, !cancelled, surface.tool == .select,
+                   hypot(drag.translation.width, drag.translation.height) >= 4 {
+                    previewDrag(preview)
+                } else {
+                    previewDrag(nil)
+                }
+            }
             .onChange(of: drag == nil) { if drag == nil { cancelled = false } }
         }
     }
@@ -71,10 +144,19 @@ struct SelectionCanvas<Surface: AnnotationSurface>: View {
         }
         guard key.modifiers.intersection([.command, .control, .option]).isEmpty else { return .ignored }
         let step: CGFloat = key.modifiers.contains(.shift) ? 10 : 1
+        func nudge(_ delta: CGSize) {
+            surface.nudge(delta)
+            if let value = surface.history.current { stage(value) }
+        }
         switch key.key {
         case .escape:
-            if drag != nil {
+            if browser?.inspecting == true {
+                browser?.inspecting = false
+            } else if model.review.showingDraft {
+                model.review.showingDraft = false
+            } else if drag != nil {
                 cancelled = true
+                previewDrag?(nil)
                 surface.cancelLookup()
             } else {
                 surface.picking = false
@@ -82,10 +164,10 @@ struct SelectionCanvas<Surface: AnnotationSurface>: View {
         case "v": surface.tool = .select
         case "c": surface.tool = .comment
         case "r": surface.tool = .region
-        case .leftArrow: surface.nudge(CGSize(width: -step, height: 0))
-        case .rightArrow: surface.nudge(CGSize(width: step, height: 0))
-        case .upArrow: surface.nudge(CGSize(width: 0, height: -step))
-        case .downArrow: surface.nudge(CGSize(width: 0, height: step))
+        case .leftArrow: nudge(CGSize(width: -step, height: 0))
+        case .rightArrow: nudge(CGSize(width: step, height: 0))
+        case .upArrow: nudge(CGSize(width: 0, height: -step))
+        case .downArrow: nudge(CGSize(width: 0, height: step))
         case .return:
             if let value = surface.history.current { edit(value) }
         default: return .ignored
@@ -99,12 +181,19 @@ struct SelectionCanvas<Surface: AnnotationSurface>: View {
             .onChanged { _ in focused = true }
             .onEnded { value in
                 guard !cancelled else { return }
-                surface.pick(start: value.startLocation, delta: value.translation, in: size, comment: edit)
+                surface.pick(start: value.startLocation, delta: value.translation, in: size, onMove: stage, comment: edit)
             }
     }
 
+    private func stage(_ value: SurfaceSelection) {
+        guard let browser, value.hasChanges, value.webTargetID != nil, tabID == model.tabs.active.id,
+              model.attachedNote(on: browser.surfaceID, for: value) == nil else { return }
+        model.stageWebChange(browser.annotation(tabID: tabID, selection: value), in: browser)
+    }
+
     private func edit(_ value: SurfaceSelection) {
-        model.editor = surface.annotation(tabID: tabID, selection: value)
+        model.editNote(model.attachedNote(on: surface.surfaceID, for: value)
+            ?? surface.annotation(tabID: tabID, selection: value))
     }
 
     private var preview: SurfaceSelection? {
@@ -127,51 +216,56 @@ struct SelectionCanvas<Surface: AnnotationSurface>: View {
             if !rect.isNull {
                 box(rect, color: FlightDeck.working, dashed: true)
                 Text("\(Int(rect.width)) × \(Int(rect.height)) preview pt")
-                    .font(.caption.monospaced().bold())
+                    .font(FlightDeck.TypeScale.caption.monospaced().weight(.semibold))
                     .padding(5)
                     .foregroundStyle(FlightDeck.background)
                     .background(FlightDeck.working, in: RoundedRectangle(cornerRadius: 4))
                     .offset(x: max(0, min(rect.minX, size.width - 175)), y: max(0, rect.minY - 25))
             }
         } else {
-            if drag == nil, let hover = surface.hover, hover.bounds != preview?.bounds {
-                box(hover.bounds, color: FlightDeck.working.opacity(0.7))
+            if drag == nil, let hover = surface.hover, hover.bounds != preview?.bounds,
+               hover.bounds != preview?.destination {
+                box(hover.bounds, color: FlightDeck.accent.opacity(0.85), dashed: true)
+            }
+            if let id = model.review.highlightedNote,
+               let target = model.annotations.first(where: { $0.id == id && $0.surfaceID == surface.surfaceID })?.selection {
+                box(frame(for: target.resized(to: size)), color: FlightDeck.working, dashed: true)
             }
             if let value = preview {
                 if measuring, let hover = surface.hover, hover.bounds != value.bounds {
                     let gap = value.gap(to: hover)
                     Text("↔ \(Int(gap.width))   ↕ \(Int(gap.height)) \(value.unit.rawValue)")
-                        .font(.caption.monospaced()).padding(5)
+                        .font(FlightDeck.TypeScale.caption.monospaced()).padding(5)
                         .background(FlightDeck.background, in: RoundedRectangle(cornerRadius: 4))
                         .offset(x: max(0, min(hover.bounds.minX, size.width - 156)),
                                 y: max(0, min(hover.bounds.midY, size.height - 30)))
                 }
-                if value.offset != .zero || value.proposedSize != nil {
+                if (drag != nil || measuring || !previewing), value.offset != .zero || value.proposedSize != nil {
                     box(value.bounds, color: FlightDeck.working, dashed: true)
                 }
-                box(value.destination, color: FlightDeck.accent)
-                let rect = value.destination
+                let rect = frame(for: value)
+                box(rect, color: FlightDeck.accent)
                 if rect.width >= 12, rect.height >= 12 {
                     ForEach(0..<4, id: \.self) { i in
                         Rectangle().fill(FlightDeck.text)
                             .overlay(Rectangle().strokeBorder(FlightDeck.accent, lineWidth: 1.5))
-                            .frame(width: 7, height: 7)
+                            .frame(width: 8, height: 8)
                             .position(x: i % 2 == 0 ? rect.minX : rect.maxX,
                                       y: i < 2 ? rect.minY : rect.maxY)
                     }
                 }
-                let move = value.offset == .zero ? "" : "  Δ \(value.delta) \(value.unit.rawValue)"
-                Text(value.tag + move + value.sizeDescription)
-                    .font(.caption.monospaced().bold())
-                    .lineLimit(1)
-                    .padding(5)
-                    .foregroundStyle(FlightDeck.background)
-                    .background(FlightDeck.accent, in: RoundedRectangle(cornerRadius: 4))
-                    .fixedSize()
-                    .frame(maxWidth: min(230, size.width), alignment: .leading)
-                    .clipped()
-                    .offset(x: max(0, min(rect.minX, size.width - 230)),
-                            y: rect.minY >= 30 ? rect.minY - 30 : min(rect.maxY + 3, max(0, size.height - 25)))
+                if browser == nil || drag != nil || measuring {
+                    let move = value.offset == .zero ? "" : "  Δ \(value.delta) \(value.unit.rawValue)"
+                    Text(value.tag + move + value.sizeDescription)
+                        .font(FlightDeck.TypeScale.caption.monospaced().weight(.semibold))
+                        .lineLimit(1)
+                        .padding(.horizontal, 6).padding(.vertical, 3)
+                        .foregroundStyle(FlightDeck.background)
+                        .background(FlightDeck.accent, in: RoundedRectangle(cornerRadius: 4))
+                        .frame(maxWidth: size.width, alignment: .leading)
+                        .padding(.leading, max(0, min(rect.minX, size.width - 230)))
+                        .offset(y: rect.minY >= 27 ? rect.minY - 27 : min(rect.maxY + 5, max(0, size.height - 25)))
+                }
             }
         }
     }
@@ -179,16 +273,16 @@ struct SelectionCanvas<Surface: AnnotationSurface>: View {
     private func box(_ rect: CGRect, color: Color, dashed: Bool = false) -> some View {
         Rectangle()
             .fill(color.opacity(dashed ? 0.08 : 0.025))
-            .overlay(Rectangle().stroke(color, style: StrokeStyle(lineWidth: 1.25, dash: dashed ? [5, 4] : [])))
+            .overlay(Rectangle().stroke(color, style: StrokeStyle(lineWidth: dashed ? 1 : 2, dash: dashed ? [5, 4] : [])))
             .frame(width: rect.width, height: rect.height)
             .offset(x: rect.minX, y: rect.minY)
     }
 
     private func noteButton(for value: SurfaceSelection, in size: CGSize) -> some View {
-        let rect = value.destination
+        let rect = frame(for: value)
         return Button { edit(value) } label: {
             Image(systemName: "plus.bubble.fill")
-                .font(.system(size: 17))
+                .font(FlightDeck.TypeScale.icon)
                 .foregroundStyle(FlightDeck.background)
                 .frame(width: 29, height: 29)
                 .background(FlightDeck.accent, in: Circle())
@@ -202,22 +296,21 @@ struct SelectionCanvas<Surface: AnnotationSurface>: View {
     }
 
     private func pins(in size: CGSize) -> some View {
-        ForEach(Array(model.annotations.enumerated()), id: \.element.id) { index, pin in
-            if pin.surfaceID == surface.surfaceID, let frame = pin.selection?.resized(to: size).destination {
-                Button { model.editor = pin } label: {
-                    Text("\(index + 1)").font(.caption.bold())
-                        .frame(width: 24, height: 24)
-                        .foregroundStyle(FlightDeck.background)
-                        .background(FlightDeck.accent, in: Circle())
-                        .overlay(Circle().strokeBorder(FlightDeck.text.opacity(0.65)))
-                        .shadow(radius: 3)
-                }
-                .help(pin.note.isEmpty ? pin.context : pin.note)
-                .accessibilityLabel("Edit note \(index + 1), \(pin.label)")
-                .buttonStyle(.plain)
-                .position(x: max(12, min(frame.maxX, size.width - 12)),
-                          y: max(12, min(frame.minY >= 32 ? frame.minY - 20 : frame.minY + 16, size.height - 12)))
+        ForEach(AnnotationPin.layout(model.annotations, on: surface.surfaceID, size: size, selected: preview, rendered: rendered)) { pin in
+            let shape = UnevenRoundedRectangle(topLeadingRadius: 13, bottomLeadingRadius: 5,
+                                               bottomTrailingRadius: 13, topTrailingRadius: 13)
+            Button { model.editNote(pin.annotation) } label: {
+                Text("\(pin.number)").font(FlightDeck.TypeScale.caption.weight(.medium))
+                    .frame(width: 26, height: 26)
+                    .foregroundStyle(FlightDeck.background)
+                    .background(FlightDeck.accent, in: shape)
+                    .overlay(shape.strokeBorder(FlightDeck.text.opacity(0.65)))
+                    .shadow(color: .black.opacity(0.2), radius: 3, y: 2)
             }
+            .help(pin.annotation.note.isEmpty ? pin.annotation.targetTitle : pin.annotation.note)
+            .accessibilityLabel("Edit note \(pin.number), \(pin.annotation.targetTitle)")
+            .buttonStyle(.plain)
+            .position(pin.center)
         }
     }
 
@@ -228,38 +321,41 @@ struct AnnotationPalette<Surface: AnnotationSurface>: View {
     let surface: Surface
     var focusCanvas: () -> Void = {}
 
+    private var separator: some View {
+        Rectangle().fill(FlightDeck.text.opacity(0.16)).frame(width: 1, height: 19).padding(.horizontal, 3)
+    }
+
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 3) {
             ForEach(PickTool.allCases, id: \.self) { tool in
                 Button {
                     surface.tool = tool
                     focusCanvas()
                 } label: {
-                    Image(systemName: tool.symbol)
-                        .frame(width: 32, height: 30)
+                    tool.icon
+                        .frame(width: 36, height: 34)
                         .foregroundStyle(surface.tool == tool ? FlightDeck.background : FlightDeck.text)
                         .background(surface.tool == tool ? FlightDeck.accent : .clear,
-                                    in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
+                                    in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
                 }
                 .accessibilityLabel(tool.rawValue)
                 .help("\(tool.rawValue) (\(tool.shortcut))")
                 .accessibilityAddTraits(surface.tool == tool ? .isSelected : [])
             }
-            Divider()
-            Button { surface.undo(); focusCanvas() } label: { Image(systemName: "arrow.uturn.backward").frame(width: 28) }
-                .disabled(!surface.history.canUndo).help("Undo selection or move (⌘Z)")
-            Button { surface.redo(); focusCanvas() } label: { Image(systemName: "arrow.uturn.forward").frame(width: 28) }
-                .disabled(!surface.history.canRedo).help("Redo selection or move (⇧⌘Z)")
-            Divider()
-            Button { surface.picking = false } label: { Image(systemName: "xmark").frame(width: 28) }
+            separator
+            Button { surface.undo(); focusCanvas() } label: { Image(systemName: "arrow.uturn.backward").frame(width: 36, height: 34).contentShape(Rectangle()) }
+                .disabled(!surface.history.canUndo).help("Undo selection or change (⌘Z)")
+            Button { surface.redo(); focusCanvas() } label: { Image(systemName: "arrow.uturn.forward").frame(width: 36, height: 34).contentShape(Rectangle()) }
+                .disabled(!surface.history.canRedo).help("Redo selection or change (⇧⌘Z)")
+            separator
+            Button { surface.picking = false } label: { Image(systemName: "xmark").frame(width: 36, height: 34).contentShape(Rectangle()) }
                 .help("Exit annotation mode")
         }
         .buttonStyle(.plain)
-        .frame(height: 32)
         .padding(6)
-        .font(.system(size: 15))
+        .font(FlightDeck.TypeScale.icon)
         .background(FlightDeck.field.opacity(0.97), in: RoundedRectangle(cornerRadius: FlightDeck.Radius.palette))
         .overlay(RoundedRectangle(cornerRadius: FlightDeck.Radius.palette).stroke(FlightDeck.line.opacity(0.55)))
-        .shadow(color: .black.opacity(0.32), radius: 8, y: 3)
+        .shadow(color: .black.opacity(0.28), radius: 12, y: 5)
     }
 }
