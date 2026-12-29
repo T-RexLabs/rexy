@@ -160,6 +160,24 @@ extension DesktopModel {
         }
     }
 
+    /// A draft created before setup can outlive setup in a different folder.
+    /// Use the same transfer as first connection. Never send or replay history.
+    func connectUnassignedDraft(in url: URL, id: String) {
+        guard localDraft, !busy, root == url, sessionID == id, previous.isEmpty,
+              let session = sessions.first(where: { $0.id == id }),
+              session.activityMs == nil, session.preview == nil,
+              let slot = historyDefaults.string(forKey: "desktop.defaultConnection") else { return }
+        connecting = true
+        Task {
+            let setup = try? await restoredConnection(slot)
+            connecting = false
+            guard let setup, localDraft, root == url, sessionID == id, previous.isEmpty,
+                  transcript.messages.isEmpty, !disconnected,
+                  historyDefaults.string(forKey: "desktop.defaultConnection") == slot else { return }
+            openProject(url, offline: false, setup: setup, requested: UUID().uuidString, moving: true)
+        }
+    }
+
     private func restoredConnection(_ slot: String) async throws -> Setup {
         let parts = slot.split(separator: "-", maxSplits: 1)
         guard let raw = parts.first, let provider = Provider(rawValue: String(raw)) else {

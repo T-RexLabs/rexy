@@ -709,6 +709,18 @@ extension ProjectRestorationTests {
         XCTAssertEqual(resumed.annotations.first?.image, "sample")
         XCTAssertEqual(resumed.message, model.message)
         XCTAssertTrue(resumed.transcript.messages.isEmpty)
+
+        // Setup in another folder can leave an unusable default. Keep the
+        // standalone draft local if that connection cannot be verified.
+        defaults.set("unknown-provider", forKey: "desktop.defaultConnection")
+        resumed.connectUnassignedDraft(in: try XCTUnwrap(resumed.root), id: try XCTUnwrap(resumed.sessionID))
+        XCTAssertTrue(resumed.connecting)
+        try await waitForProject(resumed)
+        XCTAssertTrue(resumed.localDraft)
+        XCTAssertFalse(resumed.showingProviders)
+        XCTAssertEqual(resumed.sessionID, model.sessionID)
+        XCTAssertEqual(resumed.message, model.message)
+        XCTAssertTrue(resumed.transcript.messages.isEmpty)
         resumed.options.plan = false
         resumed.annotations = []
         resumed.draft = ""

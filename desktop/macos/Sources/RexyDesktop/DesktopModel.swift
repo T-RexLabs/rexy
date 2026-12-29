@@ -573,6 +573,11 @@ final class DesktopModel: ObservableObject {
                 if moving { checkpointDrafts() }
                 if showReview { showEdits() }
                 await previous?.close()
+                if local && !moving && !retry {
+                    // Finish installing the saved draft before transferring it.
+                    // openProject's defer releases the connection lock first.
+                    Task { self.connectUnassignedDraft(in: url, id: initial.session) }
+                }
             } catch {
                 await candidate?.close()
                 if workspace == nil, sessionID != nil { connectionIssue = error.localizedDescription }
