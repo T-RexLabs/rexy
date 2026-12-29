@@ -46,6 +46,9 @@ pub struct EditSummary {
     pub state: EditState,
     /// Additional status or recovery information.
     pub detail: Option<String>,
+    /// Original edit reversed by this operator action, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo_of: Option<i64>,
 }
 
 /// A bounded page of edits with recorded attribution to a task.

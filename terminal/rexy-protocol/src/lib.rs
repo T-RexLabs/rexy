@@ -630,6 +630,22 @@ pub enum Call {
         /// Digest shown with the saved diff.
         digest: String,
     },
+    /// Compare applied edits in one conversation with their original file images.
+    #[serde(rename = "edit.changes")]
+    EditChanges {
+        /// Owning desktop conversation.
+        session: String,
+    },
+    /// Reverse a saved edit, a conversation file or one displayed change.
+    #[serde(rename = "edit.undo")]
+    EditUndo {
+        /// Owning desktop conversation.
+        session: String,
+        /// Scope and identity of the displayed change.
+        target: UndoTarget,
+        /// Unique request identifier for safe retries.
+        request: String,
+    },
     /// Prepare a new reviewed edit that reverses an applied edit.
     #[serde(rename = "edit.revert")]
     EditRevert {
@@ -1508,4 +1524,26 @@ pub fn write_frame(writer: &mut impl Write, message: &impl Serialize) -> io::Res
     frame.push(b'\n');
     writer.write_all(&frame)?;
     writer.flush()
+}
+
+/// An operator can select only recorded content. No replacement bytes cross this boundary.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum UndoTarget {
+    /// Reverse one complete applied edit.
+    Edit {
+        /// Recorded edit ID.
+        id: i64,
+        /// Immutable edit digest.
+        digest: String,
+    },
+    /// Revert a file or a single block in the conversation comparison.
+    File {
+        /// Project-relative file from edit.changes.
+        path: String,
+        /// Digest of the recorded images and displayed blocks.
+        digest: String,
+        /// Zero-based block index. Omit for the entire file.
+        section: Option<usize>,
+    },
 }

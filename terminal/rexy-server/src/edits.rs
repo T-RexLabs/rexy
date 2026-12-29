@@ -9,6 +9,7 @@ macro_rules! indexed_codes {
     ($prefix:literal; $($index:literal)*) => { [$(concat!($prefix, $index)),*] };
 }
 
+mod changes;
 pub(crate) mod implementation;
 mod patch;
 mod replace;

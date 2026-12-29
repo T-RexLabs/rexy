@@ -449,6 +449,17 @@ impl Server {
                 self.worker.unpark();
                 Ok(json!({ "accepted": accepted }))
             }
+            Call::EditChanges { session } => {
+                self.require_review_session(&session)?;
+                self.edits
+                    .changes(&session)
+                    .map_err(|error| edit_error(&*error))
+            }
+            Call::EditUndo {
+                session,
+                target,
+                request,
+            } => self.undo(&session, &target, &request),
             call @ (Call::CommandDecide { .. }
             | Call::CommandOutput { .. }
             | Call::TaskEdits { .. }
@@ -486,6 +497,37 @@ impl Server {
             | Call::ModelCatalogSnapshot { .. }
             | Call::Subscribe { .. } => Err(rpc_error(-32600, "Invalid session method")),
         }
+    }
+
+    fn undo(
+        &mut self,
+        session: &str,
+        target: &rexy_protocol::UndoTarget,
+        request: &str,
+    ) -> Result<Value, RemoteError> {
+        self.require_review_session(session)?;
+        let mode = crate::mode::get(&self.store, session).map_err(|error| store_error(&error))?;
+        if !matches!(
+            mode,
+            rexy_protocol::WorkspaceMode::EditFiles | rexy_protocol::WorkspaceMode::Review
+        ) || std::env::var_os("REXY_DESKTOP").is_none_or(|value| value != "1")
+            || std::env::var_os("REXY_CHAT_ONLY").is_some_and(|value| value == "1")
+        {
+            return Err(rpc_error(
+                -32006,
+                "Choose file access that permits edits in this project.",
+            ));
+        }
+        crate::mode::set_idle(&mut self.store, session, mode).map_err(|error| match error {
+            Error::RetryBusy => {
+                rpc_error(-32006, "Finish the current request before undoing changes.")
+            }
+            _ => store_error(&error),
+        })?;
+        self.edits
+            .undo(session, target, request, mode)
+            .map_err(|error| edit_error(&*error))?
+            .map_err(|message| rpc_error(-32005, message))
     }
 
     fn change_mode(

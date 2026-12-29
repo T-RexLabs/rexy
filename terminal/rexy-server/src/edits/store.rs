@@ -21,7 +21,7 @@ pub(crate) struct Edit {
     pub(super) action: String,
 }
 
-const SUMMARY: &str = "id, path, digest, state, detail";
+const SUMMARY: &str = "id, path, digest, state, detail, action";
 
 pub(crate) fn path(database: &Path) -> PathBuf {
     database.with_extension("sqlite3-edits")
@@ -56,7 +56,7 @@ pub(super) fn task_list(
         [path(database).to_string_lossy().as_ref()],
     )?;
     let mut statement = connection.prepare(
-        "SELECT e.id, e.path, e.digest, e.state, e.detail
+        "SELECT e.id, e.path, e.digest, e.state, e.detail, e.action
          FROM ledger.edits e
          JOIN actions a ON a.id = e.action AND a.session_id = e.session
          JOIN model_turns t ON t.session_id = a.session_id AND t.input_sequence = a.turn_input_sequence
@@ -201,6 +201,26 @@ impl Ledger {
             .optional()
     }
 
+    // Approval order can differ from proposal order. Stream the full history,
+    // including edits older than the 32 entries in a transcript update.
+    pub(super) fn applied(
+        &self,
+        session: &str,
+        mut visit: impl FnMut(Plan, Option<String>) -> Result<(), crate::Failure>,
+    ) -> Result<(), crate::Failure> {
+        let mut query = self.connection.prepare(
+            "SELECT e.id,e.digest,e.patch,e.state,e.action,b.metadata
+             FROM edits e LEFT JOIN edit_review_base b ON b.edit = e.id
+             WHERE e.session = ?1 AND e.state = 'applied' AND instr(e.action, ?2) != 1
+             ORDER BY e.resolved_at,e.id",
+        )?;
+        let mut rows = query.query(params![session, super::PROPOSAL_ACTION])?;
+        while let Some(row) = rows.next()? {
+            visit(decode(row)?.plan, row.get(5)?)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn list(&self, session: &str) -> rusqlite::Result<Vec<EditSummary>> {
         let sql = format!(
             "SELECT {SUMMARY} FROM edits WHERE session = ?1 AND instr(action, ?2) != 1
@@ -309,6 +329,12 @@ fn summary(row: &Row<'_>) -> rusqlite::Result<EditSummary> {
         digest: row.get(2)?,
         state,
         detail: row.get(4)?,
+        undo_of: row
+            .get_ref(5)?
+            .as_str()?
+            .strip_prefix("desktop-undo-edit-")
+            .and_then(|rest| rest.split_once('-'))
+            .and_then(|(id, _)| id.parse().ok()),
     })
 }
 

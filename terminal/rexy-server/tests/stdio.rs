@@ -6516,3 +6516,132 @@ Move up"#,
         .is_some_and(|text| text.contains("Git")));
     Ok(())
 }
+
+#[test]
+fn desktop_undo_and_combined_changes_preserve_other_work() -> Result<()> {
+    use rexy_protocol::{UndoTarget, WorkspaceMode};
+    use sha2::{Digest, Sha256};
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start_configured(root.path(), "project", 0, &[], |command| {
+        command.env("REXY_DESKTOP", "1");
+    })?;
+    let file = root.path().join("project/test.txt");
+    let original = "one\nkeep\nthree\n";
+    fs::write(&file, original)?;
+    let switch = |mode| Call::SessionMode {
+        session: "test".into(),
+        mode,
+    };
+    let changes = Call::EditChanges {
+        session: "test".into(),
+    };
+    let undo = |target, nonce: u64| Call::EditUndo {
+        session: "test".into(),
+        target,
+        request: format!("{nonce:032x}"),
+    };
+    server.open("test")?;
+    server.call(&switch(WorkspaceMode::Plan))?;
+    server.call(&switch(WorkspaceMode::EditFiles))?;
+    let mut cursor = 0;
+    for (n, content) in ["ONE\nkeep\nthree\n", "ONE\nkeep\nTHREE", "ONE\nkeep\nLAST"]
+        .iter()
+        .enumerate()
+    {
+        let revision = format!("{:x}", Sha256::digest(fs::read(&file)?));
+        let input =
+            json!({"path":"test.txt","content":content,"revision":revision,"preview":false});
+        server.send("test", &format!("edit-{n}"), &format!(":edit {input}"))?;
+        cursor = server.until("test", cursor, |_, events| ended(events))?.0;
+    }
+    let history = server.history("test", cursor)?;
+    let last = &history.edits[0];
+    let reverse = undo(
+        UndoTarget::Edit {
+            id: last.id,
+            digest: last.digest.clone(),
+        },
+        1,
+    );
+    server.call(&switch(WorkspaceMode::Plan))?;
+    assert!(server.call(&reverse).is_err());
+    server.call(&switch(WorkspaceMode::EditFiles))?;
+    let receipt = server.call(&reverse)?;
+    assert_eq!(server.call(&reverse)?, receipt);
+    assert_eq!(
+        server.history("test", cursor)?.edits[0].undo_of,
+        Some(last.id)
+    );
+    assert_eq!(fs::read_to_string(&file)?, "ONE\nkeep\nTHREE");
+    let net = server.call(&changes)?;
+    assert_eq!(net[0]["blocks"].as_array().map(Vec::len), Some(2), "{net}");
+    let target = |row: &Value, section| UndoTarget::File {
+        path: "test.txt".into(),
+        digest: row["digest"].as_str().unwrap_or_default().into(),
+        section,
+    };
+    let revert = undo(target(&net[0], Some(0)), 2);
+    fs::write(&file, "changed elsewhere")?;
+    assert!(server.call(&revert).is_err());
+    assert_eq!(fs::read_to_string(&file)?, "changed elsewhere");
+    assert!(server.call(&changes)?[0]["blocked"].is_string());
+    fs::write(&file, "ONE\nkeep\nTHREE")?;
+    server.call(&revert)?;
+    assert_eq!(fs::read_to_string(&file)?, "one\nkeep\nTHREE");
+    assert!(server.call(&undo(target(&net[0], Some(1)), 3)).is_err());
+    let latest = server.call(&changes)?;
+    server.call(&switch(WorkspaceMode::Review))?;
+    let pending = server.call(&undo(target(&latest[0], None), 4))?;
+    assert_eq!(fs::read_to_string(&file)?, "one\nkeep\nTHREE");
+    let summary = server.history("test", cursor)?.edits[0].clone();
+    assert_eq!(pending["id"], summary.id);
+    server.call(&Call::EditDecide {
+        session: "test".into(),
+        id: summary.id,
+        digest: summary.digest,
+        approve: true,
+    })?;
+    assert_eq!(fs::read_to_string(&file)?, original);
+    assert_eq!(server.call(&changes)?, json!([]));
+    Ok(())
+}
+
+#[test]
+fn desktop_reverting_a_new_file_still_requires_review() -> Result<()> {
+    use rexy_protocol::{EditState, UndoTarget, WorkspaceMode};
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start_configured(root.path(), "project", 0, &[], |command| {
+        command.env("REXY_DESKTOP", "1");
+    })?;
+    server.open("test")?;
+    for mode in [WorkspaceMode::Plan, WorkspaceMode::EditFiles] {
+        server.call(&Call::SessionMode {
+            session: "test".into(),
+            mode,
+        })?;
+    }
+    server.send(
+        "test",
+        "create",
+        r#":edit {"path":"new.txt","content":"new","preview":false}"#,
+    )?;
+    let cursor = server.until("test", 0, |_, events| ended(events))?.0;
+    let original = server.history("test", cursor)?.edits[0].clone();
+    assert_eq!(original.state, EditState::Applied);
+    server.call(&Call::EditUndo {
+        session: "test".into(),
+        target: UndoTarget::Edit {
+            id: original.id,
+            digest: original.digest,
+        },
+        request: "0123456789abcdef0123456789abcdef".into(),
+    })?;
+    let pending = server.history("test", cursor)?.edits[0].clone();
+    assert_eq!(pending.state, EditState::Pending);
+    assert_eq!(pending.undo_of, Some(original.id));
+    assert_eq!(
+        fs::read_to_string(root.path().join("project/new.txt"))?,
+        "new"
+    );
+    Ok(())
+}
