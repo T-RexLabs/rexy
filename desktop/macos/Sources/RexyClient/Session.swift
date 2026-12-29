@@ -22,6 +22,10 @@ public struct Event: Decodable, Identifiable, Sendable {
     public let detail: String?
     public let messageId: String?
     public var id: Int64 { sequence }
+
+    public var needsProviderSignIn: Bool {
+        reason == "provider_unauthorized" || reason == "chatgpt_account_needs_attention"
+    }
 }
 
 public struct EventPage: Decodable, Sendable {
@@ -47,14 +51,34 @@ public struct Transcript: Sendable {
     public private(set) var rows: [ConversationRow] = []
     public private(set) var messages: [Event] = []
     public private(set) var draft: String?
+    private var stopped: Event?
+    private var replaying = false
+
+    public var providerFailure: Event? { replaying ? nil : stopped }
+
+    public mutating func didRetry(_ sequence: Int64) {
+        // A new failure can arrive before the previous resume receipt.
+        if stopped?.sequence == sequence { stopped = nil }
+    }
 
     public init() {}
 
     public mutating func receive(_ page: EventPage) {
         guard page.through >= cursor else { return }
+        replaying = page.more
         // Draft changes can arrive without a new durable event.
         draft = page.draft
         for event in page.events where event.sequence > cursor {
+            // A suspended run also emits "ended". Only a new turn supersedes its retry.
+            switch event.kind {
+            case "suspended":
+                let provider = event.reason?.hasPrefix("provider_") == true && event.reason != "provider_retry_scheduled"
+                stopped = provider || event.needsProviderSignIn ? event : nil
+            case "started", "user", "assistant":
+                stopped = nil
+            default:
+                break
+            }
             if ["user", "assistant", "tool", "suspended"].contains(event.kind) {
                 messages.append(event)
                 ConversationRow.append(event, to: &rows)
