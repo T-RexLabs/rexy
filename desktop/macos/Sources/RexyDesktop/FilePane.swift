@@ -33,8 +33,8 @@ struct FilePane: View {
                     Text(file?.lastPathComponent ?? model.root?.lastPathComponent ?? "Files")
                         .lineLimit(1).truncationMode(.middle).help(file?.path ?? "")
                 }
-                if let file {
-                    Button { NSWorkspace.shared.activateFileViewerSelecting([file]) } label: {
+                if file != nil {
+                    Button { model.runCommand(.revealFile) } label: {
                         Image(systemName: "folder")
                     }
                     .buttonStyle(.plain)
@@ -42,7 +42,7 @@ struct FilePane: View {
                     .accessibilityLabel("Reveal file in Finder")
                 }
                 Spacer()
-                Button("Open File…") { model.chooseFile() }
+                Button("Open File…") { model.runCommand(.openFile) }
             }
             .padding(.horizontal, 12).frame(height: 44)
             Divider()
@@ -393,7 +393,10 @@ struct TextPreview: View {
     private func actions(_ reader: ScrollViewProxy) -> some View {
         HStack {
             Button { finding.toggle(); inSearch = finding } label: { Image(systemName: "magnifyingglass") }
-                .keyboardShortcut("f").help("Find in file")
+                .keyboardShortcut(DesktopCommand.find.info(model).shortcut).help("Find in file")
+                .onChange(of: model.findRequest) {
+                    if tabID == model.tabs.active.id { finding = true; inSearch = true }
+                }
             TextField("Line", text: $jump).frame(width: 58)
                 .onSubmit { if let number = Int(jump) { go(number, reader) } }
             Menu("Symbols") {

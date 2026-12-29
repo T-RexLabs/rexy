@@ -44,44 +44,27 @@ struct RexyDesktopApp: App {
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("Open Project…") { model.pickProject() }.keyboardShortcut("o")
-                Button("New Project…") { model.pickProject(create: true) }
-                Button("Open Test Project Offline…") { model.chooseProject(offline: true) }
-                Button("Connect Provider…") { model.setupProvider(for: model.root) }
-                Button("Use Rexy Configuration…") { model.chooseProject(offline: false) }
+                CommandButton(model: model, command: .openProject, inMenuBar: true)
+                CommandButton(model: model, command: .newProject, inMenuBar: true)
+                CommandButton(model: model, command: .offline, inMenuBar: true)
+                CommandButton(model: model, command: .provider, inMenuBar: true)
+                CommandButton(model: model, command: .configuration, inMenuBar: true)
                 Divider()
-                Button("New Conversation") { model.newChat() }
-                    .keyboardShortcut("n")
-                    .disabled(model.busy)
+                CommandButton(model: model, command: .newChat, inMenuBar: true)
                 Divider()
-                Button("Attach Files to Message…") { model.pickAttachments() }
-                    .disabled(model.busy || model.sessionID == nil || model.editingWebNote)
-                Button("Reopen Closed Tab") {
-                    if let issue = model.tabs.reopen() { model.error = issue }
-                    else { model.revealWorkspace() }
-                }
-                    .keyboardShortcut("t", modifiers: [.command, .shift])
-                    .disabled(!model.tabs.canReopen)
-                Button("New Browser Tab") { model.newBrowser() }.keyboardShortcut("t")
-                Button("Open File…") { model.chooseFile() }.keyboardShortcut("o", modifiers: [.command, .shift])
-                    .disabled(!model.hasProject || model.busy)
-                Button("Close Workspace Tab") { model.tabs.close(model.tabs.active) }
-                    .keyboardShortcut("w", modifiers: [.shift, .command])
-                    .disabled(model.layout == .chat)
+                CommandButton(model: model, command: .attach, inMenuBar: true)
+                CommandButton(model: model, command: .reopen, inMenuBar: true)
+                CommandButton(model: model, command: .browser, inMenuBar: true)
+                CommandButton(model: model, command: .openFile, inMenuBar: true)
+                CommandButton(model: model, command: .close, inMenuBar: true)
             }
             CommandMenu("Workspace") {
-                Button("Search Conversations") { model.showingSearch = true }.keyboardShortcut("k")
-                Button("Toggle Sidebar") { model.toggleSidebar() }.keyboardShortcut("s", modifiers: [.control, .command])
-                Button("Toggle Workspace") { model.toggleWorkspace() }
-                    .keyboardShortcut("b", modifiers: [.command, .option])
-                Button("Focus Address Bar") {
-                    model.revealWorkspace()
-                    if case .browser = model.tabs.active.content {
-                        model.tabs.focusAddress = UUID()
-                    } else {
-                        model.tabs.newBrowser()
-                    }
-                }.keyboardShortcut("l")
+                CommandButton(model: model, command: .palette, inMenuBar: true)
+                CommandButton(model: model, command: .search, inMenuBar: true)
+                Divider()
+                CommandButton(model: model, command: .sidebar, inMenuBar: true)
+                CommandButton(model: model, command: .workspace, inMenuBar: true)
+                CommandButton(model: model, command: .address, inMenuBar: true)
                 Menu("Go to Tab") {
                     ForEach(Array(model.tabs.items.prefix(9).enumerated()), id: \.element.id) { index, tab in
                         Button(tab.title) {
@@ -91,18 +74,12 @@ struct RexyDesktopApp: App {
                         .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
                     }
                 }
-                Button("Next Tab") { model.revealWorkspace(); model.tabs.cycle(1) }.keyboardShortcut(.tab, modifiers: .control)
-                Button("Previous Tab") { model.revealWorkspace(); model.tabs.cycle(-1) }
-                    .keyboardShortcut(.tab, modifiers: [.control, .shift])
+                CommandButton(model: model, command: .next, inMenuBar: true)
+                CommandButton(model: model, command: .previous, inMenuBar: true)
                 ProjectFilesCommand().environmentObject(model)
-                Button("Show Changes") { model.showChanges() }
-                Button("Open App Window") {
-                    model.revealWorkspace()
-                    model.tabs.show(.app)
-                }.keyboardShortcut("a", modifiers: [.command, .shift])
-                Button("Review Annotations") {
-                    model.showNotes()
-                }.keyboardShortcut("i", modifiers: [.command, .shift])
+                CommandButton(model: model, command: .changes, inMenuBar: true)
+                CommandButton(model: model, command: .appWindow, inMenuBar: true)
+                CommandButton(model: model, command: .annotations, inMenuBar: true)
             }
         }
         Settings { DesktopSettings().environmentObject(model) }
@@ -115,7 +92,7 @@ struct WorkspaceWindow: View {
     @State private var sidebarWidth: CGFloat?
     @State private var chatWidth: CGFloat?
     @State private var archive = false
-    @State private var searchDestination: ConversationResult?
+    @State private var searchDestination: SearchSheet.Destination?
 
     var body: some View {
         GeometryReader { proxy in
@@ -164,18 +141,20 @@ struct WorkspaceWindow: View {
             model.saveTabs()
         }
         .onChange(of: model.layout) { model.saveTabs() }
-        .sheet(isPresented: $model.showingSearch, onDismiss: {
-            if let result = searchDestination {
-                searchDestination = nil
-                model.openSearchResult(result)
-            } else if model.layout == .chat && !model.editingWebNote {
-                model.composerRequest = UUID()
-            }
-        }) {
-            ConversationSearch(archive: archive) { result in
+        .sheet(item: $model.searchMode, onDismiss: finishSearch) { mode in
+            SearchSheet(mode: mode, archive: archive) { result in
                 searchDestination = result
-                model.showingSearch = false
+                model.searchMode = nil
             }
+        }
+        .sheet(isPresented: $model.editingGoal) {
+            ChatGoalEditor(goal: model.options.goal).environmentObject(model)
+        }
+        .alert("Rename conversation", isPresented: Binding(get: { model.renameChat != nil },
+            set: { if !$0 { model.renameChat = nil } }), presenting: model.renameChat) { chat in
+            TextField("Title", text: $model.renameTitle)
+            Button("Rename") { model.rename(chat, to: model.renameTitle.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            Button("Cancel", role: .cancel) {}
         }
         .sheet(isPresented: $model.showingProviders, onDismiss: model.finishSetup) {
             ProviderSetup().environmentObject(model)
@@ -201,6 +180,21 @@ struct WorkspaceWindow: View {
         }
     }
 
+    // Let the search sheet close before presenting a command's picker or editor.
+    private func finishSearch() {
+        let destination = searchDestination
+        searchDestination = nil
+        defer { model.searchFocus = nil }
+        switch destination {
+        case .chat(let result): model.openSearchResult(result)
+        case .command(let command): model.runCommand(command, remember: true)
+        case nil:
+            if model.searchFocus?.restore() != true && model.layout == .chat {
+                model.composerRequest = UUID()
+            }
+        }
+    }
+
     private var windowInset: CGFloat {
         WorkspaceTitleBar.leading + (model.tabs.appWindow.active ? WorkspaceTitleBar.buttonSize + 4 : 0)
     }
@@ -215,7 +209,7 @@ struct WorkspaceWindow: View {
             .frame(height: headerHeight)
             .background(TitleDragArea())
             Button {
-                model.newChat()
+                model.runCommand(.newChat)
             } label: {
                 HStack {
                     Image(systemName: "square.and.pencil").font(FlightDeck.TypeScale.icon).frame(width: 20)
@@ -229,7 +223,7 @@ struct WorkspaceWindow: View {
             .padding(.top, 5)
             .disabled(model.busy)
             .padding(.horizontal, 9)
-            Button { model.showingSearch = true } label: {
+            Button { model.runCommand(.search) } label: {
                 HStack {
                     Image(systemName: "magnifyingglass").font(FlightDeck.TypeScale.icon).frame(width: 20)
                     Text("Search")
@@ -272,8 +266,8 @@ struct WorkspaceWindow: View {
 
     private var projectMenu: some View {
         Menu {
-            Button("Open Project…") { model.pickProject() }
-            Button("New Project…") { model.pickProject(create: true) }
+            CommandButton(model: model, command: .openProject)
+            CommandButton(model: model, command: .newProject)
         } label: {
             Image(systemName: "folder.badge.plus")
         }

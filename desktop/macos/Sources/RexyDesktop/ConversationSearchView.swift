@@ -3,7 +3,6 @@ import SwiftUI
 
 struct ConversationSearch: View {
     @EnvironmentObject private var model: DesktopModel
-    @Environment(\.dismiss) private var dismiss
     @FocusState private var focused: Bool
     @State private var query = ""
     @State private var filters: ConversationFilters
@@ -13,10 +12,12 @@ struct ConversationSearch: View {
     @State private var messages: [SidebarChat: ConversationMatch] = [:]
     @State private var searching = false
     @State private var incomplete = false
+    let commands: (String) -> Void
     let open: (ConversationResult) -> Void
 
-    init(archive: Bool, open: @escaping (ConversationResult) -> Void) {
+    init(archive: Bool, commands: @escaping (String) -> Void, open: @escaping (ConversationResult) -> Void) {
         _filters = State(initialValue: ConversationFilters(archive: archive))
+        self.commands = commands
         self.open = open
     }
 
@@ -27,34 +28,8 @@ struct ConversationSearch: View {
         let loading = scope.searchesMessages && (scanned != scope || searching)
         let unavailable = scanned == scope && incomplete
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Image(systemName: "magnifyingglass").foregroundStyle(FlightDeck.muted)
-                TextField("Search conversations", text: $query,
-                          prompt: Text(""))
-                    .textFieldStyle(.plain)
-                    .accessibilityLabel("Search conversations")
-                    .overlay(alignment: .leading) {
-                        if query.isEmpty {
-                            Text("Search conversations").foregroundStyle(FlightDeck.muted)
-                                .allowsHitTesting(false).accessibilityHidden(true)
-                        }
-                    }
-                    .focused($focused)
-                    .onKeyPress(keys: [.upArrow, .downArrow, .return], action: navigate)
-                if !query.isEmpty {
-                    Button { query = ""; focused = true } label: { Image(systemName: "xmark.circle.fill") }
-                        .accessibilityLabel("Clear search")
-                        .foregroundStyle(FlightDeck.muted)
-                }
-                Button { dismiss() } label: {
-                    Image(systemName: "xmark").frame(width: 24, height: 24).contentShape(Rectangle())
-                }
-                .keyboardShortcut(.cancelAction)
-                .accessibilityLabel("Close search")
-                .foregroundStyle(FlightDeck.muted)
-            }
-            .font(FlightDeck.TypeScale.title)
-            .padding(.horizontal, 18).frame(height: 54)
+            SearchField(prompt: "Search conversations", icon: "magnifyingglass", query: $query,
+                        focused: $focused, navigate: navigate)
             filterBar
             Hairline()
             if results.isEmpty {
@@ -75,7 +50,7 @@ struct ConversationSearch: View {
                 }
             }
             Hairline()
-            HStack(spacing: 10) {
+            SearchFooter(action: "Open", hasResults: !results.isEmpty) {
                 if loading {
                     ProgressView().controlSize(.small)
                     Text("Searching messages…")
@@ -84,42 +59,32 @@ struct ConversationSearch: View {
                 } else {
                     Text(results.count == 1 ? "1 conversation" : "\(results.count) conversations")
                 }
-                Spacer()
-                if !results.isEmpty {
-                    Label("Navigate", systemImage: "arrow.up.arrow.down")
-                    Label("Open", systemImage: "return")
+                if query.isEmpty {
+                    Button("> Commands") { commands("") }
+                        .help("Type > to search for commands")
                 }
             }
-            .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
-            .padding(.horizontal, 18).frame(height: 38)
         }
-        .buttonStyle(.plain)
-        .frame(width: 664, height: 490)
-        .background(FlightDeck.field)
-        .foregroundStyle(FlightDeck.text)
-        .onAppear { focused = true }
+        .onChange(of: query) {
+            if query.hasPrefix(">") { commands(String(query.dropFirst()).trimmingCharacters(in: .whitespaces)) }
+        }
         .onChange(of: filters) { focused = true }
-        .onExitCommand { dismiss() }
         .task(id: scope) { await search(scope) }
     }
 
-    private func navigate(_ key: KeyPress) -> KeyPress.Result {
-        guard key.modifiers.intersection([.command, .shift, .control, .option]).isEmpty,
-              let editor = NSApp.keyWindow?.firstResponder as? NSTextView,
-              !editor.hasMarkedText() else { return .ignored }
+    private func navigate(_ key: KeyEquivalent) {
         // Message hits can arrive without another edit to the text field.
         // Resolve the selection when the key is pressed.
         let scope = ConversationSearchScope(model, query: query, filters: filters)
         let rows = scope.results(messages: scanned == scope ? messages : [:])
-        guard !rows.isEmpty else { return .handled }
+        guard !rows.isEmpty else { return }
         let index = rows.firstIndex { $0.id == selection } ?? 0
-        if key.key == .return {
+        if key == .return {
             if !model.busy { open(rows[index]) }
         } else {
-            let next = index + (key.key == .downArrow ? 1 : -1)
+            let next = index + (key == .downArrow ? 1 : -1)
             if rows.indices.contains(next) { selection = rows[next].id }
         }
-        return .handled
     }
 
     private var filterBar: some View {

@@ -6,21 +6,15 @@ struct WorkspaceTools: View {
 
     var body: some View {
         if let preview = model.previewURL {
-            Button("Open Preview · " + (preview.host ?? preview.absoluteString), systemImage: "play.rectangle") {
-                model.follow(preview)
-            }
-            .help(preview.absoluteString)
+            CommandButton(model: model, command: .preview, label: "Open Preview · " + (preview.host ?? preview.absoluteString))
+                .help(preview.absoluteString)
         }
-        Button("Browser", systemImage: "globe") { model.newBrowser() }
+        CommandButton(model: model, command: .browser, label: "Browser")
         ProjectFilesCommand()
-        if model.hasProject { Button("Open File…") { model.chooseFile() } }
-        Button("App Window", systemImage: "macwindow") {
-            model.revealWorkspace()
-            model.tabs.show(.app)
-        }
-        Button("Changes", systemImage: "arrow.triangle.branch") {
-            model.showChanges()
-        }
+        if model.hasProject { CommandButton(model: model, command: .openFile) }
+        CommandButton(model: model, command: .appWindow, label: "App Window")
+        if model.hasProject { CommandButton(model: model, command: .changes, label: "Changes") }
+        else { CommandButton(model: model, command: .annotations, label: "Annotations") }
     }
 }
 
@@ -29,10 +23,10 @@ struct ProjectFilesCommand: View {
 
     var body: some View {
         if model.hasProject {
-            Button("Project Files", systemImage: "folder") { model.browseProjectFiles() }
+            CommandButton(model: model, command: .files)
         } else {
             Menu("Project Files", systemImage: "folder") {
-                Button("Attach Files to Message…", systemImage: "paperclip") { model.pickAttachments() }
+                CommandButton(model: model, command: .attach)
                 Divider()
                 Section("Move Chat to Project") { ProjectChoices(showFiles: true) }
             }

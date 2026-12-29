@@ -129,7 +129,6 @@ struct ProjectSidebar: View {
     @Binding var archive: Bool
     @State private var renameProject: URL?
     @State private var deletion: (chat: SidebarChat, title: String)?
-    @State private var renameID: SidebarChat?
     @State private var name = ""
 
     var body: some View {
@@ -168,12 +167,6 @@ struct ProjectSidebar: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: { _ in Text("Leave this blank to use the folder name. The folder stays in place.") }
-        .alert("Rename conversation", isPresented: Binding(get: { renameID != nil },
-            set: { if !$0 { renameID = nil } }), presenting: renameID) { id in
-            TextField("Title", text: $name)
-            Button("Rename") { model.rename(id, to: name.trimmingCharacters(in: .whitespacesAndNewlines)) }
-            Button("Cancel", role: .cancel) {}
-        }
     }
 
     private struct PendingScope: Equatable {
@@ -271,7 +264,7 @@ struct ProjectSidebar: View {
                 .contextMenu {
                     Menu("Move to Project") { ProjectChoices(source: selected ? nil : source) }
                         .disabled(model.busy || state == .running || state == .paused)
-                    Button("Rename…") { name = title; renameID = source }.disabled(model.busy)
+                    Button("Rename…") { model.renameTitle = title; model.renameChat = source }.disabled(model.busy)
                     Button(item.pinned.contains(row.id) ? "Unpin" : "Pin") {
                         toggle(row.id, in: \.pinned, url: url)
                     }

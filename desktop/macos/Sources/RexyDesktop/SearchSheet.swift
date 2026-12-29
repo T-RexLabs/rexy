@@ -1,0 +1,126 @@
+import SwiftUI
+
+// AppKit can leave the window itself focused after a sheet closes. Keep the
+// input control, since a shared field editor can move to another text field.
+@MainActor
+struct SearchFocus {
+    private weak var target: NSView?
+    private let selection: NSRange
+
+    init?() {
+        guard let editor = NSApp.keyWindow?.firstResponder as? NSTextView else { return nil }
+        target = editor.isFieldEditor ? editor.delegate as? NSView : editor
+        selection = editor.selectedRange()
+    }
+
+    func restore() -> Bool {
+        guard let target, let window = target.window, !target.isHiddenOrHasHiddenAncestor,
+              window.makeFirstResponder(target), let editor = window.firstResponder as? NSTextView else {
+            return false
+        }
+        if NSMaxRange(selection) <= editor.string.utf16.count { editor.setSelectedRange(selection) }
+        return true
+    }
+}
+
+struct SearchSheet: View {
+    enum Destination {
+        case chat(ConversationResult)
+        case command(DesktopCommand)
+    }
+
+    @State var mode: SearchMode
+    let archive: Bool
+    let open: (Destination) -> Void
+    @State private var commandQuery = ""
+
+    var body: some View {
+        Group {
+            switch mode {
+            case .conversations:
+                ConversationSearch(archive: archive, commands: { text in
+                    commandQuery = text
+                    mode = .commands
+                }) { open(.chat($0)) }
+            case .commands:
+                CommandPalette(query: commandQuery) { command in
+                    if command == .search { mode = .conversations }
+                    else { open(.command(command)) }
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .frame(width: 664, height: 490)
+        .background(FlightDeck.field)
+        .foregroundStyle(FlightDeck.text)
+    }
+}
+
+struct SearchField: View {
+    @Environment(\.dismiss) private var dismiss
+    let prompt: String
+    let icon: String
+    @Binding var query: String
+    let focused: FocusState<Bool>.Binding
+    let navigate: (KeyEquivalent) -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon).foregroundStyle(FlightDeck.muted).accessibilityHidden(true)
+            TextField(prompt, text: $query, prompt: Text(""))
+                .textFieldStyle(.plain)
+                .accessibilityLabel(prompt)
+                .overlay(alignment: .leading) {
+                    if query.isEmpty {
+                        Text(prompt).foregroundStyle(FlightDeck.muted)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                .focused(focused)
+                .task {
+                    // Let the outgoing field resign before requesting focus in the new mode.
+                    await Task.yield()
+                    if !Task.isCancelled { focused.wrappedValue = true }
+                }
+                .onKeyPress(keys: [.upArrow, .downArrow, .return]) { key in
+                    guard key.modifiers.intersection([.command, .shift, .control, .option]).isEmpty,
+                          let editor = NSApp.keyWindow?.firstResponder as? NSTextView,
+                          !editor.hasMarkedText() else { return .ignored }
+                    navigate(key.key)
+                    return .handled
+                }
+            if !query.isEmpty {
+                Button { query = ""; focused.wrappedValue = true } label: { Image(systemName: "xmark.circle.fill") }
+                    .accessibilityLabel("Clear search")
+                    .foregroundStyle(FlightDeck.muted)
+            }
+            Button { dismiss() } label: {
+                Image(systemName: "xmark").frame(width: 24, height: 24).contentShape(Rectangle())
+            }
+            .keyboardShortcut(.cancelAction)
+            .accessibilityLabel("Close search")
+            .foregroundStyle(FlightDeck.muted)
+        }
+        .font(FlightDeck.TypeScale.title)
+        .padding(.horizontal, 18).frame(height: 54)
+    }
+}
+
+struct SearchFooter<Status: View>: View {
+    let action: String
+    let hasResults: Bool
+    @ViewBuilder let status: () -> Status
+
+    var body: some View {
+        HStack(spacing: 10) {
+            status()
+            Spacer()
+            if hasResults {
+                Label("Navigate", systemImage: "arrow.up.arrow.down")
+                Label(action, systemImage: "return")
+            }
+        }
+        .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
+        .padding(.horizontal, 18).frame(height: 38)
+    }
+}

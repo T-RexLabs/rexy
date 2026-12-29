@@ -1,0 +1,218 @@
+import SwiftUI
+
+enum SearchMode: String, Identifiable {
+    case conversations, commands
+    var id: String { rawValue }
+}
+
+// Stable identifiers are the only command history we store. Resolve labels,
+// availability and targets from the live window, including on invocation.
+enum DesktopCommand: String, CaseIterable, Identifiable {
+    case palette, search, newChat, rename, move, attach, goal, plan, compose
+    case reconnect, resume, retry, pause
+    case openProject, newProject, provider, offline, configuration, files, openFile, find, revealFile
+    case changes, annotations, preview, browser, address, annotate, reload, phone, desktop
+    case appWindow, sidebar, workspace, expand, reopen, close, next, previous
+
+    var id: String { rawValue }
+
+    enum Group: String, CaseIterable {
+        case chat = "Conversation"
+        case project = "Project"
+        case workspace = "Workspace"
+        case browser = "Browser"
+    }
+
+    struct Info {
+        let group: Group
+        let title: String
+        let symbol: String
+        let keywords: String
+        let shortcut: KeyboardShortcut?
+        let enabled: Bool
+
+        init(_ group: Group, _ title: String, _ symbol: String, _ keywords: String = "",
+             _ shortcut: KeyboardShortcut? = nil, enabled: Bool = true) {
+            self.group = group
+            self.title = title
+            self.symbol = symbol
+            self.keywords = keywords
+            self.shortcut = shortcut
+            self.enabled = enabled
+        }
+
+        var keys: String? {
+            guard let shortcut else { return nil }
+            let modifiers = shortcut.modifiers
+            return (modifiers.contains(.control) ? "⌃" : "") +
+                (modifiers.contains(.option) ? "⌥" : "") +
+                (modifiers.contains(.shift) ? "⇧" : "") +
+                (modifiers.contains(.command) ? "⌘" : "") +
+                (shortcut.key == .tab ? "⇥" : String(shortcut.key.character).uppercased())
+        }
+    }
+
+    @MainActor
+    func info(_ model: DesktopModel) -> Info {
+        let ready = !model.busy
+        let chat = ready && model.sessionID != nil && !model.editingWebNote
+        let project = ready && model.hasProject
+        let work = ready && model.sessionID != nil && !model.disconnected && !model.stopping
+        let page = model.commandBrowser
+        let loaded = page?.pageLoaded == true && page?.loading == false
+        let shift: EventModifiers = [.shift, .command]
+        switch self {
+        case .palette: return Info(.workspace, "Command Palette", "command", "", .init("p", modifiers: shift))
+        case .search: return Info(.chat, "Search Conversations", "magnifyingglass", "find chat history drafts", .init("k"))
+        case .newChat: return Info(.chat, "New Conversation", "square.and.pencil", "new chat", .init("n"), enabled: ready)
+        case .rename: return Info(.chat, "Rename Conversation…", "pencil", "change chat title", enabled: chat && !model.disconnected)
+        case .move:
+            return Info(.chat, "Move Conversation to Folder…", "folder", "move chat to project",
+                        enabled: chat && !model.generating && !model.paused && !model.disconnected)
+        case .attach: return Info(.chat, "Attach Files to Message…", "paperclip", "add upload", enabled: chat)
+        case .goal:
+            return Info(.chat, model.options.goal.isEmpty ? "Set Chat Goal…" : "Edit Chat Goal…",
+                        "target", "conversation objective", enabled: chat)
+        case .plan:
+            return Info(.chat, model.options.plan ? "Remove Plan from Next Message" : "Plan Next Message",
+                        "list.number", "request plan", enabled: chat)
+        case .compose:
+            let title = model.paused ? "Draft a Correction" : model.generating ? "Draft a Follow-up" : "Focus Message Box"
+            return Info(.chat, title, "text.cursor", "composer input chat" + (model.generating || model.paused ? " steer queue redirect" : ""),
+                        enabled: chat)
+        case .reconnect: return Info(.chat, "Reconnect", "bolt", enabled: ready && model.disconnected)
+        case .resume: return Info(.chat, "Resume Request", "play", "continue", enabled: work && model.paused && model.providerFailure == nil)
+        case .retry: return Info(.chat, "Retry Request", "arrow.clockwise", enabled: work && model.providerFailure != nil)
+        case .pause: return Info(.chat, "Pause Request", "pause", "stop interrupt", enabled: model.generating && !model.stopping && !model.disconnected)
+        case .openProject: return Info(.project, "Open Project…", "folder", "folder workspace", .init("o"), enabled: ready)
+        case .newProject: return Info(.project, "New Project…", "folder.badge.plus", "create folder", enabled: ready)
+        case .provider: return Info(.project, "Connect Provider…", "person.crop.circle", "account sign in api key model", enabled: ready)
+        case .offline: return Info(.project, "Open Test Project Offline…", "folder", enabled: ready)
+        case .configuration: return Info(.project, "Use Rexy Configuration…", "gearshape", enabled: ready)
+        case .files: return Info(.project, "Project Files", "folder", "browse explorer tree", enabled: project)
+        case .openFile: return Info(.project, "Open File…", "doc", "choose", .init("o", modifiers: shift), enabled: project)
+        case .find: return Info(.project, "Find in File", "magnifyingglass", "search text", .init("f"), enabled: model.commandFile != nil)
+        case .revealFile: return Info(.project, "Reveal File in Finder", "folder", "show", enabled: model.commandFile != nil)
+        case .changes:
+            return Info(.workspace, model.review.pending > 0 ? "Review Changes" : "Show Changes",
+                        "arrow.triangle.branch", "diff proposal review edits", enabled: model.hasProject && !model.editingWebNote &&
+                            (model.review.pending == 0 || !model.disconnected))
+        case .annotations:
+            return Info(.workspace, "Review Annotations", "bubble.left", "notes comments", .init("i", modifiers: shift),
+                        enabled: !model.editingWebNote)
+        case .preview: return Info(.browser, "Open Project Preview", "play.rectangle", "website localhost",
+                                   enabled: model.previewURL != nil && !model.editingWebNote)
+        case .browser: return Info(.browser, "New Browser Tab", "globe", "open web page", .init("t"))
+        case .address: return Info(.browser, "Focus Address Bar", "link", "url navigate", .init("l"), enabled: !model.editingWebNote)
+        case .annotate:
+            return Info(.browser, page?.picking == true ? "Exit Annotation Mode" : "Annotate Page",
+                        "cursorarrow", "select element comment", enabled: loaded)
+        case .reload: return Info(.browser, "Reload Page", "arrow.clockwise", "refresh browser", enabled: loaded)
+        case .phone: return Info(.browser, "Phone Viewport", "iphone", "mobile responsive", enabled: loaded && page?.width != .phone)
+        case .desktop: return Info(.browser, "Desktop Viewport", "desktopcomputer", "full width", enabled: loaded && page?.width != .desktop)
+        case .appWindow: return Info(.workspace, "Open App Window", "macwindow", "window capture", .init("a", modifiers: shift))
+        case .sidebar:
+            return Info(.workspace, model.showsSidebar ? "Hide Sidebar" : "Show Sidebar", "sidebar.left",
+                        "toggle navigation", .init("s", modifiers: [.control, .command]))
+        case .workspace:
+            return Info(.workspace, model.layout == .chat ? "Show Workspace" : "Hide Workspace", "sidebar.right",
+                        "toggle panel", .init("b", modifiers: [.option, .command]))
+        case .expand:
+            return Info(.workspace, model.layout == .workspace ? "Restore Panels" : "Expand Workspace",
+                        "arrow.up.left.and.arrow.down.right", "focus maximize", enabled: model.layout != .chat)
+        case .reopen: return Info(.workspace, "Reopen Closed Tab", "arrow.uturn.backward", "restore tab",
+                                  .init("t", modifiers: shift), enabled: model.tabs.canReopen)
+        case .close: return Info(.workspace, "Close Workspace Tab", "xmark", "", .init("w", modifiers: shift),
+                                 enabled: model.layout != .chat && !model.tabs.items.isEmpty && !model.editingWebNote)
+        case .next: return Info(.workspace, "Next Tab", "chevron.right", "", .init(.tab, modifiers: .control),
+                                enabled: model.tabs.items.count > 1)
+        case .previous: return Info(.workspace, "Previous Tab", "chevron.left", "", .init(.tab, modifiers: [.control, .shift]),
+                                    enabled: model.tabs.items.count > 1)
+        }
+    }
+}
+
+extension DesktopModel {
+    var commandBrowser: BrowserModel? {
+        guard layout != .chat, !tabs.items.isEmpty, case .browser(let browser) = tabs.active.content,
+              browser.noteEditor == nil else { return nil }
+        return browser
+    }
+
+    var commandFile: URL? {
+        guard layout != .chat, case .files(let file) = tabs.active.content else { return nil }
+        return file
+    }
+
+    func runCommand(_ command: DesktopCommand, remember: Bool = false) {
+        guard command.info(self).enabled else { return }
+        if remember { recordCommand(command) }
+        switch command {
+        case .palette, .search:
+            if searchMode == nil { searchFocus = SearchFocus() }
+            searchMode = command == .palette ? .commands : .conversations
+        case .newChat: newChat()
+        case .rename: renameTitle = title; renameChat = activeChat
+        case .move: pickProject(move: true)
+        case .attach: pickAttachments()
+        case .goal: editingGoal = true
+        case .plan: revealConversation(); options.plan.toggle()
+        case .compose:
+            review.showingDraft = false
+            revealConversation()
+            composerRequest = UUID()
+        case .reconnect: reconnect()
+        case .resume, .retry: resumeGeneration()
+        case .pause: stopGeneration()
+        case .openProject: pickProject()
+        case .newProject: pickProject(create: true)
+        case .provider: setupProvider(for: root)
+        case .offline: chooseProject(offline: true)
+        case .configuration: chooseProject(offline: false)
+        case .files: browseProjectFiles()
+        case .openFile: chooseFile()
+        case .find: findRequest = UUID()
+        case .revealFile:
+            if let file = commandFile { NSWorkspace.shared.activateFileViewerSelecting([file]) }
+        case .changes: showChanges()
+        case .annotations: showNotes()
+        case .preview:
+            if let url = previewURL { follow(url) }
+        case .browser: newBrowser()
+        case .address:
+            revealWorkspace()
+            if case .browser = tabs.active.content, !tabs.items.isEmpty { tabs.focusAddress = UUID() }
+            else { tabs.newBrowser() }
+        case .annotate: commandBrowser?.picking.toggle()
+        case .reload: commandBrowser?.reload()
+        case .phone: commandBrowser?.width = .phone
+        case .desktop: commandBrowser?.width = .desktop
+        case .appWindow: revealWorkspace(); tabs.show(.app)
+        case .sidebar: toggleSidebar()
+        case .workspace: toggleWorkspace()
+        case .expand: toggleWorkspaceFocus()
+        case .reopen:
+            if let issue = tabs.reopen() { error = issue }
+            else { revealWorkspace() }
+        case .close: tabs.close(tabs.active)
+        case .next, .previous: revealWorkspace(); tabs.cycle(command == .next ? 1 : -1)
+        }
+    }
+}
+
+struct CommandButton: View {
+    @ObservedObject var model: DesktopModel
+    let command: DesktopCommand
+    var label: String?
+    var inMenuBar = false
+
+    var body: some View {
+        let info = command.info(model)
+        Button { model.runCommand(command) } label: {
+            if inMenuBar { Text(label ?? info.title) }
+            else { Label(label ?? info.title, systemImage: info.symbol) }
+        }
+        .keyboardShortcut(inMenuBar ? info.shortcut : nil)
+        .disabled(!info.enabled)
+    }
+}

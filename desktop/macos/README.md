@@ -49,6 +49,8 @@ You can also right-click an inactive chat and choose **Move to Project** without
 
 - **Hide sidebar** is at the right edge of the project sidebar. **Show sidebar** appears at the left of chat when the sidebar is hidden. Use the right edge of chat to hide or show the workspace. **Expand workspace** at the right edge of the tab bar hides chat and the sidebar for a larger preview. **Restore panels** returns to the previous sidebar preference. Double-clicking a tab also toggles this view.
 
+- Press ⇧ ⌘ P or choose **Workspace → Command Palette**. Type an action or part of its name, use the arrows and press Return. Escape cancels. Type `>` at the start of conversation search to switch to commands.
+- **Suggested** follows the current chat, page or file. **Recent** keeps up to five command identifiers on this Mac. It omits unavailable actions and actions already suggested. **Review Changes** opens the pending edit for inspection. Approval stays in the review pane.
 - Choose **Search** or press ⌘ K to open conversation search. Recent conversations appear first. Choose a project or **No project**, search **Titles**, **Messages** or **Drafts**, and filter by last activity or **Pinned**. **Drafts** includes unsent comments. **Archived** appears when archived conversations exist. Hidden conversations stay excluded.
 - Use Tab and Space to open filters. **Reset** clears the filters and keeps the query. Use the arrow keys and Return to open a conversation at the latest matching message or return to a draft. Escape closes search without changing the layout or draft. Search reads local history without asking a model. Excerpts stay in memory.
 - **Draft** marks unsent work. The sidebar uses the first line or attachment label to distinguish untitled drafts. Rename a draft to keep a specific title as you move it. The number beside **pending** counts proposals awaiting a decision. A draft belongs to its conversation and connection. Rexy stores unsent text, attached notes, images and the Plan option in a private local file under `~/Library/Application Support/RexyDesktop/Sessions/Drafts`. Restored attachments are snapshots. Live page selections and window sharing do not resume.
@@ -140,6 +142,7 @@ Line comments identify their proposal, file and line. Click the chip to return t
 
 | Keys | Action |
 | --- | --- |
+| ⇧ ⌘ P | Command palette |
 | ⌘ N / ⌘ K | New conversation / search conversations |
 | ⌘ T / ⌘ L | New browser tab / focus address |
 | ⇧ ⌘ T / ⌘ F | Reopen a closed tab / find in the active file |

@@ -1810,14 +1810,18 @@ extension WorkspaceTabsTests {
         model.send(delivery: .later)
         try await waitFor { !model.busy && model.waiting.contains { $0.text == "Follow up once" } }
         model.draft = "Keep this private"
-        model.stopGeneration()
+        XCTAssertEqual(PaletteRow.rows(model, query: "stop").first?.id, .pause)
+        XCTAssertEqual(PaletteRow.rows(model, query: "steer").first?.id, .compose)
+        model.runCommand(.pause)
         try await waitFor { model.paused }
+        XCTAssertEqual(PaletteRow.rows(model, query: "").first?.id, .resume)
         await model.workspace?.close()
         try await waitFor { model.disconnected }
-        model.reconnect()
+        XCTAssertEqual(PaletteRow.rows(model, query: "").first?.id, .reconnect)
+        model.runCommand(.reconnect)
         try await waitFor { !model.connecting && model.paused && !model.waiting.isEmpty }
         XCTAssertEqual(model.waiting.map(\.text), ["Follow up once"])
-        model.resumeGeneration()
+        model.runCommand(.resume)
         try await waitFor { !model.busy && !model.paused && !model.generating && model.waiting.isEmpty }
         XCTAssertEqual(model.draft, "Keep this private")
         XCTAssertEqual(model.transcript.messages.filter { $0.kind == "user" }.compactMap(\.text),

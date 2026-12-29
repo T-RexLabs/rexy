@@ -52,6 +52,10 @@ Use disposable folders, synthetic content and a local page with a stylesheet, a 
 | 44 | Compare two rendered variants from the same starting point. Refine one independently, choose it and discard the other. Check the original files before selection and the final files afterwards. |
 | 45 | Start work in two projects with identical file names. Confirm that execution overlaps. Check progress, editing permissions and decisions for each project. Return to the first and check both drafts and file contents. Repeat with matching chat IDs and record any limit on concurrent work. |
 | 46 | Try the same task from a blank chat, an active project and a narrow preview. Record the first action, detours, labels the participant misinterpreted and any hints needed. Repeat without guidance on a fresh chat. |
+| 47 | Close a disposable tab. Search for “restore” and a partial spelling. Check the name, shortcut and restored content. Compare with the application menu. |
+| 48 | Open search with the sidebar hidden. Switch to commands with > and cancel. Check draft, focus and layout. Open commands directly, move with arrows, press Return once and check that only one tab opened. |
+| 49 | Compare the suggestions and available actions across contexts. Check page actions before loading and during note editing. Check active and paused requests. Inspect a pending edit and verify that no file, permission or draft changed. |
+| 50 | Repeat an action from recent commands. Relaunch and check order, duplicates and suppression of unavailable commands. Verify that only command identifiers persist, without queries, file names or arguments. |
 
 ## Record the result
 

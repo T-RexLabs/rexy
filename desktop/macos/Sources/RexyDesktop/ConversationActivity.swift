@@ -124,7 +124,7 @@ struct RequestRecovery: View {
                     HStack {
                         Text("Disconnected").help(issue)
                         Spacer()
-                        Button("Reconnect") { model.reconnect() }
+                        Button("Reconnect") { model.runCommand(.reconnect) }
                     }
                 } else if let failure = model.providerFailure {
                     HStack(alignment: .firstTextBaseline) {
@@ -135,7 +135,7 @@ struct RequestRecovery: View {
                             }
                         } else { Text(failure.interruption) }
                         Spacer()
-                        Button("Retry") { model.resumeGeneration() }
+                        Button("Retry") { model.runCommand(.retry) }
                             .help("Retry the previous request without sending the draft")
                     }
                     if failure.needsProviderSignIn {
@@ -147,7 +147,7 @@ struct RequestRecovery: View {
                     HStack {
                         Label("Request paused", systemImage: "pause.circle")
                         Spacer()
-                        Button("Resume") { model.resumeGeneration() }
+                        Button("Resume") { model.runCommand(.resume) }
                             .help("Resume the paused request without sending the draft")
                     }
                 }

@@ -16,6 +16,15 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | 18 | Control file access. | Get a plan for the next message only. Determine whether Rexy could change files afterwards. |
 | 46 | Find the next step without a tour. | Start with a blank window. Ask a question, find the relevant project and work out how to check a change before allowing it. |
 
+## Find and repeat actions
+
+| ID | I want to… | Task |
+| --- | --- | --- |
+| 47 | Find an action by intent. | You remember closing a preview but cannot remember the name of the action that brings it back. Find it and recover the tab. |
+| 48 | Stay on the keyboard. | With the sidebar hidden and a reply half written, look up a conversation, then look for an action instead. Cancel, check the draft and open a browser tab without using the mouse. |
+| 49 | See what I can do here. | Compare the actions in a standalone chat, a project with an edit awaiting review and a loaded page. Find the pending edit without approving it. |
+| 50 | Repeat an action. | Open a tool, leave it and find it again without typing its name. Reopen Rexy and try again in a different context. |
+
 ## Show and discuss
 
 | ID | I want to… | Task |

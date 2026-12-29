@@ -12,7 +12,6 @@ struct ConversationView: View {
     @State private var following = true
     @State private var reading = false
     @State private var lastFrame: CGRect?
-    @State private var editingGoal = false
     @AppStorage("desktop.bodySize") private var bodySize = FlightDeck.TypeScale.Conversation.defaultSize
     private var fonts: FlightDeck.TypeScale.Conversation { .init(size: bodySize) }
 
@@ -63,9 +62,6 @@ struct ConversationView: View {
             guard let session = model.sessionID, let server = model.workspace else { return }
             await model.review.describeAlternatives(session: session, on: server)
         }
-        .sheet(isPresented: $editingGoal) {
-            ChatGoalEditor(goal: model.options.goal).environmentObject(model)
-        }
     }
 
     private var starting: Bool {
@@ -85,13 +81,15 @@ struct ConversationView: View {
             }
             Spacer(minLength: 0)
             Menu {
+                CommandButton(model: model, command: .palette)
+                Divider()
                 WorkspaceTools()
             } label: { Label("Tools", systemImage: "square.grid.2x2") }
             .menuStyle(.borderlessButton).tint(FlightDeck.muted).menuIndicator(.hidden).fixedSize()
             .font(FlightDeck.TypeScale.secondary)
             if hasConversation {
                 Menu {
-                    Button("New Chat") { model.newChat() }
+                    CommandButton(model: model, command: .newChat, label: "New Chat")
                     Menu("Move to Project") { ProjectChoices() }
                     if !model.offline {
                         Toggle("Suggest Workspace Actions", isOn: $model.suggestActions)
@@ -355,7 +353,7 @@ struct ConversationView: View {
                     ScrollView { WaitingMessages().id(model.activeChat) }
                         .frame(height: min(3, CGFloat(model.waiting.count)) * 24)
                 }
-                ComposerChips(editingGoal: $editingGoal)
+                ComposerChips(editingGoal: $model.editingGoal)
                 let pending = model.editingWebNote ? nil : model.pendingWebSelection
                 let others = model.otherWebMoves
                 if !model.annotations.isEmpty || pending != nil || !others.isEmpty {
@@ -419,7 +417,7 @@ struct ConversationView: View {
                     .onPasteCommand(of: [.image]) { _ in model.pasteImage() }
                     .padding(.horizontal, 5).padding(.vertical, 6)
                 HStack {
-                    ComposerAddMenu(model: model, editingGoal: $editingGoal)
+                    ComposerAddMenu(model: model, editingGoal: $model.editingGoal)
                         .frame(width: 24, height: 24)
                     if !model.localDraft { ModelMenu() }
                     Spacer(minLength: 0)
@@ -433,7 +431,7 @@ struct ConversationView: View {
                                 .foregroundStyle(FlightDeck.accent)
                                 .help("Change direction at the next safe step. Completed edits stay in place.")
                         }
-                        Button { model.stopGeneration() } label: {
+                        Button { model.runCommand(.pause) } label: {
                             Image(systemName: "stop.fill").frame(width: 30, height: 30)
                                 .foregroundStyle(FlightDeck.background)
                                 .background(FlightDeck.accent, in: Circle())
