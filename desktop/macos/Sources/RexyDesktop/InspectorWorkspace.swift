@@ -27,11 +27,7 @@ struct InspectorWorkspace: View {
                     .onChange(of: tabs.active.id, initial: true) { reader.scrollTo(tabs.active.id) }
                 }
                 Menu {
-                    Button("Browser Tab") { tabs.newBrowser() }
-                    Button("Files") { tabs.show(.files(nil)) }
-                    Button("Open File…") { model.chooseFile() }
-                    Button("App Window") { tabs.show(.app) }
-                    Button("Changes") { tabs.show(.changes) }
+                    WorkspaceTools()
                 } label: { Image(systemName: "plus") }
                 .menuStyle(.borderlessButton).tint(FlightDeck.muted)
                 .menuIndicator(.hidden)
@@ -48,13 +44,20 @@ struct InspectorWorkspace: View {
             .padding(.trailing, 14)
             .frame(height: headerHeight).background(TitleDragArea())
             Hairline()
-            content.id(tabs.active.id)
+            if tabs.items.isEmpty {
+                VStack(spacing: 16) {
+                    WorkspaceTools()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                content.id(tabs.active.id)
                 .overlay(alignment: .trailing) {
                     if model.layout == .workspace && model.review.showingDraft {
                         DraftReview(tabs: tabs, inline: true).frame(width: 360)
                             .shadow(color: .black.opacity(0.25), radius: 8)
                     }
                 }
+            }
         }
         .background(FlightDeck.field)
     }

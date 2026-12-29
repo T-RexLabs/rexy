@@ -6,23 +6,31 @@ struct ModelMenu: View {
 
     @State private var switchTarget: ModelCatalog.Entry?
 
+    private var account: String? {
+        guard let profile = model.activeProfile else { return nil }
+        let parts = profile.connection.split(separator: "-", maxSplits: 1)
+        return profile.provider.name + (parts.count == 2 ? " · " + parts[1] : "")
+    }
+
     private var title: String {
+        if model.localDraft { return "Connect provider" }
         if model.offline { return "Offline" }
         guard let choices = model.catalog?.choices else { return "Reconnect" }
         let current = choices.models.first { $0.id == choices.current && $0.connection == choices.currentConnection }
-        return (current?.provider ?? model.provider?.name ?? "Rexy") + " · " + choices.current
+        return (account ?? current?.provider ?? model.provider?.name ?? "Rexy") + " · " + choices.current
     }
 
     var body: some View {
         Menu {
             if let choices = model.catalog?.choices {
                 if let notice = choices.notice { Text(notice) }
+                if let account { Text(account) }
                 ForEach(model.modelOptions, id: \.self) { entry in
                     Button {
                         if entry.connection == choices.currentConnection { model.chooseModel(entry) }
                         else { switchTarget = entry }
                     } label: {
-                        let label = entry.provider + " · " + entry.label
+                        let label = account == nil ? entry.provider + " · " + entry.label : entry.label
                         if choices.current == entry.id && choices.currentConnection == entry.connection {
                             Label(label, systemImage: "checkmark")
                         } else { Text(label) }

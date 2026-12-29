@@ -95,28 +95,37 @@ struct DraftReview: View {
                     }
                     .padding(16)
                 }
-                Hairline()
-                HStack {
-                    if !inline && model.layout == .workspace {
-                        Button("Continue in chat") { model.revealConversation() }
+                if model.hasProject || (!inline && model.layout == .workspace) {
+                    Hairline()
+                    HStack {
+                        if !inline && model.layout == .workspace {
+                            Button("Continue in chat") { model.revealConversation() }
+                        }
+                        if model.hasProject { proposalControls }
                     }
-                    if let issue = model.proposalIssue {
-                        Text(issue).foregroundStyle(FlightDeck.muted)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else {
-                        Label("Approval required", systemImage: "shield").foregroundStyle(FlightDeck.muted)
-                        Spacer()
-                        Button(model.proposalAction) { model.requestProposal() }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(model.busy || model.sessionID == nil)
-                    }
+                    .padding(12)
                 }
-                .padding(12)
             }
         }
         .font(FlightDeck.TypeScale.secondary)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(FlightDeck.background)
+    }
+
+    @ViewBuilder
+    private var proposalControls: some View {
+        if model.localDraft {
+            Button("Connect provider…") { model.setupProvider(for: model.root) }
+        } else if let issue = model.proposalIssue {
+            Text(issue).foregroundStyle(FlightDeck.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            Label("Approval required", systemImage: "shield").foregroundStyle(FlightDeck.muted)
+            Spacer()
+            Button(model.proposalAction) { model.requestProposal() }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.busy || model.sessionID == nil)
+        }
     }
 
     private func hasSource(_ pin: Annotation) -> Bool {

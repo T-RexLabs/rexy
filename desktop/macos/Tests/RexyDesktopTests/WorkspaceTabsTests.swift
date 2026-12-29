@@ -81,6 +81,7 @@ final class WorkspaceTabsTests: XCTestCase {
         _ = NSApplication.shared
         let tabs = WorkspaceTabs()
         defer { tabs.shutDown() }
+        tabs.newBrowser()
         let first = tabs.active
         tabs.show(.app)
         let stream = WindowCapture()
@@ -128,10 +129,11 @@ final class WorkspaceTabsTests: XCTestCase {
     }
 
     @MainActor
-    func testTabsPreserveWebViewsAndClosingLastTabLeavesAWorkingBrowser() async throws {
+    func testTabsPreserveWebViewsAndClosingLastTabLeavesAnEmptyWorkspace() async throws {
         _ = NSApplication.shared
         let tabs = WorkspaceTabs()
         defer { tabs.shutDown() }
+        tabs.newBrowser()
         let first = tabs.active
         guard case .browser(let a) = first.content else { return XCTFail("Missing initial tab") }
         a.address = "http://localhost:5000"
@@ -156,9 +158,10 @@ final class WorkspaceTabsTests: XCTestCase {
         tabs.show(.changes)
         XCTAssertEqual(tabs.items.count, count)
         for tab in tabs.items { tabs.close(tab) }
-        XCTAssertEqual(tabs.items.count, 1)
-        guard case .browser = tabs.active.content else { return XCTFail("No replacement browser") }
-        XCTAssertNotEqual(tabs.active.id, first.id)
+        XCTAssertTrue(tabs.items.isEmpty)
+        tabs.cycle(1)
+        XCTAssertTrue(tabs.items.isEmpty)
+        XCTAssertTrue(tabs.canReopen)
     }
 
     @MainActor
@@ -583,6 +586,7 @@ extension WorkspaceTabsTests {
         defer { tabs.shutDown() }
         let selection = try XCTUnwrap(SurfaceSelection(tag: "p", geometry: [0, 0, 40, 40, 400, 300],
                                                        viewport: CGSize(width: 400, height: 300), offset: .zero))
+        tabs.newBrowser()
         guard case .browser(let first) = tabs.active.content else { return XCTFail() }
         XCTAssertEqual(tabs.onlyBrowserTab?.id, tabs.active.id)
         let firstNote = first.annotation(tabID: tabs.active.id, selection: selection)
@@ -676,7 +680,10 @@ extension WorkspaceTabsTests {
         _ = NSApplication.shared
         let tabs = WorkspaceTabs()
         defer { tabs.shutDown() }
+        tabs.newBrowser()
         let browser = tabs.active
+        tabs.show(.files(nil))
+        tabs.show(.changes)
         guard case .browser(let web) = browser.content else { return XCTFail() }
         web.address = "https://example.org/page?secret=yes#token"
         tabs.reorder(browser.id, to: tabs.items[2].id)
@@ -791,7 +798,7 @@ extension WorkspaceTabsTests {
         tabs.openPage(url)
         XCTAssertEqual(tabs.active.id, tab.id)
         XCTAssertEqual(browser.pageID, page)
-        XCTAssertEqual(tabs.items.count, count)
+        XCTAssertEqual(tabs.items.count, count + 1, "Only the Changes tab was added")
         for suffix in ["/?q=test", "/#title", "/other", "/%2F"] {
             let other = try XCTUnwrap(URL(string: url.absoluteString + suffix))
             XCTAssertFalse(tabs.showsPage(other, in: tab))
@@ -902,6 +909,7 @@ extension WorkspaceTabsTests {
     func testWebSelectionChipIsLocalUntilAttached() async throws {
         _ = NSApplication.shared
         let model = DesktopModel(server: URL(fileURLWithPath: "/unused"))
+        model.revealWorkspace()
         let browser = model.tabs.newBrowser()
         defer { browser.close() }
         browser.picking = true
@@ -927,6 +935,9 @@ extension WorkspaceTabsTests {
     func testPanelModesRestoreSidebarPreferenceAndKeepTheSameTab() {
         let model = DesktopModel(server: URL(fileURLWithPath: "/unused"))
         defer { model.tabs.shutDown() }
+        XCTAssertEqual(model.layout, .chat)
+        XCTAssertTrue(model.tabs.items.isEmpty)
+        model.newBrowser()
         let tab = model.tabs.active.id
         XCTAssertTrue(model.showsSidebar)
         model.toggleSidebar()
@@ -1263,7 +1274,8 @@ extension WorkspaceTabsTests {
         let page = try await recovered.events(second, after: 0)
         XCTAssertFalse(page.events.contains { $0.kind == "user" })
         model.send()
-        try await waitFor { !model.sending }
+        // The send receipt confirms admission. The transcript event arrives asynchronously.
+        try await waitFor { !model.sending && model.transcript.messages.contains { $0.kind == "user" } }
         let sent = try await recovered.events(second, after: 0)
         XCTAssertEqual(sent.events.filter { $0.kind == "user" }.compactMap(\.text), [message])
         model.select(first)

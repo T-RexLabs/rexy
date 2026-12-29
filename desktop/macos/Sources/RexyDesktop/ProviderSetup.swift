@@ -15,6 +15,9 @@ enum ProviderKeys {
         request[kSecReturnData as String] = true
         var item: CFTypeRef?
         let status = SecItemCopyMatching(request as CFDictionary, &item)
+        if status == errSecItemNotFound {
+            throw ClientError("The saved key is missing. Load or enter a key to reconnect.")
+        }
         guard status == errSecSuccess, let data = item as? Data,
               let value = String(data: data, encoding: .utf8) else {
             throw ClientError("Couldn’t read this key. Unlock Keychain or enter a new API key.")
@@ -60,6 +63,7 @@ struct ProviderSetup: View {
     @State private var status = ""
     @State private var operation: Task<Void, Never>?
     @State private var saving = false
+    @State private var useAsDefault = true
     @State private var forgetting = false
     @State private var saved = false
     @State private var useSaved = false
@@ -78,11 +82,13 @@ struct ProviderSetup: View {
             }
             .labelsHidden().pickerStyle(.segmented)
             .disabled(operation != nil || model.reviewTarget != nil)
-            .onAppear { provider = model.preferredProvider }
+            .onAppear {
+                provider = model.preferredProvider
+                useAsDefault = !model.settingUpProject || model.historyDefaults.string(forKey: "desktop.defaultConnection") == nil
+            }
             .onChange(of: provider, initial: true) {
                 names = UserDefaults.standard.stringArray(forKey: namesKey) ?? []
-                let prior = model.providerTarget.flatMap { model.projects[$0.path]?.connection }
-                name = model.reviewTarget?.connectionName ?? names.first { provider.rawValue + "-" + $0 == prior } ?? ""
+                name = model.connectionName(for: provider)
                 reset()
             }
             .task(id: provider) { await updateIdentity() }
@@ -155,6 +161,15 @@ struct ProviderSetup: View {
             } else if let issue {
                 Text(issue).foregroundStyle(FlightDeck.warning)
             }
+            if let recovery = model.connectionRecovery, let target = model.providerTarget,
+               recovery.slot == connection, issue == nil, verified == nil, operation == nil {
+                Text(model.projectLabel(target) + " · " + recovery.reason)
+                    .foregroundStyle(FlightDeck.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if model.settingUpProject && model.reviewTarget == nil {
+                Toggle("Use for new chats and projects", isOn: $useAsDefault)
+            }
             Text("Messages and project context may be sent to \(provider.name). Desktop keeps separate history for each provider.")
                 .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
             HStack {
@@ -163,7 +178,7 @@ struct ProviderSetup: View {
                 }
                 .keyboardShortcut(.cancelAction).disabled(saving)
                 Spacer()
-                Button(model.providerTarget == nil ? "Save & Choose Folder…" : "Save & Open Project") {
+                Button("Save and Continue") {
                     save()
                 }
                 .keyboardShortcut(.defaultAction)
@@ -184,6 +199,7 @@ struct ProviderSetup: View {
                     try await profile.signOut(binary: model.serverURL())
                     invalidate()
                     account = nil
+                    forgetDefault("chatgpt")
                     issue = "Signed out locally. Check connected apps in ChatGPT to confirm revocation."
                 }
             }
@@ -196,10 +212,18 @@ struct ProviderSetup: View {
                     names.removeAll { $0 == name.lowercased() }
                     UserDefaults.standard.set(names, forKey: namesKey)
                     UserDefaults.standard.removeObject(forKey: preference)
+                    forgetDefault(slot)
                     reset()
                 }
             }
-        } message: { Text("This removes the saved key from Keychain. An open workspace will keep its connection until closed.") }
+        } message: { Text("This removes the saved key for \(name.isEmpty ? provider.name : name) from Keychain. An open workspace will keep its connection until closed.") }
+    }
+
+    private func forgetDefault(_ slot: String) {
+        model.historyDefaults.removeObject(forKey: "desktop.account." + slot)
+        if model.historyDefaults.string(forKey: "desktop.defaultConnection") == slot {
+            model.historyDefaults.removeObject(forKey: "desktop.defaultConnection")
+        }
     }
 
     private var preference: String { "desktop.model." + connection }
@@ -294,6 +318,12 @@ struct ProviderSetup: View {
                     names.append(name.lowercased())
                     UserDefaults.standard.set(names, forKey: namesKey)
                 }
+            }
+            if useAsDefault && model.reviewTarget == nil {
+                model.historyDefaults.set(verified.connection, forKey: "desktop.defaultConnection")
+            }
+            if provider == .chatgpt {
+                model.historyDefaults.set(account, forKey: "desktop.account." + verified.connection)
             }
             UserDefaults.standard.set(provider.rawValue, forKey: "lastProvider")
             UserDefaults.standard.set(selected, forKey: preference)

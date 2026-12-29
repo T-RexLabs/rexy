@@ -26,7 +26,7 @@ enum PreviewWidth: String, CaseIterable {
 @Observable
 final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     let webView: WKWebView
-    var address = UserDefaults.standard.string(forKey: "desktop.home") ?? "http://localhost:3000"
+    var address = UserDefaults.standard.string(forKey: "desktop.home") ?? ""
     var title = "Browser"
     var favicon: NSImage?
     var progress: Double = 0

@@ -11,6 +11,8 @@ final class RecentSitesTests: XCTestCase {
         let other = WorkspaceTabs()
         defer { first.shutDown(); other.shutDown() }
         first.newBrowser()
+        first.newBrowser()
+        other.newBrowser()
         let lists = (first.items + other.items).compactMap { tab -> RecentSites? in
             guard case .browser(let browser) = tab.content else { return nil }
             return browser.recentSites

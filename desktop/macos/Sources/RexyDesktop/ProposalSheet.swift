@@ -32,6 +32,8 @@ extension DesktopModel {
 
     var proposalIssue: String? {
         if disconnected { return "Reconnect before proposing changes." }
+        if localDraft { return "Connect a provider to propose changes." }
+        if !hasProject && sessionID != nil { return "Choose a project to propose changes." }
         if annotations.isEmpty { return "Attach a target or file to review first." }
         if offline && (annotations.count != 1 || ReviewRequest.offlineOffset(annotations.first?.selection) == nil) {
             return "Offline proposals require one dragged web element. Use a provider for other notes."

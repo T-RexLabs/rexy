@@ -105,6 +105,19 @@ public struct Annotation: Identifiable, Sendable {
         localLabel = "\(label) · \(location)"
     }
 
+    /// Keep a user-selected excerpt, but drop the ability to resolve its path
+    /// or review ID against a different repository.
+    public func leavingProject() -> Self {
+        guard file != nil || reviewLine != nil else { return self }
+        var copy = self
+        copy.context = "From previous project: " + context
+        copy.localLabel = "Previous project · " + label
+        copy.file = nil
+        copy.lines = nil
+        copy.reviewLine = nil
+        return copy
+    }
+
     /// Local display only. Sending the original label still requires opt-in.
     public var targetTitle: String {
         guard let selection, selection.unit == .css, !selection.isRegion else { return label }

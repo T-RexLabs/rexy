@@ -8,7 +8,7 @@ final class DesktopModel: ObservableObject {
     @Published var sessions: [Session] = [] { didSet { recordHistory() } }
     @Published private(set) var sessionID: String?
     @Published private(set) var transcript = Transcript()
-    @Published private(set) var connecting = false
+    @Published var connecting = false
     @Published private(set) var sending = false
     @Published private(set) var offline = true
     @Published private(set) var provider: Provider?
@@ -18,6 +18,21 @@ final class DesktopModel: ObservableObject {
     var refreshing: Bool { modelRefresh != nil }
     @Published var showingProviders = false
     var providerTarget: URL?
+    private(set) var connectionRecovery: (slot: String, reason: String)?
+
+    var settingUpProject: Bool {
+        guard let target = providerTarget else { return false }
+        return !isChats(target)
+    }
+
+    func connectionName(for choice: Provider) -> String {
+        if let reviewTarget { return reviewTarget.connectionName }
+        let prior = connectionRecovery?.slot ?? providerTarget.flatMap { projects[$0.path]?.connection }
+        guard let prior, prior.hasPrefix(choice.rawValue + "-") else { return "" }
+        let name = String(prior.dropFirst(choice.rawValue.count + 1))
+        return (try? ProviderProfile.connectionName(choice, name: name)) == prior ? name : ""
+    }
+
     private(set) var reviewTarget: PendingReview?
     #if REXY_SCREENSHOTS
     var sampleProvider: Provider = .chatgpt
@@ -27,6 +42,8 @@ final class DesktopModel: ObservableObject {
         return sampleProvider
         #else
         if let provider = reviewTarget?.provider { return provider }
+        if let recovery = connectionRecovery, let raw = recovery.slot.split(separator: "-").first,
+           let choice = Provider(rawValue: String(raw)) { return choice }
         let saved = providerTarget.flatMap { projects[$0.path]?.provider }
         return Provider(rawValue: saved ?? UserDefaults.standard.string(forKey: "lastProvider") ?? "") ?? .chatgpt
         #endif
@@ -39,7 +56,7 @@ final class DesktopModel: ObservableObject {
     }
 
     var pendingProfile: Setup?
-    private var providerModels: [ProviderModel] = []
+    var providerModels: [ProviderModel] = []
 
     var modelOptions: [ModelCatalog.Entry] {
         guard let catalog else { return [] }
@@ -52,6 +69,7 @@ final class DesktopModel: ObservableObject {
     @Published private(set) var generating = false
     @Published var sourceQuery: SourceQuery?
     @Published var suggestActions = false
+    @Published var options = ComposerOptions()
     @Published private(set) var repository: GitProject?
     @Published private(set) var inputTokens: Int?
     @Published private(set) var tokenLimit: Int?
@@ -64,7 +82,15 @@ final class DesktopModel: ObservableObject {
     @Published var review = ReviewModel()
     @Published var proposing = false
     @Published var tabs = WorkspaceTabs()
-    @Published var layout = LayoutMode.split
+    @Published var layout = LayoutMode.chat
+    @Published private(set) var localDraft = false
+    @Published var previous: [EarlierChat] = []
+    @Published var includePrevious = true
+    var connectionKey: String { activeConnection ?? (offline ? "offline" : "configured") }
+
+    private func draftKey(_ url: URL, _ connection: String) -> String {
+        connection + ":" + url.path
+    }
     @Published var sidebarVisible = true
 
     var showsSidebar: Bool { sidebarVisible && layout != .workspace }
@@ -98,9 +124,10 @@ final class DesktopModel: ObservableObject {
         }
     }
     var historyTarget: String?
+    var filesTarget: URL?
     private let serverOverride: URL?
     private let sessionsOverride: URL?
-    private let historyDefaults: UserDefaults
+    let historyDefaults: UserDefaults
 
     init(server: URL? = nil, sessionsDirectory: URL? = nil, historyDefaults: UserDefaults = .standard) {
         serverOverride = server
@@ -117,12 +144,22 @@ final class DesktopModel: ObservableObject {
     @Published private(set) var connectionIssue: String?
     var disconnected: Bool { connectionIssue != nil }
     private(set) var workspace: Workspace?
-    private var activeProfile: ProviderProfile?
+    private(set) var activeProfile: ProviderProfile?
     private var stream: Task<Void, Never>?
     struct MessageLocation: Equatable {
         let session: String
         let sequence: Int64
         let request = UUID()
+    }
+
+    func hasWork(_ id: String) -> Bool {
+        guard let saved = drafts[id] else { return false }
+        return saved.unsent || !saved.options.goal.isEmpty || !saved.tabs.items.isEmpty || saved.reviewCount > 0
+    }
+
+    func parkedDraft(_ id: String, in url: URL, connection: String) -> (String, Int) {
+        guard let value = savedDrafts[draftKey(url, connection)]?.conversations[id] else { return ("", 0) }
+        return (value.text, value.annotations.count)
     }
 
     func draftStatus(_ id: String) -> (text: String, count: Int) {
@@ -153,9 +190,11 @@ final class DesktopModel: ObservableObject {
         let text: String
         let annotations: [Annotation]
         let tabs: WorkspaceTabs
+        let options: ComposerOptions
         let suggestActions: Bool
         let pending: Prompt?
-        @MainActor var unsent: Bool { !text.isEmpty || !annotations.isEmpty || tabs.hasUnfinishedNote }
+        let includePrevious: Bool
+        @MainActor var unsent: Bool { options.plan || !text.isEmpty || !annotations.isEmpty || tabs.hasUnfinishedNote }
     }
 
     // Different connections can have the same session ID. Never transfer their
@@ -173,18 +212,38 @@ final class DesktopModel: ObservableObject {
         root.flatMap { projects[$0.path]?.rows.first { $0.id == sessionID }?.name } ?? "New conversation"
     }
 
+    var conversationText: String {
+        let earlier = previous.flatMap(\.lines).map(\.text)
+        let current = transcript.messages.compactMap { event -> String? in
+            guard let text = event.text else { return nil }
+            return event.kind == "user" ? EarlierChat.visibleText(text, prior: previous) : text
+        }
+        return (earlier + current).joined(separator: "\n\n")
+    }
+
+    func setGoal(_ value: String) {
+        guard let sessionID else { return }
+        options.goal = value
+        historyDefaults.set(value.isEmpty ? nil : value, forKey: tabKey(sessionID) + ".goal")
+        composerRequest = UUID()
+    }
+
     var message: String { message(with: annotations) }
     // Explicit review requests already have a purpose. Action examples belong to chat only.
     var reviewMessage: String { Annotation.message(draft, with: annotations) }
 
-    private func message(with annotations: [Annotation]) -> String {
-        let text = Annotation.message(draft, with: annotations)
-        guard suggestActions, !offline, !text.isEmpty else { return text }
+    func message(with annotations: [Annotation]) -> String {
+        var text = options.applying(to: Annotation.message(draft, with: annotations))
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "" }
+        if includePrevious, !continuation.isEmpty {
+            text += EarlierChat.marker + continuation
+        }
+        guard suggestActions, !offline else { return text }
         return text + "\n" + DesktopAction.instructions
     }
 
     var hasUnsentWork: Bool {
-        !draft.isEmpty || !annotations.isEmpty || editor != nil || tabs.hasUnfinishedNote ||
+        options.plan || !draft.isEmpty || !annotations.isEmpty || editor != nil || tabs.hasUnfinishedNote ||
             drafts.values.contains(where: \.unsent) || !savedDrafts.isEmpty
     }
 
@@ -195,7 +254,7 @@ final class DesktopModel: ObservableObject {
         alert.messageText = "Discard unsent drafts and annotations?"
         alert.informativeText = quitting
             ? "Quitting clears unsent messages and attachments in all conversations. Sent messages stay in history."
-            : "Switching projects closes all tabs and clears unsent notes across conversations and providers."
+            : "Unsent messages and annotations will be discarded."
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: quitting ? "Discard and Quit" : "Discard and Open")
         return present(alert) == .alertSecondButtonReturn
@@ -303,6 +362,7 @@ final class DesktopModel: ObservableObject {
     }
 
     func chooseFile() {
+        guard hasProject else { pickProject(move: true); return }
         let panel = NSOpenPanel()
         panel.directoryURL = root
         if panel.runModal() == .OK, let url = panel.url {
@@ -333,16 +393,24 @@ final class DesktopModel: ObservableObject {
         }
     }
 
-    func setupProvider(for target: URL?, review: PendingReview? = nil) {
+    func setupProvider(for target: URL?, review: PendingReview? = nil,
+                       recovery: (slot: String, reason: String)? = nil) {
         guard !busy, !showingProviders else { return }
         historyTarget = target == root && providerFailure != nil ? sessionID : nil
         reviewTarget = review
+        connectionRecovery = recovery
         providerTarget = target
         showingProviders = true
     }
 
     func finishSetup() {
-        defer { pendingProfile = nil; providerTarget = nil; historyTarget = nil; reviewTarget = nil }
+        defer {
+            pendingProfile = nil
+            providerTarget = nil
+            historyTarget = nil
+            reviewTarget = nil
+            connectionRecovery = nil
+        }
         guard let setup = pendingProfile else { return }
         if let reviewTarget, let providerTarget {
             guard setup.profile.connection == reviewTarget.connection else {
@@ -352,9 +420,13 @@ final class DesktopModel: ObservableObject {
             openProject(providerTarget, offline: false, setup: setup, requested: reviewTarget.session, showReview: true)
         } else if let providerTarget {
             let requested = projects[providerTarget.path]?.connection == setup.profile.connection ? historyTarget : nil
-            openProject(providerTarget, offline: false, setup: setup, requested: requested)
+            if localDraft && providerTarget == root {
+                openProject(providerTarget, offline: false, setup: setup, requested: UUID().uuidString, moving: true)
+            } else {
+                openProject(providerTarget, offline: false, setup: setup, requested: requested)
+            }
         } else {
-            chooseProject(offline: false, setup: setup)
+            if let chatsURL { openProject(chatsURL, offline: false, setup: setup) }
         }
     }
 
@@ -377,27 +449,27 @@ final class DesktopModel: ObservableObject {
     }
 
     func openProject(_ folder: URL, offline: Bool, setup: Setup? = nil, requested: String? = nil,
-                     retry: Bool = false, showReview: Bool = false) {
+                     retry: Bool = false, showReview: Bool = false, moving: Bool = false, local: Bool = false) {
         guard !busy else { return }
         let url = Workspace.projectRoot(folder)
         let profile = retry ? activeProfile : setup?.profile
         let sameFolder = url.path == root?.path
         let sameProject = sameFolder && self.offline == offline && activeConnection == profile?.connection
         let nextConnection = profile?.connection ?? (offline ? "offline" : "configured")
-        if sameProject && setup == nil && !disconnected && !retry {
+        if sameProject && (setup == nil || setup?.selected == "") && !disconnected && !retry {
+            localDraft = local
             adoptLinkedHistory(folder, project: url)
             if let requested {
                 select(requested, showReview: showReview)
             } else if let history = projects[url.path], let sessionID,
-                      history.hidden.contains(sessionID) || history.archived.contains(sessionID) {
+                      history.trashed.contains(sessionID) || history.hidden.contains(sessionID) || history.archived.contains(sessionID) || history.relocated?.contains(sessionID) == true {
                 let connection = activeConnection ?? (offline ? "offline" : "configured")
                 select(history.preferredSession(in: sessions, connection: connection) ?? UUID().uuidString)
             }
             return
         }
-        guard sameFolder || confirmDiscard() else { return }
-        if sameFolder && !sameProject && editor != nil {
-            error = "Finish editing the note before switching providers."
+        if !sameProject && editor != nil {
+            error = "Finish editing the note before switching conversations."
             return
         }
         tabs.cancelLookup()
@@ -408,6 +480,10 @@ final class DesktopModel: ObservableObject {
             var candidate: Workspace?
             do {
                 let binary = try serverURL()
+                if isChats(url) {
+                    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true,
+                                                            attributes: [.posixPermissions: 0o700])
+                }
                 var state = try sessionsDirectory()
                 if let profile { state.appendPathComponent(profile.connection, isDirectory: true) }
                 // Two servers cannot own the same project database. Release that lock only
@@ -417,27 +493,34 @@ final class DesktopModel: ObservableObject {
                     await workspace?.close()
                     workspace = nil
                 }
-                let initial: Initial
+                var initial: Initial
                 let server: Workspace
                 do {
                     server = try await Workspace.connect(
-                        binary: binary, root: url, state: state, offline: offline, profile: profile
+                        binary: binary, root: url, state: state, offline: offline, profile: profile, chatOnly: isChats(url)
                     )
                     candidate = server
                     var history = projectHistory(folder, project: url)
-                    if sameFolder, let saved = savedDrafts[nextConnection] {
+                    if let saved = savedDrafts[draftKey(url, nextConnection)] {
                         history.connection = nextConnection
                         history.lastSession = saved.lastSession
                     }
-                    initial = try await prepare(server, offline: offline,
-                                                selected: requested == nil ? setup?.selected : nil, session: requested,
+                    let selected = requested == nil && setup?.selected != "" ? setup?.selected : nil
+                    initial = try await prepare(server, offline: offline, selected: selected, session: requested,
                                                 history: history, connection: profile?.connection)
+                    if moving, let choices = catalog?.choices, let incoming = initial.catalog?.choices,
+                       incoming.current != choices.current || incoming.currentEffort != choices.currentEffort,
+                       let entry = modelOptions.first(where: {
+                           $0.id == choices.current && $0.connection == choices.currentConnection
+                       }) {
+                        initial.catalog = try await server.selectModel(entry, in: initial.session, effort: choices.currentEffort)
+                    }
                 } catch {
                     await candidate?.close()
                     candidate = nil
                     if sameProject, !disconnected, let sessionID {
                         let restored = try await Workspace.connect(
-                            binary: binary, root: url, state: state, offline: offline, profile: activeProfile
+                            binary: binary, root: url, state: state, offline: offline, profile: activeProfile, chatOnly: isChats(url)
                         )
                         candidate = restored
                         let original = try await prepare(restored, offline: offline, session: sessionID)
@@ -447,15 +530,17 @@ final class DesktopModel: ObservableObject {
                     }
                     throw error
                 }
+                if moving {
+                    try await saveMove(to: initial.session, connection: nextConnection)
+                }
                 let previous = workspace
                 stream?.cancel()
                 if sameProject {
                     keepDraft()
-                } else if sameFolder {
-                    switchDrafts(to: nextConnection)
                 } else {
-                    reset()
+                    switchDrafts(to: url, connection: nextConnection, movingTo: moving ? initial.session : nil)
                 }
+                if !retry { localDraft = local }
                 self.offline = offline
                 activeProfile = profile
                 provider = profile?.provider
@@ -466,6 +551,7 @@ final class DesktopModel: ObservableObject {
                 await previous?.close()
             } catch {
                 await candidate?.close()
+                filesTarget = nil
                 if workspace == nil, sessionID != nil { connectionIssue = error.localizedDescription }
                 self.error = error.localizedDescription
             }
@@ -475,7 +561,7 @@ final class DesktopModel: ObservableObject {
     private struct Initial {
         let session: String
         let sessions: [Session]
-        let catalog: ModelCatalog?
+        var catalog: ModelCatalog?
     }
 
     private func prepare(_ server: Workspace, offline: Bool, selected: String? = nil,
@@ -509,6 +595,11 @@ final class DesktopModel: ObservableObject {
         repository = nil
         recent = [url] + recent.filter { $0.path != url.path }
         activate(initial, on: server)
+        if url == filesTarget {
+            revealWorkspace()
+            tabs.show(.files(nil))
+        }
+        filesTarget = nil
     }
 
     func resume(_ server: Workspace, root url: URL) async {
@@ -570,7 +661,7 @@ final class DesktopModel: ObservableObject {
         }
     }
 
-    private func sessionsDirectory() throws -> URL {
+    func sessionsDirectory() throws -> URL {
         if let sessionsOverride { return sessionsOverride }
         return try Self.support().appendingPathComponent("Sessions", isDirectory: true)
     }
@@ -601,55 +692,50 @@ final class DesktopModel: ObservableObject {
 
     func saveTabs() {
         guard let root, let sessionID else { return }
-        tabs.save(key: tabKey(sessionID), root: root)
+        let key = tabKey(sessionID)
+        tabs.save(key: key, root: root)
+        historyDefaults.set(layout == .chat, forKey: key + ".hidden")
+        if !previous.isEmpty { historyDefaults.set(includePrevious, forKey: key + ".include") }
     }
 
-    private func reset() {
-        saveTabs()
-        root = nil
-        messageLocation = nil
-        sessions = []
-        sessionID = nil
-        generating = false
-        paused = false
-        transcript = Transcript()
-        review = ReviewModel()
-        proposing = false
-        draft = ""
-        editor = nil
-        annotations = []
-        tabs.shutDown()
-        for saved in drafts.values { saved.tabs.shutDown() }
-        for group in savedDrafts.values {
-            for saved in group.conversations.values { saved.tabs.shutDown() }
-        }
-        savedDrafts.removeAll()
-        tabs = WorkspaceTabs()
-        pending = nil
-        error = nil
-        drafts = [:]
-    }
-
-    private func switchDrafts(to connection: String) {
+    private func switchDrafts(to url: URL, connection: String, movingTo destination: String?) {
         saveTabs()
         keepDraft()
-        let current = activeConnection ?? (offline ? "offline" : "configured")
-        for draft in drafts.values where !draft.unsent { draft.tabs.shutDown() }
-        let unsent = drafts.filter { $0.value.unsent }
-        if !unsent.isEmpty {
-            savedDrafts[current] = SavedDrafts(lastSession: sessionID, conversations: unsent)
+        var carried: Draft?
+        if destination != nil, let sessionID, let root {
+            carried = drafts.removeValue(forKey: sessionID)
+            if root != url { carried?.tabs.leaveProject() }
+            if projects[root.path]?.relocated == nil { projects[root.path]?.relocated = [] }
+            projects[root.path]?.relocated?.insert(sessionID)
+            if projects[root.path]?.pinned.remove(sessionID) != nil, let destination {
+                projects[url.path, default: ProjectHistory()].pinned.insert(destination)
+            }
         }
-        drafts = savedDrafts.removeValue(forKey: connection)?.conversations ?? [:]
+        let unsent = drafts.filter { $0.value.unsent }
+        for draft in drafts.values where !draft.unsent { draft.tabs.shutDown() }
+        if let root, pristine, let sessionID {
+            projects[root.path]?.rows.removeAll { $0.id == sessionID }
+        }
+        if let root, !unsent.isEmpty {
+            savedDrafts[draftKey(root, connectionKey)] = SavedDrafts(lastSession: sessionID, conversations: unsent)
+        }
+        drafts = savedDrafts.removeValue(forKey: draftKey(url, connection))?.conversations ?? [:]
+        if let destination, let carried {
+            let notes = root == url ? carried.annotations : carried.annotations.map { $0.leavingProject() }
+            drafts[destination] = Draft(reviewCount: 0, text: carried.text, annotations: notes,
+                                        tabs: carried.tabs, options: carried.options, suggestActions: carried.suggestActions, pending: nil,
+                                        includePrevious: carried.includePrevious)
+        }
     }
 
     private func keepDraft() {
         guard let sessionID else { return }
         tabs.cancelLookup()
-        drafts[sessionID] = Draft(reviewCount: review.pending, text: draft, annotations: annotations, tabs: tabs,
-                                  suggestActions: suggestActions, pending: pending)
+        drafts[sessionID] = Draft(reviewCount: review.pending, text: draft, annotations: annotations, tabs: tabs, options: options,
+                                  suggestActions: suggestActions, pending: pending, includePrevious: includePrevious)
     }
 
-    func select(_ id: String, showReview: Bool = false) {
+    func select(_ id: String, showReview: Bool = false, trashing: String? = nil) {
         if disconnected {
             reconnect(to: id)
             return
@@ -667,6 +753,9 @@ final class DesktopModel: ObservableObject {
                 editor = nil
                 saveTabs()
                 keepDraft()
+                if let trashing, let root, sessionID == trashing {
+                    projects[root.path]?.moveToTrash(trashing)
+                }
                 activate(initial, on: workspace)
                 if showReview { showEdits() }
             } catch { self.error = error.localizedDescription }
@@ -688,6 +777,8 @@ final class DesktopModel: ObservableObject {
         review = ReviewModel()
         proposing = false
         let saved = drafts.removeValue(forKey: id)
+        options = saved?.options ?? ComposerOptions(goal: historyDefaults.string(forKey: tabKey(id) + ".goal") ?? "")
+        if !options.goal.isEmpty { historyDefaults.set(options.goal, forKey: tabKey(id) + ".goal") }
         suggestActions = saved?.suggestActions ?? false
         pending = saved?.pending
         draft = saved?.text ?? ""
@@ -695,6 +786,11 @@ final class DesktopModel: ObservableObject {
         tabs.appWindow.stop()
         tabs = saved?.tabs ?? WorkspaceTabs()
         if saved == nil, let root { tabs.restore(key: tabKey(id), root: root) }
+        layout = tabs.items.isEmpty || historyDefaults.bool(forKey: tabKey(id) + ".hidden") ? .chat : .split
+        previous = []
+        do { previous = try earlierChats(id) }
+        catch { self.error = "Unable to load previous messages. " + error.localizedDescription }
+        includePrevious = saved?.includePrevious ?? historyDefaults.object(forKey: tabKey(id) + ".include") as? Bool ?? true
         sessionID = id
         inputTokens = nil
         tokenLimit = nil
@@ -856,6 +952,8 @@ final class DesktopModel: ObservableObject {
     func send(proposal: Prompt? = nil, revising revision: EditSummary? = nil,
               previous: Event? = nil, feedback: String = "") {
         guard !disconnected, let workspace, let sessionID, !busy else { return }
+        if localDraft { setupProvider(for: root); return }
+        if proposal != nil && !hasProject { pickProject(move: true); return }
         guard !tabs.hasUnfinishedNote else {
             error = "Save or cancel the open page note before sending."
             return
@@ -911,6 +1009,7 @@ final class DesktopModel: ObservableObject {
                 pending = nil
                 if previous == nil {
                     draft = ""
+                    if proposal == nil { options.plan = false }
                     annotations = []
                     for item in tabs.items {
                         if case .browser(let browser) = item.content, browser.picking {
@@ -961,8 +1060,8 @@ extension DesktopModel {
 
     func refreshGit() {
         gitTask?.cancel()
-        guard let root else { return }
         pendingReviews = nil
+        guard hasProject, let root else { return }
         gitTask = Task { [weak self] in
             let status = try? await GitProject.read(root)
             guard !Task.isCancelled, let self, self.root == root else { return }

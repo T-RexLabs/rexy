@@ -187,12 +187,19 @@ final class WorkspaceTabs {
         active = next[min(selection, next.count - 1)]
     }
 
+    // No browser or captured window exists until the user opens a tool.
+    // The inactive selection is never added to the tab strip or persisted.
     init() {
-        let browser = BrowserModel(store: store)
-        active = WorkspaceTab(content: .browser(browser))
-        items = [active, WorkspaceTab(content: .files(nil)), WorkspaceTab(content: .app),
-                 WorkspaceTab(content: .changes)]
-        routeLinks(browser, from: active.id)
+        active = WorkspaceTab(content: .files(nil))
+    }
+
+    func leaveProject() {
+        patch = nil
+        lineRequest = nil
+        for tab in items {
+            if case .files = tab.content { close(tab) }
+        }
+        closed.removeAll()
     }
 
     private func routeLinks(_ browser: BrowserModel, from id: UUID) {
@@ -222,7 +229,7 @@ final class WorkspaceTabs {
         if case .browser(let browser) = active.content, browser.webView.url == nil,
            !browser.loading, !browser.webView.isLoading, browser.issue == nil,
            browser.address.isEmpty || URL(string: browser.address).map(Self.pageAddress) == destination ||
-           browser.address == (UserDefaults.standard.string(forKey: "desktop.home") ?? "http://localhost:3000") {
+           browser.address == (UserDefaults.standard.string(forKey: "desktop.home") ?? "") {
             browser.address = url.absoluteString
             browser.navigate()
         } else {
@@ -327,7 +334,7 @@ final class WorkspaceTabs {
         if case .app = tab.content { appWindow.stop() }
         items.remove(at: index)
         if items.isEmpty {
-            newBrowser()
+            active = WorkspaceTab(content: .files(nil))
         } else if active.id == tab.id {
             select(items[min(index, items.count - 1)])
         }

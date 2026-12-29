@@ -188,7 +188,7 @@ final class ProjectRestorationTests: XCTestCase {
         let tabs = WorkspaceTabs()
         let restored = WorkspaceTabs()
         defer { tabs.shutDown(); restored.shutDown() }
-        for index in 1...31 {
+        for index in 1...35 {
             let file = project.appendingPathComponent("part-\(index).md")
             try Data().write(to: file)
             tabs.show(.files(file))
@@ -243,9 +243,9 @@ final class ProjectRestorationTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: replaced, withDestinationURL: outside)
         for snapshot in [firstMissing, lastMissing] {
             tabs.restore(snapshot, root: project)
-            XCTAssertEqual(tabs.items.map(\.title), ["Browser", "Files", "App Window", "Changes", "kept.md"])
+            XCTAssertEqual(tabs.items.map(\.title), ["kept.md"])
             XCTAssertEqual(tabs.active.title, "kept.md")
-            XCTAssertEqual(tabs.savedTabs(root: project).filter { $0.kind == "file" }.count, 2)
+            XCTAssertEqual(tabs.savedTabs(root: project).filter { $0.kind == "file" }.count, 1)
         }
         let ids = tabs.items.map(\.id)
         tabs.restore(lastMissing.filter { $0.value == "gone.md" }, root: project)
@@ -260,6 +260,10 @@ final class ProjectRestorationTests: XCTestCase {
         defer { tabs.shutDown() }
         let outside = root.appendingPathComponent("outside.md")
         try Data().write(to: outside)
+        tabs.newBrowser()
+        tabs.show(.files(nil))
+        tabs.show(.app)
+        tabs.show(.changes)
         tabs.show(.files(outside))
         let snapshot = tabs.savedTabs(root: project)
         XCTAssertEqual(snapshot.filter { $0.kind == "file" }.count, 1)
@@ -280,5 +284,192 @@ final class ProjectRestorationTests: XCTestCase {
         let escape = project.appendingPathComponent("escape")
         try FileManager.default.createSymbolicLink(at: escape, withDestinationURL: outside)
         XCTAssertNil(SavedTab(WorkspaceTab(content: .files(escape)), root: link).value)
+    }
+}
+
+extension ProjectRestorationTests {
+    @MainActor
+    func testStandaloneDraftMovesToProjectsAndBackWithoutLosingBrowser() async throws {
+        guard let path = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else {
+            throw XCTSkip("Set REXY_TEST_SERVER to the matching executable.")
+        }
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = DesktopModel(server: URL(fileURLWithPath: path), sessionsDirectory: root.appendingPathComponent("state"),
+                                 historyDefaults: defaults)
+        model.newChat()
+        try await waitForProject(model)
+        XCTAssertFalse(model.hasProject)
+        XCTAssertTrue(model.localDraft)
+        XCTAssertTrue(model.tabs.items.isEmpty)
+        let chat = try XCTUnwrap(model.sessionID)
+        model.newChat()
+        try await waitForProject(model)
+        XCTAssertEqual(model.sessionID, chat)
+        model.newBrowser()
+        let tab = model.tabs.active.id
+        model.annotations = [Annotation(tabID: tab, control: "Heading")]
+        model.draft = "Plan a home page"
+        model.setGoal("Improve readability")
+        model.options.plan = true
+        let second = root.appendingPathComponent("Second", isDirectory: true)
+        try FileManager.default.createDirectory(at: second, withIntermediateDirectories: false)
+        for folder in [project, second, try XCTUnwrap(model.chatsURL)] {
+            let from = try XCTUnwrap(model.root)
+            let original = try XCTUnwrap(model.sessionID)
+            model.moveConversation(to: folder)
+            try await waitForProject(model)
+            XCTAssertEqual(model.root, Workspace.projectRoot(folder))
+            XCTAssertEqual(model.draft, "Plan a home page")
+            XCTAssertEqual(model.options, ComposerOptions(goal: "Improve readability", plan: true))
+            XCTAssertEqual(model.tabs.active.id, tab)
+            XCTAssertEqual(model.annotations.map(\.tabID), [tab])
+            XCTAssertEqual(model.projects[from.path]?.relocated?.contains(original), true)
+        }
+        XCTAssertFalse(model.hasProject)
+        XCTAssertEqual(model.layout, .split)
+        await model.workspace?.close()
+        model.tabs.shutDown()
+    }
+
+    @MainActor
+    func testMovedMessagesSurviveRelaunchAndProjectSwitchRetainsDraft() async throws {
+        guard let path = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else {
+            throw XCTSkip("Set REXY_TEST_SERVER to the matching executable.")
+        }
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = root.appendingPathComponent("state")
+        let binary = URL(fileURLWithPath: path)
+        let model = DesktopModel(server: binary, sessionsDirectory: state, historyDefaults: defaults)
+        model.openProject(project, offline: true)
+        try await waitForProject(model)
+        model.draft = "Remember the teal banner"
+        model.send()
+        let deadline = ContinuousClock.now + .seconds(12)
+        while model.transcript.messages.count < 2 || model.sending {
+            guard ContinuousClock.now < deadline else { throw ClientError("No offline response") }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        model.draft = "Finish later"
+        let id = try XCTUnwrap(model.sessionID)
+        model.newChat()
+        try await waitForProject(model)
+        XCTAssertTrue(model.draft.isEmpty)
+        model.openHistory(project, id: id)
+        try await waitForProject(model)
+        XCTAssertEqual(model.draft, "Finish later")
+        model.draft = ""
+        model.moveToChats()
+        try await waitForProject(model)
+        XCTAssertEqual(model.previous.first?.lines.first?.text, "Remember the teal banner")
+        let moved = try XCTUnwrap(model.sessionID)
+        let target = try XCTUnwrap(model.root)
+        await model.workspace?.close()
+        let resumed = DesktopModel(server: binary, sessionsDirectory: state, historyDefaults: defaults)
+        resumed.openHistory(target, id: moved)
+        try await waitForProject(resumed)
+        XCTAssertFalse(resumed.hasProject)
+        XCTAssertEqual(resumed.previous.first?.lines.count, 2)
+        XCTAssertTrue(resumed.previous.first?.lines.last?.text.contains("teal banner") == true)
+        await resumed.workspace?.close()
+    }
+}
+
+extension ProjectRestorationTests {
+    func testEarlierContextIsBoundedAndOnlyItsExactEchoIsCollapsed() {
+        let line = EarlierChat.Line(user: true, text: String(repeating: "åb", count: 900))
+        let chat = EarlierChat(id: "one", path: "A", name: "One", title: "Test", pending: 0, lines: [line])
+        let earlier = [chat]
+        let excerpt = EarlierChat.excerpt(earlier)
+        XCTAssertLessThanOrEqual(excerpt.utf8.count, 1800)
+        XCTAssertFalse(excerpt.contains("\u{FFFD}"))
+        let prompt = "Continue" + EarlierChat.marker + excerpt
+        XCTAssertEqual(EarlierChat.visibleText(prompt, prior: earlier), "Continue")
+        XCTAssertEqual(EarlierChat.visibleText(prompt, prior: []), prompt)
+        XCTAssertEqual(EarlierChat.visibleText(prompt + "?", prior: earlier), prompt + "?")
+    }
+
+    func testMovedFileNoteIsAnExcerptWithoutADestinationFileBinding() {
+        let file = project.appendingPathComponent("hero.css")
+        var note = Annotation(tabID: UUID(), file: file, path: "hero.css", lines: 1...1, excerpt: "color: teal")
+        note.note = "Match this color"
+        let carried = note.leavingProject()
+        XCTAssertNil(carried.file)
+        XCTAssertNil(carried.lines)
+        XCTAssertEqual(carried.note, note.note)
+        XCTAssertTrue(carried.text.contains("color: teal"))
+        XCTAssertFalse(carried.text.contains(project.path))
+        XCTAssertEqual(carried.leavingProject().context, carried.context)
+    }
+
+    @MainActor
+    func testProjectPreviewIsOptInAndDropsPathsAndCredentials() async throws {
+        let url = try XCTUnwrap(URL(string: "http://localhost:4567/test?q=private#fragment"))
+        XCTAssertEqual(RecentSites.origin(url), "http://localhost:4567")
+        XCTAssertNil(RecentSites.origin(try XCTUnwrap(URL(string: "https://user:pass@example.org"))))
+    }
+}
+
+extension ProjectRestorationTests {
+    @MainActor
+    func testMissingKeyRecoveryUsesDestinationProfileAndClearsOnCancel() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = DesktopModel(historyDefaults: defaults)
+        defer { model.tabs.shutDown() }
+        model.setupProvider(for: project, recovery: ("openai-chat-check", "Missing key"))
+        XCTAssertTrue(model.settingUpProject)
+        XCTAssertEqual(model.preferredProvider, .openai)
+        XCTAssertEqual(model.connectionName(for: .openai), "chat-check")
+        XCTAssertEqual(model.connectionName(for: .anthropic), "")
+        model.finishSetup()
+        XCTAssertNil(model.connectionRecovery)
+        XCTAssertNil(model.error)
+        XCTAssertEqual(model.connectionName(for: .openai), "")
+    }
+
+    @MainActor
+    func testTrashExcludesActiveChatFromSearchAndRestoreKeepsTheDraft() async throws {
+        guard let path = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else {
+            throw XCTSkip("Set REXY_TEST_SERVER to the matching executable.")
+        }
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = DesktopModel(server: URL(fileURLWithPath: path), sessionsDirectory: root.appendingPathComponent("state"),
+                                 historyDefaults: defaults)
+        model.openProject(project, offline: true)
+        try await waitForProject(model)
+        let url = try XCTUnwrap(model.root)
+        let id = try XCTUnwrap(model.sessionID)
+        model.setGoal("Test the draft")
+        model.options.plan = true
+        model.draft = "Existing draft"
+        model.trashConversation(id, in: url)
+        try await waitForProject(model)
+        XCTAssertNotEqual(model.sessionID, id)
+        XCTAssertEqual(model.options, ComposerOptions())
+        let history = try XCTUnwrap(model.projects[url.path])
+        XCTAssertTrue(history.trashed.contains(id))
+        XCTAssertFalse(history.visible(search: "draft", archive: false, matching: [id]).contains { $0.id == id })
+        XCTAssertNil(history.preferredSession(in: model.sessions.filter { $0.id == id }, connection: "offline"))
+        let restored = DesktopModel(historyDefaults: defaults)
+        XCTAssertTrue(restored.projects[url.path]?.trashed.contains(id) == true)
+        restored.tabs.shutDown()
+        model.projects[url.path]?.restore(id)
+        model.select(id)
+        try await waitForProject(model)
+        XCTAssertEqual(model.draft, "Existing draft")
+        XCTAssertEqual(model.options, ComposerOptions(goal: "Test the draft", plan: true))
+        await model.workspace?.close()
+        model.tabs.shutDown()
     }
 }

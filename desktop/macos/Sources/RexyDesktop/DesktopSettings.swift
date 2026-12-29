@@ -10,7 +10,7 @@ struct DesktopSettings: View {
     @AppStorage("desktop.inspectControlTitles") private var controlTitles = false
     @AppStorage("desktop.saveTabs") private var restore = true
     @AppStorage("desktop.bodySize") private var bodySize = FlightDeck.TypeScale.Conversation.defaultSize
-    @AppStorage("desktop.home") private var homepage = "http://localhost:3000"
+    @AppStorage("desktop.home") private var homepage = ""
     @AppStorage("desktop.originsEnabled") private var origins = true
     @AppStorage("desktop.showGuides") private var guides = false
     @AppStorage("desktop.showNumbers") private var numbers = true
@@ -77,7 +77,8 @@ struct DesktopSettings: View {
             Text(AssistantText.render("# Preview · \(Int(bodySize)) pt\nSelect the `h1` heading.", fonts: fonts))
                 .font(fonts.body).lineSpacing(fonts.lineSpacing)
         case "Providers":
-            Label(model.activeConnection ?? (model.offline ? "Offline" : "Rexy configuration"), systemImage: "network")
+            Label(model.historyDefaults.string(forKey: "desktop.defaultConnection") ?? "No default connection", systemImage: "network")
+            Text("Current chat · " + (model.activeConnection ?? (model.localDraft ? "Local draft" : model.offline ? "Offline test" : "Rexy configuration")))
             Text("Test the connection, change your default model, manage saved keys or sign out of ChatGPT.")
             Button("Manage Connections…") {
                 model.providerTarget = model.root
@@ -121,7 +122,7 @@ struct DesktopSettings: View {
             }
             Button("Reset text size and browser address") {
                 bodySize = FlightDeck.TypeScale.Conversation.defaultSize
-                homepage = "http://localhost:3000"
+                homepage = ""
             }
         }
     }

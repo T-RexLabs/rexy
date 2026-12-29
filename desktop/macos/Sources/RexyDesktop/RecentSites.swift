@@ -15,6 +15,15 @@ final class RecentSites {
         origins = defaults.stringArray(forKey: "desktop.origins") ?? []
     }
 
+    static func origin(_ url: URL) -> String? {
+        guard BrowserModel.allowed(url),
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        parts.query = nil
+        parts.fragment = nil
+        parts.path = ""
+        return parts.string
+    }
+
     func clear() {
         generation = UUID()
         origins = []
@@ -24,12 +33,7 @@ final class RecentSites {
     func record(_ url: URL, startedIn generation: UUID) {
         guard generation == self.generation,
               defaults.object(forKey: "desktop.originsEnabled") as? Bool != false,
-              BrowserModel.allowed(url),
-              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
-        parts.query = nil
-        parts.fragment = nil
-        parts.path = ""
-        guard let origin = parts.string else { return }
+              let origin = Self.origin(url) else { return }
         origins = Array(([origin] + origins.filter { $0 != origin }).prefix(12))
         defaults.set(origins, forKey: "desktop.origins")
     }

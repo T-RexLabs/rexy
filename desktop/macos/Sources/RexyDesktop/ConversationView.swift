@@ -89,11 +89,17 @@ struct ConversationView: View {
                 Text(model.title).font(FlightDeck.TypeScale.heading).foregroundStyle(FlightDeck.text).lineLimit(1)
             }
             Spacer(minLength: 0)
+            Menu {
+                WorkspaceTools()
+            } label: { Label("Tools", systemImage: "square.grid.2x2") }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .font(FlightDeck.TypeScale.secondary)
             if hasConversation {
                 Menu {
-                    Button("New Conversation") { model.select(UUID().uuidString) }
+                    Button("New Chat") { model.newChat() }
+                    Menu("Move to Project") { ProjectChoices() }
                     Button("Copy Conversation") {
-                        let text = model.transcript.messages.compactMap(\.text).joined(separator: "\n\n")
+                        let text = model.conversationText
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(text, forType: .string)
                     }
@@ -114,25 +120,20 @@ struct ConversationView: View {
     private var welcome: some View {
         VStack(spacing: 16) {
             RexyWordmark(large: true)
-            Text("Sign in with ChatGPT, use an API key, or try a project offline.")
-                .multilineTextAlignment(.center)
-                .foregroundStyle(FlightDeck.muted)
-            Button { model.setupProvider(for: nil) } label: {
-                Label("Connect Provider…", systemImage: "sparkles")
-                    .font(FlightDeck.TypeScale.label)
-                    .padding(.horizontal, 15).padding(.vertical, 9)
-                    .foregroundStyle(FlightDeck.background)
-                    .background(FlightDeck.accent, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
-            }
-            .buttonStyle(.plain)
-            Button("Open Project Offline…") { model.chooseProject(offline: true) }
-            Button("Use Rexy Configuration…") { model.chooseProject(offline: false) }
-            Text("Offline replies use Rexy’s local test provider.")
-                .font(FlightDeck.TypeScale.caption)
-                .foregroundStyle(FlightDeck.muted)
+            if let error = model.error { Text(error).foregroundStyle(FlightDeck.warning) }
+            Button("New Chat") { model.newChat() }
+            projectButtons
         }
         .padding(30)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var projectButtons: some View {
+        HStack(spacing: 12) {
+            Button("Open project…", systemImage: "folder") { model.pickProject(move: true) }
+            Button("New project…", systemImage: "folder.badge.plus") { model.pickProject(create: true, move: true) }
+        }
+        .font(FlightDeck.TypeScale.interface)
     }
 
     private var showingPendingEdit: Bool {
@@ -151,9 +152,20 @@ struct ConversationView: View {
         ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 18) {
-                    if model.transcript.messages.isEmpty {
-                        Text(model.offline ? "Send hello to test the local server." : "Ask Rexy about this project.")
-                            .foregroundStyle(FlightDeck.muted)
+                    PreviousConversation(fonts: fonts)
+                    if model.transcript.messages.isEmpty && model.previous.isEmpty {
+                        VStack(spacing: 16) {
+                            RexyWordmark(large: true)
+                            if model.hasProject {
+                                Text(model.projectName).foregroundStyle(FlightDeck.muted)
+                            } else {
+                                projectButtons
+                            }
+                            if model.offline && !model.localDraft {
+                                Text("Test provider · Replies echo your message.").foregroundStyle(FlightDeck.muted)
+                            }
+                        }
+                        .frame(maxWidth: .infinity).padding(.top, 42)
                     }
                     let rows = model.transcript.rows
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
@@ -162,7 +174,7 @@ struct ConversationView: View {
                             if row.first.kind == "assistant" {
                                 let operations = index > 0 ? rows[index - 1].operations : []
                                 reply(row.first, operations: operations, request: request)
-                                if index == rows.count - 1, let request, let text = request.text,
+                                if model.hasProject, index == rows.count - 1, let request, let text = request.text,
                                    !model.offline, request.messageId != nil,
                                    ReviewRequest.caption(text, offline: false) == nil,
                                    model.review.linkedEdits(for: request.sequence).isEmpty {
@@ -236,9 +248,10 @@ struct ConversationView: View {
     private func message(_ event: Event) -> some View {
         switch event.kind {
         case "user":
+            let visible = event.text.map { EarlierChat.visibleText($0, prior: model.previous) }
             Group {
-                if let text = event.text, let summary = ReviewRequest.caption(text, offline: model.offline)
-                    ?? ReviewRequest.chatCaption(text) {
+                if let text = visible, let summary = ReviewRequest.caption(text, offline: model.offline)
+                    ?? ComposerOptions.caption(text) {
                     VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
                         let paragraphs = TranscriptProse.paragraphs(summary)
                         ForEach(paragraphs.indices, id: \.self) { index in
@@ -252,7 +265,7 @@ struct ConversationView: View {
                         }
                     }
                 } else {
-                    Text(verbatim: event.text ?? "")
+                    Text(verbatim: visible ?? "")
                 }
             }
                 .padding(.vertical, 10).padding(.horizontal, 14)
@@ -262,7 +275,7 @@ struct ConversationView: View {
                 .padding(.leading, 48)
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .contextMenu { copyMessage(event) }
-            if let text = event.text, let request = DesktopAction.pageRequest(in: text) {
+            if let text = visible, let request = DesktopAction.pageRequest(in: text) {
                 let url = request.url
                 Group {
                     if let selector = request.selector, model.layout == .split,
@@ -382,6 +395,10 @@ struct ConversationView: View {
                                 .background(FlightDeck.accent, in: Circle())
                         }
                         .help("Stop generation").accessibilityLabel("Stop generation")
+                    } else if model.localDraft {
+                        Button("Connect to send") { model.setupProvider(for: model.root) }
+                            .foregroundStyle(FlightDeck.accent)
+                            .keyboardShortcut(.return, modifiers: .command)
                     } else {
                     Button { model.send() } label: {
                         if model.sending {
@@ -414,9 +431,19 @@ struct ConversationView: View {
             .overlay(RoundedRectangle(cornerRadius: FlightDeck.Radius.composer)
                 .strokeBorder(FlightDeck.line.opacity(composing ? 0.85 : 0.44)).allowsHitTesting(false))
             HStack {
-                WorkspaceStatus()
-                if !model.disconnected && !model.annotations.isEmpty {
-                    if let issue = model.proposalIssue {
+                Menu {
+                    ProjectChoices()
+                } label: {
+                    Label(model.projectName, systemImage: "folder").lineLimit(1).truncationMode(.middle)
+                }
+                .fixedSize().frame(maxWidth: 168, alignment: .leading).clipped()
+                .menuStyle(.borderlessButton)
+                .help("Move conversation to or from a project")
+                if model.hasProject && !model.localDraft { WorkspaceStatus() }
+                if model.hasProject && !model.disconnected && !model.annotations.isEmpty {
+                    if model.localDraft {
+                        Text("Connect to propose changes")
+                    } else if let issue = model.proposalIssue {
                         Text("Offline requires one web move")
                             .help(issue).accessibilityLabel(issue)
                     } else {

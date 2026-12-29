@@ -6,14 +6,18 @@ extension DesktopModel {
     static var orderKey: String { "desktop.projectOrder.v1" }
 
     static func restoreOrder(_ paths: [String], projects: [String: ProjectHistory]) -> [URL] {
-        var remaining = Set(projects.keys)
+        var remaining = Set(projects.filter { $0.value.removedFromSidebar != true }.keys)
         let ordered = paths.filter { remaining.remove($0) != nil }
         // Earlier versions stored only the index, in alphabetical path order on display.
         return (ordered + remaining.sorted()).map { URL(fileURLWithPath: $0, isDirectory: true) }
     }
 
     var sortedProjects: [URL] {
-        recent.sorted { projects[$0.path]?.favorite == true && projects[$1.path]?.favorite != true }
+        let chats = chatsURL?.path
+        return recent.sorted { left, right in
+            if left.path == chats || right.path == chats { return left.path == chats && right.path != chats }
+            return projects[left.path]?.favorite == true && projects[right.path]?.favorite != true
+        }
     }
 
     func openFirstMatch(_ query: String, archived: Bool, matches: [String: ConversationMatch] = [:]) -> Bool {
@@ -34,13 +38,40 @@ extension DesktopModel {
         openHistory(url, id: id)
     }
 
+    func trashConversation(_ id: String, in url: URL) {
+        guard !busy, let item = projects[url.path], item.rows.contains(where: { $0.id == id }) else { return }
+        if url == root && id == sessionID {
+            guard !disconnected, !generating, !paused else {
+                error = "Reconnect or finish the current request before moving this chat to Trash."
+                return
+            }
+            let next = item.visible(search: "", archive: false).first { $0.id != id }
+            select(next?.id ?? UUID().uuidString, trashing: id)
+        } else {
+            projects[url.path]?.moveToTrash(id)
+        }
+    }
+
     func recordHistory() {
         guard let root, let sessionID else { return }
         let key = root.path
         var item = projects[key] ?? ProjectHistory()
         if item.connection != activeConnection { item.rows = [] }
+        item.removedFromSidebar = nil
         item.connection = activeConnection
-        item.record(sessions, active: sessionID, provider: offline ? "offline" : provider?.rawValue ?? "configured",
+        item.localOnly = localDraft
+        let visibleSessions = sessions.filter { session in
+            session.id == sessionID || session.title != nil || session.preview != nil ||
+                session.fallbackTitle != nil || item.pinned.contains(session.id) ||
+                item.archived.contains(session.id) || item.trashed.contains(session.id) || hasWork(session.id) ||
+                historyDefaults.string(forKey: tabKey(session.id, project: key, connection: connectionKey) + ".goal") != nil ||
+                item.movedTitles?[session.id] != nil
+        }
+        if let title = previous.first?.title {
+            if item.movedTitles == nil { item.movedTitles = [:] }
+            item.movedTitles?[sessionID] = title
+        }
+        item.record(visibleSessions, active: sessionID, provider: offline ? "offline" : provider?.rawValue ?? "configured",
                     firstMessage: transcript.messages.first(where: { $0.kind == "user" })?.text)
         if projects[key] != item { projects[key] = item }
     }
@@ -55,6 +86,10 @@ extension DesktopModel {
         merged.pinned.formUnion(previous.pinned)
         merged.archived.formUnion(previous.archived)
         merged.hidden.formUnion(previous.hidden)
+        for (connection, ids) in previous.trash ?? [:] {
+            if merged.trash == nil { merged.trash = [:] }
+            merged.trash?[connection, default: []].formUnion(ids)
+        }
         merged.favorite = merged.favorite || previous.favorite
         merged.projectName = merged.projectName ?? previous.projectName
         return merged
@@ -94,17 +129,11 @@ extension DesktopModel {
         guard !busy else { return }
         if let root, Workspace.projectRoot(url) == root,
            projects[url.path] == nil || url == root {
-            select(id ?? UUID().uuidString)
+            if let id { select(id) }
+            else { startInCurrentProject() }
             return
         }
-        let mode = projects[url.path]?.provider
-        let target = id ?? UUID().uuidString
-        if let mode, Provider(rawValue: mode) != nil {
-            setupProvider(for: url)
-            historyTarget = target
-        } else {
-            openProject(url, offline: mode != "configured", requested: target)
-        }
+        openUsingConnection(url, requested: id ?? UUID().uuidString)
     }
 }
 
@@ -164,15 +193,32 @@ struct ProjectSidebar: View {
         let urls = model.sortedProjects
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                if urls.isEmpty {
-                    Button("Open project…") { model.chooseProject(offline: true) }.padding(9)
+                if !urls.contains(where: { !model.isChats($0) }) {
+                    Button("Open project…") { model.pickProject() }.padding(9)
                 }
                 ForEach(urls, id: \.path) { url in
                     VStack(alignment: .leading, spacing: 0) {
                         group(url, model.projects[url.path] ?? ProjectHistory())
                     }.padding(.bottom, 13)
                 }
-                if model.projects.values.contains(where: { !$0.archived.isEmpty }) {
+                if urls.contains(where: { model.projects[$0.path]?.trashed.isEmpty == false }) {
+                    Menu("Trash", systemImage: "trash") {
+                        ForEach(urls, id: \.path) { url in
+                            if let item = model.projects[url.path], !item.trashed.isEmpty {
+                                Section(model.projectLabel(url)) {
+                                    ForEach(item.rows.filter { item.trashed.contains($0.id) }) { row in
+                                        Button("Restore " + row.name) {
+                                            model.projects[url.path]?.restore(row.id)
+                                            archive = false
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .menuStyle(.borderlessButton).padding(10).disabled(model.busy)
+                }
+                if urls.contains(where: { model.projects[$0.path]?.archived.isEmpty == false }) {
                     Button(archive ? "Back to conversations" : "Archived conversations") { archive.toggle() }
                         .font(FlightDeck.TypeScale.secondary).padding(10).foregroundStyle(FlightDeck.muted)
                 }
@@ -208,7 +254,14 @@ struct ProjectSidebar: View {
             do {
                 let match = try await server.messageMatch(in: id, term: key.term, offline: offline)
                 guard !Task.isCancelled, results.scope == key, model.workspace === server else { return }
-                if let match { results.hits[id] = match }
+                if let match {
+                    results.hits[id] = match
+                } else {
+                    let earlier = try model.earlierChats(id)
+                    results.hits[id] = earlier.reversed().lazy.flatMap(\.lines).compactMap {
+                        ConversationMatch(text: $0.text, term: key.term)
+                    }.first
+                }
             } catch {
                 guard !Task.isCancelled, results.scope == key else { return }
                 results.incomplete = true
@@ -250,29 +303,38 @@ struct ProjectSidebar: View {
             Button {
                 model.projects[url.path, default: ProjectHistory()].collapsed.toggle()
             } label: {
-                Label(item.projectName ?? url.lastPathComponent, systemImage: item.favorite ? "pin" : expanded ? "folder" : "folder.fill")
+                Label(model.projectLabel(url), systemImage: model.isChats(url) ? "bubble.left" : item.favorite ? "pin" : expanded ? "folder" : "folder.fill")
                     .lineLimit(1).font(FlightDeck.TypeScale.label)
-            }.help(url.path)
+            }.help(model.isChats(url) ? "Chats without a project" : url.path)
             Spacer()
-            Button { model.openHistory(url, id: nil) } label: { Image(systemName: "plus") }
-                .help("New chat in " + url.lastPathComponent).disabled(model.busy)
+            if !model.isChats(url) {
+                Button { model.openHistory(url, id: nil) } label: { Image(systemName: "plus") }
+                    .help("New chat in " + model.projectLabel(url)).disabled(model.busy)
+            }
         }
         .padding(.horizontal, 9).frame(height: 30)
         .contextMenu {
-            Button("Rename in Sidebar…") {
-                name = item.projectName ?? url.lastPathComponent
-                renameProject = url
+            if !model.isChats(url) {
+                Button("Rename in Sidebar…") {
+                    name = item.projectName ?? url.lastPathComponent
+                    renameProject = url
+                }
+                Button(item.favorite ? "Unpin Project" : "Pin Project") { model.projects[url.path]?.favorite.toggle() }
+                Button("Open Project") { model.openUsingConnection(url) }
+                Button("Open Offline") { model.openProject(url, offline: true) }
+                Button("Open with Provider…") { model.setupProvider(for: url) }
+                Button("Use Rexy Configuration") { model.openProject(url, offline: false) }
+                Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
             }
-            Button(item.favorite ? "Unpin Project" : "Pin Project") { model.projects[url.path]?.favorite.toggle() }
-            Button("Open Offline") { model.openProject(url, offline: true) }
-            Button("Open with Provider…") { model.setupProvider(for: url) }
-            Button("Use Rexy Configuration") { model.openProject(url, offline: false) }
-            Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-            Button("Restore Hidden Chats") { model.projects[url.path]?.hidden = [] }.disabled(item.hidden.isEmpty)
-            Button("Remove from Sidebar") {
-                model.recent.removeAll { $0.path == url.path }
-                model.projects[url.path] = nil
-            }.disabled(current)
+            if !item.hidden.isEmpty {
+                Button("Restore Hidden Chats") { model.projects[url.path]?.hidden = [] }
+            }
+            if !model.isChats(url) {
+                Button("Remove Project from Sidebar") {
+                    model.recent.removeAll { $0.path == url.path }
+                    model.projects[url.path]?.removedFromSidebar = true
+                }.disabled(current)
+            }
         }
         if expanded {
             let matches = current ? results.matches(for: scope, in: model) : [:]
@@ -291,25 +353,30 @@ struct ProjectSidebar: View {
                 let selected = current && model.sessionID == row.id
                 let match = matches[row.id]
                 Button { model.openResult(url, id: row.id, match: match) } label: {
-                    conversation(row, selected: selected, current: current, pinned: item.pinned.contains(row.id), match: match)
+                    conversation(row, in: url, selected: selected, current: current, pinned: item.pinned.contains(row.id), match: match)
                 }
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .help(row.name + (match.map { "\n" + $0.excerpt } ?? ""))
                 .contextMenu {
+                    if selected { Menu("Move to Project") { ProjectChoices() } }
                     Button("Rename…") { name = row.name; renameID = row.id }.disabled(!current || model.disconnected)
                     Button(item.pinned.contains(row.id) ? "Unpin" : "Pin") {
                         toggle(row.id, in: \.pinned, url: url)
                     }
                     Button(archive ? "Unarchive" : "Archive") { toggle(row.id, in: \.archived, url: url) }
-                    Button("Remove from Sidebar") { toggle(row.id, in: \.hidden, url: url) }
+                    Divider()
+                    Button("Move to Trash", systemImage: "trash", role: .destructive) {
+                        model.trashConversation(row.id, in: url)
+                    }.disabled(model.busy)
                 }
             }
         }
     }
 
-    private func conversation(_ row: ProjectHistory.Row, selected: Bool, current: Bool,
+    private func conversation(_ row: ProjectHistory.Row, in url: URL, selected: Bool, current: Bool,
                               pinned: Bool, match: ConversationMatch?) -> some View {
-        let (text, attachmentCount) = current ? model.draftStatus(row.id) : ("", 0)
+        let (text, attachmentCount) = current ? model.draftStatus(row.id)
+            : model.parkedDraft(row.id, in: url, connection: model.projects[url.path]?.connectionKey ?? "")
         let unsent = !text.isEmpty || attachmentCount > 0
         let count = countedServer == scope.server && !selected ? counts[row.id] : nil
         let pending = current ? count ?? model.lastPendingCount(row.id) ?? 0 : 0

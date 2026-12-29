@@ -35,6 +35,8 @@ struct RexyDesktopApp: App {
                 .ignoresSafeArea(.container, edges: .top)
                 #if REXY_SCREENSHOTS
                 .task { await DesktopScreenshots.run(model) }
+                #else
+                .task { if model.sessionID == nil { model.newChat() } }
                 #endif
         }
         .defaultSize(width: 1458, height: 880)
@@ -42,14 +44,15 @@ struct RexyDesktopApp: App {
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("Open Project Offline…") { model.chooseProject(offline: true) }
-                    .keyboardShortcut("o")
-                Button("Open with Provider…") { model.setupProvider(for: nil) }
+                Button("Open Project…") { model.pickProject() }.keyboardShortcut("o")
+                Button("New Project…") { model.pickProject(create: true) }
+                Button("Open Test Project Offline…") { model.chooseProject(offline: true) }
+                Button("Connect Provider…") { model.setupProvider(for: model.root) }
                 Button("Use Rexy Configuration…") { model.chooseProject(offline: false) }
                 Divider()
-                Button("New Conversation") { model.select(UUID().uuidString) }
+                Button("New Conversation") { model.newChat() }
                     .keyboardShortcut("n")
-                    .disabled(model.root == nil || model.connecting || model.sending)
+                    .disabled(model.busy)
                 Divider()
                 Button("Reopen Closed Tab") {
                     if let issue = model.tabs.reopen() { model.error = issue }
@@ -88,6 +91,13 @@ struct RexyDesktopApp: App {
                 Button("Next Tab") { model.revealWorkspace(); model.tabs.cycle(1) }.keyboardShortcut(.tab, modifiers: .control)
                 Button("Previous Tab") { model.revealWorkspace(); model.tabs.cycle(-1) }
                     .keyboardShortcut(.tab, modifiers: [.control, .shift])
+                Button("Show Files") {
+                    if model.hasProject {
+                        model.revealWorkspace()
+                        model.tabs.show(.files(nil))
+                    } else { model.pickProject(move: true, showFiles: true) }
+                }
+                Button("Show Changes") { model.showEdits() }
                 Button("Open App Window") {
                     model.revealWorkspace()
                     model.tabs.show(.app)
@@ -153,9 +163,11 @@ struct WorkspaceWindow: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.refreshGit() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in model.saveTabs() }
         .onChange(of: model.tabs.active.id) {
+            if model.tabs.items.isEmpty { model.layout = .chat; model.composerRequest = UUID() }
             model.review.showingDraft = false
             model.saveTabs()
         }
+        .onChange(of: model.layout) { model.saveTabs() }
         .onChange(of: model.root) {
             query = ""
         }
@@ -201,7 +213,7 @@ struct WorkspaceWindow: View {
             .frame(height: headerHeight)
             .background(TitleDragArea())
             Button {
-                model.select(UUID().uuidString)
+                model.newChat()
             } label: {
                 HStack {
                     Image(systemName: "square.and.pencil").font(FlightDeck.TypeScale.icon).frame(width: 20)
@@ -213,7 +225,7 @@ struct WorkspaceWindow: View {
                 .contentShape(Rectangle())
             }
             .padding(.top, 5)
-            .disabled(model.sessionID == nil || model.connecting || model.sending)
+            .disabled(model.busy)
             .padding(.horizontal, 9)
             HStack {
                 Image(systemName: "magnifyingglass").font(FlightDeck.TypeScale.icon).frame(width: 20)
@@ -249,7 +261,7 @@ struct WorkspaceWindow: View {
             .frame(height: 34)
             .background(searching ? FlightDeck.field : .clear, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
             HStack {
-                Text("Projects").font(FlightDeck.TypeScale.secondary.weight(.semibold))
+                Text("Conversations").font(FlightDeck.TypeScale.secondary.weight(.semibold))
                 Spacer()
                 projectMenu
             }
@@ -279,15 +291,18 @@ struct WorkspaceWindow: View {
 
     private var projectMenu: some View {
         Menu {
-            Button("Open Project Offline…") { model.chooseProject(offline: true) }
-            Button("Open with Provider…") { model.setupProvider(for: nil) }
-                Button("Use Rexy Configuration…") { model.chooseProject(offline: false) }
+            Button("Open Project…") { model.pickProject() }
+            Button("New Project…") { model.pickProject(create: true) }
+            Divider()
+            Button("Open Test Project Offline…") { model.chooseProject(offline: true) }
+            Button("Use Rexy Configuration…") { model.chooseProject(offline: false) }
         } label: {
             Image(systemName: "folder.badge.plus")
         }
         .menuStyle(.borderlessButton).tint(FlightDeck.muted).menuIndicator(.hidden).fixedSize()
         .disabled(model.connecting || model.sending)
-        .help("Open project")
+        .accessibilityLabel("Add project")
+        .help("Open or create a project")
     }
 }
 

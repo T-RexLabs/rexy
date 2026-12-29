@@ -149,8 +149,16 @@ struct BrowserPane: View {
                             NSPasteboard.general.setString(url.absoluteString, forType: .string)
                         }
                         Button("Open in Default Browser") { NSWorkspace.shared.open(url) }
+                        if model.hasProject, let root = model.root, let origin = RecentSites.origin(url) {
+                            Button("Use " + origin + " as Project Preview") {
+                                model.projects[root.path]?.previewOrigin = origin
+                            }
+                        }
                     }
                     Divider()
+                    if let root = model.root, model.previewURL != nil {
+                        Button("Forget Project Preview") { model.projects[root.path]?.previewOrigin = nil }
+                    }
                     ForEach(browser.recentSites.origins, id: \.self) { origin in
                         Button(origin) { browser.address = origin; browser.navigate() }
                     }

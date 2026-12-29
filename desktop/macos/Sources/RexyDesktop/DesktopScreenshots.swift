@@ -51,6 +51,7 @@ enum DesktopScreenshots {
     }
 
     private static func tour(_ model: DesktopModel, project: URL, capture: DesktopScreenshotsWriter) async throws {
+        model.newBrowser()
         let tab = model.tabs.active
         guard case .browser(let browser) = tab.content else { throw ClientError("Missing browser") }
         browser.address = "http://127.0.0.1:38471"

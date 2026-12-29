@@ -45,6 +45,7 @@ final class WorkspaceTitleBarTests: XCTestCase {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1458, height: 880),
                               styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
+        model.newBrowser()
         var frames: [String: CGRect] = [:]
         let workspace = WorkspaceWindow().environmentObject(model)
             .overlayPreferenceValue(PanelButton.Bounds.self) { bounds in

@@ -7,7 +7,9 @@ extension DesktopModel {
         switch action {
         case .web(let url): follow(url)
         case .file(let path): openSource(path, at: nil)
-        case .find(let value): sourceQuery = SourceQuery(text: value, root: root)
+        case .find(let value):
+            guard hasProject else { pickProject(move: true); return }
+            sourceQuery = SourceQuery(text: value, root: root)
         case .review:
             requestProposal()
         case .select(let selector):
@@ -39,6 +41,7 @@ extension DesktopModel {
     }
 
     func openSource(_ path: String, at line: Int?) {
+        guard hasProject else { pickProject(move: true); return }
         guard let root, let url = WorkspaceReference.file(path, root: root) else {
             error = "No matching file inside this project."
             return
