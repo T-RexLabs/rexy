@@ -200,13 +200,8 @@ struct ConversationView: View {
                 .onGeometryChange(for: CGRect.self) { proxy in
                     proxy.frame(in: .scrollView)
                 } action: { frame in
-                    // A growing response changes the bottom edge. Only moving up leaves follow mode.
-                    if frame.maxY <= viewport.height + 8 {
-                        following = true
-                    } else if let lastFrame, frame.width == lastFrame.width,
-                              frame.minY > lastFrame.minY + 0.5 {
-                        following = false
-                    }
+                    following = TranscriptPosition.followsLatest(following, previous: lastFrame,
+                                                                frame: frame, viewport: viewport.height)
                     lastFrame = frame
                 }
             }
@@ -231,7 +226,7 @@ struct ConversationView: View {
                     .padding(.bottom, 8)
                 }
             }
-            .onChange(of: model.sessionID) {
+            .onChange(of: model.sessionID, initial: true) {
                 lastFrame = nil
                 following = true
             }
@@ -240,7 +235,8 @@ struct ConversationView: View {
                     reader.scrollTo(target.sequence, anchor: .center)
                 }
             }
-            .task(id: ScrollTarget(viewport: viewport, last: model.transcript.messages.last?.sequence,
+            .task(id: ScrollTarget(viewport: viewport, contentHeight: lastFrame?.height,
+                                   last: model.transcript.messages.last?.sequence,
                                    draft: model.transcript.draft?.utf8.count,
                                    progress: model.progress, reviewing: model.review.pending > 0)) {
                 await Task.yield()
@@ -529,8 +525,19 @@ private struct DecisionCard: View {
     }
 }
 
+enum TranscriptPosition {
+    static func followsLatest(_ following: Bool, previous: CGRect?, frame: CGRect, viewport: CGFloat) -> Bool {
+        if frame.maxY <= viewport + 8 { return true }
+        // Lazy rows change the estimated height while history and edit cards
+        // arrive. A shift during reflow is not evidence of scrolling up.
+        guard let previous, previous.size == frame.size else { return following }
+        return following && frame.minY <= previous.minY + 0.5
+    }
+}
+
 private struct ScrollTarget: Equatable {
     let viewport: CGSize
+    let contentHeight: CGFloat?
     let last: Int64?
     let draft: Int?
     let progress: String?

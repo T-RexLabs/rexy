@@ -50,6 +50,16 @@ final class ConversationExperienceTests: XCTestCase {
         XCTAssertFalse(ready())
     }
 
+    func testHistoryReflowKeepsFollowingUnlessTheReaderScrolledUp() {
+        let bottom = CGRect(x: 0, y: -300, width: 400, height: 900)
+        let reflow = CGRect(x: 0, y: -120, width: 400, height: 1300)
+        let earlier = reflow.offsetBy(dx: 0, dy: 90)
+        XCTAssertTrue(TranscriptPosition.followsLatest(true, previous: bottom, frame: reflow, viewport: 600))
+        XCTAssertFalse(TranscriptPosition.followsLatest(true, previous: reflow, frame: earlier, viewport: 600))
+        XCTAssertFalse(TranscriptPosition.followsLatest(false, previous: earlier, frame: reflow, viewport: 600))
+        XCTAssertTrue(TranscriptPosition.followsLatest(false, previous: earlier, frame: bottom, viewport: 600))
+    }
+
     func testLiveProgressDoesNotRequireReplyTextAndPauseOverridesStaleWork() throws {
         let waiting = try page("""
         {"events":[],"through":1,"more":false,"activity":{"work":{"step":"waiting_for_model"}}}
