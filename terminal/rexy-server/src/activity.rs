@@ -321,6 +321,7 @@ fn result_activity(
                 | "workspace.command"
                 | "workspace.command_result"
                 | "workspace.edit"
+                | "workspace.replace"
                 | "workspace.apply_patch"
         )
     {
@@ -348,6 +349,7 @@ fn result_activity(
                 "program_instruction_limit" => "Lua instruction limit reached".into(),
                 "program_call_limit" | "lua_call_limit" => "Read limit reached".into(),
                 "program_output_limit" | "lua_output_limit" => "Result too large".into(),
+                "superseded_by_new_instruction" => "Skipped after your correction".into(),
                 "workspace_path_unavailable" => "Path unavailable".into(),
                 "workspace_file_too_large" => "File exceeds the read limit".into(),
                 "workspace_file_not_text" => "File is not supported text".into(),
@@ -372,8 +374,12 @@ fn result_activity(
                 1 => "1 read".into(),
                 count => format!("{count} reads"),
             }),
-            "workspace.edit" => Some("Review requested".into()),
-            "workspace.apply_patch" if result["approval_required"] == true => {
+            "workspace.edit" | "workspace.replace" if result["state"] == "applied" => {
+                Some("Edit applied".into())
+            }
+            "workspace.edit" | "workspace.replace" | "workspace.apply_patch"
+                if result["approval_required"] == true =>
+            {
                 Some("Review requested".into())
             }
             "workspace.apply_patch" if result["state"] == "applied" => Some("Patch applied".into()),

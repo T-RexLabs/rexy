@@ -419,7 +419,7 @@ fn serve_workspace(
                 .map_err(|error| error.to_string())?;
             config
                 .hooks
-                .install(&mut gateway)
+                .install(&mut gateway, desktop)
                 .map_err(|error| error.to_string())?;
             let routes = std::cell::RefCell::new(routes);
             while !worker_stop.load(Ordering::Relaxed) {

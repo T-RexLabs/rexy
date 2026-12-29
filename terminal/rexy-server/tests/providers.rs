@@ -5526,3 +5526,78 @@ fn desktop_request_undo_checks_both_files_before_reversing_either() -> Result<()
     assert_eq!(result["edits"][0]["undo_edits"], ids);
     Ok(())
 }
+
+#[test]
+fn desktop_steering_prevents_a_late_write_but_a_queued_check_waits() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("site");
+    fs::create_dir(&workspace)?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()),
+    )?;
+    let (_server, mut call) = connect_configured(root.path(), &workspace, &config, false, |cmd| {
+        cmd.env("REXY_DESKTOP", "1");
+    })?;
+    call("initialize", json!({"version": VERSION}))?;
+    call("session.open", json!({"session":"shared"}))?;
+    for mode in ["plan", "edit_files"] {
+        call("session.mode", json!({"session":"shared","mode": mode}))?;
+    }
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"first","text":"Create two pages."}),
+    )?;
+    let edit = |socket, path| {
+        let response = json!({"finish":"turn_tools","calls":[{"name":"workspace.edit",
+            "arguments":{"path":path,"content":"page","preview":false}}]});
+        write_openai_stream(socket, "openai-fixture", &response.to_string())
+    };
+    let (first, _, _) = read_provider_request(&listener)?;
+    call(
+        "session.send_after",
+        json!({"session":"shared","message_id":"later","text":"Check the final result."}),
+    )?;
+    edit(first, "one.html")?;
+    let (second, _, _) = read_provider_request(&listener)?;
+    assert_eq!(fs::read_to_string(workspace.join("one.html"))?, "page");
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"steer","text":"Skip the second page."}),
+    )?;
+    let late = json!({"finish":"turn_tools","calls":[
+        {"name":"workspace.read","arguments":{"path":"one.html"}},
+        {"name":"workspace.edit","arguments":{"path":"two.html","content":"late","preview":false}}
+    ]});
+    write_openai_stream(second, "openai-fixture", &late.to_string())?;
+    let (third, _, body) = read_provider_request(&listener)?;
+    assert!(!workspace.join("two.html").exists());
+    assert!(body.to_string().contains("Skip the second page."));
+    let updated = call("session.events", json!({"session":"shared","after":0}))?;
+    assert_eq!(
+        updated["activity"]["records"]
+            .to_string()
+            .matches("Skipped after your correction")
+            .count(),
+        2
+    );
+    assert!(!body.to_string().contains("Check the final result."));
+    write_openai_stream(
+        third,
+        "openai-fixture",
+        &json!({"finish":"reply","text":"Kept one."}).to_string(),
+    )?;
+    let (check, _, body) = read_provider_request(&listener)?;
+    assert!(body.to_string().contains("Check the final result."));
+    write_openai_stream(
+        check,
+        "openai-fixture",
+        &json!({"finish":"reply","text":"Checked."}).to_string(),
+    )?;
+    let page = wait_for_reply(&mut call, "Checked.")?;
+    assert_eq!(page["edits"].as_array().ok_or("missing edits")?.len(), 1);
+    Ok(())
+}
