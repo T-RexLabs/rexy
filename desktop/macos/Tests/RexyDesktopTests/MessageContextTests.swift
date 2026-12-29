@@ -42,6 +42,78 @@ final class MessageContextTests: XCTestCase {
         await model.workspace?.close()
     }
 
+    func testAttachmentSlotsKeepTheNewestAndAccountForEveryHiddenItem() {
+        var pins = [Annotation]()
+        XCTAssertEqual(AttachmentSlot.visible(pins), [])
+        for count in 1...100 {
+            let pin = Annotation(tabID: UUID(), image: "data:image/png;base64,AA==", label: "Example \(count)")
+            pins.append(pin)
+            let slots = AttachmentSlot.visible(pins)
+            XCTAssertEqual(slots.count, min(4, count))
+            XCTAssertEqual(slots.last, .item(count - 1, pin.id))
+            let indices = slots.flatMap { slot -> [Int] in
+                switch slot {
+                case .item(let index, let id):
+                    XCTAssertEqual(id, pins[index].id)
+                    return [index]
+                case .more(let hidden, let first):
+                    XCTAssertEqual(first, pins[2].id)
+                    return Array(hidden)
+                }
+            }
+            XCTAssertEqual(indices, Array(0..<count))
+        }
+    }
+
+    @MainActor
+    func testFindAndEditHiddenReplacementWithoutSharingOriginalLabel() async throws {
+        try await withProject { model, project in
+            model.draft = "Check the header"
+            model.options = ComposerOptions(goal: "Keep it simple", plan: true)
+            var link = try XCTUnwrap(SurfaceSelection(tag: "a", geometry: [80,80,100,30,600,400],
+                viewport: CGSize(width: 600, height: 400), offset: .zero))
+            link.localLabel = "Browse routes"
+            link.webTargetID = 1
+            link.editableText = link.localLabel
+            var pin = Annotation(tabID: UUID(), surfaceID: UUID(), selection: link.replacingText(with: "Find a trail"),
+                                 origin: try XCTUnwrap(URL(string: "http://localhost/")))
+            for path in ["home/Menu.tsx", "archive/Menu.tsx"] {
+                model.attach(Annotation(tabID: UUID(), file: project.appendingPathComponent(path), path: path))
+            }
+            model.attach(pin)
+            for i in 1...3 {
+                model.attach(Annotation(tabID: UUID(), image: "data:image/png;base64,AA==", label: "Example \(i)"))
+            }
+            XCTAssertEqual(model.annotations.count, 6)
+            XCTAssertEqual(model.attachmentTitle(pin), "Link · Browse routes → Find a trail")
+            XCTAssertFalse(model.outgoingText.contains("Browse routes"))
+            XCTAssertTrue(model.outgoingText.contains("Find a trail"))
+
+            let scope = ConversationSearchScope(model, query: "trail", filters: .init(field: .drafts))
+            let result = try XCTUnwrap(scope.results().first)
+            XCTAssertEqual(result.attachmentID, pin.id)
+            model.openSearchResult(result)
+            model.revealAttachmentMatch()
+            XCTAssertEqual(model.review.attachmentFocus, pin.id)
+            model.review.showingDraft = false
+            XCTAssertNil(model.review.attachmentFocus)
+
+            let ids = model.annotations.map(\.id)
+            XCTAssertEqual(AttachmentSlot.visible(model.annotations)[2], .more(2..<5, pin.id))
+            pin.note = "Shorter copy"
+            model.attach(pin)
+            XCTAssertEqual(model.annotations.map(\.id), ids)
+            model.remove(model.annotations[1])
+            XCTAssertEqual(AttachmentSlot.visible(model.annotations)[1], .item(1, pin.id))
+            model.remove(model.annotations[0])
+            XCTAssertEqual(AttachmentSlot.visible(model.annotations).first, .item(0, pin.id))
+            XCTAssertEqual(model.annotations.map(\.id), Array(ids.dropFirst(2)))
+            XCTAssertEqual(model.annotations.first?.note, "Shorter copy")
+            XCTAssertEqual(model.draft, "Check the header")
+            XCTAssertEqual(model.options, ComposerOptions(goal: "Keep it simple", plan: true))
+        }
+    }
+
     @MainActor
     func testReviewDistinguishesPathsAndSnapshotsWithoutSending() async throws {
         try await withProject { model, project in

@@ -31,6 +31,7 @@ struct ConversationView: View {
                 }
                 // Keep the text field and its selection alive while reviewing context.
                 composer.frame(maxWidth: starting ? 680 : 820)
+                    .task(id: model.attachmentSearch?.id) { model.revealAttachmentMatch() }
                 if starting && !model.review.showingDraft { Spacer(minLength: 0) }
             }
         }
@@ -362,24 +363,9 @@ struct ConversationView: View {
                         .frame(height: min(3, CGFloat(model.waiting.count)) * 24)
                 }
                 ComposerChips(editingGoal: $model.editingGoal)
-                let pending = model.editingWebNote ? nil : model.pendingWebSelection
-                let others = model.otherWebMoves
-                if !model.review.showingDraft && (model.hasMessageContext || pending != nil || !others.isEmpty) {
-                    HStack {
-                        if !model.annotations.isEmpty || pending != nil || !others.isEmpty {
-                            AttachmentStrip(pending: pending, otherMoves: others)
-                        }
-                        if model.hasMessageContext {
-                            let count = model.annotations.count
-                            Button(count == 0 ? "Preview message" : "Context · \(count)") {
-                                model.runCommand(.reviewContext)
-                            }
-                            .buttonStyle(.plain).foregroundStyle(FlightDeck.accent)
-                            .font(FlightDeck.TypeScale.secondary).fixedSize()
-                            .help("Review message text and attachments")
-                            .disabled(!DesktopCommand.reviewContext.info(model).enabled)
-                        }
-                    }.disabled(model.editingWebNote)
+                if !model.review.showingDraft {
+                    ComposerAttachments()
+                        .disabled(model.editingWebNote)
                 }
                 ConversationField(prompt: model.paused ? "Change direction…" :
                                   model.generating ? "Steer this request or queue a follow-up…" :

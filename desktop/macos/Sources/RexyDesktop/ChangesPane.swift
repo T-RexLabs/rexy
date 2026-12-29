@@ -82,32 +82,38 @@ struct DraftReview: View {
                 ContentUnavailableView("No notes yet", systemImage: "bubble.left",
                     description: Text("Attach a file, select lines of code or comment on a page or app window. You can ask a question before proposing changes."))
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 12) {
-                        let text = model.outgoingText
-                        if model.annotations.isEmpty {
-                            messageText(text)
-                        } else {
-                            DisclosureGroup("Message text") { messageText(text) }
-                                .foregroundStyle(FlightDeck.muted)
-                        }
-                        ForEach(Array(model.annotations.enumerated()), id: \.element.id) { index, pin in
-                            row(pin, number: index + 1)
-                        }
-                        let images = model.annotations.filter { $0.image != nil }.count
-                        if model.annotations.contains(where: { $0.selection?.unit == .css }) {
-                            Text(images == 0 ? "Targets and changes included · No image"
-                                 : "Targets and changes included · \(images) image\(images == 1 ? "" : "s")")
-                                .foregroundStyle(FlightDeck.muted)
-                        }
-                        if model.canAttachPreview {
-                            Button { model.reviewPageImage() } label: {
-                                Label("Review page screenshot…", systemImage: "camera")
+                ScrollViewReader { reader in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 12) {
+                            let text = model.outgoingText
+                            if model.annotations.isEmpty {
+                                messageText(text)
+                            } else {
+                                DisclosureGroup("Message text") { messageText(text) }
+                                    .foregroundStyle(FlightDeck.muted)
                             }
-                            .help("Preview the visible page before adding it")
+                            ForEach(Array(model.annotations.enumerated()), id: \.element.id) { index, pin in
+                                row(pin, number: index + 1).id(pin.id)
+                            }
+                            let images = model.annotations.filter { $0.image != nil }.count
+                            if model.annotations.contains(where: { $0.selection?.unit == .css }) {
+                                Text(images == 0 ? "Targets and changes included · No image"
+                                     : "Targets and changes included · \(images) image\(images == 1 ? "" : "s")")
+                                    .foregroundStyle(FlightDeck.muted)
+                            }
+                            if model.canAttachPreview {
+                                Button { model.reviewPageImage() } label: {
+                                    Label("Review page screenshot…", systemImage: "camera")
+                                }
+                                .help("Preview the visible page before adding it")
+                            }
                         }
+                        .padding(16)
                     }
-                    .padding(16)
+                    .task(id: model.review.attachmentFocus) {
+                        guard inline, let target = model.review.attachmentFocus else { return }
+                        reader.scrollTo(target, anchor: .center)
+                    }
                 }
                 if !inline && (model.hasProject || model.layout == .workspace) {
                     Hairline()
@@ -169,12 +175,17 @@ struct DraftReview: View {
     }
 
     private func row(_ pin: Annotation, number: Int) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let saved = model.isSavedSelection(pin)
+        let web = pin.selection?.unit == .css
+        return VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Label(pin.contextType, systemImage: pin.contextIcon)
-                    .font(FlightDeck.TypeScale.label).foregroundStyle(FlightDeck.accent)
-                Spacer()
-                if !model.isSavedSelection(pin), pin.surfaceID != nil || pin.file != nil || pin.reviewLine != nil {
+                Text("\(number)").monospacedDigit().foregroundStyle(FlightDeck.accent)
+                Text(verbatim: web ? pin.targetTitle : pin.contextType)
+                    .font(FlightDeck.TypeScale.label)
+                    .lineLimit(2)
+                    .help(pin.targetTitle)
+                Spacer(minLength: 0)
+                if !saved, pin.surfaceID != nil || pin.file != nil || pin.reviewLine != nil {
                     Button {
                         model.review.showingDraft = false
                         model.reveal(pin)
@@ -202,21 +213,21 @@ struct DraftReview: View {
                     Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 140)
                         .accessibilityLabel(pin.label)
                 }
-            } else if pin.selection != nil || pin.reviewLine != nil {
+            } else if !web && (pin.selection != nil || pin.reviewLine != nil) {
                 Text(verbatim: pin.targetTitle)
             }
-            if model.isSavedSelection(pin) {
+            if saved {
                 HStack {
                     Label("Saved snapshot", systemImage: "clock").foregroundStyle(FlightDeck.muted)
                     Spacer()
-                    if pin.selection?.unit == .css {
+                    if web {
                         Button("Reselect") { model.reselect(pin) }
                     }
                 }
             }
             if let replacement = pin.selection?.replacementText {
                 Label { Text(verbatim: replacement).textSelection(.enabled) } icon: {
-                    Image(systemName: "character.cursor.ibeam")
+                    Image(systemName: "arrow.right")
                 }
                 .foregroundStyle(FlightDeck.working)
             }
@@ -248,8 +259,14 @@ struct DraftReview: View {
         .onHover { model.review.highlightedNote = $0 ? pin.id : nil }
         .onDisappear { if model.review.highlightedNote == pin.id { model.review.highlightedNote = nil } }
         .disabled(model.sending)
-        .padding(16)
+        .padding(10)
         .background(FlightDeck.panel, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
+        .overlay {
+            if inline && model.review.attachmentFocus == pin.id {
+                RoundedRectangle(cornerRadius: FlightDeck.Radius.row)
+                    .strokeBorder(FlightDeck.accent).allowsHitTesting(false)
+            }
+        }
     }
 }
 

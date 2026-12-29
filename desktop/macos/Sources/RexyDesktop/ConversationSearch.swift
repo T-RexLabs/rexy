@@ -71,6 +71,19 @@ struct ConversationResult: Identifiable, Equatable {
     let pinned: Bool
     let hasDraft: Bool
     var match: ConversationMatch?
+    var attachmentID: UUID?
+}
+
+extension ComposerDraft {
+    func match(_ term: String) -> (hit: ConversationMatch, attachmentID: UUID?)? {
+        if let hit = ConversationMatch(text: text, term: term) { return (hit, nil) }
+        for pin in annotations {
+            if let hit = ConversationMatch(text: pin.note, term: term) { return (hit, pin.id) }
+            if let text = pin.selection?.replacementText,
+               let hit = ConversationMatch(text: text, term: term) { return (hit, pin.id) }
+        }
+        return nil
+    }
 }
 
 // Capture only eligible conversations before reading local message pages.
@@ -100,12 +113,11 @@ struct ConversationSearchScope: Equatable {
                 let hasDraft = draft?.unsent == true
                 if filters.field == .drafts && !hasDraft { continue }
                 let title = row.name == "New conversation" ? draft?.sidebarTitle ?? "New chat" : row.name
-                var match: ConversationMatch?
-                if hasDraft && !term.isEmpty && (filters.field == .all || filters.field == .drafts) {
-                    match = model.draftMatch(row.id, term: term, project: url, connection: chat.connection)
-                }
+                let searchDraft = hasDraft && !term.isEmpty && (filters.field == .all || filters.field == .drafts)
+                let match = searchDraft ? draft?.match(term) : nil
                 rows.append(ConversationResult(id: chat, title: title, activity: row.activity,
-                                               pinned: pinned, hasDraft: hasDraft, match: match))
+                                               pinned: pinned, hasDraft: hasDraft, match: match?.hit,
+                                               attachmentID: match?.attachmentID))
             }
         }
         candidates = rows.sorted { ($0.activity ?? .distantPast) > ($1.activity ?? .distantPast) }
@@ -137,6 +149,16 @@ extension DesktopModel {
         messageLocation = result.match?.sequence.map {
             MessageLocation(session: chat.id, sequence: $0, project: chat.url.path)
         }
+        attachmentSearch = result.attachmentID.map { (chat, $0) }
         openHistory(chat.url, id: chat.id)
+    }
+
+    // Wait for the destination composer, including after a project switch.
+    func revealAttachmentMatch() {
+        guard let target = attachmentSearch, !connecting else { return }
+        attachmentSearch = nil
+        guard activeChat == target.chat, annotations.contains(where: { $0.id == target.id }) else { return }
+        review.showingDraft = true
+        review.attachmentFocus = target.id
     }
 }

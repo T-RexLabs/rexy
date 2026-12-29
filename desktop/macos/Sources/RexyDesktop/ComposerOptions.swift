@@ -88,25 +88,29 @@ struct ComposerChips: View {
 
     var body: some View {
         if !model.options.goal.isEmpty || model.options.plan || model.suggestActions {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack {
-                    if !model.options.goal.isEmpty {
-                        Button { editingGoal = true } label: {
-                            Label(model.options.goal, systemImage: "target").lineLimit(1).frame(maxWidth: 200)
+            HStack(spacing: 6) {
+                if !model.options.goal.isEmpty {
+                    Button { editingGoal = true } label: {
+                        Label {
+                            Text(verbatim: model.options.goal).lineLimit(1)
+                        } icon: {
+                            Image(systemName: "target")
                         }
-                        .help("Edit chat goal")
                     }
-                    if model.options.plan {
-                        Button("Plan ×") { model.options.plan = false }
-                            .help("Request a plan for this message only. Click to remove.")
-                    }
-                    if model.suggestActions {
-                        Button("Suggest actions ×") { model.suggestActions = false }
-                            .help("Stop asking for workspace suggestions")
-                    }
+                    .help("Edit chat goal · \(model.options.goal)")
                 }
-                .font(FlightDeck.TypeScale.secondary).buttonStyle(.bordered).tint(FlightDeck.accent)
+                if model.options.plan {
+                    Button("Plan ×") { model.options.plan = false }
+                        .help("Request a plan for this message only. Click to remove.")
+                        .fixedSize()
+                }
+                if model.suggestActions {
+                    Button("Suggest actions ×") { model.suggestActions = false }
+                        .help("Stop asking for workspace suggestions")
+                        .fixedSize()
+                }
             }
+            .font(FlightDeck.TypeScale.secondary).buttonStyle(.bordered).tint(FlightDeck.accent)
         }
     }
 }

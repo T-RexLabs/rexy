@@ -9,7 +9,10 @@ final class ReviewModel {
     enum Section { case notes, edits, summary }
 
     var split = false
-    var showingDraft = false
+    var showingDraft = false {
+        didSet { if !showingDraft { attachmentFocus = nil } }
+    }
+    var attachmentFocus: UUID?
     var highlightedNote: UUID?
     var preparing: Discussion?
     var revision: EditSummary?

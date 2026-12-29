@@ -45,6 +45,8 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | 55 | Trust a search after a change. | A teammate moved the matching line while you were looking. Find it again, check the current wording and switch projects. Check where the next search will look. |
 | 6 | Check an exact reference. | Inspect the line Rexy mentioned. Include the two relevant lines in a question and point Rexy to another project file without copying its contents. |
 | 17 | Control what leaves my Mac. | Prepare a question with code, an image and a file reference. Leave the image out and check what the message contains. Compare with attaching a text file outside a project. |
+| 61 | Check my attachments at a glance. | Keep four notes beside the page while giving it more room. Identify each note, the current link text and its requested replacement. Edit one comment and remove another without leaving the draft. |
+| 62 | Manage a larger set without losing my place. | Add several files to the notes. Find the last file and an earlier note, check the full set and remove one file. Keep the question, goal and plan intact. |
 | 56 | Know which copy I shared. | Two folders contain Menu.tsx. Refer to one file and quote the other. Revisit the selection, add a comment and check the draft after someone edits the source. |
 | 57 | Fit the context to my question. | Your selection makes the message too large. Keep your question and comment, send a file reference instead of the code, and check the message before sending. |
 | 20 | Make room for the task. | Give the site more space, check your notes and return to the conversation. |
@@ -94,7 +96,7 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | 9 | Resume an interrupted draft. | Leave a message and notes unfinished, switch chats and quit. Continue after reopening. |
 | 1 | Resume yesterday’s work. | Find yesterday’s project, discussion, page and outstanding decisions. |
 | 34 | Understand the state of a reopened chat. | Determine what Rexy can change now, what it changed already and what still needs your decision. |
-| 10 | Find a discussion from memory. | Find a phrase that might be in an old answer or an unsent note. Return to your draft. |
+| 10 | Find a discussion from memory. | Find a phrase that might be in an old answer or an unsent note. Go straight to the matching message or attachment and return to your draft. |
 | 21 | Delete a conversation permanently. | Start to delete the wrong conversation and cancel. Delete the intended one. Check that the other chat, draft and project files are intact after reopening. |
 | 22 | Recover when work stops. | After an interruption, work out what happened and finish once. Keep the next draft intact. |
 | 23 | Use the app with a keyboard and larger text. | Repeat the search, annotation and review tasks in a narrow window without a mouse. |

@@ -31,7 +31,9 @@ extension Annotation {
 
 extension DesktopModel {
     func attachmentTitle(_ pin: Annotation) -> String {
-        if let text = pin.selection?.replacementText { return "Text · " + text }
+        if let text = pin.selection?.replacementText {
+            return pin.targetTitle + " → " + text
+        }
         guard let file = pin.file, let root, file.pathComponents.starts(with: root.pathComponents),
               annotations.contains(where: {
                   $0.file != file && $0.file?.lastPathComponent == file.lastPathComponent
@@ -254,85 +256,6 @@ extension DesktopModel {
             tabs.appWindow.history.record(selection)
         default:
             editor = pin
-        }
-    }
-}
-
-struct AttachmentStrip: View {
-    let pending: Annotation?
-    let otherMoves: [Annotation]
-    @EnvironmentObject private var model: DesktopModel
-
-    var body: some View {
-        ScrollViewReader { reader in
-            ScrollView(.horizontal) {
-                chips.font(FlightDeck.TypeScale.secondary)
-            }
-            .scrollIndicators(.hidden)
-            .fixedSize(horizontal: false, vertical: true)
-            .onChange(of: model.annotations.count) { previous, count in
-                if count > previous, let latest = model.annotations.last {
-                    reader.scrollTo(latest.id, anchor: .trailing)
-                }
-            }
-        }
-    }
-
-    private var chips: some View {
-        HStack(spacing: 6) {
-            if let pending {
-                Button { model.attach(pending) } label: {
-                    Label("Attach \(pending.targetTitle)", systemImage: "plus")
-                        .lineLimit(1).truncationMode(.middle)
-                        .padding(.horizontal, 8).padding(.vertical, 6)
-                        .frame(maxWidth: 250).fixedSize(horizontal: true, vertical: false)
-                        .foregroundStyle(FlightDeck.accent)
-                        .overlay(RoundedRectangle(cornerRadius: FlightDeck.Radius.compact)
-                            .strokeBorder(FlightDeck.accent.opacity(0.6), style: StrokeStyle(dash: [4, 3])))
-                }
-                .help(pending.selection?.replacementText == nil
-                      ? "Attach this selection without a note. Page text stays local."
-                      : "Attach the proposed text without the original label.")
-            }
-            if !otherMoves.isEmpty {
-                Button {
-                    for move in otherMoves { model.attach(move) }
-                } label: {
-                    Label(otherMoves.count == 1 ? "Attach other change" : "Attach \(otherMoves.count) other changes",
-                          systemImage: "plus")
-                        .lineLimit(1).fixedSize().padding(.horizontal, 8).padding(.vertical, 6)
-                        .foregroundStyle(FlightDeck.accent)
-                }
-                .help(otherMoves.map(\.text).joined(separator: "\n"))
-            }
-            ForEach(Array(model.annotations.enumerated()), id: \.element.id) { index, pin in
-                let target = model.attachmentTitle(pin)
-                let saved = model.isSavedSelection(pin)
-                let title = saved ? "Saved · " + target : target
-                let label = model.annotations.count > 1 ? "\(index + 1) · \(title)" : title
-                let reselect = saved && pin.selection?.unit == .css
-                HStack {
-                    Button { model.reveal(pin) } label: {
-                        Label(label, systemImage: saved ? "clock" : pin.contextIcon)
-                            .lineLimit(1).truncationMode(.middle).frame(maxWidth: 200)
-                    }
-                    .accessibilityLabel("\(reselect ? "Reselect" : pin.contextType) · \(label)")
-                    .help((reselect ? "Reselect on page" : pin.contextType) + " · " + target +
-                          (pin.note.isEmpty ? "" : "\n" + pin.note))
-                    Button { model.editNote(pin) } label: { Image(systemName: "pencil") }
-                        .accessibilityLabel("Edit annotation \(label)")
-                    Button { model.remove(pin) } label: { Image(systemName: "xmark") }
-                        .accessibilityLabel("Remove attachment \(label)")
-                }
-                .padding(.horizontal, 8).padding(.vertical, 6)
-                .foregroundStyle(FlightDeck.accent)
-                .background(FlightDeck.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
-                .overlay(RoundedRectangle(cornerRadius: FlightDeck.Radius.compact)
-                    .strokeBorder(FlightDeck.accent.opacity(0.4)).allowsHitTesting(false))
-                .onHover { model.review.highlightedNote = $0 ? pin.id : nil }
-                .onDisappear { if model.review.highlightedNote == pin.id { model.review.highlightedNote = nil } }
-                .id(pin.id)
-            }
         }
     }
 }

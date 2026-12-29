@@ -127,6 +127,7 @@ final class DesktopModel: ObservableObject {
     @Published var renameTitle = ""
     @Published var findRequest = UUID()
     @Published var messageLocation: MessageLocation?
+    @Published var attachmentSearch: (chat: SidebarChat, id: UUID)?
     @Published var composerRequest = UUID()
     @Published var recent: [URL] = [] {
         didSet { historyDefaults.set(recent.map(\.path), forKey: Self.orderKey) }
@@ -195,14 +196,7 @@ final class DesktopModel: ObservableObject {
 
     func draftMatch(_ id: String, term: String, project: URL? = nil, connection: String? = nil) -> ConversationMatch? {
         guard let url = project ?? root, let value = composerDraft(id, in: url, connection: connection ?? connectionKey) else { return nil }
-        if let hit = ConversationMatch(text: value.text, term: term) { return hit }
-        let notes = value.annotations
-        for annotation in notes {
-            if let hit = ConversationMatch(text: annotation.note, term: term) { return hit }
-            if let text = annotation.selection?.replacementText,
-               let hit = ConversationMatch(text: text, term: term) { return hit }
-        }
-        return nil
+        return value.match(term)?.hit
     }
 
     func lastPendingCount(_ id: String) -> Int? {
