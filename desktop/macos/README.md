@@ -40,7 +40,11 @@ You can preview several changes together. Undo, redo or remove a change before s
 
 Click a live attachment to locate it on the page. A clock and **Saved** mark a snapshot from an earlier view. The draft keeps the comment, movement, size and proposed text. You can send a snapshot without reopening the page.
 
-Click the saved attachment or choose **Reselect** in **Context**. If the restored page has not loaded, choose **Open & Reselect**. If you closed the tab, open the site again first. Select the element or redraw the region. **Use selection** updates that attachment in place. **Cancel** keeps the saved version. An element already in use cannot take a second note. A changed label stays private unless you choose to include it.
+Open **Context** or **Changes → Notes** to compare saved notes with live previews. Select the pencil to edit a note or include its original label. Expand **Message text** to check what will be sent. Select **Original label included** to stop sharing that label.
+
+Click a saved attachment or choose **Reselect** in review. If the restored page has not loaded, choose **Open & Reselect**. If the page is unavailable, you can retry or cancel. If you closed the tab, open the site again first. Select the element or redraw the region. **Use selection** updates that attachment in place. An element already in use cannot take a second note. A changed label stays private unless you choose to include it.
+
+When you start in review, confirming or cancelling returns to the same note. When you start in chat, confirming keeps the preview open. **Cancel** or Escape restores the previous layout and keeps your saved note.
 
 ### Move a conversation
 
@@ -179,7 +183,7 @@ Line comments identify their proposal, file and line. Click the chip to return t
 - The desktop launches a private protocol 7 server over standard I/O. It uses `~/Library/Application Support/RexyDesktop/Sessions` with separate offline and configured histories. It leaves the terminal supervisor and its database alone. Session history belongs to Rust.
 - The server modes for **Read only**, **Edit files** and **Ask before editing** are `plan`, `edit_files` and `review`. Desktop restricts editing tools to workspace list, read, search, edit, replace and apply_patch. Shell commands and extension tools are unavailable.
 - If the private server disconnects, you can still copy your draft. Choose **Reconnect** or select the conversation in the sidebar. Rexy keeps the tabs, draft and attachments in memory while it reconnects to the same project and provider. It does not send the draft automatically.
-- The web inspector reads main-frame geometry, computed styles and short labels and eligible plain text on explicit selection. Use a region for canvas content and frames. Attached web notes include the origin (scheme, host and port), tag or region, geometry and user note. They omit the route, credentials, query, fragment, page title, form values and page text by default. Expand **Details** to inspect the geometry and select **Include original label in message** to share the original label. Only sending submits attachments. The combined message must fit 4,096 UTF-8 bytes.
+- The web inspector reads main-frame geometry, computed styles and short labels and eligible plain text on explicit selection. Use a region for canvas content and frames. Attached web notes include the origin (scheme, host and port), tag or region, geometry and user note. They omit the route, credentials, query, fragment, page title, form values and page text by default. Expand **Message text** in **Context** to inspect the geometry. Select **Include original label** in the note editor to share the original label. Only sending submits attachments. The combined message must fit 4,096 UTF-8 bytes.
 - Shared terminal sessions and automatic source matching are future work. The Changes panel lists the latest 32 ledger entries with pending edits first.
 
 ## Verify

@@ -1,6 +1,16 @@
 import RexyClient
 import SwiftUI
 
+/// One tentative pick. The page owns its lifetime, never the saved draft.
+struct Reselection {
+    enum Source { case composer, context, notes }
+    let note: UUID
+    let source: Source
+    let tab: UUID
+    let layout: LayoutMode
+    let wasPicking: Bool
+}
+
 extension DesktopModel {
     func isSavedSelection(_ pin: Annotation) -> Bool {
         guard pin.selection != nil else { return false }
@@ -14,8 +24,9 @@ extension DesktopModel {
     }
 
     /// The site narrows the choice of tabs. It never proves that an element is the same.
-    func reselect(_ pin: Annotation) {
-        guard isSavedSelection(pin), !busy, !editingWebNote else { return }
+    func reselect(_ pin: Annotation, from source: Reselection.Source = .composer) {
+        guard isSavedSelection(pin), annotations.contains(where: { $0.id == pin.id }),
+              !busy, !editingWebNote else { return }
         let matches = tabs.items.filter { tab in
             guard case .browser(let browser) = tab.content,
                   let url = browser.pageLoaded ? browser.webView.url : URL(string: browser.address)
@@ -31,14 +42,41 @@ extension DesktopModel {
                 : "Select the browser tab you want to use, then choose Reselect."
             return
         }
-        guard browser.noteEditor == nil else {
+        guard browser.noteEditor == nil, browser.reselection == nil else {
             error = "Finish editing the note on that page first."
             return
         }
+        let session = Reselection(note: pin.id, source: source, tab: tabs.active.id,
+                                  layout: layout, wasPicking: browser.picking)
         review.showingDraft = false
         revealWorkspace()
         tabs.select(destination)
-        browser.beginReselection(pin)
+        browser.beginReselection(session)
+    }
+
+    func cancelReselection(in browser: BrowserModel) {
+        guard let session = browser.reselection else { return }
+        if browser.loading && !browser.pageLoaded { browser.stopLoading() }
+        browser.endReselection()
+        returnFromReselection(session, in: browser, cancelled: true)
+    }
+
+    private func returnFromReselection(_ session: Reselection, in browser: BrowserModel, cancelled: Bool) {
+        guard case .browser(let active) = tabs.active.content, active === browser,
+              annotations.contains(where: { $0.id == session.note }) else { return }
+        // A confirmed change from the composer stays on the page for inspection.
+        if session.source == .composer && !cancelled { return }
+        if let original = tabs.items.first(where: { $0.id == session.tab }), original.id != tabs.active.id {
+            if session.source != .composer { review.returningToTab = original.id }
+            tabs.select(original)
+        }
+        layout = session.layout
+        if session.source == .composer {
+            if layout != .workspace { composerRequest = UUID() }
+        } else {
+            review.showingDraft = session.source == .context
+            review.attachmentFocus = session.note
+        }
     }
 
     func recoveryIssue(for target: SurfaceSelection, replacing pin: Annotation, in browser: BrowserModel) -> String? {
@@ -56,18 +94,19 @@ extension DesktopModel {
     }
 
     func confirmReselection(_ target: SurfaceSelection, in browser: BrowserModel) async -> Bool {
-        guard let id = browser.reselecting, !busy, await browser.stillMatches(target),
-              browser.reselecting == id, !busy, browser.picking, browser.pageLoaded,
+        guard let session = browser.reselection, !busy, await browser.stillMatches(target),
+              browser.reselecting == session.note, !busy, browser.picking, browser.pageLoaded,
               case .browser(let active) = tabs.active.content, active === browser,
-              let pin = annotations.first(where: { $0.id == id }), isSavedSelection(pin),
+              let pin = annotations.first(where: { $0.id == session.note }), isSavedSelection(pin),
               recoveryIssue(for: target, replacing: pin, in: browser) == nil,
               let page = browser.webView.url, BrowserModel.allowed(page),
               let updated = pin.reselected(on: page, tabID: tabs.active.id, surfaceID: browser.surfaceID,
                                            pageID: browser.pageID, target: target),
               let value = updated.selection else { return false }
-        browser.endReselection()
+        browser.endReselection(confirmed: true)
         browser.history.record(value)
         stageWebChange(updated, in: browser)
+        returnFromReselection(session, in: browser, cancelled: false)
         return true
     }
 }
@@ -87,18 +126,18 @@ extension BrowserModel {
         return layout.selection(in: webView.bounds.size) == target.original
     }
 
-    func beginReselection(_ pin: Annotation) {
-        if pageLoaded {
-            guard let page = webView.url, pin.matchesSite(page) else { return }
-            if !picking { picking = true }
-            cancelLookup()
-        }
-        reselecting = pin.id
+    func beginReselection(_ session: Reselection) {
+        // Changing picking invalidates the surface. Install the session afterwards.
+        if pageLoaded && !picking { picking = true }
+        cancelLookup()
+        reselection = session
     }
 
-    func endReselection() {
+    func endReselection(confirmed: Bool = false) {
         cancelLookup()
-        reselecting = nil
+        guard let session = reselection else { return }
+        reselection = nil
+        if !confirmed && !session.wasPicking && picking { picking = false }
     }
 }
 
@@ -137,7 +176,7 @@ struct ReselectionCanvas: View {
                         } else { browser.endHover() }
                     }
                     .focusable().focused($focused).focusEffectDisabled()
-                    .onKeyPress(.escape) { browser.endReselection(); return .handled }
+                    .onKeyPress(.escape) { model.cancelReselection(in: browser); return .handled }
                     .accessibilityLabel(region ? "Draw a new region" : "Choose a new element")
                 if region, let drag {
                     outline(CGRect(origin: drag.startLocation, size: drag.translation).standardized)
@@ -167,7 +206,7 @@ struct ReselectionCanvas: View {
     private var controls: some View {
         let issue = candidate.flatMap { model.recoveryIssue(for: $0, replacing: pin, in: browser) }
         return VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: pin.targetTitle).font(FlightDeck.TypeScale.label).lineLimit(1)
+            Text(verbatim: model.attachmentTitle(pin)).font(FlightDeck.TypeScale.label).lineLimit(2)
             if let issue {
                 Text(issue).foregroundStyle(FlightDeck.warning)
             } else if changed {
@@ -185,7 +224,7 @@ struct ReselectionCanvas: View {
                 Text(region ? "Draw a new region." : "Select a new element.").foregroundStyle(FlightDeck.muted)
             }
             HStack {
-                Button("Cancel") { browser.endReselection() }.keyboardShortcut(.cancelAction)
+                Button("Cancel") { model.cancelReselection(in: browser) }.keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("Use selection") {
                     guard let target = candidate else { return }

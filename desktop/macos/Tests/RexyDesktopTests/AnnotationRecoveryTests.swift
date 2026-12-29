@@ -68,6 +68,46 @@ final class AnnotationRecoveryTests: XCTestCase {
     }
 
     @MainActor
+    func testCancelRestoresChatAndNotesAcrossLoadingAndRetry() throws {
+        _ = NSApplication.shared
+        let model = DesktopModel()
+        defer { model.tabs.shutDown() }
+        let browser = model.tabs.newBrowser()
+        browser.address = page.absoluteString
+        let target = try XCTUnwrap(SurfaceSelection(region: CGRect(x: 10, y: 20, width: 100, height: 40),
+                                                     viewport: size, sourceSize: size))
+        var saved = Annotation(tabID: model.tabs.active.id, surfaceID: UUID(), selection: target, origin: page)
+        saved.detachWebTarget()
+        model.annotations = [saved]
+        let message = model.outgoingText
+        model.layout = .chat
+        model.reselect(saved)
+        XCTAssertEqual(model.layout, .split)
+        XCTAssertNil(model.commandBrowser)
+        model.cancelReselection(in: browser)
+        XCTAssertEqual(model.layout, .chat)
+        XCTAssertNil(browser.reselection)
+
+        model.showNotes()
+        let notes = model.tabs.active.id
+        model.reselect(saved, from: .notes)
+        XCTAssertNotEqual(model.tabs.active.id, notes)
+        browser.webView(browser.webView, didStartProvisionalNavigation: nil)
+        XCTAssertEqual(browser.reselecting, saved.id)
+        browser.stopLoading()
+        browser.webView(browser.webView, didStartProvisionalNavigation: nil)
+        XCTAssertEqual(browser.reselecting, saved.id)
+        model.cancelReselection(in: browser)
+        XCTAssertFalse(browser.loading)
+        XCTAssertFalse(browser.picking)
+        XCTAssertNil(browser.reselection)
+        XCTAssertEqual(model.tabs.active.id, notes)
+        XCTAssertEqual(model.review.attachmentFocus, saved.id)
+        XCTAssertFalse(model.review.showingDraft)
+        XCTAssertEqual(model.outgoingText, message)
+    }
+
+    @MainActor
     private func waitFor(_ condition: () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(12)
         while !condition() {
@@ -115,6 +155,21 @@ final class AnnotationRecoveryTests: XCTestCase {
         web.frame = CGRect(origin: .zero, size: size)
         web.loadHTMLString("<h1>Heading</h1><a style='display:inline-block'>Original</a>", baseURL: page)
         try await waitFor { browser.pageLoaded }
+        let region = try XCTUnwrap(SurfaceSelection(region: CGRect(x: 10, y: 20, width: 100, height: 40),
+                                                     viewport: size, sourceSize: size))
+        let old = Annotation(tabID: tab, surfaceID: UUID(), selection: region, origin: page)
+        model.annotations = [old]
+        model.review.showingDraft = true
+        model.reselect(old, from: .context)
+        XCTAssertTrue(browser.picking)
+        XCTAssertFalse(model.review.showingDraft)
+        model.cancelReselection(in: browser)
+        XCTAssertFalse(browser.picking)
+        XCTAssertTrue(model.commandBrowser === browser)
+        XCTAssertTrue(model.review.showingDraft)
+        XCTAssertEqual(model.review.attachmentFocus, old.id)
+        model.review.showingDraft = false
+        model.annotations = []
         browser.picking = true
         browser.locate("select", value: "h1")
         try await waitFor { browser.history.current?.tag == "h1" }
@@ -139,12 +194,17 @@ final class AnnotationRecoveryTests: XCTestCase {
         XCTAssertTrue(model.isSavedSelection(saved))
         XCTAssertEqual(saved.text, pin.text)
         let message = model.outgoingText
-        model.reselect(saved)
+        model.review.showingDraft = true
+        model.reselect(saved, from: .context)
         XCTAssertEqual(browser.reselecting, saved.id)
         XCTAssertNotNil(model.recoveryIssue(for: heading, replacing: saved, in: browser))
-        browser.endReselection()
+        model.cancelReselection(in: browser)
+        XCTAssertTrue(browser.picking)
+        XCTAssertTrue(model.review.showingDraft)
+        XCTAssertEqual(model.review.attachmentFocus, saved.id)
+        XCTAssertEqual(browser.history.placements[heading.webTargetID ?? -1], heading)
         XCTAssertEqual(model.outgoingText, message)
-        model.reselect(saved)
+        model.reselect(saved, from: .context)
         func pick() async throws -> SurfaceSelection {
             var result: SurfaceSelection?
             browser.inspect(at: CGPoint(x: link.bounds.midX, y: link.bounds.midY), in: size, region: nil) { result = $0 }
@@ -159,6 +219,8 @@ final class AnnotationRecoveryTests: XCTestCase {
         let fresh = try await pick()
         let applied = await model.confirmReselection(fresh, in: browser)
         XCTAssertTrue(applied)
+        XCTAssertTrue(model.review.showingDraft)
+        XCTAssertEqual(model.review.attachmentFocus, saved.id)
         try await waitFor { browser.renderedFrames.count == 2 }
         let actual = try await web.evaluateJavaScript("document.querySelector('a').textContent")
         XCTAssertEqual(actual as? String, "New text")

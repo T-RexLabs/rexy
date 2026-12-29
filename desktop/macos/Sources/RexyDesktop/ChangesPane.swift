@@ -75,7 +75,7 @@ struct DraftReview: View {
                     Text("Message context").font(FlightDeck.TypeScale.label)
                     Spacer()
                     Button("Done", action: finishReview).keyboardShortcut(.cancelAction)
-                }.padding(16)
+                }.padding(12)
                 Hairline()
             }
             if model.annotations.isEmpty && !inline {
@@ -84,22 +84,17 @@ struct DraftReview: View {
             } else {
                 ScrollViewReader { reader in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 12) {
+                        LazyVStack(alignment: .leading, spacing: 8) {
                             let text = model.outgoingText
                             if model.annotations.isEmpty {
                                 messageText(text)
                             } else {
                                 DisclosureGroup("Message text") { messageText(text) }
                                     .foregroundStyle(FlightDeck.muted)
+                                webSummary
                             }
                             ForEach(Array(model.annotations.enumerated()), id: \.element.id) { index, pin in
                                 row(pin, number: index + 1).id(pin.id)
-                            }
-                            let images = model.annotations.filter { $0.image != nil }.count
-                            if model.annotations.contains(where: { $0.selection?.unit == .css }) {
-                                Text(images == 0 ? "Targets and changes included · No image"
-                                     : "Targets and changes included · \(images) image\(images == 1 ? "" : "s")")
-                                    .foregroundStyle(FlightDeck.muted)
                             }
                             if model.canAttachPreview {
                                 Button { model.reviewPageImage() } label: {
@@ -108,10 +103,10 @@ struct DraftReview: View {
                                 .help("Preview the visible page before adding it")
                             }
                         }
-                        .padding(16)
+                        .padding(12)
                     }
                     .task(id: model.review.attachmentFocus) {
-                        guard inline, let target = model.review.attachmentFocus else { return }
+                        guard let target = model.review.attachmentFocus else { return }
                         reader.scrollTo(target, anchor: .center)
                     }
                 }
@@ -132,6 +127,29 @@ struct DraftReview: View {
         .background(FlightDeck.background)
         .onChange(of: model.hasMessageContext) {
             if inline && !model.hasMessageContext && model.review.showingDraft { finishReview() }
+        }
+    }
+
+    @ViewBuilder
+    private var webSummary: some View {
+        let web = model.annotations.filter { $0.selection?.unit == .css }
+        if !web.isEmpty {
+            let saved = web.filter { model.isSavedSelection($0) }.count
+            HStack(spacing: 12) {
+                if saved > 0 {
+                    Label("\(saved) saved", systemImage: "clock")
+                        .help("Saved targets stay in the message. Reselect to preview them again.")
+                }
+                if saved < web.count {
+                    Label("\(web.count - saved) live", systemImage: "scope")
+                        .foregroundStyle(FlightDeck.working)
+                }
+                Spacer()
+                let images = model.annotations.filter { $0.image != nil }.count
+                Text(images == 0 ? "No image" : "\(images) image\(images == 1 ? "" : "s")")
+            }
+            .foregroundStyle(FlightDeck.muted)
+            .lineLimit(1)
         }
     }
 
@@ -178,26 +196,38 @@ struct DraftReview: View {
         let saved = model.isSavedSelection(pin)
         let web = pin.selection?.unit == .css
         return VStack(alignment: .leading, spacing: 6) {
-            HStack {
+            HStack(spacing: 5) {
                 Text("\(number)").monospacedDigit().foregroundStyle(FlightDeck.accent)
                 Text(verbatim: web ? pin.targetTitle : pin.contextType)
                     .font(FlightDeck.TypeScale.label)
                     .lineLimit(2)
                     .help(pin.targetTitle)
                 Spacer(minLength: 0)
-                if !saved, pin.surfaceID != nil || pin.file != nil || pin.reviewLine != nil {
+                if saved && web {
+                    Button("Reselect") { model.reselect(pin, from: inline ? .context : .notes) }
+                        .foregroundStyle(FlightDeck.accent)
+                        .accessibilityLabel("Reselect attachment \(number)")
+                        .help("Choose this saved target on the page")
+                        .fixedSize()
+                } else if !saved, pin.surfaceID != nil || pin.file != nil || pin.reviewLine != nil {
                     Button {
                         model.review.showingDraft = false
                         model.reveal(pin)
-                    } label: { Image(systemName: "scope") }
+                    } label: { Image(systemName: "scope").frame(width: 22, height: 22) }
+                        .foregroundStyle(FlightDeck.working)
                         .accessibilityLabel("Locate attachment \(number)").help("Show in workspace")
                 }
-                Button { model.editNote(pin) } label: { Image(systemName: "pencil") }
-                    .accessibilityLabel("Edit attachment \(number)").help("Edit note")
-                Button { model.remove(pin) } label: { Image(systemName: "xmark") }
+                Button {
+                    // The sheet keeps both the review and the preview in place.
+                    model.editor = pin
+                } label: { Image(systemName: "pencil").frame(width: 22, height: 22) }
+                    .accessibilityLabel("Edit attachment \(number)")
+                    .help(web && pin.localLabel != nil ? "Edit note and original label sharing" : "Edit note")
+                Button { model.remove(pin) } label: { Image(systemName: "xmark").frame(width: 22, height: 22) }
                     .accessibilityLabel("Remove attachment \(number)")
                     .help("Remove from draft")
             }
+            .buttonStyle(.plain)
             if pin.file != nil {
                 Text(verbatim: pin.contextTitle).textSelection(.enabled)
                 if pin.lines != nil {
@@ -216,14 +246,8 @@ struct DraftReview: View {
             } else if !web && (pin.selection != nil || pin.reviewLine != nil) {
                 Text(verbatim: pin.targetTitle)
             }
-            if saved {
-                HStack {
-                    Label("Saved snapshot", systemImage: "clock").foregroundStyle(FlightDeck.muted)
-                    Spacer()
-                    if web {
-                        Button("Reselect") { model.reselect(pin) }
-                    }
-                }
+            if saved && !web {
+                Label("Saved snapshot", systemImage: "clock").foregroundStyle(FlightDeck.muted)
             }
             if let replacement = pin.selection?.replacementText {
                 Label { Text(verbatim: replacement).textSelection(.enabled) } icon: {
@@ -245,24 +269,31 @@ struct DraftReview: View {
                     Label("Resize to \(Int(size.width.rounded())) × \(Int(size.height.rounded())) px",
                           systemImage: "arrow.up.left.and.arrow.down.right")
                 }
-                if pin.localLabel != nil {
-                    Toggle("Include original label", isOn: Binding(get: { pin.includeLabel }, set: { include in
+                if pin.includeLabel, pin.localLabel != nil {
+                    Button {
                         if let i = model.annotations.firstIndex(where: { $0.id == pin.id }) {
-                            model.annotations[i].includeLabel = include
+                            model.annotations[i].includeLabel = false
                         }
-                    })).foregroundStyle(FlightDeck.muted)
+                    } label: {
+                        Label("Original label included", systemImage: "xmark.circle")
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(FlightDeck.accent)
+                    .help("Leave the original label out of the message")
+                    .accessibilityLabel("Stop sharing original label for attachment \(number)")
                 }
             } else if pin.file == nil && pin.image == nil {
                 Text(verbatim: pin.displayContext).foregroundStyle(FlightDeck.muted).textSelection(.enabled)
             }
         }
+        .accessibilityElement(children: .contain)
         .onHover { model.review.highlightedNote = $0 ? pin.id : nil }
         .onDisappear { if model.review.highlightedNote == pin.id { model.review.highlightedNote = nil } }
         .disabled(model.sending)
         .padding(10)
         .background(FlightDeck.panel, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
         .overlay {
-            if inline && model.review.attachmentFocus == pin.id {
+            if model.review.attachmentFocus == pin.id {
                 RoundedRectangle(cornerRadius: FlightDeck.Radius.row)
                     .strokeBorder(FlightDeck.accent).allowsHitTesting(false)
             }

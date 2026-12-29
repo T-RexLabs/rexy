@@ -120,7 +120,8 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     private(set) var hover: SurfaceSelection?
     private(set) var hoverAppearance: WebAppearance?
     var noteEditor: WebNoteDraft?
-    var reselecting: UUID?
+    var reselection: Reselection?
+    var reselecting: UUID? { reselection?.note }
     @ObservationIgnored var targetsChanged: ((Set<Int>, CGSize) -> Void)?
     // Only change-only attachments may disappear on undo and return on redo.
     @ObservationIgnored var stagedTargets = Set<Int>()
@@ -320,7 +321,8 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
         }
         refreshNotice = nil
         navigationGeneration = recentSites.generation
-        picking = false
+        // Opening a restored address must keep the pending note through loading and retry.
+        if pageLoaded || reselection == nil { picking = false }
         pageLoaded = false
         favicon = nil
         loading = true
@@ -438,7 +440,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
         guides = UserDefaults.standard.bool(forKey: "desktop.showGuides")
         placementChanged = nil
         targetsChanged = nil
-        reselecting = nil
+        reselection = nil
         stagedTargets.removeAll()
         history = SelectionHistory()
         surfaceID = UUID()

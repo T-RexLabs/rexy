@@ -14,7 +14,6 @@ struct BrowserPane: View {
     @Bindable var browser: BrowserModel
     @FocusState private var addressFocused: Bool
     @State private var compare = false
-    @State private var resumeSelection: UUID?
 
     private var savedNote: Annotation? {
         model.annotations.first { $0.id == browser.reselecting }
@@ -22,7 +21,7 @@ struct BrowserPane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            addressBar.disabled(browser.noteEditor != nil)
+            addressBar.disabled(browser.noteEditor != nil || savedNote != nil)
                 .overlay(alignment: .bottomLeading) {
                     if browser.loading { ProgressView(value: browser.progress).progressViewStyle(.linear) }
                 }
@@ -38,7 +37,7 @@ struct BrowserPane: View {
                 .buttonStyle(.plain)
                 .padding(8)
             }
-            if let issue = browser.issue {
+            if browser.pageLoaded, let issue = browser.issue {
                 HStack {
                     Text(issue).lineLimit(2)
                     Spacer()
@@ -56,9 +55,12 @@ struct BrowserPane: View {
                     .accessibilityHidden(browser.picking)
                 if !browser.pageLoaded {
                     if browser.loading {
-                        ProgressView("Opening page…")
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(FlightDeck.field)
+                        VStack {
+                            ProgressView("Opening page…")
+                            if savedNote != nil { cancelRecovery }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(FlightDeck.field)
                     } else {
                         let hasAddress = !browser.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         let heading = hasAddress ? "Page not loaded" : "Open a website"
@@ -66,19 +68,18 @@ struct BrowserPane: View {
                             Label(browser.issue == nil ? heading : "Couldn’t open this page",
                                   systemImage: browser.issue == nil ? "globe" : "exclamationmark.triangle")
                         } description: {
-                            if browser.issue != nil {
-                                Text("Check the address and that the server is running.")
+                            if let issue = browser.issue {
+                                Text(verbatim: issue)
                             } else if !hasAddress {
                                 Text("Enter a web address above.")
                             }
                         } actions: {
                             if let savedNote, hasAddress {
-                                Text(verbatim: savedNote.targetTitle).lineLimit(1)
-                                Button("Open & Reselect") {
-                                    resumeSelection = savedNote.id
+                                Text(verbatim: model.attachmentTitle(savedNote)).lineLimit(2)
+                                Button(browser.issue == nil ? "Open & Reselect" : "Retry & Reselect") {
                                     browser.navigate()
                                 }
-                                Button("Cancel") { browser.endReselection() }
+                                cancelRecovery
                             } else if hasAddress {
                                 Button(browser.issue == nil ? "Open Address" : "Try Again") { browser.navigate() }
                             }
@@ -107,19 +108,21 @@ struct BrowserPane: View {
             Hairline()
             footer.disabled(browser.noteEditor != nil || savedNote != nil)
         }
-        .onAppear { addressFocused = !browser.pageLoaded && !browser.loading }
+        .onAppear { addressFocused = !browser.pageLoaded && !browser.loading && savedNote == nil }
         .onChange(of: browser.pageLoaded) {
-            guard browser.pageLoaded, let id = resumeSelection else { return }
-            resumeSelection = nil
-            if let pin = model.annotations.first(where: { $0.id == id }) {
-                browser.beginReselection(pin)
+            guard browser.pageLoaded, let session = browser.reselection else { return }
+            guard let page = browser.webView.url, BrowserModel.allowed(page),
+                  savedNote?.matchesSite(page) == true else {
+                model.cancelReselection(in: browser)
+                model.error = "The page opened on a different site. Your note is still saved."
+                return
             }
+            browser.beginReselection(session)
         }
         .onChange(of: model.tabs.focusAddress) { addressFocused = true }
         .onDisappear {
             // The tab owns the paused preview. Replaying it while WebKit is between
             // windows measures a transient viewport and can invalidate a valid pin.
-            resumeSelection = nil
             browser.endReselection()
             browser.previewDrag(nil)
         }
@@ -140,6 +143,10 @@ struct BrowserPane: View {
                 Button("Done") { compare = false }.keyboardShortcut(.cancelAction)
             }.padding().frame(width: 840, height: 500)
         }
+    }
+
+    private var cancelRecovery: some View {
+        Button("Cancel") { model.cancelReselection(in: browser) }.keyboardShortcut(.cancelAction)
     }
 
     private var addressBar: some View {

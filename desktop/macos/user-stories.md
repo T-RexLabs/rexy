@@ -39,6 +39,9 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | 58 | Resume a visual draft. | Move the headline and subtitle, rename the link and add a comment. Quit and reopen Rexy. Continue the same draft on the page without retyping the changes. |
 | 59 | Recover just one selection. | Someone replaced the link while you were away. Find the saved note, try a different target and cancel. Choose the correct link and keep the other two changes. |
 | 60 | Trust the preview as it changes. | Check the draft at phone and desktop widths. One element disappears. Find out which changes are still on the page and what a message would include. |
+| 66 | Review several changes together. | Check four notes on one page. Identify the saved targets, live previews and requested wording. Share one original label and check what the message contains. Edit a note without leaving review. |
+| 67 | Back out without losing my place. | Start reconnecting a saved note from chat, message context or Changes. Try a different target and cancel. Resume where you started, with the same notes, draft and previews. |
+| 68 | Reconnect one note and continue. | Reopen a page, reconnect a saved link and check the result in review. Reconnect a second note without disturbing the first. Try an unavailable page and recover. |
 | 4 | Understand a problem before fixing it. | Find out why the heading wraps and what Rexy checked. Leave the site unchanged. |
 | 24 | Find unfamiliar source. | The homepage says “Explore trails”. Locate the line that supplies those words without knowing the filename. Check that you found the live link and leave the chat untouched. |
 | 54 | Compare uses of the same words. | The same wording also appears in an older version. Inspect both places, return to the first and continue a half-written message. Share only the line you choose. |

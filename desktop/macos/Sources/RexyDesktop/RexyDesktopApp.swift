@@ -133,7 +133,10 @@ struct WorkspaceWindow: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in model.saveTabs() }
         .onChange(of: model.tabs.active.id) {
             if model.tabs.items.isEmpty { model.layout = .chat; model.composerRequest = UUID() }
-            model.review.showingDraft = false
+            if model.review.returningToTab != model.tabs.active.id {
+                model.review.showingDraft = false
+            }
+            model.review.returningToTab = nil
         }
         .onChange(of: model.tabs.items.map(\.id) + [model.tabs.active.id]) { model.saveTabs() }
         .onChange(of: model.layout) { model.saveTabs() }

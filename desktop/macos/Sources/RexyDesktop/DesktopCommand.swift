@@ -149,7 +149,7 @@ enum DesktopCommand: String, CaseIterable, Identifiable {
 extension DesktopModel {
     var commandBrowser: BrowserModel? {
         guard layout != .chat, !tabs.items.isEmpty, case .browser(let browser) = tabs.active.content,
-              browser.noteEditor == nil else { return nil }
+              browser.noteEditor == nil, browser.reselection == nil else { return nil }
         return browser
     }
 
