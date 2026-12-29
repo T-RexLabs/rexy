@@ -64,6 +64,7 @@ struct InspectorWorkspace: View {
 
     private func tabButton(_ tab: WorkspaceTab) -> some View {
         let selected = tabs.active.id == tab.id
+        let title = tabs.title(for: tab)
         return HStack(spacing: 5) {
             Button { tabs.select(tab) } label: {
                 HStack(spacing: 8) {
@@ -73,7 +74,7 @@ struct InspectorWorkspace: View {
                         Image(systemName: tab.symbol)
                             .foregroundStyle(tab.symbol == "atom" ? FlightDeck.working : selected ? FlightDeck.text : FlightDeck.muted)
                     }
-                    Text(tab.title).lineLimit(1).truncationMode(.middle)
+                    Text(title).lineLimit(1).truncationMode(.middle)
                         .frame(maxWidth: 140)
                     if case .files(let url?) = tab.content,
                        model.repository?.changed.contains(url.resolvingSymlinksInPath().path) == true {
@@ -87,7 +88,7 @@ struct InspectorWorkspace: View {
                 .frame(height: 35)
                 .contentShape(Rectangle())
             }
-            .accessibilityLabel(tab.title)
+            .accessibilityLabel(title)
             .accessibilityAction(named: "Close tab") { tabs.close(tab) }
             .accessibilityAddTraits(selected ? .isSelected : [])
             .help(tab.location)
@@ -96,8 +97,8 @@ struct InspectorWorkspace: View {
             }
             .opacity(hovered == tab.id ? 1 : 0)
             .allowsHitTesting(hovered == tab.id)
-            .help("Close \(tab.title)")
-            .accessibilityLabel("Close \(tab.title)")
+            .help("Close \(title)")
+            .accessibilityLabel("Close \(title)")
         }
         .buttonStyle(.plain)
         .foregroundStyle(selected ? FlightDeck.text : FlightDeck.muted)

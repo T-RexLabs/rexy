@@ -55,6 +55,7 @@ struct RexyDesktopApp: App {
                 CommandButton(model: model, command: .attach, inMenuBar: true)
                 CommandButton(model: model, command: .reopen, inMenuBar: true)
                 CommandButton(model: model, command: .browser, inMenuBar: true)
+                CommandButton(model: model, command: .quickOpen, inMenuBar: true)
                 CommandButton(model: model, command: .openFile, inMenuBar: true)
                 CommandButton(model: model, command: .close, inMenuBar: true)
             }
@@ -67,7 +68,7 @@ struct RexyDesktopApp: App {
                 CommandButton(model: model, command: .address, inMenuBar: true)
                 Menu("Go to Tab") {
                     ForEach(Array(model.tabs.items.prefix(9).enumerated()), id: \.element.id) { index, tab in
-                        Button(tab.title) {
+                        Button(model.tabs.title(for: tab)) {
                             model.revealWorkspace()
                             model.tabs.select(tab)
                         }
@@ -187,6 +188,7 @@ struct WorkspaceWindow: View {
         defer { model.searchFocus = nil }
         switch destination {
         case .chat(let result): model.openSearchResult(result)
+        case .file(let result): model.openProjectFile(result)
         case .command(let command): model.runCommand(command, remember: true)
         case nil:
             if model.searchFocus?.restore() != true && model.layout == .chat {

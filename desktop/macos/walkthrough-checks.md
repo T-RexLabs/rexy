@@ -56,6 +56,9 @@ Use disposable folders, synthetic content and a local page with a stylesheet, a 
 | 48 | Open search with the sidebar hidden. Switch to commands with > and cancel. Check draft, focus and layout. Open commands directly, move with arrows, press Return once and check that only one tab opened. |
 | 49 | Compare the suggestions and available actions across contexts. Check page actions before loading and during note editing. Check active and paused requests. Inspect a pending edit and verify that no file, permission or draft changed. |
 | 50 | Repeat an action from recent commands. Relaunch and check order, duplicates and suppression of unavailable commands. Verify that only command identifiers persist, without queries, file names or arguments. |
+| 51 | Use two Hero.tsx files with distinct content. Check partial spelling, folder matches and the path shown for each. Select the second match and append :42. Check that the selected file stays the same and opens at line 42. Repeat for another line from the command palette and count tabs. Try a line beyond the end of the file. |
+| 52 | Open Quick Open with the sidebar hidden and the caret inside a draft. Cancel and type at the same position. Switch files with arrows and Return, then use an empty query to return to the previous file. Check distinct tab titles, restored line selection, attachments and draft. |
+| 53 | Rename a listed file before opening it. Check the error and refresh. Check empty results, new files, symlinks, hidden paths and generated folders. Switch to a project with an identically named file. Confirm standalone chats have no project lookup and no project content is sent. |
 
 ## Record the result
 

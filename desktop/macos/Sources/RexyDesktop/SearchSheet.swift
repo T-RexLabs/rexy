@@ -27,8 +27,10 @@ struct SearchSheet: View {
     enum Destination {
         case chat(ConversationResult)
         case command(DesktopCommand)
+        case file(ProjectFileTarget)
     }
 
+    @EnvironmentObject private var model: DesktopModel
     @State var mode: SearchMode
     let archive: Bool
     let open: (Destination) -> Void
@@ -44,13 +46,23 @@ struct SearchSheet: View {
                 }) { open(.chat($0)) }
             case .commands:
                 CommandPalette(query: commandQuery) { command in
-                    if command == .search { mode = .conversations }
-                    else { open(.command(command)) }
+                    switch command {
+                    case .search: mode = .conversations
+                    case .quickOpen:
+                        guard command.info(model).enabled else { return }
+                        model.recordCommand(command)
+                        mode = .files
+                    default: open(.command(command))
+                    }
+                }
+            case .files:
+                if model.hasProject, let root = model.root {
+                    QuickOpen(root: root) { open(.file($0)) }.id(root)
                 }
             }
         }
         .buttonStyle(.plain)
-        .frame(width: 664, height: 490)
+        .frame(width: 664, height: mode == .files ? 358 : 490)
         .background(FlightDeck.field)
         .foregroundStyle(FlightDeck.text)
     }

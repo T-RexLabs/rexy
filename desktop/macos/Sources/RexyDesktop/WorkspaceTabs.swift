@@ -70,6 +70,32 @@ final class WorkspaceTabs {
     private(set) var lineRequest: LineRequest?
     private enum Closed { case page(URL), addressDraft(String), file(URL?), app, changes }
     private var closed: [Closed] = []
+    private(set) var recentFiles: [URL] = []
+    @ObservationIgnored private var selections: [UUID: ClosedRange<Int>] = [:]
+
+    func rememberSelection(_ lines: ClosedRange<Int>, in tabID: UUID) {
+        guard active.id == tabID, case .files = active.content else { return }
+        selections[tabID] = lines
+    }
+
+    func previousSelection(in tabID: UUID) -> ClosedRange<Int>? { selections[tabID] }
+
+    func title(for tab: WorkspaceTab) -> String {
+        guard case .files(let file?) = tab.content else { return tab.title }
+        let siblings = items.compactMap { item -> [String]? in
+            guard item.id != tab.id, case .files(let other?) = item.content,
+                  other.lastPathComponent == file.lastPathComponent else { return nil }
+            return other.deletingLastPathComponent().pathComponents
+        }
+        guard !siblings.isEmpty else { return tab.title }
+        let folder = file.deletingLastPathComponent().pathComponents
+        var depth = 1
+        while depth < folder.count && siblings.contains(where: { $0.suffix(depth) == folder.suffix(depth) }) {
+            depth += 1
+        }
+        return tab.title + " · " + folder.suffix(depth).joined(separator: "/")
+    }
+
     var hasUnfinishedNote: Bool {
         items.contains { tab in
             guard case .browser(let browser) = tab.content, let editor = browser.noteEditor else { return false }
@@ -214,6 +240,7 @@ final class WorkspaceTabs {
             if case .browser(let browser) = tab.content { browser.unlinkPreview() }
         }
         closed.removeAll()
+        recentFiles.removeAll()
     }
 
     private func routeLinks(_ browser: BrowserModel, from id: UUID) {
@@ -315,6 +342,11 @@ final class WorkspaceTabs {
         }
         cancelLookup()
         active = tab
+        if case .files(let file?) = tab.content {
+            recentFiles.removeAll { $0 == file }
+            recentFiles.insert(file, at: 0)
+            if recentFiles.count > 16 { recentFiles.removeLast() }
+        }
     }
 
     func cycle(_ step: Int) {
@@ -346,6 +378,7 @@ final class WorkspaceTabs {
         if closed.count > 16 { closed.removeFirst() }
         if case .changes = tab.content { patch = nil }
         if case .app = tab.content { appWindow.stop() }
+        selections[tab.id] = nil
         items.remove(at: index)
         if items.isEmpty {
             active = WorkspaceTab(content: .files(nil))
@@ -355,6 +388,8 @@ final class WorkspaceTabs {
     }
 
     func shutDown() {
+        selections.removeAll()
+        recentFiles.removeAll()
         lineRequest = nil
         appWindow.stop()
         for tab in items {

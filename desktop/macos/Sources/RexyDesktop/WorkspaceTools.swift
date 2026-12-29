@@ -11,7 +11,10 @@ struct WorkspaceTools: View {
         }
         CommandButton(model: model, command: .browser, label: "Browser")
         ProjectFilesCommand()
-        if model.hasProject { CommandButton(model: model, command: .openFile) }
+        if model.hasProject {
+            CommandButton(model: model, command: .quickOpen)
+            CommandButton(model: model, command: .openFile)
+        }
         CommandButton(model: model, command: .appWindow, label: "App Window")
         if model.hasProject { CommandButton(model: model, command: .changes, label: "Changes") }
         else { CommandButton(model: model, command: .annotations, label: "Annotations") }

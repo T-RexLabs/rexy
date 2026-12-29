@@ -24,6 +24,9 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | 48 | Stay on the keyboard. | With the sidebar hidden and a reply half written, look up a conversation, then look for an action instead. Cancel, check the draft and open a browser tab without using the mouse. |
 | 49 | See what I can do here. | Compare the actions in a standalone chat, a project with an edit awaiting review and a loaded page. Find the pending edit without approving it. |
 | 50 | Repeat an action. | Open a tool, leave it and find it again without typing its name. Reopen Rexy and try again in a different context. |
+| 51 | Find a project file by name. | Find the home page’s Hero component without browsing the tree. There is a second Hero in the admin area. Go to line 42 in the right one. |
+| 52 | Switch files without losing my place. | With a message half written, look for a file and cancel. Finish the sentence, open a second file, then return to the first one without typing its name again. |
+| 53 | Trust the project boundary. | Look up a file that has moved. Recover without opening a different file by mistake. Switch projects and then return to a standalone chat. Check which files you can find. |
 
 ## Show and discuss
 

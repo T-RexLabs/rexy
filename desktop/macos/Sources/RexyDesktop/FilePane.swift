@@ -191,6 +191,7 @@ struct TextPreview: View {
     @State private var selection: ClosedRange<Int>?
     @State private var search = ""
     @State private var jump = ""
+    @State private var missingLine: Int?
     @State private var matches: [Int] = []
     @State private var next = 0
     @State private var symbols: [SourceIndex.Symbol] = []
@@ -218,7 +219,7 @@ struct TextPreview: View {
                     sourceView
                 }
                 .onChange(of: model.tabs.lineRequest?.id) { revealRequested(reader) }
-                .onChange(of: loading) { if !loading { revealRequested(reader) } }
+                .onChange(of: loading) { if !loading { revealRequested(reader, restoring: true) } }
                 .task(id: search) {
                     next = 0
                     matches = []
@@ -285,7 +286,9 @@ struct TextPreview: View {
             Divider()
             HStack {
                 Label("Read only", systemImage: "lock")
-                if syntax != nil, let language = Syntax.languages[file.pathExtension.lowercased()] {
+                if let missingLine {
+                    Text("Line \(missingLine) unavailable").foregroundStyle(FlightDeck.warning)
+                } else if syntax != nil, let language = Syntax.languages[file.pathExtension.lowercased()] {
                     Text(language).foregroundStyle(FlightDeck.working)
                         .help("Highlighted locally with Tree-sitter")
                 }
@@ -325,6 +328,7 @@ struct TextPreview: View {
 
     private func load() async {
             selection = nil
+            missingLine = nil
             anchor = nil
             search = ""
             symbols = []
@@ -356,19 +360,26 @@ struct TextPreview: View {
     private func select(_ line: Int, extending: Bool) {
         if !extending || anchor == nil { anchor = line }
         let start = anchor ?? line
-        selection = min(start, line)...max(start, line)
+        missingLine = nil
+        let range = min(start, line)...max(start, line)
+        selection = range
+        if let tabID { model.tabs.rememberSelection(range, in: tabID) }
     }
 
     private func go(_ line: Int, _ reader: ScrollViewProxy) {
-        guard (1...max(1, lines.count)).contains(line) else { return }
+        guard (1...max(1, lines.count)).contains(line) else { missingLine = line; return }
         select(line, extending: false)
         reader.scrollTo(line, anchor: .center)
     }
 
-    private func revealRequested(_ reader: ScrollViewProxy) {
-        guard !loading, let tabID, let range = model.tabs.takeLines(for: tabID, file: file) else { return }
+    private func revealRequested(_ reader: ScrollViewProxy, restoring: Bool = false) {
+        guard !loading, problem == nil, let tabID,
+              let range = model.tabs.takeLines(for: tabID, file: file) ??
+                (restoring ? model.tabs.previousSelection(in: tabID) : nil) else { return }
         go(range.lowerBound, reader)
-        if range.upperBound <= lines.count { selection = range }
+        if range.upperBound > range.lowerBound && range.upperBound <= lines.count {
+            select(range.upperBound, extending: true)
+        }
     }
 
     private func selectedText() -> String {

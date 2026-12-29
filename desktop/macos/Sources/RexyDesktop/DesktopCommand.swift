@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum SearchMode: String, Identifiable {
-    case conversations, commands
+    case conversations, commands, files
     var id: String { rawValue }
 }
 
@@ -10,7 +10,7 @@ enum SearchMode: String, Identifiable {
 enum DesktopCommand: String, CaseIterable, Identifiable {
     case palette, search, newChat, rename, move, attach, goal, plan, compose
     case reconnect, resume, retry, pause
-    case openProject, newProject, provider, offline, configuration, files, openFile, find, revealFile
+    case openProject, newProject, provider, offline, configuration, files, quickOpen, openFile, find, revealFile
     case changes, annotations, preview, browser, address, annotate, reload, phone, desktop
     case appWindow, sidebar, workspace, expand, reopen, close, next, previous
 
@@ -90,6 +90,9 @@ enum DesktopCommand: String, CaseIterable, Identifiable {
         case .offline: return Info(.project, "Open Test Project Offline…", "folder", enabled: ready)
         case .configuration: return Info(.project, "Use Rexy Configuration…", "gearshape", enabled: ready)
         case .files: return Info(.project, "Project Files", "folder", "browse explorer tree", enabled: project)
+        case .quickOpen:
+            return Info(.project, "Quick Open…", "doc.text.magnifyingglass", "find file search path jump to line",
+                        .init("p"), enabled: project && !model.editingWebNote)
         case .openFile: return Info(.project, "Open File…", "doc", "choose", .init("o", modifiers: shift), enabled: project)
         case .find: return Info(.project, "Find in File", "magnifyingglass", "search text", .init("f"), enabled: model.commandFile != nil)
         case .revealFile: return Info(.project, "Reveal File in Finder", "folder", "show", enabled: model.commandFile != nil)
@@ -144,13 +147,18 @@ extension DesktopModel {
         return file
     }
 
+    private func presentSearch(_ mode: SearchMode) {
+        if searchMode == nil { searchFocus = SearchFocus() }
+        searchMode = mode
+    }
+
     func runCommand(_ command: DesktopCommand, remember: Bool = false) {
         guard command.info(self).enabled else { return }
         if remember { recordCommand(command) }
         switch command {
-        case .palette, .search:
-            if searchMode == nil { searchFocus = SearchFocus() }
-            searchMode = command == .palette ? .commands : .conversations
+        case .palette: presentSearch(.commands)
+        case .search: presentSearch(.conversations)
+        case .quickOpen: presentSearch(.files)
         case .newChat: newChat()
         case .rename: renameTitle = title; renameChat = activeChat
         case .move: pickProject(move: true)

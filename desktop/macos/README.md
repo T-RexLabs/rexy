@@ -49,6 +49,8 @@ You can also right-click an inactive chat and choose **Move to Project** without
 
 - **Hide sidebar** is at the right edge of the project sidebar. **Show sidebar** appears at the left of chat when the sidebar is hidden. Use the right edge of chat to hide or show the workspace. **Expand workspace** at the right edge of the tab bar hides chat and the sidebar for a larger preview. **Restore panels** returns to the previous sidebar preference. Double-clicking a tab also toggles this view.
 
+- In a project, press ⌘ P or choose **File → Quick Open…**. Type part of a name, an abbreviation or a path. For example, `home/Hero.tsx:42` opens line 42. Use the arrows to select a result and press Return. With the search field empty, Return switches to the previous file when available. Escape returns to your draft.
+- Quick Open searches names locally. Opening a file does not attach it to chat. **Refresh files** picks up new files. The list shows the first 100 matches. The scan skips hidden items, symbolic links, package contents and common build and dependency folders. **Partial results** means the scan reached 50,000 entries or could not read some paths. Use ⇧ ⌘ O for the system file picker.
 - Press ⇧ ⌘ P or choose **Workspace → Command Palette**. Type an action or part of its name, use the arrows and press Return. Escape cancels. Type `>` at the start of conversation search to switch to commands.
 - **Suggested** follows the current chat, page or file. **Recent** keeps up to five command identifiers on this Mac. It omits unavailable actions and actions already suggested. **Review Changes** opens the pending edit for inspection. Approval stays in the review pane.
 - Choose **Search** or press ⌘ K to open conversation search. Recent conversations appear first. Choose a project or **No project**, search **Titles**, **Messages** or **Drafts**, and filter by last activity or **Pinned**. **Drafts** includes unsent comments. **Archived** appears when archived conversations exist. Hidden conversations stay excluded.
@@ -143,6 +145,7 @@ Line comments identify their proposal, file and line. Click the chip to return t
 | Keys | Action |
 | --- | --- |
 | ⇧ ⌘ P | Command palette |
+| ⌘ P | Quick Open in the current project |
 | ⌘ N / ⌘ K | New conversation / search conversations |
 | ⌘ T / ⌘ L | New browser tab / focus address |
 | ⇧ ⌘ T / ⌘ F | Reopen a closed tab / find in the active file |
