@@ -1,5 +1,29 @@
 import Foundation
 
+/// Local routing data only. Another provider's chat contents stay in its history.
+public struct PendingReview: Decodable, Hashable, Sendable {
+    public let project: String
+    public let connection: String?
+    public let offline: Bool
+    public let session: String
+
+    public var provider: Provider? {
+        guard let connection else { return nil }
+        return Provider.allCases.first { connection == $0.rawValue || connection.hasPrefix($0.rawValue + "-") }
+    }
+
+    public var connectionName: String {
+        guard let connection, let provider else { return "" }
+        return String(connection.dropFirst(provider.rawValue.count + 1))
+    }
+
+    public var source: String {
+        if offline { return "Offline" }
+        guard let provider else { return connection ?? "Rexy configuration" }
+        return connectionName.isEmpty ? provider.name : provider.name + " · " + connectionName
+    }
+}
+
 /// Local branches only. No fetching, forcing, stash or hook execution.
 public struct GitProject: Sendable {
     public let root: URL
@@ -31,10 +55,24 @@ public struct GitProject: Sendable {
                     branches: list.split(separator: "\n").map(String.init), worktrees: worktrees, changed: Set(changed))
     }
 
-    public func switchBranch(_ name: String) async throws {
+    public func pendingReviews(server: URL, sessions: URL) async throws -> [PendingReview] {
+        let failure = "Couldn’t check proposals for this worktree. Refresh Git status before switching."
+        let data = try await Helper.run(server,
+            arguments: ["desktop-pending", "--worktree", root.path, "--sessions", sessions.path],
+            environment: ["PATH": "/usr/bin:/bin"], timeout: 10, failure: failure)
+        guard let pending = try? JSONDecoder().decode([PendingReview].self, from: data) else {
+            throw ClientError(failure)
+        }
+        return pending
+    }
+
+    public func switchBranch(_ name: String, hasPendingEdits: () async throws -> Bool) async throws {
         let latest = try await Self.read(root)
         guard latest.branch == branch, latest.changed.isEmpty, latest.branches.contains(name), !name.hasPrefix("-") else {
             throw ClientError("Refresh Git status and commit or stash your changes before switching branches.")
+        }
+        guard try await !hasPendingEdits() else {
+            throw ClientError("Resolve pending proposals in this worktree before switching branches.")
         }
         _ = try await Self.git(root, ["switch", "--no-guess", "--no-overwrite-ignore", name])
     }

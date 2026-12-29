@@ -3,42 +3,59 @@ import UniformTypeIdentifiers
 import RexyClient
 
 struct ConversationView: View {
+    let headerHeight: CGFloat
+    let headerInset: CGFloat
     @EnvironmentObject private var model: DesktopModel
 
     @FocusState private var composing: Bool
-    @AppStorage("desktop.bodySize") private var bodySize = 16.0
+    @State private var preparing: Event?
+    @AppStorage("desktop.bodySize") private var bodySize = FlightDeck.TypeScale.Conversation.defaultSize
+    private var fonts: FlightDeck.TypeScale.Conversation { .init(size: bodySize) }
 
     var body: some View {
         VStack(spacing: 0) {
+            header
+            Hairline()
             if model.connecting {
                 ProgressView("Opening workspace…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.sessionID == nil {
                 welcome
+            } else if model.review.showingDraft {
+                DraftReview(tabs: model.tabs, inline: true)
             } else {
-                HStack {
-                    Text(model.title).font(.headline).lineLimit(1)
-                    Spacer()
-                    Menu {
-                        Button("New Conversation") { model.select(UUID().uuidString) }
-                        Button("Copy Conversation") {
-                            let text = model.transcript.messages.compactMap(\.text).joined(separator: "\n\n")
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(text, forType: .string)
-                        }
-                    } label: { Image(systemName: "ellipsis") }
-                    .menuStyle(.borderlessButton).tint(FlightDeck.muted).menuIndicator(.hidden).fixedSize()
-                    .accessibilityLabel("Conversation actions")
-                    Button { model.layout = model.layout == .chat ? .split : .chat } label: {
-                        Image(systemName: "sidebar.right")
-                    }
-                    .buttonStyle(.plain)
-                    .help("Toggle workspace")
-                }
-                .padding(.horizontal, 18)
-                .frame(height: FlightDeck.Spacing.header).background(TitleDragArea())
-                Hairline()
                 transcript
-                if model.review.pending > 0 {
+                if let failure = model.providerFailure {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(failure.needsProviderSignIn
+                             ? "Check your provider credentials, then retry the request."
+                             : "The provider stopped the request.")
+                            .foregroundStyle(FlightDeck.warning)
+                            .fixedSize(horizontal: false, vertical: true)
+                        HStack {
+                            if failure.needsProviderSignIn {
+                                Button(model.activeConnection == nil ? "Reload Configuration" : "Connect Provider…") {
+                                    model.repairProvider()
+                                }
+                            }
+                            Spacer()
+                            Button("Retry") { model.resumeGeneration() }
+                                .help("Retry the previous request without sending the draft")
+                        }
+                        .disabled(model.busy)
+                    }
+                    .padding(12)
+                }
+                if let issue = model.connectionIssue {
+                    HStack {
+                        Text("Disconnected. Your draft is still here.")
+                            .foregroundStyle(FlightDeck.warning)
+                            .help(issue)
+                        Spacer()
+                        Button("Reconnect") { model.reconnect() }
+                            .disabled(model.busy)
+                    }
+                    .padding(12)
+                } else if model.review.pending > 0 && !showingPendingEdit {
                     Button { model.showEdits() } label: {
                         HStack {
                             Image(systemName: "arrow.triangle.branch")
@@ -53,10 +70,45 @@ struct ConversationView: View {
                     .buttonStyle(.plain)
                     .padding(.horizontal, 16)
                 }
-                composer
+                composer.frame(maxWidth: 820)
             }
         }
         .background(FlightDeck.background)
+        .sheet(item: $preparing) { request in
+            ProposalSheet(previous: request)
+        }
+    }
+
+    private var header: some View {
+        let hasConversation = model.sessionID != nil && !model.connecting
+        return HStack(spacing: 10) {
+            if !model.showsSidebar {
+                PanelButton(icon: "sidebar.left", title: "Show sidebar", action: model.toggleSidebar)
+            }
+            if hasConversation {
+                Text(model.title).font(FlightDeck.TypeScale.heading).foregroundStyle(FlightDeck.text).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            if hasConversation {
+                Menu {
+                    Button("New Conversation") { model.select(UUID().uuidString) }
+                    Button("Copy Conversation") {
+                        let text = model.transcript.messages.compactMap(\.text).joined(separator: "\n\n")
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(text, forType: .string)
+                    }
+                } label: { Image(systemName: "ellipsis") }
+                .menuStyle(.borderlessButton).tint(FlightDeck.muted).menuIndicator(.hidden).fixedSize()
+                .accessibilityLabel("Conversation actions")
+            }
+            PanelButton(icon: "sidebar.right", title: model.layout == .chat ? "Show workspace" : "Hide workspace",
+                        action: model.toggleWorkspace)
+        }
+        .foregroundStyle(FlightDeck.muted)
+        .padding(.leading, model.showsSidebar ? 20 : headerInset)
+        .padding(.trailing, 14)
+        .frame(height: headerHeight)
+        .background(TitleDragArea())
     }
 
     private var welcome: some View {
@@ -67,7 +119,7 @@ struct ConversationView: View {
                 .foregroundStyle(FlightDeck.muted)
             Button { model.setupProvider(for: nil) } label: {
                 Label("Connect Provider…", systemImage: "sparkles")
-                    .font(.headline)
+                    .font(FlightDeck.TypeScale.label)
                     .padding(.horizontal, 15).padding(.vertical, 9)
                     .foregroundStyle(FlightDeck.background)
                     .background(FlightDeck.accent, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
@@ -76,24 +128,72 @@ struct ConversationView: View {
             Button("Open Project Offline…") { model.chooseProject(offline: true) }
             Button("Use Rexy Configuration…") { model.chooseProject(offline: false) }
             Text("Offline replies use Rexy’s local test provider.")
-                .font(.caption)
+                .font(FlightDeck.TypeScale.caption)
                 .foregroundStyle(FlightDeck.muted)
         }
         .padding(30)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    private var showingPendingEdit: Bool {
+        guard model.layout != .chat, case .changes = model.tabs.active.content,
+              model.tabs.patch == nil, model.review.section == .edits else { return false }
+        return model.review.current?.state == .pending
+    }
+
     private var transcript: some View {
+        GeometryReader { viewport in
+            messages(minHeight: viewport.size.height)
+        }
+    }
+
+    private func messages(minHeight: CGFloat) -> some View {
         ScrollViewReader { reader in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 26) {
+                LazyVStack(alignment: .leading, spacing: 18) {
                     if model.transcript.messages.isEmpty {
                         Text(model.offline ? "Send hello to test the local server." : "Ask Rexy about this project.")
                             .foregroundStyle(FlightDeck.muted)
                     }
-                    ForEach(model.transcript.rows) { row in
-                        if row.operations.isEmpty { message(row.first) }
-                        else { ActivityRow(events: row.operations) }
+                    let rows = model.transcript.rows
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                        let request = ConversationRow.reviewRequest(at: index, in: rows)
+                        Group {
+                            if row.first.kind == "assistant" {
+                                let operations = index > 0 ? rows[index - 1].operations : []
+                                reply(row.first, operations: operations, request: request)
+                                if index == rows.count - 1, let request, let text = request.text,
+                                   !model.offline, request.messageId != nil,
+                                   ReviewRequest.caption(text, offline: false) == nil,
+                                   model.review.linkedEdits(for: request.sequence).isEmpty {
+                                    Button { preparing = request } label: {
+                                        Label("Prepare changes…", systemImage: "arrow.triangle.branch")
+                                    }
+                                    .font(FlightDeck.TypeScale.interface)
+                                    .disabled(model.busy || model.disconnected || model.generating || model.paused)
+                                    .help("Review a request for a diff based on this answer. Your current draft stays separate.")
+                                }
+                            } else if row.operations.isEmpty {
+                                message(row.first)
+                            } else if index + 1 == rows.count || rows[index + 1].first.kind != "assistant" {
+                                ActivityRow(events: row.operations)
+                            }
+                        }
+                        .background {
+                            if model.messageLocation?.session == model.sessionID, model.messageLocation?.sequence == row.id {
+                                RoundedRectangle(cornerRadius: FlightDeck.Radius.row)
+                                    .fill(FlightDeck.accent.opacity(0.10)).padding(-5)
+                            }
+                        }
+                        .id(row.id)
+                        .task(id: model.review.items.map(\.id)) {
+                            if let request { await model.linkEdits(request) }
+                        }
+                        if let request {
+                            ForEach(model.review.linkedEdits(for: request.sequence)) { edit in
+                                DecisionCard(request: request.sequence, editID: edit.id)
+                            }
+                        }
                     }
                     if let draft = model.transcript.draft {
                         HStack(alignment: .top) {
@@ -104,15 +204,30 @@ struct ConversationView: View {
                     Color.clear.frame(height: 1).id("end")
                 }
                 .padding(FlightDeck.Spacing.transcript)
-                .lineSpacing(4)
-                .font(.system(size: bodySize))
+                // Short conversations start at the top even with a bottom scroll anchor.
+                .frame(maxWidth: 820, minHeight: minHeight, alignment: .topLeading)
+                .frame(maxWidth: .infinity)
+                .lineSpacing(fonts.lineSpacing)
+                .font(fonts.body)
                 .textSelection(.enabled)
+            }
+            .defaultScrollAnchor(.bottom)
+            // Clearing a filter removes the highlight without moving the reader.
+            .onChange(of: model.messageLocation) {
+                if let target = model.messageLocation, target.session == model.sessionID {
+                    reader.scrollTo(target.sequence, anchor: .center)
+                }
             }
             .task(id: ScrollTarget(last: model.transcript.messages.last?.sequence,
                                    draft: model.transcript.draft?.utf8.count,
                                    reviewing: model.review.pending > 0)) {
                 await Task.yield()
-                if !Task.isCancelled { reader.scrollTo("end", anchor: .bottom) }
+                guard !Task.isCancelled else { return }
+                if let target = model.messageLocation, target.session == model.sessionID {
+                    reader.scrollTo(target.sequence, anchor: .center)
+                } else {
+                    reader.scrollTo("end", anchor: .bottom)
+                }
             }
         }
     }
@@ -122,53 +237,68 @@ struct ConversationView: View {
         switch event.kind {
         case "user":
             Group {
-                if model.offline, let text = event.text, let summary = ReviewRequest.offlineCaption(text) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Label("CSS proposal", systemImage: "arrow.triangle.branch")
-                            .font(.caption.bold()).foregroundStyle(FlightDeck.accent)
-                        Text(verbatim: summary)
-                        DisclosureGroup("Full request") {
-                            Text(verbatim: text).font(.callout.monospaced())
+                if let text = event.text, let summary = ReviewRequest.caption(text, offline: model.offline)
+                    ?? ReviewRequest.chatCaption(text) {
+                    VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
+                        let paragraphs = TranscriptProse.paragraphs(summary)
+                        ForEach(paragraphs.indices, id: \.self) { index in
+                            Text(verbatim: paragraphs[index])
+                        }
+                        DisclosureGroup {
+                            Text(verbatim: text).font(fonts.code)
+                        } label: {
+                            Label("Full request", systemImage: "arrow.triangle.branch")
+                                .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
                         }
                     }
                 } else {
                     Text(verbatim: event.text ?? "")
                 }
             }
-                .padding(.vertical, 12).padding(.horizontal, 16)
+                .padding(.vertical, 10).padding(.horizontal, 14)
                 .background(FlightDeck.panel, in: UnevenRoundedRectangle(
-                    topLeadingRadius: 14, bottomLeadingRadius: 14,
-                    bottomTrailingRadius: 4, topTrailingRadius: 14))
-                .padding(.leading, 32)
+                    topLeadingRadius: 17, bottomLeadingRadius: 17,
+                    bottomTrailingRadius: 5, topTrailingRadius: 17))
+                .padding(.leading, 48)
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .contextMenu { copyMessage(event) }
-                .task(id: model.review.items.map(\.id)) { await model.linkEdits(event) }
-            ForEach(model.review.items.filter { model.review.sources[$0.id] == event.sequence }) { edit in
-                Button { model.showEdits(edit) } label: {
-                    HStack {
-                        Image(systemName: "doc.text")
-                        Text(edit.path).lineLimit(1).truncationMode(.middle)
-                        Spacer()
-                        Text(edit.state.label).foregroundStyle(edit.state.color)
-                        Image(systemName: "chevron.right")
+            if let text = event.text, let request = DesktopAction.pageRequest(in: text) {
+                let url = request.url
+                Group {
+                    if let selector = request.selector, model.layout == .split,
+                       model.tabs.showsPage(url, in: model.tabs.active) {
+                        Button {
+                            guard model.layout == .split, model.tabs.showsPage(url, in: model.tabs.active) else { return }
+                            model.execute(.select(selector))
+                        } label: {
+                            Label("Select \(selector) in preview", systemImage: "scope")
+                        }
+                        .disabled(model.busy)
+                    } else {
+                        Button { model.follow(url) } label: {
+                            Label("Open \(url.host ?? "page") in Browser", systemImage: "globe")
+                        }
                     }
-                    .padding(10)
-                    .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
                 }
-                .buttonStyle(.plain)
+                .font(FlightDeck.TypeScale.interface)
+                .help(url.absoluteString)
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
-        case "assistant":
-            VStack(alignment: .leading, spacing: 8) {
-                RexyWordmark()
-                .foregroundStyle(FlightDeck.text)
-                AssistantText(text: event.text ?? "")
-                ResponseActions(event: event, session: model.sessionID ?? "")
-            }
-            .contextMenu { copyMessage(event) }
         default:
             Text(event.detail ?? event.reason ?? "Session paused")
                 .foregroundStyle(FlightDeck.warning)
         }
+    }
+
+    private func reply(_ event: Event, operations: [Event], request: Event?) -> some View {
+        VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
+            RexyWordmark().foregroundStyle(FlightDeck.text)
+            if !operations.isEmpty { ActivityRow(events: operations) }
+            AssistantText(text: event.text ?? "", fonts: fonts,
+                          hasReview: request.map { !model.review.linkedEdits(for: $0.sequence).isEmpty } ?? false)
+            ResponseActions(event: event, session: model.sessionID ?? "")
+        }
+        .contextMenu { copyMessage(event) }
     }
 
     private func copyMessage(_ event: Event) -> some View {
@@ -181,24 +311,31 @@ struct ConversationView: View {
 
     private var composer: some View {
         let bytes = model.message.trimmingCharacters(in: .whitespacesAndNewlines).utf8.count
-        let canSend = (1...4096).contains(bytes)
-        return VStack(spacing: 12) {
+        let canSend = !model.editingWebNote && !model.disconnected && (1...4096).contains(bytes)
+        return VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
-                if model.suggestActions && !model.offline {
-                    Button { model.suggestActions = false } label: {
-                        Label("Request workspace actions ×", systemImage: "macwindow").font(.caption)
-                    }.help(DesktopAction.instructions)
+                let pending = model.editingWebNote ? nil : model.pendingWebSelection
+                let others = model.otherWebMoves
+                if !model.annotations.isEmpty || pending != nil || !others.isEmpty {
+                    HStack {
+                        AttachmentStrip(pending: pending, otherMoves: others)
+                        if !model.annotations.isEmpty {
+                            Button("Review draft") { model.review.showingDraft = true }
+                                .buttonStyle(.plain).foregroundStyle(FlightDeck.accent)
+                                .font(FlightDeck.TypeScale.secondary).fixedSize()
+                        }
+                    }.disabled(model.editingWebNote)
                 }
-                if !model.annotations.isEmpty { AttachmentStrip() }
-                TextField("Message", text: $model.draft,
-                          prompt: Text("Ask Rexy or describe a change…").foregroundColor(FlightDeck.muted.opacity(0.85)),
-                          axis: .vertical)
+                ConversationField(prompt: "Ask Rexy or describe a change…", text: $model.draft)
                     .focused($composing)
+                    .task(id: model.sessionID) {
+                        await Task.yield()
+                        if !Task.isCancelled, !model.editingWebNote, model.transcript.messages.isEmpty { composing = true }
+                    }
                     .onChange(of: model.composerRequest) { composing = true }
                     .lineLimit(2...8)
                     .onPasteCommand(of: [.image]) { _ in model.pasteImage() }
-                    .textFieldStyle(.plain)
-                    .font(.system(size: bodySize))
+                    .padding(.horizontal, 5).padding(.vertical, 6)
                 HStack {
                     Menu {
                         if !model.offline {
@@ -206,6 +343,9 @@ struct ConversationView: View {
                         }
                         Button("Attach Project Files…") { model.pickAttachments() }
                         Button("Paste Image") { model.pasteImage() }
+                        if model.canAttachPreview {
+                            Button("Attach Page Screenshot…") { model.reviewPageImage() }
+                        }
                         Divider()
                         Button("New Browser Tab") { model.newBrowser() }
                         Button("Open App Window") {
@@ -218,7 +358,19 @@ struct ConversationView: View {
                     } label: { Image(systemName: "plus") }
                     .menuStyle(.borderlessButton).tint(FlightDeck.muted).menuIndicator(.hidden).fixedSize()
                     ModelMenu()
-                    Spacer()
+                    Spacer(minLength: 0)
+                    if !model.offline {
+                        Toggle(isOn: $model.suggestActions) {
+                            ViewThatFits(in: .horizontal) {
+                                Label("Actions", systemImage: "macwindow")
+                                Image(systemName: "macwindow")
+                            }
+                        }
+                        .toggleStyle(.button)
+                        .controlSize(.small)
+                        .accessibilityLabel("Suggest workspace actions")
+                        .help("Ask Rexy to offer buttons to open a page or file, select an element or preview a move. You choose which actions to run.")
+                    }
                     if model.paused {
                         Button { model.resumeGeneration() } label: {
                             Label("Resume", systemImage: "play.fill").foregroundStyle(FlightDeck.accent)
@@ -238,16 +390,17 @@ struct ConversationView: View {
                         } else {
                             Image(systemName: "paperplane")
                                 .rotationEffect(.degrees(45))
-                                .font(.system(size: 15, weight: .medium))
+                                .font(FlightDeck.TypeScale.icon.weight(.medium))
                                 .foregroundStyle(FlightDeck.background)
                                 .frame(width: 30, height: 30)
-                                .background(canSend ? FlightDeck.accent : FlightDeck.muted, in: Circle())
+                                .background(FlightDeck.accent, in: Circle())
                         }
                     }
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(!canSend || model.sending)
-                    .help(bytes > 4096 ? "Shorten your message to send" : "Send message (⌘ Return)")
-                    .accessibilityLabel("Send message")
+                    .help(bytes > 4096 ? "Shorten your message to send" :
+                        model.review.enabled ? "Send message (⌘ Return)" : "Ask in Plan without editing files (⌘ Return)")
+                    .accessibilityLabel(model.review.enabled ? "Send message" : "Ask in Plan")
                     }
                 }
                 .foregroundStyle(FlightDeck.muted)
@@ -255,17 +408,23 @@ struct ConversationView: View {
             .buttonStyle(.plain)
             .dropDestination(for: URL.self) { urls, _ in model.attachFiles(urls) }
             .disabled(model.busy)
-            .padding(FlightDeck.Spacing.panel)
-            .background(FlightDeck.composer.opacity(0.72), in: RoundedRectangle(cornerRadius: FlightDeck.Radius.composer))
+            .padding(.horizontal, 10).padding(.top, 11).padding(.bottom, 9)
+            .background(LinearGradient(colors: [FlightDeck.composer.opacity(0.8), FlightDeck.composer.opacity(0.64)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: FlightDeck.Radius.composer))
             .overlay(RoundedRectangle(cornerRadius: FlightDeck.Radius.composer)
                 .strokeBorder(FlightDeck.line.opacity(composing ? 0.85 : 0.44)).allowsHitTesting(false))
             HStack {
                 WorkspaceStatus()
-                if !model.annotations.isEmpty {
-                    Button("Propose changes…") { model.proposing = true }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(FlightDeck.accent)
-                        .disabled(model.busy)
+                if !model.disconnected && !model.annotations.isEmpty {
+                    if let issue = model.proposalIssue {
+                        Text("Offline requires one web move")
+                            .help(issue).accessibilityLabel(issue)
+                    } else {
+                        Button(model.proposalAction) { model.requestProposal() }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(FlightDeck.accent)
+                            .disabled(model.busy)
+                    }
                 }
                 Spacer()
                 if bytes > 4096 {
@@ -278,8 +437,37 @@ struct ConversationView: View {
             }
             .font(FlightDeck.TypeScale.secondary)
             .foregroundStyle(FlightDeck.muted)
+            .frame(minHeight: FlightDeck.Spacing.footer)
         }
-        .padding(FlightDeck.Spacing.panel)
+        .padding(.horizontal, FlightDeck.Spacing.panel)
+        .padding(.top, 8)
+    }
+}
+
+// A lazy transcript row can outlive a decision. Read the current state in the
+// card itself, even when neither the request nor the proposal ID changed.
+private struct DecisionCard: View {
+    @EnvironmentObject private var model: DesktopModel
+    let request: Int64
+    let editID: Int64
+
+    var body: some View {
+        if let edit = model.review.linkedEdits(for: request).first(where: { $0.id == editID }) {
+            Button { model.showEdits(edit) } label: {
+                HStack {
+                    Image(systemName: "doc.text")
+                    Text("#\(edit.id)").monospacedDigit().foregroundStyle(FlightDeck.muted)
+                    Text(edit.path).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Text(model.review.status(edit)).foregroundStyle(edit.state.color)
+                    Image(systemName: "chevron.right")
+                }
+                .font(FlightDeck.TypeScale.interface)
+                .padding(10)
+                .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
+            }
+            .buttonStyle(.plain)
+        }
     }
 }
 
@@ -295,8 +483,13 @@ private struct ActivityRow: View {
                                  "workspace.list": "Listed files", "workspace.apply_patch": "Prepared patch",
                                  "workspace.edit": "Prepared edit", "workspace.replace": "Prepared replacement"]
     private var summary: String {
-        if events.allSatisfy({ $0.name == "workspace.read" }) {
-            return events.count == 1 ? "Read a file" : "Read files · \(events.count) calls"
+        let reads = events.filter { $0.name == "workspace.read" }.count
+        let edits = events.filter { ["workspace.edit", "workspace.replace", "workspace.apply_patch"].contains($0.name) }.count
+        if reads + edits == events.count {
+            var labels: [String] = []
+            if reads > 0 { labels.append(reads == 1 ? "1 file read" : "\(reads) file reads") }
+            if edits > 0 { labels.append(edits == 1 ? "1 edit request" : "\(edits) edit requests") }
+            return labels.joined(separator: " · ")
         }
         return "Workspace activity · \(events.count)"
     }
@@ -324,7 +517,9 @@ private struct ResponseActions: View {
             Button {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(event.text ?? "", forType: .string)
-            } label: { Image(systemName: "square.on.square") }.help("Copy response")
+            } label: { Image(systemName: "square.on.square") }
+            .accessibilityLabel("Copy response")
+            .help("Copy response")
             ForEach([1,-1], id: \.self) { value in
                 Button {
                     vote = vote == value ? 0 : value
@@ -337,6 +532,6 @@ private struct ResponseActions: View {
             }
         }
         .task(id: key) { vote = UserDefaults.standard.integer(forKey: key) }
-        .font(.callout).buttonStyle(.plain).foregroundStyle(FlightDeck.muted)
+        .font(FlightDeck.TypeScale.secondary).buttonStyle(.plain).foregroundStyle(FlightDeck.muted)
     }
 }

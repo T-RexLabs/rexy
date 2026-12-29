@@ -9,9 +9,7 @@ extension DesktopModel {
         case .file(let path): openSource(path, at: nil)
         case .find(let value): sourceQuery = SourceQuery(text: value, root: root)
         case .review:
-            if annotations.isEmpty {
-                error = "Attach a target or file to review first."
-            } else { proposing = true }
+            requestProposal()
         case .select(let selector):
             guard case .browser(let browser) = tabs.active.content, browser.pageLoaded else {
                 error = "Select the browser tab you want to inspect first."
@@ -26,7 +24,6 @@ extension DesktopModel {
             switch tabs.active.content {
             case .browser(let browser) where browser.picking && browser.history.current?.isRegion == false:
                 browser.nudge(delta)
-                browser.preview(browser.history.current)
             case .app where tabs.appWindow.picking && tabs.appWindow.history.current?.isRegion == false:
                 tabs.appWindow.nudge(delta)
             default: error = "Pick a page element or frozen control to move first."
@@ -37,7 +34,7 @@ extension DesktopModel {
                 return
             }
             revealWorkspace()
-            browser.webView.reload()
+            browser.reload()
         }
     }
 
@@ -47,9 +44,7 @@ extension DesktopModel {
             return
         }
         revealWorkspace()
-        tabs.show(.files(url))
-        focusLines = line.map { $0...$0 }
-        lineRequest = UUID()
+        tabs.showFile(url, lines: line.map { $0...$0 })
     }
 }
 
@@ -66,7 +61,7 @@ struct SourceResults: View {
 
     var body: some View {
         VStack(alignment: .leading) {
-            Text("Find source").font(.title2.bold())
+            Text("Find source").font(FlightDeck.TypeScale.title)
             Text(verbatim: query.text).lineLimit(2).foregroundStyle(FlightDeck.inlineCode)
             if let results {
                 if results.isEmpty {

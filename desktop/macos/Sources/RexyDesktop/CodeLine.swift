@@ -46,39 +46,150 @@ struct CodeLine: View {
     }
 }
 
+// A Markdown paragraph break uses the native stack spacing. Keep hard line
+// breaks inside each paragraph and leave fenced source out of this path.
+enum TranscriptProse {
+    static let spacing: CGFloat = 8
+
+    static func paragraphs(_ text: String) -> [String] {
+        text.replacingOccurrences(of: "\r\n", with: "\n")
+            .components(separatedBy: "\n\n")
+            .map { $0.trimmingCharacters(in: .newlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    enum Block: Equatable {
+        case text(String)
+        case table([[String]])
+    }
+
+    static func blocks(_ text: String) -> [Block] {
+        paragraphs(text).flatMap { paragraph -> [Block] in
+            guard paragraph.contains("|"), paragraph.contains("---") else { return [.text(paragraph)] }
+            let lines = paragraph.components(separatedBy: "\n")
+            var result: [Block] = []
+            var start = 0
+            var index = 0
+            while index + 2 < lines.count {
+                guard let header = cells(lines[index]), let rule = cells(lines[index + 1]),
+                      header.count == rule.count,
+                      rule.allSatisfy({ $0.range(of: #"^:?-{3,}:?$"#, options: .regularExpression) != nil }),
+                      let first = cells(lines[index + 2]), first.count == header.count else {
+                    index += 1
+                    continue
+                }
+                if start < index { result.append(.text(lines[start..<index].joined(separator: "\n"))) }
+                var rows = [header, first]
+                index += 3
+                while index < lines.count, let row = cells(lines[index]), row.count == header.count {
+                    rows.append(row)
+                    index += 1
+                }
+                result.append(.table(rows))
+                start = index
+            }
+            if start < lines.count { result.append(.text(lines[start...].joined(separator: "\n"))) }
+            return result
+        }
+    }
+
+    private static func cells(_ line: String) -> [String]? {
+        let row = line.trimmingCharacters(in: .whitespaces)
+        guard row.hasPrefix("|"), row.hasSuffix("|"), !row.contains("\\|") else { return nil }
+        let values = row.dropFirst().dropLast().split(separator: "|", omittingEmptySubsequences: false)
+        guard (2...12).contains(values.count) else { return nil }
+        return values.map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+}
+
 struct AssistantText: View {
     @EnvironmentObject private var model: DesktopModel
     let text: String
+    let fonts: FlightDeck.TypeScale.Conversation
+    var hasReview = false
 
     var body: some View {
         let sections = text.components(separatedBy: "```")
         ForEach(sections.indices, id: \.self) { i in
             if i.isMultiple(of: 2) {
-                if !sections[i].isEmpty {
-                    Text(render(sections[i].trimmingCharacters(in: .newlines)))
-                        .tint(FlightDeck.inlineCode)
-                        .environment(\.openURL, OpenURLAction { url in
-                            model.follow(url)
-                            return .handled
-                        })
+                let blocks = TranscriptProse.blocks(sections[i])
+                ForEach(blocks.indices, id: \.self) { index in
+                    switch blocks[index] {
+                    case .text(let value): paragraph(value)
+                    case .table(let rows): table(rows)
+                    }
                 }
             } else if let end = sections[i].firstIndex(of: "\n") {
                 let language = String(sections[i][..<end]).lowercased()
                 let source = String(sections[i][sections[i].index(after: end)...])
                 if language == "rexy", let action = DesktopAction(source) {
-                    Button { model.execute(action) } label: {
-                        Label(action.title, systemImage: "arrow.up.forward.app")
-                            .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                    // The linked decision or Prepare changes below the reply handles an
+                    // already submitted request. Never ask for a new attachment there.
+                    if action != .review || (!hasReview && model.proposalIssue == nil) {
+                        Button { model.execute(action) } label: {
+                            Label(action.title, systemImage: "arrow.up.forward.app")
+                                .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                        }
+                        .font(FlightDeck.TypeScale.interface)
+                        .buttonStyle(.bordered).help("Run this proposed workspace action")
                     }
-                    .buttonStyle(.bordered).help("Run this proposed workspace action")
-                } else { FencedCode(language: language, source: source) }
+                } else { FencedCode(language: language, source: source).font(fonts.code) }
             } else {
-                Text(verbatim: sections[i]).monospaced()
+                Text(verbatim: sections[i]).font(fonts.code)
             }
         }
     }
 
-    private func render(_ text: String) -> AttributedString {
+    private func paragraph(_ value: String) -> some View {
+        let rendered = Self.render(value, fonts: fonts)
+        return Text(rendered)
+            .tint(FlightDeck.inlineCode)
+            .accessibilityActions {
+                ForEach(Self.sourceLinks(in: rendered), id: \.self) { link in
+                    let line = link.fragment.map { ":\($0)" } ?? ""
+                    Button("Open \(link.path.dropFirst())\(line)") { model.follow(link) }
+                }
+            }
+            .environment(\.openURL, OpenURLAction { url in
+                model.follow(url)
+                return .handled
+            })
+    }
+
+    private func table(_ rows: [[String]]) -> some View {
+        ViewThatFits(in: .horizontal) {
+            grid(rows)
+            ScrollView(.horizontal) { grid(rows) }
+        }
+        .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
+    }
+
+    private func grid(_ rows: [[String]]) -> some View {
+        Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
+            ForEach(rows.indices, id: \.self) { row in
+                if row > 0 { Hairline().gridCellUnsizedAxes(.horizontal) }
+                GridRow {
+                    ForEach(rows[row].indices, id: \.self) { column in
+                        paragraph(rows[row][column])
+                            .fontWeight(row == 0 ? .semibold : .regular)
+                            .frame(maxWidth: 245, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 10).padding(.vertical, 7)
+                    }
+                }
+            }
+        }
+    }
+
+    static func sourceLinks(in paragraph: AttributedString) -> [URL] {
+        var seen = Set<URL>()
+        return paragraph.runs.compactMap { run in
+            guard let url = run.link, url.scheme == "rexy-file", seen.insert(url).inserted else { return nil }
+            return url
+        }
+    }
+
+    static func render(_ text: String, fonts: FlightDeck.TypeScale.Conversation) -> AttributedString {
         var result = AttributedString()
         for (index, line) in text.components(separatedBy: "\n").enumerated() {
             if index > 0 { result += AttributedString("\n") }
@@ -88,13 +199,15 @@ struct AssistantText: View {
             if body.hasPrefix("- ") || body.hasPrefix("* ") { body = "•  " + body.dropFirst(2) }
             var part = (try? AttributedString(markdown: body,
                 options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(body)
-            if isHeading { part.font = heading == 1 ? Font.title3.bold() : Font.headline }
+            if isHeading { part.font = fonts.heading(level: heading) }
             for run in part.runs where run.inlinePresentationIntent?.contains(.code) == true {
                 let value = String(part[run.range].characters)
-                part[run.range].font = Font.system(size: 14, design: .monospaced)
+                part[run.range].font = fonts.code
                 part[run.range].foregroundColor = FlightDeck.inlineCode
                 part[run.range].backgroundColor = FlightDeck.field
-                part[run.range].link = WorkspaceReference.link(value)
+                let link = WorkspaceReference.link(value)
+                part[run.range].link = link
+                if link != nil { part[run.range].underlineStyle = .single }
             }
             result += part
         }
@@ -102,15 +215,23 @@ struct AssistantText: View {
     }
 }
 
-private struct FencedCode: View {
+struct FencedCode: View {
     let language: String
     let source: String
     @State private var syntax: Syntax?
 
+    // The final newline puts the closing fence on its own line. Keep it
+    // in the original source for copying and syntax highlighting.
+    static func displayLines(_ source: String) -> [String] {
+        var lines = source.components(separatedBy: "\n")
+        if lines.last == "" { lines.removeLast() }
+        return lines
+    }
+
     var body: some View {
         let ext = ["javascript": "js", "typescript": "ts", "python": "py",
                    "rust": "rs", "shell": "sh"][language] ?? language
-        let lines = source.components(separatedBy: "\n")
+        let lines = Self.displayLines(source)
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(Syntax.languages[ext] ?? language).lineLimit(1)
@@ -120,10 +241,10 @@ private struct FencedCode: View {
                     NSPasteboard.general.setString(source, forType: .string)
                 }.buttonStyle(.plain)
             }
-            .font(.caption).foregroundStyle(FlightDeck.muted)
+            .font(FlightDeck.TypeScale.caption).foregroundStyle(FlightDeck.muted)
             Divider()
             ForEach(lines.indices, id: \.self) { i in
-                CodeLine(line: lines[i], tokens: syntax?.lines[i]).font(.callout.monospaced())
+                CodeLine(line: lines[i], tokens: syntax?.lines[i])
             }
         }
         .padding(10)

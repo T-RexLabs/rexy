@@ -12,11 +12,23 @@ struct WorkspaceStatus: View {
                 Menu {
                     Button("Refresh Git Status") { model.refreshGit() }
                     Text("\(repo.changed.count) changed paths")
+                    if model.pendingInWorktree == true || model.review.pending > 0 {
+                        Text("Resolve pending proposals before switching branches.")
+                        if let reviews = model.pendingReviews, !reviews.isEmpty {
+                            Menu("Review Pending Changes") {
+                                ForEach(reviews, id: \.self) { target in
+                                    Button(model.reviewLabel(target)) { model.openPendingReview(target) }
+                                }
+                            }
+                        }
+                    } else if model.pendingInWorktree == nil {
+                        Text("Proposal status unavailable. Refresh Git status.")
+                    }
                     Menu("Switch Branch") {
                         ForEach(repo.branches, id: \.self) { name in
                             Button(name) { branch = name }.disabled(name == repo.branch)
                         }
-                    }.disabled(!repo.changed.isEmpty || model.review.pending > 0)
+                    }.disabled(!repo.changed.isEmpty || model.review.pending > 0 || model.pendingInWorktree != false)
                     Menu("Open Worktree Offline") {
                         ForEach(repo.worktrees, id: \.path) { url in
                             Button(url.path) { model.openProject(url, offline: true) }
@@ -30,7 +42,7 @@ struct WorkspaceStatus: View {
             Spacer(minLength: 0)
             if let used = model.inputTokens {
                 Text(used.formatted() + (model.tokenLimit.map { " / " + $0.formatted() } ?? " tokens"))
-                    .font(.caption.monospacedDigit()).help("Most recent model input and context limit")
+                    .font(FlightDeck.TypeScale.caption.monospacedDigit()).help("Most recent model input and context limit")
             }
             Menu {
                 if model.review.enabled {
@@ -44,7 +56,7 @@ struct WorkspaceStatus: View {
                 Label(model.review.enabled ? "Review" : "Plan", systemImage: "shield")
             }.fixedSize()
         }
-        .disabled(model.busy || model.generating)
+        .disabled(model.disconnected || model.busy || model.generating)
         .menuStyle(.borderlessButton).tint(FlightDeck.muted)
         .font(FlightDeck.TypeScale.secondary)
         .confirmationDialog("Enter Review for this chat?", isPresented: $review) {

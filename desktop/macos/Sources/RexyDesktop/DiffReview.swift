@@ -11,13 +11,36 @@ struct DiffReview: View {
             if review.waiting != nil {
                 HStack {
                     ProgressView().controlSize(.small)
-                    Text("Waiting for Rexy’s proposal…")
+                    Text(model.paused ? "Request paused" : "Waiting for Rexy’s proposal…")
                     Spacer()
+                    if model.layout == .workspace {
+                        Button("Show chat") { model.revealConversation() }
+                        if model.paused {
+                            Button("Resume") { model.resumeGeneration() }
+                        } else if model.generating {
+                            Button("Stop") { model.stopGeneration() }
+                                .accessibilityLabel("Stop generation")
+                        }
+                    }
                 }
                 .padding(12)
                 .foregroundStyle(FlightDeck.working)
+            } else if let response = review.responseWithoutEdit {
+                HStack {
+                    Label(response.kind == "assistant" ? "Rexy replied without a new proposal" : "Request interrupted",
+                          systemImage: "bubble.left")
+                    Spacer()
+                    Button("View in chat") {
+                        guard let session = model.sessionID else { return }
+                        model.messageLocation = .init(session: session, sequence: response.sequence)
+                        model.revealConversation()
+                    }
+                }
+                .padding(12)
             }
-            if review.items.isEmpty {
+            if review.items.isEmpty && (review.waiting != nil || review.responseWithoutEdit != nil) {
+                Spacer()
+            } else if review.items.isEmpty {
                 ContentUnavailableView("No proposals yet", systemImage: "arrow.triangle.branch",
                     description: Text("Use Propose changes with an attached annotation. Check chat if Rexy needs more information."))
             } else {
@@ -30,12 +53,14 @@ struct DiffReview: View {
                         ProgressView("Loading saved diff…")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if let diff = review.diff {
-                        DiffContent(diff: diff, path: current.path, digest: current.digest, review: review).id(current.digest)
+                        DiffContent(diff: diff, edit: current, review: review).id(current.id)
                     } else {
                         Spacer()
                     }
                     Divider()
                     footer(current)
+                } else {
+                    Spacer()
                 }
             }
         }
@@ -51,7 +76,7 @@ struct DiffReview: View {
                                 Text("#\(edit.id)").foregroundStyle(FlightDeck.muted)
                                 Text(verbatim: edit.path).lineLimit(1).truncationMode(.middle)
                                 Spacer()
-                                Text(edit.state.label).foregroundStyle(edit.state.color)
+                                Text(review.status(edit)).foregroundStyle(edit.state.color)
                             }
                             .padding(.horizontal, 10)
                             .frame(height: 29)
@@ -75,8 +100,22 @@ struct DiffReview: View {
     private func details(_ edit: EditSummary) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Image(systemName: "doc.text")
-                Text(verbatim: edit.path).font(.headline).lineLimit(1).truncationMode(.middle).help(edit.path)
+                let file = Label { Text(verbatim: edit.path).lineLimit(1).truncationMode(.middle) } icon: {
+                    Image(systemName: "doc.text")
+                }.font(FlightDeck.TypeScale.label)
+                if let root = model.root, WorkspaceReference.file(edit.path, root: root) != nil {
+                    Button { model.openSource(edit.path, at: nil) } label: {
+                        HStack(spacing: 5) {
+                            file
+                            Image(systemName: "arrow.up.right").font(FlightDeck.TypeScale.caption).foregroundStyle(FlightDeck.muted)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .help("Open the current project file")
+                    .accessibilityLabel("Open source file \(edit.path)")
+                } else {
+                    file.help(edit.path)
+                }
                 Spacer()
                 if let diff = review.diff {
                     Text("+\(diff.additions)").foregroundStyle(FlightDeck.success)
@@ -86,11 +125,21 @@ struct DiffReview: View {
             if let source = review.sources[edit.id],
                let event = model.transcript.messages.first(where: { $0.sequence == source }) {
                 let original = event.text ?? ""
-                let caption = model.offline ? ReviewRequest.offlineCaption(original) : nil
-                Text(verbatim: caption ?? original).lineLimit(2)
+                let caption = ReviewRequest.caption(original, offline: model.offline)
+                let summary = (caption ?? original).components(separatedBy: "\n\n").joined(separator: " · ")
+                Text(verbatim: summary).lineLimit(2)
                     .foregroundStyle(FlightDeck.muted).help(original)
             }
-            if edit.state == .stale {
+            if let warning = review.warning(edit) {
+                HStack {
+                    Text(warning + (model.offline ? " Create a new proposal or reject this one." : " Request a revision or reject this proposal."))
+                        .foregroundStyle(FlightDeck.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("Recheck") { model.showEdits(edit) }
+                        .disabled(review.loading || model.busy || model.disconnected)
+                }
+            } else if edit.state == .stale && edit.detail == nil {
                 Text("The file changed after this proposal. Request a fresh diff before applying.")
                     .foregroundStyle(FlightDeck.warning)
             } else if edit.state == .interrupted {
@@ -107,54 +156,115 @@ struct DiffReview: View {
             if let issue = review.issue {
                 Text(issue).foregroundStyle(FlightDeck.warning)
             }
-            HStack {
-                Text(edit.state.label).foregroundStyle(edit.state.color)
-                Text(String(edit.digest.prefix(8))).font(.caption.monospaced())
-                    .foregroundStyle(FlightDeck.muted)
-                    .textSelection(.enabled).help(edit.digest)
-                    .contextMenu {
-                        Button("Copy Full Digest") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(edit.digest, forType: .string)
-                        }
-                    }
-                Spacer()
-                if review.deciding {
-                    ProgressView().controlSize(.small)
-                } else if review.issue != nil {
-                    Button("Reload diff") { model.showEdits(edit) }
-                } else if let snapshot = review.displayed, review.canDecide(snapshot) {
-                    Button("Reject") {
-                        Task { await model.decide(snapshot, approve: false) }
-                    }
-                    Button("Approve & Apply") {
-                        Task { await model.decide(snapshot, approve: true) }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .help("Apply the entire displayed proposal to the project")
-                    .accessibilityLabel("Approve and apply changes to \(edit.path)")
-                } else if let next = review.items.first(where: { $0.state == .pending && $0.id != edit.id }) {
-                    Button("Next pending") { model.showEdits(next) }
-                        .disabled(review.loading)
-                } else if edit.state == .applied {
-                    Button("Reload preview") {
-                        if let tab = model.tabs.items.first(where: {
-                            if case .browser = $0.content { return true }
-                            return false
-                        }) {
-                            model.tabs.select(tab)
-                            if case .browser(let browser) = tab.content, browser.pageLoaded {
-                                browser.webView.reload()
-                            }
-                        } else {
-                            model.newBrowser()
-                        }
-                    }
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    decisionStatus(edit)
+                    Spacer()
+                    decisionActions(edit)
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    decisionStatus(edit)
+                    decisionActions(edit)
                 }
             }
             .disabled(model.sending || model.connecting)
         }
         .padding(12)
+        .task(id: edit) {
+            if edit.state == .applied || edit.state == .rejected { await model.linkPreview(for: edit) }
+        }
+    }
+
+    private func decisionStatus(_ edit: EditSummary) -> some View {
+        HStack {
+            Text("#\(edit.id) · \(review.status(edit))").foregroundStyle(edit.state.color)
+            Text(String(edit.digest.prefix(8))).font(FlightDeck.TypeScale.caption.monospaced())
+                .foregroundStyle(FlightDeck.muted)
+                .textSelection(.enabled).help(edit.digest)
+                .contextMenu {
+                    Button("Copy Full Digest") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(edit.digest, forType: .string)
+                    }
+                }
+            if !model.disconnected, !review.deciding, review.issue == nil, let next = review.nextPending {
+                Button("Next pending") { model.showEdits(next) }
+                    .disabled(review.loading)
+                    .help("Review #\(next.id) · \(next.path)")
+            }
+        }
+    }
+
+    private func decisionActions(_ edit: EditSummary) -> some View {
+        HStack {
+            if model.disconnected {
+                Button("Reconnect") { model.reconnect() }
+            } else if review.deciding {
+                ProgressView().controlSize(.small)
+            } else if review.issue != nil {
+                Button("Reload diff") { model.showEdits(edit) }
+            } else {
+                if edit.state == .applied { previewAction(edit) }
+                if !model.offline && edit.state.canRevise {
+                    Button("Request revision…") { review.revision = edit }
+                        .disabled(review.loading || review.diff == nil || model.busy || model.generating || model.paused)
+                        .help("Request a new diff for separate approval. This decision stays in history.")
+                }
+                if let snapshot = review.displayed, review.canDecide(snapshot, approve: false) {
+                    Button("Reject") {
+                        Task { await model.decide(snapshot, approve: false) }
+                    }
+                    .disabled(review.waiting != nil)
+                }
+                if let snapshot = review.displayed, review.canDecide(snapshot) {
+                    Button("Approve & Apply #\(edit.id)") {
+                        Task { await model.decide(snapshot, approve: true) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(review.waiting != nil)
+                    .help("Apply the entire displayed proposal to the project")
+                    .accessibilityLabel("Approve and apply #\(edit.id) to \(edit.path)")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func previewAction(_ edit: EditSummary) -> some View {
+        if let source = model.previewTab(for: edit), case .browser(let browser) = source.content {
+            Button(browser.canReloadPreview ? "Reload preview" : "Open preview tab") {
+                guard model.previewTab(for: edit)?.id == source.id else { return }
+                model.tabs.reloadPreview(source.id)
+            }
+            .help(source.location)
+        } else if let tab = model.tabs.onlyBrowserTab, case .browser(let browser) = tab.content {
+            let reload = browser.canReloadPreview
+            let page = browser.webView.url
+            Button {
+                guard model.tabs.onlyBrowserTab?.id == tab.id,
+                      page == browser.webView.url, reload == browser.canReloadPreview else { return }
+                model.tabs.reloadPreview(tab.id)
+            } label: {
+                Text(reload ? "Reload \(tab.location)" : "Open browser tab")
+                    .lineLimit(1).truncationMode(.middle).frame(maxWidth: 168)
+            }
+            .help(reload ? "Reload the only open page · \(tab.title)" : "Open the browser without submitting its address")
+        } else if model.tabs.browserTabs.isEmpty {
+            Button("New Browser Tab") { model.newBrowser() }
+        } else {
+            Menu("Choose preview…") {
+                ForEach(Array(model.tabs.browserTabs.enumerated()), id: \.element.id) { index, tab in
+                    if case .browser(let browser) = tab.content {
+                        let action = browser.canReloadPreview ? "Reload" : "Open tab"
+                        let title = tab.location == tab.title ? tab.title : tab.title + " · " + tab.location
+                        Button("\(action) \(index + 1) · \(title)") { model.tabs.reloadPreview(tab.id) }
+                    }
+                }
+                Divider()
+                Button("New Browser Tab") { model.newBrowser() }
+            }
+            .fixedSize()
+            .help("Choose the browser tab to open or reload")
+        }
     }
 }
 
@@ -173,13 +283,13 @@ extension EditState {
 
 private struct DiffContent: View {
     let diff: UnifiedDiff
-    let path: String
-    let digest: String
+    let edit: EditSummary
     @EnvironmentObject private var model: DesktopModel
     @Bindable var review: ReviewModel
     @State private var pairs: [DiffPair]?
     @State private var syntax: Syntax?
     @State private var hunk = 0
+    @AppStorage("desktop.wrapDiff") private var wrap = true
 
     var body: some View {
         ScrollViewReader { reader in
@@ -191,6 +301,18 @@ private struct DiffContent: View {
                     }
                     .labelsHidden().pickerStyle(.segmented).fixedSize().disabled(pairs == nil)
                     Spacer()
+                    if !review.split {
+                        Button { wrap.toggle() } label: {
+                            Label("Wrap lines", systemImage: "arrow.turn.down.left")
+                                .foregroundStyle(wrap ? FlightDeck.accent : FlightDeck.muted)
+                                .padding(.horizontal, 8).padding(.vertical, 4)
+                                .background(wrap ? FlightDeck.accent.opacity(0.10) : .clear,
+                                            in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
+                        }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(wrap ? .isSelected : [])
+                            .help("Wrap long lines in the unified diff")
+                    }
                     if diff.hunks.count > 1 {
                         Text("Change \(hunk + 1) of \(diff.hunks.count)").monospacedDigit()
                         Button { hunk -= 1 } label: { Image(systemName: "chevron.up") }
@@ -207,13 +329,18 @@ private struct DiffContent: View {
                     }
                 if review.split, let pairs { comparison(pairs) } else { lines }
             }
+            .onChange(of: pairs != nil, initial: true) {
+                guard let line = review.focusLine else { return }
+                let pair = pairs?.first { $0.before?.id == line || $0.after?.id == line }
+                reader.scrollTo(review.split ? pair?.id ?? line : line, anchor: .center)
+            }
         }
         .task {
             let raw = diff.lines
             let aligned = await Task.detached(priority: .userInitiated) { DiffPair.align(raw) }.value
             guard !Task.isCancelled else { return }
             pairs = aligned
-            let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
+            let ext = URL(fileURLWithPath: edit.path).pathExtension.lowercased()
             let parsed = await Syntax.parseDiff(diff, extension: ext, binary: CodeLine.helper)
             if !Task.isCancelled { syntax = parsed }
         }
@@ -221,7 +348,7 @@ private struct DiffContent: View {
 
     private var lines: some View {
         GeometryReader { proxy in
-            ScrollView([.vertical, .horizontal]) {
+            ScrollView(wrap ? .vertical : [.vertical, .horizontal]) {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(diff.lines) { line in
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -230,29 +357,31 @@ private struct DiffContent: View {
                             number(line.new)
                             let rendered = visible(line.text)
                             CodeLine(line: rendered, tokens: rendered == line.text ? syntax?.lines[line.id] : nil)
-                                .fixedSize()
+                                .fixedSize(horizontal: !wrap, vertical: true)
                                 .foregroundStyle(foreground(line.style))
                         }
                         .padding(.vertical, 3)
                         .padding(.trailing, 10)
-                        .frame(minWidth: proxy.size.width, alignment: .leading)
+                        .frame(minWidth: proxy.size.width, maxWidth: wrap ? proxy.size.width : nil, alignment: .leading)
                         .background(background(line.style))
                         .id(line.id)
                     }
                 }
-                .font(.system(size: 12, design: .monospaced))
+                .font(FlightDeck.TypeScale.code)
             }
             .defaultScrollAnchor(.topLeading)
         }
         .background(FlightDeck.background)
     }
 
+    private var afterLabel: String { review.current?.state == .applied ? "Applied" : "Proposed" }
+
     private func comparison(_ pairs: [DiffPair]) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 Text("Before").frame(maxWidth: .infinity)
-                Text("Proposed").frame(maxWidth: .infinity)
-            }.font(.caption).foregroundStyle(FlightDeck.muted).padding(.bottom, 6)
+                Text(afterLabel).frame(maxWidth: .infinity)
+            }.font(FlightDeck.TypeScale.caption).foregroundStyle(FlightDeck.muted).padding(.bottom, 6)
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(pairs) { pair in
@@ -262,7 +391,7 @@ private struct DiffContent: View {
                         }.id(pair.id)
                     }
                 }
-                .font(.system(size: 12, design: .monospaced))
+                .font(FlightDeck.TypeScale.code)
             }
         }
         .background(FlightDeck.background)
@@ -271,7 +400,7 @@ private struct DiffContent: View {
     private func cell(_ line: DiffLine?, after: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 3) {
             if let line {
-                comment(line)
+                comment(line, before: !after)
                 number(after ? line.new : line.old)
                 let rendered = visible(line.text)
                 CodeLine(line: rendered, tokens: rendered == line.text ? syntax?.lines[line.id] : nil)
@@ -287,19 +416,22 @@ private struct DiffContent: View {
         .background(line.map { background($0.style) } ?? .clear)
     }
 
-    @ViewBuilder private func comment(_ line: DiffLine) -> some View {
-        if let n = line.new ?? line.old {
-            let side = line.new == nil ? "Before" : "Proposed"
+    @ViewBuilder private func comment(_ line: DiffLine, before: Bool = false) -> some View {
+        if let n = before ? line.old : line.new ?? line.old {
+            let side = before || line.new == nil ? "Before" : afterLabel
             let location = "\(side) L\(n)"
-            let context = "Review \(path) · \(digest) · \(location)\n" + visible(line.text)
-            let saved = model.annotations.first { $0.context == context }
+            // A comment attached before approval still belongs to this same diff.
+            let saved = model.annotations.first { note in
+                guard let target = note.reviewLine else { return false }
+                return target.belongs(to: edit) && target.lineID == line.id && target.before == (side == "Before")
+            }
             Button {
-                var note = saved ?? Annotation(tabID: model.tabs.active.id, control: context)
-                note.localLabel = "Review · \(location)"
-                model.editor = note
+                model.editor = saved ?? Annotation(tabID: model.tabs.active.id, edit: edit, line: line,
+                                                   location: location, excerpt: visible(line.text))
             } label: {
                 Image(systemName: saved == nil ? "plus.bubble" : "bubble.left.fill")
                     .foregroundStyle(saved == nil ? FlightDeck.muted : FlightDeck.accent)
+                    .background(review.focusLine == line.id ? FlightDeck.active : .clear)
                     .frame(width: 22, height: 18).contentShape(Rectangle())
             }
             .buttonStyle(.plain)

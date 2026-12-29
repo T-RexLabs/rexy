@@ -2,8 +2,33 @@ import AppKit
 import RexyClient
 import SwiftUI
 import UniformTypeIdentifiers
+import WebKit
 
 extension DesktopModel {
+    func attachedNote(on surface: UUID, for selection: SurfaceSelection) -> Annotation? {
+        annotations.first { $0.surfaceID == surface && $0.selection == selection }
+    }
+
+    /// Selection alone stays local. A completed gesture can stage a change.
+    var pendingWebSelection: Annotation? {
+        guard layout == .split, case .browser(let browser) = tabs.active.content,
+              browser.picking, let selection = browser.history.current,
+              attachedNote(on: browser.surfaceID, for: selection) == nil
+        else { return nil }
+        return browser.annotation(tabID: tabs.active.id, selection: selection)
+    }
+
+    /// Keep a route to earlier unattached moves when focus moves to a new target.
+    var otherWebMoves: [Annotation] {
+        guard layout == .split, case .browser(let browser) = tabs.active.content, browser.picking else { return [] }
+        let moves = browser.history.placements
+        return moves.keys.sorted().compactMap { id in
+            guard id != browser.history.current?.webTargetID, let value = moves[id],
+                  attachedNote(on: browser.surfaceID, for: value) == nil else { return nil }
+            return browser.annotation(tabID: tabs.active.id, selection: value)
+        }
+    }
+
     func pickAttachments() {
         let panel = NSOpenPanel()
         panel.directoryURL = root
@@ -12,20 +37,30 @@ extension DesktopModel {
     }
 
     func attachFiles(_ urls: [URL]) -> Bool {
-        guard !busy, let root else { return false }
+        guard !busy, sessionID != nil, let root, !urls.isEmpty else { return false }
         let base = root.resolvingSymlinksInPath().standardizedFileURL
-        for url in urls where url.isFileURL {
+        var files: [(url: URL, path: String)] = []
+        for url in urls {
+            guard url.isFileURL else {
+                error = "Choose local project files only."
+                return false
+            }
             let resolved = url.resolvingSymlinksInPath().standardizedFileURL
             let path = resolved.pathComponents.dropFirst(base.pathComponents.count).joined(separator: "/")
             guard resolved.pathComponents.starts(with: base.pathComponents),
-                  WorkspaceReference.file(path, root: base) != nil else {
+                  let file = WorkspaceReference.file(path, root: base) else {
                 error = "Choose a regular file inside this project."
                 return false
             }
-            tabs.show(.files(resolved))
-            attach(Annotation(tabID: tabs.active.id, file: resolved, path: path))
+            files.append((file, path))
         }
-        return urls.contains(where: \.isFileURL)
+
+        // Opening a tab changes the active selection. Validate the entire drop first.
+        for file in files {
+            tabs.show(.files(file.url))
+            attach(Annotation(tabID: tabs.active.id, file: file.url, path: file.path))
+        }
+        return true
     }
 
     func pasteImage() {
@@ -39,25 +74,72 @@ extension DesktopModel {
             error = "Copy an image or screenshot to the clipboard first."
             return
         }
+        if let item = imageAttachment(png, rep: rep, title: "Image") { attach(item) }
+    }
+
+    var editingWebNote: Bool {
+        guard layout != .chat, case .browser(let browser) = tabs.active.content else { return false }
+        return browser.picking && browser.noteEditor != nil
+    }
+
+    var canAttachPreview: Bool {
+        guard !offline, provider != .anthropic, !busy, layout != .chat,
+              case .browser(let browser) = tabs.active.content else { return false }
+        return browser.pageLoaded && !browser.loading
+    }
+
+    /// The user reviews the visible WebKit viewport before adding it. Never
+    /// capture a window, the desktop chrome or a different conversation.
+    func reviewPageImage() {
+        guard canAttachPreview, case .browser(let browser) = tabs.active.content else { return }
+        let page = browser.pageID
+        let config = WKSnapshotConfiguration()
+        config.snapshotWidth = NSNumber(value: min(720, browser.webView.bounds.width))
+        browser.webView.takeSnapshot(with: config) { [weak self, weak browser] image, _ in
+            guard let self, let browser, self.canAttachPreview, self.editor == nil,
+                  case .browser(let current) = self.tabs.active.content,
+                  current === browser, browser.pageID == page else { return }
+            guard let data = image?.tiffRepresentation, let rep = NSBitmapImageRep(data: data),
+                  let png = rep.representation(using: .png, properties: [:]) else {
+                self.error = "Could not capture the page. Try again after it loads."
+                return
+            }
+            self.editor = self.imageAttachment(png, rep: rep, title: "Page screenshot")
+        }
+    }
+
+    private func imageAttachment(_ png: Data, rep: NSBitmapImageRep, title: String) -> Annotation? {
         let images = annotations.compactMap(\.image)
         guard png.count <= 2_949_000, images.count < 8,
               images.reduce(0, { $0 + $1.utf8.count }) + 22 + 4 * ((png.count + 2) / 3) <= 3_932_160 else {
             error = "This image exceeds the message limit. Crop it or remove another image."
-            return
+            return nil
         }
-        attach(Annotation(tabID: tabs.active.id, image: "data:image/png;base64," + png.base64EncodedString(),
-                          label: "Image · \(rep.pixelsWide) × \(rep.pixelsHigh)"))
+        return Annotation(tabID: tabs.active.id, image: "data:image/png;base64," + png.base64EncodedString(),
+                          label: "\(title) · \(rep.pixelsWide) × \(rep.pixelsHigh)")
     }
 
     func reveal(_ pin: Annotation) {
-        if pin.image != nil { editor = pin; return }
-        revealWorkspace()
-        if let file = pin.file {
-            tabs.show(.files(file))
-            focusLines = pin.lines
-            lineRequest = UUID()
+        if let target = pin.reviewLine {
+            guard !disconnected, !review.deciding, let edit = review.items.first(where: target.belongs) else {
+                error = "Cannot open proposal #\(target.proposal) right now. Your comment is still attached."
+                return
+            }
+            showEdits(edit, line: target.lineID)
             return
         }
+        if pin.image != nil || (pin.selection != nil && pin.surfaceID == nil) { editor = pin; return }
+        if let file = pin.file {
+            guard let root, file.pathComponents.starts(with: root.pathComponents),
+                  WorkspaceReference.isAvailable(file) else {
+                error = "Cannot open \(file.lastPathComponent). The file is unavailable or its path has changed. Your note is still attached."
+                return
+            }
+            revealWorkspace()
+            tabs.showFile(file, lines: pin.lines)
+            return
+        }
+        revealWorkspace()
         guard let tab = tabs.items.first(where: { $0.id == pin.tabID }) else { editor = pin; return }
         tabs.select(tab)
         guard let selection = pin.selection else { editor = pin; return }
@@ -74,32 +156,79 @@ extension DesktopModel {
 }
 
 struct AttachmentStrip: View {
+    let pending: Annotation?
+    let otherMoves: [Annotation]
     @EnvironmentObject private var model: DesktopModel
 
     var body: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 6) {
-                ForEach(model.annotations) { pin in
-                    HStack {
-                        Button { model.reveal(pin) } label: {
-                            Label(pin.label, systemImage: pin.image != nil ? "photo" : pin.file != nil ? "doc" : "viewfinder")
-                                .lineLimit(1).truncationMode(.middle).frame(maxWidth: 200)
-                        }
-                        .help(pin.text)
-                        Button { model.editor = pin } label: { Image(systemName: "pencil") }
-                            .accessibilityLabel("Edit annotation")
-                        Button { model.remove(pin) } label: { Image(systemName: "xmark") }
-                            .accessibilityLabel("Remove attachment")
-                    }
-                    .padding(.horizontal, 8).padding(.vertical, 6)
-                    .foregroundStyle(FlightDeck.accent)
-                    .background(FlightDeck.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
-                    .overlay(RoundedRectangle(cornerRadius: FlightDeck.Radius.compact)
-                        .strokeBorder(FlightDeck.accent.opacity(0.4)).allowsHitTesting(false))
+        ScrollViewReader { reader in
+            ScrollView(.horizontal) {
+                chips.font(FlightDeck.TypeScale.secondary)
+            }
+            .scrollIndicators(.hidden)
+            .fixedSize(horizontal: false, vertical: true)
+            .onChange(of: model.annotations.count) { previous, count in
+                if count > previous, let latest = model.annotations.last {
+                    reader.scrollTo(latest.id, anchor: .trailing)
                 }
             }
         }
-        .scrollIndicators(.hidden)
-        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var chips: some View {
+        HStack(spacing: 6) {
+            if let pending {
+                Button { model.attach(pending) } label: {
+                    Label("Attach \(pending.targetTitle)", systemImage: "plus")
+                        .lineLimit(1).truncationMode(.middle)
+                        .padding(.horizontal, 8).padding(.vertical, 6)
+                        .frame(maxWidth: 250).fixedSize(horizontal: true, vertical: false)
+                        .foregroundStyle(FlightDeck.accent)
+                        .overlay(RoundedRectangle(cornerRadius: FlightDeck.Radius.compact)
+                            .strokeBorder(FlightDeck.accent.opacity(0.6), style: StrokeStyle(dash: [4, 3])))
+                }
+                .help(pending.selection?.replacementText == nil
+                      ? "Attach this selection without a note. Page text stays local."
+                      : "Attach the proposed text without the original label.")
+            }
+            if !otherMoves.isEmpty {
+                Button {
+                    for move in otherMoves { model.attach(move) }
+                } label: {
+                    Label(otherMoves.count == 1 ? "Attach other change" : "Attach \(otherMoves.count) other changes",
+                          systemImage: "plus")
+                        .lineLimit(1).fixedSize().padding(.horizontal, 8).padding(.vertical, 6)
+                        .foregroundStyle(FlightDeck.accent)
+                }
+                .help(otherMoves.map(\.text).joined(separator: "\n"))
+            }
+            ForEach(Array(model.annotations.enumerated()), id: \.element.id) { index, pin in
+                let target = pin.selection?.replacementText.map { "Text · " + $0 } ?? pin.targetTitle
+                let label = model.annotations.count > 1 ? "\(index + 1) · \(target)" : target
+                HStack {
+                    Button { model.reveal(pin) } label: {
+                        if model.annotations.count > 1 {
+                            Text(verbatim: label).lineLimit(1).truncationMode(.middle).frame(maxWidth: 180)
+                        } else {
+                            Label(label, systemImage: pin.image != nil ? "photo" : pin.file != nil ? "doc" : "viewfinder")
+                                .lineLimit(1).truncationMode(.middle).frame(maxWidth: 200)
+                        }
+                    }
+                    .help(pin.note.isEmpty ? pin.targetTitle : pin.note)
+                    Button { model.editor = pin } label: { Image(systemName: "pencil") }
+                        .accessibilityLabel("Edit annotation \(label)")
+                    Button { model.remove(pin) } label: { Image(systemName: "xmark") }
+                        .accessibilityLabel("Remove attachment \(label)")
+                }
+                .padding(.horizontal, 8).padding(.vertical, 6)
+                .foregroundStyle(FlightDeck.accent)
+                .background(FlightDeck.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
+                .overlay(RoundedRectangle(cornerRadius: FlightDeck.Radius.compact)
+                    .strokeBorder(FlightDeck.accent.opacity(0.4)).allowsHitTesting(false))
+                .onHover { model.review.highlightedNote = $0 ? pin.id : nil }
+                .onDisappear { if model.review.highlightedNote == pin.id { model.review.highlightedNote = nil } }
+                .id(pin.id)
+            }
+        }
     }
 }

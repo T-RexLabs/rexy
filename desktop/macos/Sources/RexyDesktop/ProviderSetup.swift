@@ -69,7 +69,7 @@ struct ProviderSetup: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 RexyAvatar()
-                Text("Connect a provider").font(.title2.bold())
+                Text("Connect a provider").font(FlightDeck.TypeScale.title)
             }
             Picker("Provider", selection: $provider) {
                 ForEach(Provider.allCases, id: \.self) { choice in
@@ -77,15 +77,18 @@ struct ProviderSetup: View {
                 }
             }
             .labelsHidden().pickerStyle(.segmented)
-            .disabled(operation != nil)
+            .disabled(operation != nil || model.reviewTarget != nil)
             .onAppear { provider = model.preferredProvider }
             .onChange(of: provider, initial: true) {
                 names = UserDefaults.standard.stringArray(forKey: namesKey) ?? []
                 let prior = model.providerTarget.flatMap { model.projects[$0.path]?.connection }
-                name = names.first { provider.rawValue + "-" + $0 == prior } ?? ""
+                name = model.reviewTarget?.connectionName ?? names.first { provider.rawValue + "-" + $0 == prior } ?? ""
                 reset()
             }
             .task(id: provider) { await updateIdentity() }
+            if let target = model.reviewTarget {
+                Text("Connect to \(target.source) to review the pending changes in chat \(target.session.prefix(8)).")
+            }
             VStack(alignment: .leading, spacing: 12) {
                 if provider == .chatgpt {
                     if let account {
@@ -94,7 +97,7 @@ struct ProviderSetup: View {
                             Spacer()
                             Button("Sign out…") { signOut = true }
                         }
-                    } else { Text("Use your ChatGPT subscription").font(.headline) }
+                    } else { Text("Use your ChatGPT subscription").font(FlightDeck.TypeScale.label) }
                     Text("Continue in your browser or reuse Rexy’s default ChatGPT sign-in. Your account determines which models are available.")
                         .foregroundStyle(FlightDeck.muted)
                     HStack {
@@ -110,6 +113,7 @@ struct ProviderSetup: View {
                             ForEach(names, id: \.self) { savedName in Button(savedName) { name = savedName } }
                         }.fixedSize()
                     }
+                    .disabled(model.reviewTarget != nil)
                     if saved {
                         HStack {
                             Toggle("Use saved key", isOn: $useSaved)
@@ -119,9 +123,14 @@ struct ProviderSetup: View {
                         }
                     }
                     if !useSaved {
-                        SecureField("Paste API key", text: $key)
-                            .onChange(of: key) { invalidate() }
-                            .onSubmit { discover(login: false) }
+                        HStack {
+                            SecureField("Paste API key", text: Binding(get: { key }, set: {
+                                invalidate()
+                                key = $0
+                            }))
+                                .onSubmit { discover(login: false) }
+                            Button("Load from .env…") { loadKey() }
+                        }
                     }
                     Text("API usage is billed separately. Rexy checks the key with \(provider.name) and saves it to this Mac’s Keychain when you continue.")
                         .foregroundStyle(FlightDeck.muted)
@@ -147,7 +156,7 @@ struct ProviderSetup: View {
                 Text(issue).foregroundStyle(FlightDeck.warning)
             }
             Text("Messages and project context may be sent to \(provider.name). Desktop keeps separate history for each provider.")
-                .font(.callout).foregroundStyle(FlightDeck.muted)
+                .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
             HStack {
                 Button(operation == nil ? "Cancel" : "Stop") {
                     if let operation { operation.cancel() } else { dismiss() }
@@ -158,7 +167,8 @@ struct ProviderSetup: View {
                     save()
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(operation != nil || verified == nil || selected.isEmpty)
+                .disabled(operation != nil || verified == nil || selected.isEmpty ||
+                          (model.reviewTarget != nil && model.reviewTarget?.connection != connection))
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -227,6 +237,22 @@ struct ProviderSetup: View {
             defer { self.saving = false; operation = nil }
             do { try await action() }
             catch { if !Task.isCancelled { issue = error.localizedDescription } }
+        }
+    }
+
+    private func loadKey() {
+        let panel = NSOpenPanel()
+        panel.showsHiddenFiles = true
+        panel.resolvesAliases = false
+        panel.prompt = "Load Key"
+        panel.message = "Choose a .env file. Rexy uses only the \(provider.name) API key. Test the connection to send it to \(provider.name)."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        invalidate()
+        do {
+            key = try ProviderKeyFile.read(url, for: provider)
+        } catch {
+            key = ""
+            issue = error.localizedDescription
         }
     }
 

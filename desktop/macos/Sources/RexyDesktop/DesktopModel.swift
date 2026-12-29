@@ -14,9 +14,11 @@ final class DesktopModel: ObservableObject {
     @Published private(set) var provider: Provider?
     @Published private(set) var catalog: ModelCatalog?
     @Published private(set) var changingModel = false
-    @Published private(set) var refreshing = false
+    @Published private var modelRefresh: Task<Void, Never>?
+    var refreshing: Bool { modelRefresh != nil }
     @Published var showingProviders = false
     var providerTarget: URL?
+    private(set) var reviewTarget: PendingReview?
     #if REXY_SCREENSHOTS
     var sampleProvider: Provider = .chatgpt
     #endif
@@ -24,6 +26,7 @@ final class DesktopModel: ObservableObject {
         #if REXY_SCREENSHOTS
         return sampleProvider
         #else
+        if let provider = reviewTarget?.provider { return provider }
         let saved = providerTarget.flatMap { projects[$0.path]?.provider }
         return Provider(rawValue: saved ?? UserDefaults.standard.string(forKey: "lastProvider") ?? "") ?? .chatgpt
         #endif
@@ -53,44 +56,116 @@ final class DesktopModel: ObservableObject {
     @Published private(set) var inputTokens: Int?
     @Published private(set) var tokenLimit: Int?
     @Published var diskRevision = UUID()
+    @Published private(set) var pendingReviews: [PendingReview]?
+    var pendingInWorktree: Bool? { pendingReviews.map { !$0.isEmpty } }
     private var gitTask: Task<Void, Never>?
-    @Published var focusLines: ClosedRange<Int>?
-    @Published var lineRequest = UUID()
     @Published var annotations: [Annotation] = []
     @Published var editor: Annotation?
     @Published var review = ReviewModel()
     @Published var proposing = false
     @Published var tabs = WorkspaceTabs()
     @Published var layout = LayoutMode.split
+    @Published var sidebarVisible = true
+
+    var showsSidebar: Bool { sidebarVisible && layout != .workspace }
+
+    func toggleSidebar() {
+        if layout == .workspace {
+            sidebarVisible = true
+            layout = .split
+        } else {
+            sidebarVisible.toggle()
+        }
+    }
+
+    func toggleWorkspace() {
+        layout = layout == .chat ? .split : .chat
+    }
+
+    func toggleWorkspaceFocus() {
+        layout = layout == .workspace ? .split : .workspace
+    }
     @Published var searchRequest = UUID()
+    @Published var messageLocation: MessageLocation?
     @Published var composerRequest = UUID()
-    @Published var recent: [URL] = []
+    @Published var recent: [URL] = [] {
+        didSet { historyDefaults.set(recent.map(\.path), forKey: Self.orderKey) }
+    }
 
     @Published var projects: [String: ProjectHistory] = [:] {
         didSet {
-            if let data = try? JSONEncoder().encode(projects) { UserDefaults.standard.set(data, forKey: Self.historyKey) }
+            if let data = try? JSONEncoder().encode(projects) { historyDefaults.set(data, forKey: Self.historyKey) }
         }
     }
     var historyTarget: String?
-    init() {
-        if let data = UserDefaults.standard.data(forKey: Self.historyKey),
+    private let serverOverride: URL?
+    private let sessionsOverride: URL?
+    private let historyDefaults: UserDefaults
+
+    init(server: URL? = nil, sessionsDirectory: URL? = nil, historyDefaults: UserDefaults = .standard) {
+        serverOverride = server
+        sessionsOverride = sessionsDirectory
+        self.historyDefaults = historyDefaults
+        if let data = historyDefaults.data(forKey: Self.historyKey),
            let stored = try? JSONDecoder().decode([String: ProjectHistory].self, from: data) {
+            let order = historyDefaults.stringArray(forKey: Self.orderKey) ?? []
             projects = stored
-            recent = stored.keys.sorted().map { URL(fileURLWithPath: $0, isDirectory: true) }
+            recent = Self.restoreOrder(order, projects: stored)
         }
     }
 
-    var workspace: Workspace?
+    @Published private(set) var connectionIssue: String?
+    var disconnected: Bool { connectionIssue != nil }
+    private(set) var workspace: Workspace?
     private var activeProfile: ProviderProfile?
     private var stream: Task<Void, Never>?
+    struct MessageLocation: Equatable {
+        let session: String
+        let sequence: Int64
+        let request = UUID()
+    }
+
+    func draftStatus(_ id: String) -> (text: String, count: Int) {
+        if id == sessionID { return (draft, annotations.count) }
+        guard let saved = drafts[id] else { return ("", 0) }
+        return (saved.text, saved.annotations.count)
+    }
+
+    func draftMatch(_ id: String, term: String) -> ConversationMatch? {
+        let (text, count) = draftStatus(id)
+        if let hit = ConversationMatch(text: text, term: term) { return hit }
+        guard count > 0 else { return nil }
+        let notes = id == sessionID ? annotations : drafts[id]?.annotations ?? []
+        for annotation in notes {
+            if let hit = ConversationMatch(text: annotation.note, term: term) { return hit }
+            if let text = annotation.selection?.replacementText,
+               let hit = ConversationMatch(text: text, term: term) { return hit }
+        }
+        return nil
+    }
+
+    func lastPendingCount(_ id: String) -> Int? {
+        id == sessionID ? review.pending : drafts[id]?.reviewCount
+    }
+
     private struct Draft {
+        let reviewCount: Int
         let text: String
         let annotations: [Annotation]
         let tabs: WorkspaceTabs
         let suggestActions: Bool
         let pending: Prompt?
+        @MainActor var unsent: Bool { !text.isEmpty || !annotations.isEmpty || tabs.hasUnfinishedNote }
     }
 
+    // Different connections can have the same session ID. Never transfer their
+    // pending requests, attachments or WebKit tabs across the connection boundary.
+    private struct SavedDrafts {
+        let lastSession: String?
+        let conversations: [String: Draft]
+    }
+
+    private var savedDrafts: [String: SavedDrafts] = [:]
     private var drafts: [String: Draft] = [:]
     private var pending: Prompt?
 
@@ -98,27 +173,38 @@ final class DesktopModel: ObservableObject {
         root.flatMap { projects[$0.path]?.rows.first { $0.id == sessionID }?.name } ?? "New conversation"
     }
 
-    var message: String {
+    var message: String { message(with: annotations) }
+    // Explicit review requests already have a purpose. Action examples belong to chat only.
+    var reviewMessage: String { Annotation.message(draft, with: annotations) }
+
+    private func message(with annotations: [Annotation]) -> String {
         let text = Annotation.message(draft, with: annotations)
         guard suggestActions, !offline, !text.isEmpty else { return text }
         return text + "\n" + DesktopAction.instructions
     }
 
-    private func confirmDiscard() -> Bool {
-        let otherDrafts = drafts.values.contains { !$0.text.isEmpty || !$0.annotations.isEmpty }
-        guard !draft.isEmpty || !annotations.isEmpty || otherDrafts else { return true }
+    var hasUnsentWork: Bool {
+        !draft.isEmpty || !annotations.isEmpty || editor != nil || tabs.hasUnfinishedNote ||
+            drafts.values.contains(where: \.unsent) || !savedDrafts.isEmpty
+    }
+
+    func confirmDiscard(quitting: Bool = false,
+                        present: @MainActor (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }) -> Bool {
+        guard hasUnsentWork else { return true }
         let alert = NSAlert()
         alert.messageText = "Discard unsent drafts and annotations?"
-        alert.informativeText = "Switching projects or providers closes all tabs and clears unsent notes across conversations."
+        alert.informativeText = quitting
+            ? "Quitting clears unsent messages and attachments in all conversations. Sent messages stay in history."
+            : "Switching projects closes all tabs and clears unsent notes across conversations and providers."
         alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Discard and Open")
-        return alert.runModal() == .alertSecondButtonReturn
+        alert.addButton(withTitle: quitting ? "Discard and Quit" : "Discard and Open")
+        return present(alert) == .alertSecondButtonReturn
     }
 
     func follow(_ url: URL) {
         if BrowserModel.allowed(url) {
             revealWorkspace()
-            tabs.newBrowser(url)
+            tabs.openPage(url)
             return
         }
         guard let root else { return }
@@ -128,7 +214,8 @@ final class DesktopModel: ObservableObject {
             return
         }
         revealWorkspace()
-        tabs.show(.files(file))
+        let line = url.scheme == "rexy-file" ? url.fragment.flatMap(Int.init) : nil
+        tabs.showFile(file, lines: line.map { $0...$0 })
     }
 
     func newBrowser() {
@@ -140,20 +227,79 @@ final class DesktopModel: ObservableObject {
         if layout == .chat { layout = .split }
     }
 
-    func attach(_ annotation: Annotation) {
-        guard sessionID != nil, !connecting, !sending else { return }
-        if let index = annotations.firstIndex(where: { $0.id == annotation.id }) {
-            annotations[index] = annotation
+    private func including(_ annotation: Annotation) -> [Annotation] {
+        var notes = annotations
+        if let index = notes.firstIndex(where: { $0.id == annotation.id }) {
+            notes[index] = annotation
         } else {
-            annotations.append(annotation)
+            notes.append(annotation)
         }
-        if layout == .workspace { layout = .split }
+        return notes
+    }
+
+    func projectedBytes(for annotation: Annotation) -> Int {
+        message(with: including(annotation)).trimmingCharacters(in: .whitespacesAndNewlines).utf8.count
+    }
+
+    func stageWebChange(_ annotation: Annotation, in browser: BrowserModel) {
+        guard browser.surfaceID == annotation.surfaceID, sessionID != nil, !connecting, !sending else { return }
+        if let value = annotation.selection, let id = value.webTargetID, value.hasChanges,
+           annotation.note.isEmpty, !annotation.includeLabel {
+            browser.stagedTargets.insert(id)
+        }
+        attach(annotation, focusComposer: false)
+    }
+
+    func attach(_ annotation: Annotation, focusComposer: Bool = true) {
+        guard sessionID != nil, !connecting, !sending else { return }
+        annotations = including(annotation)
+        if let surface = annotation.surfaceID, let selection = annotation.selection, let target = selection.webTargetID,
+           let tab = tabs.items.first(where: { $0.id == annotation.tabID }),
+           case .browser(let browser) = tab.content, browser.surfaceID == surface {
+            let tabID = tab.id
+            browser.placementChanged = { [weak self, weak browser] value in
+                guard let self, let browser, !self.sending, let id = value.webTargetID,
+                      self.tabs.items.contains(where: { $0.id == tabID }) else { return }
+                self.syncPlacement(value, in: browser, surface: surface, tabID: tabID, target: id)
+            }
+            if selection.replacementText != browser.history.placements[target]?.replacementText {
+                browser.history.record(selection)
+            }
+        }
+        // Keep the viewport stable for both regions and individual elements.
+        if !focusComposer || (layout == .workspace && annotation.selection?.unit == .css) { return }
+        revealConversation()
         composerRequest = UUID()
+    }
+
+    private func syncPlacement(_ value: SurfaceSelection, in browser: BrowserModel, surface: UUID,
+                               tabID: UUID, target: Int) {
+        let staged = browser.stagedTargets.contains(target)
+        guard let index = annotations.firstIndex(where: {
+            $0.surfaceID == surface && $0.selection?.webTargetID == target
+        }) else {
+            if staged && value.hasChanges {
+                annotations.append(browser.annotation(tabID: tabID, selection: value))
+            }
+            return
+        }
+        let pin = annotations[index]
+        if staged && !value.hasChanges && pin.note.isEmpty && !pin.includeLabel {
+            annotations.remove(at: index)
+        } else if pin.selection != value {
+            annotations[index].updatePlacement(value)
+        }
     }
 
     func remove(_ annotation: Annotation) {
         guard !sending else { return }
         annotations.removeAll { $0.id == annotation.id }
+        if let value = annotation.selection, let id = value.webTargetID,
+           let tab = tabs.items.first(where: { $0.id == annotation.tabID }),
+           case .browser(let browser) = tab.content, browser.surfaceID == annotation.surfaceID {
+            browser.stagedTargets.remove(id)
+            if browser.history.placements[id] != nil { browser.history.record(value.original) }
+        }
     }
 
     func chooseFile() {
@@ -161,7 +307,7 @@ final class DesktopModel: ObservableObject {
         panel.directoryURL = root
         if panel.runModal() == .OK, let url = panel.url {
             revealWorkspace()
-            tabs.show(.files(url))
+            tabs.show(.files(url.resolvingSymlinksInPath().standardizedFileURL))
         }
     }
 
@@ -173,17 +319,38 @@ final class DesktopModel: ObservableObject {
 
     var busy: Bool { connecting || sending || changingModel || review.deciding }
 
-    func setupProvider(for target: URL?) {
+    var providerFailure: Event? {
+        guard !disconnected, !paused, !generating else { return nil }
+        return transcript.providerFailure
+    }
+
+    func repairProvider() {
+        guard let root, providerFailure?.needsProviderSignIn == true, !busy else { return }
+        if activeProfile == nil {
+            openProject(root, offline: false, requested: sessionID, retry: true)
+        } else {
+            setupProvider(for: root)
+        }
+    }
+
+    func setupProvider(for target: URL?, review: PendingReview? = nil) {
         guard !busy, !showingProviders else { return }
-        historyTarget = nil
+        historyTarget = target == root && providerFailure != nil ? sessionID : nil
+        reviewTarget = review
         providerTarget = target
         showingProviders = true
     }
 
     func finishSetup() {
-        defer { pendingProfile = nil; providerTarget = nil; historyTarget = nil }
+        defer { pendingProfile = nil; providerTarget = nil; historyTarget = nil; reviewTarget = nil }
         guard let setup = pendingProfile else { return }
-        if let providerTarget {
+        if let reviewTarget, let providerTarget {
+            guard setup.profile.connection == reviewTarget.connection else {
+                error = "Connect to \(reviewTarget.source) to open this proposal."
+                return
+            }
+            openProject(providerTarget, offline: false, setup: setup, requested: reviewTarget.session, showReview: true)
+        } else if let providerTarget {
             let requested = projects[providerTarget.path]?.connection == setup.profile.connection ? historyTarget : nil
             openProject(providerTarget, offline: false, setup: setup, requested: requested)
         } else {
@@ -204,12 +371,35 @@ final class DesktopModel: ObservableObject {
         openProject(url, offline: offline, setup: setup)
     }
 
-    func openProject(_ url: URL, offline: Bool, setup: Setup? = nil, requested: String? = nil) {
+    func reconnect(to id: String? = nil) {
+        guard disconnected, let root else { return }
+        openProject(root, offline: offline, requested: id ?? sessionID, retry: true)
+    }
+
+    func openProject(_ folder: URL, offline: Bool, setup: Setup? = nil, requested: String? = nil,
+                     retry: Bool = false, showReview: Bool = false) {
         guard !busy else { return }
-        let reconnect = url.standardizedFileURL == root?.standardizedFileURL &&
-            self.offline == offline && activeConnection == setup?.profile.connection
-        if reconnect && setup == nil && sessionID != nil { return }
-        guard confirmDiscard() else { return }
+        let url = Workspace.projectRoot(folder)
+        let profile = retry ? activeProfile : setup?.profile
+        let sameFolder = url.path == root?.path
+        let sameProject = sameFolder && self.offline == offline && activeConnection == profile?.connection
+        let nextConnection = profile?.connection ?? (offline ? "offline" : "configured")
+        if sameProject && setup == nil && !disconnected && !retry {
+            adoptLinkedHistory(folder, project: url)
+            if let requested {
+                select(requested, showReview: showReview)
+            } else if let history = projects[url.path], let sessionID,
+                      history.hidden.contains(sessionID) || history.archived.contains(sessionID) {
+                let connection = activeConnection ?? (offline ? "offline" : "configured")
+                select(history.preferredSession(in: sessions, connection: connection) ?? UUID().uuidString)
+            }
+            return
+        }
+        guard sameFolder || confirmDiscard() else { return }
+        if sameFolder && !sameProject && editor != nil {
+            error = "Finish editing the note before switching providers."
+            return
+        }
         tabs.cancelLookup()
         tabs.appWindow.stop()
         connecting = true
@@ -218,11 +408,11 @@ final class DesktopModel: ObservableObject {
             var candidate: Workspace?
             do {
                 let binary = try serverURL()
-                var state = try Self.support().appendingPathComponent("Sessions", isDirectory: true)
-                if let setup { state.appendPathComponent(setup.profile.connection, isDirectory: true) }
+                var state = try sessionsDirectory()
+                if let profile { state.appendPathComponent(profile.connection, isDirectory: true) }
                 // Two servers cannot own the same project database. Release that lock only
                 // for a reconnect, and restore the old session if the replacement fails.
-                if reconnect {
+                if sameProject {
                     stream?.cancel()
                     await workspace?.close()
                     workspace = nil
@@ -231,20 +421,27 @@ final class DesktopModel: ObservableObject {
                 let server: Workspace
                 do {
                     server = try await Workspace.connect(
-                        binary: binary, root: url, state: state, offline: offline, profile: setup?.profile
+                        binary: binary, root: url, state: state, offline: offline, profile: profile
                     )
                     candidate = server
-                    initial = try await prepare(server, offline: offline, selected: requested == nil ? setup?.selected : nil, session: requested)
+                    var history = projectHistory(folder, project: url)
+                    if sameFolder, let saved = savedDrafts[nextConnection] {
+                        history.connection = nextConnection
+                        history.lastSession = saved.lastSession
+                    }
+                    initial = try await prepare(server, offline: offline,
+                                                selected: requested == nil ? setup?.selected : nil, session: requested,
+                                                history: history, connection: profile?.connection)
                 } catch {
                     await candidate?.close()
                     candidate = nil
-                    if reconnect, let sessionID {
+                    if sameProject, !disconnected, let sessionID {
                         let restored = try await Workspace.connect(
                             binary: binary, root: url, state: state, offline: offline, profile: activeProfile
                         )
                         candidate = restored
                         let original = try await prepare(restored, offline: offline, session: sessionID)
-                        drafts[sessionID] = Draft(text: draft, annotations: annotations, tabs: tabs, suggestActions: suggestActions, pending: pending)
+                        keepDraft()
                         install(restored, root: url, initial: original)
                         candidate = nil
                     }
@@ -252,16 +449,24 @@ final class DesktopModel: ObservableObject {
                 }
                 let previous = workspace
                 stream?.cancel()
-                reset()
+                if sameProject {
+                    keepDraft()
+                } else if sameFolder {
+                    switchDrafts(to: nextConnection)
+                } else {
+                    reset()
+                }
                 self.offline = offline
-                activeProfile = setup?.profile
-                provider = setup?.profile.provider
-                providerModels = setup?.models ?? []
+                activeProfile = profile
+                provider = profile?.provider
+                if !retry { providerModels = setup?.models ?? [] }
+                adoptLinkedHistory(folder, project: url)
                 install(server, root: url, initial: initial)
+                if showReview { showEdits() }
                 await previous?.close()
             } catch {
                 await candidate?.close()
-                if workspace == nil { sessionID = nil }
+                if workspace == nil, sessionID != nil { connectionIssue = error.localizedDescription }
                 self.error = error.localizedDescription
             }
         }
@@ -274,10 +479,15 @@ final class DesktopModel: ObservableObject {
     }
 
     private func prepare(_ server: Workspace, offline: Bool, selected: String? = nil,
-                         session: String? = nil) async throws -> Initial {
+                         session: String? = nil, history: ProjectHistory = ProjectHistory(),
+                         connection: String? = nil) async throws -> Initial {
         var id: String
-        if let session { id = session }
-        else { id = try await server.sessions().first?.id ?? UUID().uuidString }
+        if let session {
+            id = session
+        } else {
+            let key = connection ?? (offline ? "offline" : "configured")
+            id = history.preferredSession(in: try await server.sessions(), connection: key) ?? UUID().uuidString
+        }
         try await server.open(id)
         var snapshot = offline ? nil : try await server.catalog(id)
         // Keep a resumed conversation's model intact. A different setup choice starts a fresh chat.
@@ -293,51 +503,62 @@ final class DesktopModel: ObservableObject {
     }
 
     private func install(_ server: Workspace, root url: URL, initial: Initial) {
+        messageLocation = nil
         workspace = server
         root = url
         repository = nil
-        refreshGit()
-        recent.removeAll { $0.path == url.path }
-        recent.insert(url, at: 0)
+        recent = [url] + recent.filter { $0.path != url.path }
         activate(initial, on: server)
     }
 
     func resume(_ server: Workspace, root url: URL) async {
         do {
-            let initial = try await prepare(server, offline: offline)
-            install(server, root: url, initial: initial)
+            let project = Workspace.projectRoot(url)
+            let initial = try await prepare(server, offline: offline, history: projectHistory(url, project: project),
+                                            connection: activeConnection)
+            install(server, root: project, initial: initial)
         } catch { self.error = error.localizedDescription }
     }
 
     func refreshModels() {
-        guard let workspace, let sessionID, !offline, !busy, !refreshing else { return }
-        refreshing = true
-        Task {
-            defer { refreshing = false }
+        guard !disconnected, let workspace, let sessionID, !offline, !busy, !refreshing else { return }
+        modelRefresh = Task { [weak self, profile = activeProfile] in
+            defer { if !Task.isCancelled { self?.modelRefresh = nil } }
             do {
-                if let profile = activeProfile {
-                    let list = try await profile.models(binary: serverURL())
-                    guard self.workspace === workspace, self.sessionID == sessionID else { return }
+                if let profile {
+                    guard let binary = try self?.serverURL() else { return }
+                    let list = try await profile.models(binary: binary)
+                    try Task.checkCancellation()
+                    let snapshot = try await workspace.catalog(sessionID)
+                    guard !Task.isCancelled, let self, self.workspace === workspace, self.sessionID == sessionID else { return }
                     providerModels = list
-                    catalog = try await workspace.catalog(sessionID)
+                    catalog = snapshot
                     return
                 }
                 for step in 0..<90 {
                     let result = try await workspace.catalog(sessionID, refresh: step == 0 ? true : nil)
-                    guard self.workspace === workspace, self.sessionID == sessionID else { return }
-                    catalog = result
+                    guard !Task.isCancelled, self?.workspace === workspace, self?.sessionID == sessionID else { return }
+                    self?.catalog = result
                     if !result.pending { return }
                     try await Task.sleep(for: .milliseconds(500))
                 }
                 throw ClientError("Model lookup timed out. Try refreshing again.")
             } catch {
-                if self.workspace === workspace && self.sessionID == sessionID { self.error = error.localizedDescription }
+                if !Task.isCancelled, self?.workspace === workspace, self?.sessionID == sessionID {
+                    self?.error = error.localizedDescription
+                }
             }
         }
     }
 
+    private func cancelModelRefresh() {
+        modelRefresh?.cancel()
+        modelRefresh = nil
+    }
+
     func chooseModel(_ entry: ModelCatalog.Entry, effort: String? = nil) {
-        guard let workspace, let sessionID, !offline, !busy, !refreshing, modelOptions.contains(entry) else { return }
+        guard !disconnected, let workspace, let sessionID, !offline, !busy, !refreshing,
+              catalog?.choices.selectable == true, modelOptions.contains(entry) else { return }
         changingModel = true
         Task {
             defer { changingModel = false }
@@ -349,7 +570,13 @@ final class DesktopModel: ObservableObject {
         }
     }
 
+    private func sessionsDirectory() throws -> URL {
+        if let sessionsOverride { return sessionsOverride }
+        return try Self.support().appendingPathComponent("Sessions", isDirectory: true)
+    }
+
     func serverURL() throws -> URL {
+        if let serverOverride { return serverOverride }
         let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/rexy-server")
         if FileManager.default.isExecutableFile(atPath: bundled.path) {
             let checker = bundled.deletingLastPathComponent().appendingPathComponent("rexy-task-checker")
@@ -364,8 +591,12 @@ final class DesktopModel: ObservableObject {
         throw ClientError("Build the app bundle or set REXY_DESKTOP_SERVER to the matching executable.")
     }
 
+    func tabKey(_ id: String, project: String, connection: String) -> String {
+        "desktop.tabs." + project + "." + connection + "." + id
+    }
+
     private func tabKey(_ id: String) -> String {
-        "desktop.tabs." + (root?.path ?? "") + "." + (activeConnection ?? (offline ? "offline" : "configured")) + "." + id
+        tabKey(id, project: root?.path ?? "", connection: activeConnection ?? (offline ? "offline" : "configured"))
     }
 
     func saveTabs() {
@@ -376,6 +607,7 @@ final class DesktopModel: ObservableObject {
     private func reset() {
         saveTabs()
         root = nil
+        messageLocation = nil
         sessions = []
         sessionID = nil
         generating = false
@@ -388,14 +620,42 @@ final class DesktopModel: ObservableObject {
         annotations = []
         tabs.shutDown()
         for saved in drafts.values { saved.tabs.shutDown() }
+        for group in savedDrafts.values {
+            for saved in group.conversations.values { saved.tabs.shutDown() }
+        }
+        savedDrafts.removeAll()
         tabs = WorkspaceTabs()
         pending = nil
         error = nil
         drafts = [:]
     }
 
-    func select(_ id: String) {
+    private func switchDrafts(to connection: String) {
+        saveTabs()
+        keepDraft()
+        let current = activeConnection ?? (offline ? "offline" : "configured")
+        for draft in drafts.values where !draft.unsent { draft.tabs.shutDown() }
+        let unsent = drafts.filter { $0.value.unsent }
+        if !unsent.isEmpty {
+            savedDrafts[current] = SavedDrafts(lastSession: sessionID, conversations: unsent)
+        }
+        drafts = savedDrafts.removeValue(forKey: connection)?.conversations ?? [:]
+    }
+
+    private func keepDraft() {
+        guard let sessionID else { return }
+        tabs.cancelLookup()
+        drafts[sessionID] = Draft(reviewCount: review.pending, text: draft, annotations: annotations, tabs: tabs,
+                                  suggestActions: suggestActions, pending: pending)
+    }
+
+    func select(_ id: String, showReview: Bool = false) {
+        if disconnected {
+            reconnect(to: id)
+            return
+        }
         guard let workspace, !busy, id != sessionID else { return }
+        revealConversation()
         tabs.cancelLookup()
         tabs.appWindow.stop()
         connecting = true
@@ -406,20 +666,22 @@ final class DesktopModel: ObservableObject {
                 stream?.cancel()
                 editor = nil
                 saveTabs()
-                if let sessionID {
-                    drafts[sessionID] = Draft(text: draft, annotations: annotations, tabs: tabs, suggestActions: suggestActions, pending: pending)
-                }
+                keepDraft()
                 activate(initial, on: workspace)
+                if showReview { showEdits() }
             } catch { self.error = error.localizedDescription }
         }
     }
 
     private func activate(_ initial: Initial, on server: Workspace) {
+        cancelModelRefresh()
         let id = initial.session
+        if messageLocation?.session != id { messageLocation = nil }
+        sessionID = nil
         sessions = initial.sessions
         catalog = initial.catalog
+        connectionIssue = nil
         error = nil
-        sessionID = nil
         generating = false
         paused = false
         transcript = Transcript()
@@ -437,6 +699,7 @@ final class DesktopModel: ObservableObject {
         inputTokens = nil
         tokenLimit = nil
         recordHistory()
+        refreshGit()
         stream = Task { [weak self] in
             while !Task.isCancelled {
                 do {
@@ -452,9 +715,14 @@ final class DesktopModel: ObservableObject {
                     if self?.generating != running { self?.generating = running }
                     if self?.transcript.cursor != page.through || self?.transcript.draft != page.draft {
                         self?.transcript.receive(page)
+                        if cursor == 0 || page.events.contains(where: { $0.kind == "user" }) {
+                            self?.recordHistory()
+                        }
                     }
                     if let self {
+                        let previous = self.review.pending
                         self.review.receive(page, messages: self.transcript.messages, session: id, on: server)
+                        if previous != self.review.pending { self.refreshGit() }
                     }
                     if page.events.contains(where: { $0.kind == "ended" || $0.kind == "assistant" }) {
                         let refreshed = try? await server.sessions()
@@ -469,12 +737,20 @@ final class DesktopModel: ObservableObject {
                     }
                 } catch {
                     guard !Task.isCancelled else { return }
-                    self?.error = error.localizedDescription
-                    self?.sessionID = nil
+                    self?.cancelModelRefresh()
+                    self?.connectionIssue = error.localizedDescription
+                    self?.generating = false
+                    self?.paused = false
+                    self?.tabs.appWindow.stop()
+                    self?.revealConversation()
                     return
                 }
             }
         }
+    }
+
+    func revealConversation() {
+        if layout == .workspace { layout = .split }
     }
 
     func showNotes() {
@@ -484,39 +760,78 @@ final class DesktopModel: ObservableObject {
         tabs.show(.changes)
     }
 
-    func showEdits(_ edit: EditSummary? = nil) {
-        guard let sessionID, let workspace else { return }
+    private func revealProposals() {
         revealWorkspace()
         tabs.patch = nil
         tabs.show(.changes)
         review.section = .edits
-        if let edit { review.select(edit, session: sessionID, on: workspace) }
+    }
+
+    func showEdits(_ edit: EditSummary? = nil, line: Int? = nil) {
+        guard !disconnected, let sessionID, let workspace else { return }
+        revealProposals()
+        if let edit {
+            review.select(edit, session: sessionID, on: workspace, line: line)
+        } else if review.current?.state != .pending, let pending = review.items.first(where: { $0.state == .pending }) {
+            review.select(pending, session: sessionID, on: workspace)
+        }
     }
 
     func linkEdits(_ message: Event) async {
-        guard let sessionID, let workspace else { return }
+        guard !disconnected, let sessionID, let workspace else { return }
         await review.link(message, session: sessionID, on: workspace)
     }
 
+    private func sourceRequest(for edit: EditSummary) -> String? {
+        guard let source = review.sources[edit.id] else { return nil }
+        return transcript.messages.first(where: { $0.sequence == source })?.messageId
+    }
+
+    func previewTab(for edit: EditSummary) -> WorkspaceTab? {
+        guard let request = sourceRequest(for: edit) else { return nil }
+        return tabs.previewTab(for: request)
+    }
+
+    // The source message may be outside the visible transcript. Only use server-confirmed links.
+    func linkPreview(for edit: EditSummary) async {
+        guard !disconnected, let sessionID, let workspace else { return }
+        let review = review
+        for message in transcript.messages.reversed() {
+            guard !Task.isCancelled, self.review === review, review.sources[edit.id] == nil else { return }
+            guard message.kind == "user", let request = message.messageId,
+                  tabs.previewTab(for: request) != nil else { continue }
+            await review.link(message, session: sessionID, on: workspace)
+        }
+    }
+
     func decide(_ snapshot: ReviewedEdit, approve: Bool) async {
-        guard let workspace, snapshot.session == sessionID, !connecting, !sending else { return }
+        guard !disconnected, let workspace, snapshot.session == sessionID, !connecting, !sending,
+              review.canDecide(snapshot, approve: approve) else { return }
         await review.decide(snapshot, approve: approve, on: workspace)
-        if approve { diskRevision = UUID(); refreshGit() }
+        if approve { diskRevision = UUID() }
+        refreshGit()
     }
 
     func resumeGeneration() {
-        guard let workspace, let sessionID, paused, !busy else { return }
+        let failure = providerFailure
+        guard !disconnected, let workspace, let sessionID, paused || failure != nil, !busy else { return }
         sending = true
+        error = nil
         Task {
             defer { sending = false }
             do {
-                if try await workspace.resume(sessionID) { paused = false }
+                guard try await workspace.resume(sessionID) else {
+                    error = "Rexy could not resume this request. Check the conversation status."
+                    return
+                }
+                if let failure { transcript.didRetry(failure.sequence) }
+                paused = false
             } catch { self.error = error.localizedDescription }
         }
     }
 
     func stopGeneration() {
-        guard let workspace, let sessionID else { return }
+        guard !disconnected, let workspace, let sessionID else { return }
         Task {
             do {
                 _ = try await workspace.interrupt(sessionID)
@@ -525,15 +840,48 @@ final class DesktopModel: ObservableObject {
         }
     }
 
-    func send(proposal: Prompt? = nil) {
-        guard let workspace, let sessionID, !busy else { return }
+    func prepareChanges(from event: Event, feedback: String) throws -> Prompt {
+        guard !offline, !paused, !generating, let last = transcript.rows.indices.last,
+              transcript.rows[last].first.kind == "assistant",
+              let request = ConversationRow.reviewRequest(at: last, in: transcript.rows),
+              request.messageId != nil, request.messageId == event.messageId,
+              request.sequence == event.sequence, let text = request.text,
+              review.linkedEdits(for: request.sequence).isEmpty,
+              ReviewRequest.caption(text, offline: false) == nil else {
+            throw ClientError("Open the latest reply to prepare changes.")
+        }
+        return try ReviewRequest.prepare(request: DesktopAction.userText(text), feedback: feedback)
+    }
+
+    func send(proposal: Prompt? = nil, revising revision: EditSummary? = nil,
+              previous: Event? = nil, feedback: String = "") {
+        guard !disconnected, let workspace, let sessionID, !busy else { return }
+        guard !tabs.hasUnfinishedNote else {
+            error = "Save or cancel the open page note before sending."
+            return
+        }
+        if let previous {
+            guard revision == nil, let expected = try? prepareChanges(from: previous, feedback: feedback),
+                  expected.text == proposal?.text else {
+                error = "The conversation changed. Reopen the last reply before preparing changes."
+                return
+            }
+        }
+        if let revision {
+            guard !generating, !paused, revisionIssue(for: revision) == nil,
+                  let expected = try? ReviewRequest.revision(of: revision, feedback: reviewMessage),
+                  expected.text == proposal?.text else {
+                error = "Check the selected proposal and feedback before sending."
+                return
+            }
+        }
         guard offline || catalog != nil else {
             error = "Refresh models or reconnect before sending."
             return
         }
         let prompt: Prompt
         do {
-            let images = annotations.compactMap(\.image)
+            let images = previous == nil ? annotations.compactMap(\.image) : []
             let input = try Prompt(proposal?.text ?? message, images: images)
             if let pending, pending.text == input.text, pending.images == images {
                 prompt = pending
@@ -545,6 +893,9 @@ final class DesktopModel: ObservableObject {
             return
         }
 
+        let submitted = previous == nil ? annotations : []
+        let original = previous?.messageId ?? revision.flatMap { sourceRequest(for: $0) }
+        messageLocation = nil
         pending = prompt
         sending = true
         error = nil
@@ -552,16 +903,19 @@ final class DesktopModel: ObservableObject {
             defer { sending = false }
             do {
                 try await workspace.send(prompt, to: sessionID, propose: proposal != nil)
+                tabs.rememberPreview(prompt.id, annotations: submitted, revising: original)
                 if proposal != nil {
-                    review.requested(prompt.id)
-                    showEdits()
+                    review.requested(prompt.id, revising: revision)
+                    revealProposals()
                 }
                 pending = nil
-                draft = ""
-                annotations = []
-                for item in tabs.items {
-                    if case .browser(let browser) = item.content, browser.picking {
-                        browser.picking = false
+                if previous == nil {
+                    draft = ""
+                    annotations = []
+                    for item in tabs.items {
+                        if case .browser(let browser) = item.content, browser.picking {
+                            browser.picking = false
+                        }
                     }
                 }
                 sessions = try await workspace.sessions()
@@ -573,29 +927,69 @@ final class DesktopModel: ObservableObject {
 }
 
 extension DesktopModel {
+    private func reviewProject(_ target: PendingReview) -> URL {
+        Workspace.projectRoot(URL(fileURLWithPath: target.project, isDirectory: true))
+    }
+
+    func reviewLabel(_ target: PendingReview) -> String {
+        let project = reviewProject(target)
+        var chat = "Chat"
+        if project == root, offline == target.offline, activeConnection == target.connection,
+           let row = projects[project.path]?.rows.first(where: { $0.id == target.session }) {
+            chat = row.name
+        }
+        return "\(target.source) · \(project.lastPathComponent) · \(chat) (\(target.session.prefix(8)))"
+    }
+
+    func openPendingReview(_ target: PendingReview) {
+        guard !busy, !disconnected, pendingReviews?.contains(target) == true else { return }
+        let project = reviewProject(target)
+        if project == root, offline == target.offline, activeConnection == target.connection {
+            if target.session == sessionID {
+                showEdits(review.items.first { $0.state == .pending })
+            } else {
+                select(target.session, showReview: true)
+            }
+            return
+        }
+        if target.connection != nil {
+            setupProvider(for: project, review: target)
+        } else {
+            openProject(project, offline: target.offline, requested: target.session, showReview: true)
+        }
+    }
+
     func refreshGit() {
         gitTask?.cancel()
         guard let root else { return }
+        pendingReviews = nil
         gitTask = Task { [weak self] in
             let status = try? await GitProject.read(root)
-            if !Task.isCancelled, self?.root == root { self?.repository = status }
+            guard !Task.isCancelled, let self, self.root == root else { return }
+            self.repository = status
+            guard let status else { return }
+            let pending = try? await status.pendingReviews(server: serverURL(), sessions: sessionsDirectory())
+            if !Task.isCancelled, self.root == root { pendingReviews = pending }
         }
     }
 
     func switchBranch(_ name: String) {
-        guard !busy, !generating, review.pending == 0, let repository else { return }
+        guard !disconnected, !busy, !generating, review.pending == 0,
+              pendingInWorktree == false, let repository else { return }
         connecting = true
         Task {
             defer { connecting = false; refreshGit() }
             do {
-                try await repository.switchBranch(name)
+                try await repository.switchBranch(name) {
+                    try await !repository.pendingReviews(server: serverURL(), sessions: sessionsDirectory()).isEmpty
+                }
                 diskRevision = UUID()
             } catch { self.error = error.localizedDescription }
         }
     }
 
     func enterReview() {
-        guard let sessionID, let workspace, !busy, !generating else { return }
+        guard !disconnected, let sessionID, let workspace, !busy, !generating else { return }
         connecting = true
         Task {
             defer { connecting = false }

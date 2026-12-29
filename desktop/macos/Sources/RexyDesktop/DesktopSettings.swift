@@ -6,9 +6,10 @@ struct DesktopSettings: View {
     @EnvironmentObject private var model: DesktopModel
     @State private var section = "General"
     @State private var setup = false
+    @State private var accessibilityGranted = AXIsProcessTrusted()
     @AppStorage("desktop.inspectControlTitles") private var controlTitles = false
     @AppStorage("desktop.saveTabs") private var restore = true
-    @AppStorage("desktop.bodySize") private var bodySize = 16.0
+    @AppStorage("desktop.bodySize") private var bodySize = FlightDeck.TypeScale.Conversation.defaultSize
     @AppStorage("desktop.home") private var homepage = "http://localhost:3000"
     @AppStorage("desktop.originsEnabled") private var origins = true
     @AppStorage("desktop.showGuides") private var guides = false
@@ -33,7 +34,7 @@ struct DesktopSettings: View {
                 Spacer()
             }.padding(12).frame(width: 184).background(FlightDeck.panel)
             VStack(alignment: .leading, spacing: 20) {
-                Text(section).font(.title2.bold())
+                Text(section).font(FlightDeck.TypeScale.title)
                 Hairline()
                 content
                 Spacer()
@@ -61,8 +62,20 @@ struct DesktopSettings: View {
                     Circle().fill(color).frame(width: 18, height: 18)
                 }
             }
-            Slider(value: $bodySize, in: 13...22, step: 1) { Text("Conversation text") }
-            Text("Preview · \(Int(bodySize)) pt").font(.system(size: bodySize))
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Conversation text").accessibilityHidden(true)
+                    Spacer()
+                    Button("Use Default") { bodySize = FlightDeck.TypeScale.Conversation.defaultSize }
+                        .disabled(bodySize == FlightDeck.TypeScale.Conversation.defaultSize)
+                        .help("Restore the default conversation size")
+                }
+                Slider(value: $bodySize, in: FlightDeck.TypeScale.Conversation.range, step: 1)
+                    .accessibilityLabel("Conversation text")
+            }
+            let fonts = FlightDeck.TypeScale.Conversation(size: bodySize)
+            Text(AssistantText.render("# Preview · \(Int(bodySize)) pt\nSelect the `h1` heading.", fonts: fonts))
+                .font(fonts.body).lineSpacing(fonts.lineSpacing)
         case "Providers":
             Label(model.activeConnection ?? (model.offline ? "Offline" : "Rexy configuration"), systemImage: "network")
             Text("Test the connection, change your default model, manage saved keys or sign out of ChatGPT.")
@@ -92,7 +105,11 @@ struct DesktopSettings: View {
             Toggle("Read titles of buttons, checkboxes and radio buttons", isOn: $controlTitles)
             Text("Applies to the next frozen window. Titles stay local unless you include one in a note. Secure fields are excluded.")
         case "Permissions":
-            Text(AXIsProcessTrusted() ? "Accessibility access granted" : "Accessibility access unavailable")
+            Text(accessibilityGranted ? "Accessibility access granted" : "Accessibility access unavailable")
+                .onAppear { accessibilityGranted = AXIsProcessTrusted() }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    accessibilityGranted = AXIsProcessTrusted()
+                }
             Button("Open Accessibility Settings") { openPrivacy("Privacy_Accessibility") }
             Button("Open Screen Recording Settings") { openPrivacy("Privacy_ScreenCapture") }
         case "Keyboard Shortcuts":
@@ -102,7 +119,10 @@ struct DesktopSettings: View {
             Button("Show Desktop Data in Finder") {
                 if let url = try? DesktopModel.support() { NSWorkspace.shared.activateFileViewerSelecting([url]) }
             }
-            Button("Reset text size and browser address") { bodySize = 16; homepage = "http://localhost:3000" }
+            Button("Reset text size and browser address") {
+                bodySize = FlightDeck.TypeScale.Conversation.defaultSize
+                homepage = "http://localhost:3000"
+            }
         }
     }
 

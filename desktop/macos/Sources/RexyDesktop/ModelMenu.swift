@@ -27,7 +27,7 @@ struct ModelMenu: View {
                             Label(label, systemImage: "checkmark")
                         } else { Text(label) }
                     }
-                    .disabled(!choices.selectable || model.refreshing)
+                    .disabled(model.disconnected || !choices.selectable || model.refreshing)
                 }
             }
             if let choices = model.catalog?.choices,
@@ -38,10 +38,11 @@ struct ModelMenu: View {
                         Button(effort.capitalized) { model.chooseModel(entry, effort: effort) }
                     }
                 }
+                .disabled(model.disconnected || !choices.selectable || model.refreshing)
             }
             if !model.offline {
                 Button(model.refreshing ? "Refreshing…" : "Refresh Available Models") { model.refreshModels() }
-                    .disabled(model.refreshing)
+                    .disabled(model.disconnected || model.refreshing)
                 Divider()
             }
             Button("Connect Provider…") { model.setupProvider(for: model.root) }
@@ -50,11 +51,18 @@ struct ModelMenu: View {
                 if !model.offline { Button("Open Offline") { model.openProject(root, offline: true) } }
             }
         } label: {
-            Label(title, systemImage: model.refreshing ? "arrow.clockwise" : "sparkles")
-                .lineLimit(1).truncationMode(.middle)
+            HStack(spacing: 5) {
+                Image(systemName: model.refreshing ? "arrow.clockwise" : "sparkles")
+                Text(model.offline ? title : model.catalog?.choices.current ?? title)
+                    .lineLimit(1).truncationMode(.middle)
+            }
+            .font(FlightDeck.TypeScale.secondary)
         }
         .menuStyle(.borderlessButton).tint(FlightDeck.muted)
-        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityLabel(title)
+        .menuIndicator(.visible)
+        .frame(maxWidth: 168, alignment: .leading)
+        .fixedSize(horizontal: true, vertical: true)
         .disabled(model.busy)
         .help(title + " · Choose a model or connect a provider")
         .confirmationDialog("Switch provider for this conversation?", isPresented: Binding(

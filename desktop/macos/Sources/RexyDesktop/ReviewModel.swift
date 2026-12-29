@@ -9,27 +9,72 @@ final class ReviewModel {
     enum Section { case notes, edits }
 
     var split = false
+    var showingDraft = false
+    var highlightedNote: UUID?
+    var revision: EditSummary?
     var section = Section.notes
     private(set) var enabled = false
     private(set) var items: [EditSummary] = []
     private(set) var selected: Int64?
+    private(set) var focusLine: Int?
     private(set) var displayed: ReviewedEdit?
     private(set) var diff: UnifiedDiff?
     private(set) var deciding = false
     private(set) var loading = false
     private(set) var issue: String?
     private(set) var waiting: String?
+    private(set) var responseWithoutEdit: Event?
     private(set) var sources: [Int64: Int64] = [:]
+    private var blocked: [Int64: ReviewedEdit.Base] = [:]
     private var lookup = UUID()
 
     var pending: Int { items.filter { $0.state == .pending }.count }
     var current: EditSummary? { items.first { $0.id == selected } }
 
-    func requested(_ id: String) {
+    // Keep the observed mismatch separate from the server's pending decision.
+    func status(_ edit: EditSummary) -> String {
+        guard edit.state == .pending, let base = blocked[edit.id] else { return edit.state.label }
+        return base == .unavailable ? "Check required" : "Out of date"
+    }
+
+    func warning(_ edit: EditSummary) -> String? {
+        guard edit.state == .pending else { return nil }
+        switch blocked[edit.id] {
+        case .filesChanged: return "The files no longer match this proposal."
+        case .checkoutChanged: return "The Git checkout no longer matches this proposal."
+        case .unavailable: return "Rexy could not check this proposal against the project."
+        default: return nil
+        }
+    }
+
+    var nextPending: EditSummary? {
+        let pending = items.filter { $0.state == .pending }
+        guard let index = pending.firstIndex(where: { $0.id == selected }) else { return pending.first }
+        guard pending.count > 1 else { return nil }
+        return pending[(index + 1) % pending.count]
+    }
+
+    func linkedEdits(for request: Int64) -> [EditSummary] {
+        items.filter { sources[$0.id] == request }
+    }
+
+    func requested(_ id: String, revising parent: EditSummary?) {
         enabled = true
         section = .edits
         issue = nil
         waiting = id
+        showingDraft = false
+        responseWithoutEdit = nil
+        // Keep the revision's parent visible. An older pending edit must never
+        // stand in for the result of a new request.
+        if parent == nil || current != parent {
+            lookup = UUID()
+            loading = false
+            selected = nil
+            focusLine = nil
+            displayed = nil
+            diff = nil
+        }
     }
 
     /// Edit states can change even when no new transcript event was recorded.
@@ -46,16 +91,22 @@ final class ReviewModel {
             if !deciding {
                 if let newEdit = latest.first(where: { !previous.contains($0.id) && $0.state == .pending }),
                    waiting != nil || current == nil {
+                    // The diff can arrive while the provider is still composing its reply.
+                    waiting = nil
                     select(newEdit, session: session, on: server)
-                } else if current == nil, let first = latest.first {
+                } else if current == nil, waiting == nil, let first = latest.first {
                     select(first, session: session, on: server)
                 }
             }
         }
         guard !page.more else { return }
         if let waiting, let source = messages.first(where: { $0.messageId == waiting }),
-           messages.contains(where: { $0.sequence > source.sequence && ["assistant", "suspended"].contains($0.kind) }) {
+           let response = messages.first(where: { $0.sequence > source.sequence && ["assistant", "suspended"].contains($0.kind) }) {
             self.waiting = nil
+            responseWithoutEdit = response
+        }
+        if let responseWithoutEdit, messages.last?.sequence != responseWithoutEdit.sequence {
+            self.responseWithoutEdit = nil
         }
     }
 
@@ -71,9 +122,11 @@ final class ReviewModel {
         }
     }
 
-    func select(_ edit: EditSummary, session: String, on server: Workspace) {
+    func select(_ edit: EditSummary, session: String, on server: Workspace, line: Int? = nil) {
         guard !deciding, items.contains(edit) else { return }
+        responseWithoutEdit = nil
         selected = edit.id
+        focusLine = line
         displayed = nil
         diff = nil
         issue = nil
@@ -85,6 +138,7 @@ final class ReviewModel {
                 let snapshot = try await server.review(session, edit: edit)
                 let parsed = await Task.detached { UnifiedDiff(snapshot.diff) }.value
                 guard let self, self.lookup == token else { return }
+                self.blocked[edit.id] = edit.state == .pending && snapshot.base != .current ? snapshot.base : nil
                 self.displayed = snapshot
                 self.diff = parsed
                 self.loading = false
@@ -96,13 +150,14 @@ final class ReviewModel {
         }
     }
 
-    func canDecide(_ snapshot: ReviewedEdit) -> Bool {
-        !deciding && !loading && issue == nil && snapshot.edit.state == .pending
-            && snapshot.edit == current && snapshot.edit == displayed?.edit && diff != nil
+    func canDecide(_ snapshot: ReviewedEdit, approve: Bool = true) -> Bool {
+        (!approve || snapshot.base == .current)
+            && !deciding && !loading && issue == nil && snapshot.edit.state == .pending
+            && snapshot.edit == current && snapshot == displayed && diff != nil
     }
 
     func decide(_ snapshot: ReviewedEdit, approve: Bool, on server: Workspace) async {
-        guard canDecide(snapshot) else { return }
+        guard canDecide(snapshot, approve: approve) else { return }
         deciding = true
         defer { deciding = false }
         do {

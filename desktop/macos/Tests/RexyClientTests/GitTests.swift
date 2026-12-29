@@ -13,12 +13,20 @@ final class GitTests: XCTestCase {
         let repo = try await GitProject.read(root)
         XCTAssertEqual(repo.branch, "first")
         XCTAssertEqual(repo.worktrees.count, 1)
-        try await repo.switchBranch("other")
+        do {
+            try await repo.switchBranch("other") { true }
+            XCTFail("Switched with a pending proposal")
+        } catch is ClientError {}
+        let blocked = try await GitProject.read(root)
+        XCTAssertEqual(blocked.branch, "first")
+        try await repo.switchBranch("other") { false }
         let current = try await GitProject.read(root)
         XCTAssertEqual(current.branch, "other")
         try Data().write(to: root.appendingPathComponent("new file"))
-        do { try await current.switchBranch("first"); XCTFail("Switched with dirty working tree") }
-        catch is ClientError {}
+        do {
+            try await current.switchBranch("first") { false }
+            XCTFail("Switched with dirty working tree")
+        } catch is ClientError {}
         let dirty = try await GitProject.read(root)
         XCTAssertEqual(dirty.branch, "other")
         XCTAssertEqual(dirty.changed.count, 1)

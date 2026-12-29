@@ -4,6 +4,7 @@ import SwiftUI
 
 struct FilePane: View {
     @EnvironmentObject private var model: DesktopModel
+    let tabID: UUID
     let file: URL?
     @State private var treeOverride: Bool?
     @State private var compact = false
@@ -51,7 +52,7 @@ struct FilePane: View {
                         .frame(minWidth: 140, idealWidth: 185, maxWidth: file == nil ? .infinity : 225)
                 }
                 if let file {
-                    TextPreview(file: file, diff: ["diff", "patch"].contains(file.pathExtension))
+                    TextPreview(file: file, diff: ["diff", "patch"].contains(file.pathExtension), tabID: tabID)
                 } else if model.root == nil {
                     ContentUnavailableView("Open a text file", systemImage: "doc.text",
                         description: Text("Open a project to browse its files."))
@@ -86,6 +87,11 @@ private struct DirectoryList: View {
     @State private var listing = true
     @State private var issue: String?
 
+    private struct Listing: Equatable {
+        let folder: URL?
+        let revision: UUID
+    }
+
     private var matches: [Entry] {
         query.isEmpty ? entries : entries.filter { $0.id.lastPathComponent.localizedStandardContains(query) }
     }
@@ -97,11 +103,17 @@ private struct DirectoryList: View {
 
     var body: some View {
         VStack(alignment: .leading) {
-            Button { folder = folder?.deletingLastPathComponent() } label: {
-                Label((folder ?? root).lastPathComponent, systemImage: "arrow.up")
-                    .lineLimit(1)
+            HStack {
+                Button { folder = folder?.deletingLastPathComponent() } label: {
+                    Label((folder ?? root).lastPathComponent, systemImage: "arrow.up")
+                        .lineLimit(1)
+                }
+                .disabled(folder == nil || folder?.standardizedFileURL.path == root.standardizedFileURL.path)
+                Spacer()
+                Button { model.diskRevision = UUID() } label: { Image(systemName: "arrow.clockwise") }
+                    .help("Refresh folder and file")
+                    .accessibilityLabel("Refresh folder and file")
             }
-            .disabled(folder == nil || folder?.standardizedFileURL.path == root.standardizedFileURL.path)
             TextField("Filter this folder", text: $query)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityLabel("Filter files by name")
@@ -120,7 +132,8 @@ private struct DirectoryList: View {
                     ForEach(results) { entry in
                         Button {
                             if entry.isDirectory { folder = entry.id }
-                            else { model.tabs.show(.files(entry.id)) }
+                            else if WorkspaceReference.isAvailable(entry.id) { model.tabs.show(.files(entry.id)) }
+                            else { model.error = "This file is unavailable. Refresh the folder and try again." }
                         } label: {
                             Label(entry.id.lastPathComponent, systemImage: entry.isDirectory ? "folder" : "doc.text")
                                 .lineLimit(1)
@@ -136,15 +149,15 @@ private struct DirectoryList: View {
         }
         .buttonStyle(.plain)
         .padding(10)
-        .task(id: folder) {
-            query = ""
+        .onChange(of: folder) { query = "" }
+        .task(id: Listing(folder: folder, revision: model.diskRevision)) {
             entries = []
             issue = nil
             guard let folder else { return }
             listing = true
             defer { if !Task.isCancelled { listing = false } }
             do {
-                let list = try await Task.detached { try Self.list(folder) }.value
+                let list = try await Task.detached { try Self.list(folder, root: root) }.value
                 if !Task.isCancelled { entries = list }
             } catch {
                 if !Task.isCancelled { issue = error.localizedDescription }
@@ -152,14 +165,19 @@ private struct DirectoryList: View {
         }
     }
 
-    nonisolated private static func list(_ url: URL) throws -> [Entry] {
+    nonisolated private static func list(_ url: URL, root: URL) throws -> [Entry] {
+        let resolved = url.resolvingSymlinksInPath().standardizedFileURL
+        guard resolved.pathComponents.starts(with: root.pathComponents),
+              resolved.path == url.standardizedFileURL.path else {
+            throw ClientError("The folder path has changed. Open the project folder again.")
+        }
         let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
         let urls = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: keys,
                                                                options: .skipsHiddenFiles)
         return urls.compactMap { path -> Entry? in
             guard let info = try? path.resourceValues(forKeys: Set(keys)), info.isSymbolicLink == false,
                   info.isDirectory == true || info.isRegularFile == true else { return nil }
-            return Entry(id: path, isDirectory: info.isDirectory == true)
+            return Entry(id: path.standardizedFileURL, isDirectory: info.isDirectory == true)
         }.sorted { a, b in
             if a.isDirectory != b.isDirectory { return a.isDirectory }
             return a.id.lastPathComponent.localizedStandardCompare(b.id.lastPathComponent) == .orderedAscending
@@ -180,6 +198,7 @@ struct TextPreview: View {
     @FocusState private var inSearch: Bool
     let file: URL
     let diff: Bool
+    var tabID: UUID?
     @State private var source = ""
     @State private var lines: [String] = []
     @State private var syntax: Syntax?
@@ -198,7 +217,7 @@ struct TextPreview: View {
                     if finding { findBar(reader) }
                     sourceView
                 }
-                .onChange(of: model.lineRequest) { revealRequested(reader) }
+                .onChange(of: model.tabs.lineRequest?.id) { revealRequested(reader) }
                 .onChange(of: loading) { if !loading { revealRequested(reader) } }
                 .task(id: search) {
                     next = 0
@@ -246,7 +265,7 @@ struct TextPreview: View {
                     }
                 }
                 .padding(.vertical, 12)
-                .font(.system(.body, design: .monospaced))
+                .font(FlightDeck.TypeScale.code)
             }
             .defaultScrollAnchor(.topLeading)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -347,9 +366,7 @@ struct TextPreview: View {
     }
 
     private func revealRequested(_ reader: ScrollViewProxy) {
-        guard let range = model.focusLines, !loading,
-              case .files(let active) = model.tabs.active.content, active == file else { return }
-        model.focusLines = nil
+        guard !loading, let tabID, let range = model.tabs.takeLines(for: tabID, file: file) else { return }
         go(range.lowerBound, reader)
         if range.upperBound <= lines.count { selection = range }
     }
@@ -386,10 +403,11 @@ struct TextPreview: View {
             }.disabled(symbols.isEmpty).fixedSize()
             Spacer()
             if let selection {
-                Text("L\(selection.lowerBound)–\(selection.upperBound)").lineLimit(1)
+                Text(selection.lowerBound == selection.upperBound ? "L\(selection.lowerBound)" :
+                     "L\(selection.lowerBound)–\(selection.upperBound)").lineLimit(1)
                 Button { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(selectedText(), forType: .string) }
                     label: { Image(systemName: "doc.on.doc") }.help("Copy selected lines")
-                Button("Ask Rexy") { attachSelection() }.disabled(model.busy)
+                Button("Attach to chat…") { attachSelection() }.disabled(model.busy)
             }
         }
         .padding(.horizontal, 12).frame(height: 34).controlSize(.small)
@@ -425,9 +443,8 @@ struct TextPreview: View {
     }
 
     nonisolated private static func read(_ url: URL) throws -> String {
-        let resource = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-        guard resource.isRegularFile == true, resource.isSymbolicLink != true else {
-            throw ClientError("Choose a regular file.")
+        guard WorkspaceReference.isAvailable(url) else {
+            throw ClientError("The file is unavailable or its path has changed. Choose a readable regular file.")
         }
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
