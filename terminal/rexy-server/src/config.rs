@@ -94,6 +94,14 @@ pub(crate) enum Command {
     SetupModels(setup::ModelOptions),
     #[command(hide = true)]
     Supervise(crate::supervise::Options),
+    /// Delete the supplied desktop conversation without loading a provider.
+    #[command(hide = true)]
+    DesktopDelete {
+        #[arg(long)]
+        state: PathBuf,
+        #[arg(long)]
+        offline: bool,
+    },
     /// Read one page of desktop chat text without starting a workspace.
     #[command(hide = true)]
     DesktopMessages {

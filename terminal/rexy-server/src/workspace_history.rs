@@ -1,3 +1,5 @@
+mod deletion;
+pub(crate) use deletion::delete_conversation;
 pub(crate) mod git;
 mod improvement;
 

@@ -696,3 +696,115 @@ fn snapshots_share_immutable_bytes_and_replay_through_sql_and_store() -> TestRes
     }
     Ok(())
 }
+
+#[test]
+fn conversation_deletion_preserves_shared_payloads_and_protected_history() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("conversations.db");
+    let mut store = Store::open(&path)?;
+    let db = rusqlite::Connection::open(&path)?;
+    db.pragma_update(None, "foreign_keys", true)?;
+    let delete = |session: &str, owner: &str| {
+        db.execute(
+            "INSERT INTO conversation_deletion(session_id,owner) VALUES(?1,?2)",
+            [session, owner],
+        )
+    };
+    for session in ["first", "second"] {
+        store.open_session(session, "owner")?;
+        let message = Message {
+            session,
+            id: "shared",
+            actor: "owner",
+            payload: b"same prompt",
+        };
+        if session == "first" {
+            let images = ["data:image/png;base64,AAAA".to_owned()];
+            store.enqueue_owned_with_images(&message, 1, false, &images)?;
+        } else {
+            store.enqueue_owned(&message, 1)?;
+        }
+        store.activate(session, 2)?;
+        let lease = store.claim_next(3, 1000)?.ok_or("missing lease")?;
+        store.import_inbox(&lease, 4)?;
+        assert!(delete(session, "owner").is_err());
+        let reply = format!("reply for {session}");
+        store.append_model_event(&lease, ModelEventKind::Output, reply.as_bytes(), 5)?;
+        store.finish_run(&lease, RunOutcome::Succeeded, 6)?;
+    }
+    let goal = store.submit(&submission(b"retain this goal"), 10)?;
+    assert!(delete("fixture-session", "reviewer").is_err());
+    assert!(delete("first", "other").is_err());
+    let retained = store.events("second", 0)?;
+    delete("first", "owner")?;
+    assert_eq!(store.session_owner("first")?, None);
+    assert_eq!(store.events("second", 0)?.len(), retained.len());
+    for event in retained {
+        store.payload(&event.payload_digest)?;
+    }
+    assert!(store.goal(goal.goal_id)?.is_some());
+    let remaining: i64 = db.query_row(
+        "SELECT (SELECT count(*) FROM message_images)
+            + (SELECT count(*) FROM events WHERE session_id='first')
+            + (SELECT count(*) FROM inbox WHERE session_id='first')
+            + (SELECT count(*) FROM payloads WHERE instr(bytes, 'reply for first') OR instr(bytes,'data:image/png'))
+            + (SELECT count(*) FROM conversation_deletion)
+            + (SELECT count(*) FROM deletion_payloads)
+            + (SELECT count(*) FROM deletion_chunks)
+            + (SELECT count(*) FROM pragma_foreign_key_check)",
+        [], |row| row.get(0))?;
+    assert_eq!(remaining, 0);
+    assert!(db.execute("DELETE FROM events", []).is_err());
+    assert!(db.execute("DELETE FROM payload_records", []).is_err());
+    Ok(())
+}
+
+#[test]
+fn conversation_deletion_collects_only_unshared_snapshot_chunks() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("snapshots.db");
+    let mut store = Store::open(&path)?;
+    let db = rusqlite::Connection::open(&path)?;
+    db.pragma_update(None, "foreign_keys", true)?;
+    let mut retained = None;
+    for session in ["first", "second"] {
+        store.open_session(session, "owner")?;
+        store.enqueue_owned(
+            &Message {
+                session,
+                actor: "owner",
+                id: "test",
+                payload: b"test",
+            },
+            1,
+        )?;
+        store.activate(session, 2)?;
+        let lease = store.claim_next(3, 1000)?.ok_or("missing lease")?;
+        store.import_inbox(&lease, 4)?;
+        let bytes = serde_json::to_vec(&serde_json::json!({"messages":[
+            {"text":"shared".repeat(6000)}, {"text":session.repeat(6000)}
+        ],"tools":[]}))?;
+        let seq = store.append_model_event(&lease, ModelEventKind::Input, &bytes, 5)?;
+        retained = Some((seq, bytes));
+        store.finish_run(&lease, RunOutcome::Succeeded, 6)?;
+    }
+    let chunks = || {
+        db.query_row("SELECT count(*) FROM snapshot_chunks", [], |row| {
+            row.get::<_, i64>(0)
+        })
+    };
+    let before = chunks()?;
+    let delete = |session: &str| {
+        db.execute(
+            "INSERT INTO conversation_deletion VALUES(?1,'owner')",
+            [session],
+        )
+    };
+    delete("first")?;
+    let (seq, bytes) = retained.ok_or("no snapshots")?;
+    assert_eq!(store.event_payload("second", seq)?, bytes);
+    assert!(chunks()? > 0 && chunks()? < before);
+    delete("second")?;
+    assert_eq!(chunks()?, 0);
+    Ok(())
+}

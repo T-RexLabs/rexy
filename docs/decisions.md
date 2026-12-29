@@ -530,3 +530,9 @@ Two branches can have identical file contents. The edit ledger therefore stores 
 A user can start with or without a project and can change that choice. A standalone conversation uses a private directory for server identity. The desktop sets `REXY_CHAT_ONLY=1` on that server. Its gateway excludes all model tools from discovery and dispatch. Project servers remove the flag. Changing the visible folder alone cannot grant file access to a running session.
 
 Moving a chat opens a new session with the same connection in the destination. Desktop saves earlier user and assistant text locally, with a bounded excerpt visible before the next ordinary send. The source ledger retains tool calls, file revisions, edit IDs and decisions. Older proposals can only be reviewed against the original project and connection. The source remains available if opening the destination fails. The source session retains its permission and verification contract.
+
+## Deleting desktop conversations
+
+Only an explicit local deletion can remove an entire idle conversation. The desktop asks for confirmation, then supplies its project and earlier visits on the same connection to a dedicated helper. The helper checks the registered workspace, owner and desktop mode. It stages each visit with its edit ledger before committing. A refusal during staging rolls back all visits. Separate project databases cannot guarantee atomic recovery from a crash between commits.
+
+Schema 46 keeps ordinary history operations append-only. A single deletion statement consumes its input and releases records used only by the selected conversation. Shared payloads and snapshot chunks remain. A goal, a fork, running work or unresolved tool execution prevents deletion. Approval and verification rules for goals stay unchanged. Deletion grants no model capability and never edits project files.

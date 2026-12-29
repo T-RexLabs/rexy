@@ -6645,3 +6645,68 @@ fn desktop_reverting_a_new_file_still_requires_review() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn desktop_delete_removes_decisions_without_reverting_files() -> Result<()> {
+    use rexy_protocol::WorkspaceMode;
+
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let mut server = Server::start_configured(root, "project", 0, &[], |command| {
+        command.env("REXY_DESKTOP", "1");
+    })?;
+    let project = root.join("project").canonicalize()?;
+    server.open("kept")?;
+    server.open("discard")?;
+    server.call(&Call::SessionMode {
+        session: "discard".into(),
+        mode: WorkspaceMode::Plan,
+    })?;
+    let mut cursor = 0;
+    for (mode, file) in [
+        (WorkspaceMode::EditFiles, "saved"),
+        (WorkspaceMode::Review, "pending"),
+    ] {
+        server.call(&Call::SessionMode {
+            session: "discard".into(),
+            mode,
+        })?;
+        let edit = json!({"path":file,"content":"retained on disk","preview":false});
+        server.send("discard", file, &format!(":edit {edit}"))?;
+        cursor = server
+            .until("discard", cursor, |_, events| ended(events))?
+            .0;
+    }
+    assert_eq!(server.history("discard", cursor)?.edits.len(), 2);
+    let delete = |sessions: &[&str]| -> Result<bool> {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_rexy-server"))
+            .args(["desktop-delete", "--offline", "--state"])
+            .arg(root.join("state"))
+            .stdin(Stdio::piped())
+            .spawn()?;
+        let visits: Vec<_> = sessions
+            .iter()
+            .map(|session| json!({"project":project,"session":session}))
+            .collect();
+        serde_json::to_writer(child.stdin.take().ok_or("stdin")?, &visits)?;
+        Ok(child.wait()?.success())
+    };
+    assert!(!delete(&["discard", "missing"])?);
+    assert_eq!(server.history("discard", cursor)?.edits.len(), 2);
+    assert!(delete(&["discard"])?);
+    assert!(server.history("discard", 0).is_err());
+    server.history("kept", 0)?;
+    assert_eq!(
+        fs::read_to_string(project.join("saved"))?,
+        "retained on disk"
+    );
+    assert!(!project.join("pending").exists());
+    drop(server);
+    let mut restarted = Server::start(root, 0)?;
+    assert!(restarted.history("discard", 0).is_err());
+    restarted.open("discard")?;
+    let empty = restarted.history("discard", 0)?;
+    assert!(empty.events.is_empty());
+    assert!(empty.edits.is_empty());
+    Ok(())
+}

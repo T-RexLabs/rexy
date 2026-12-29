@@ -75,6 +75,9 @@ fn main() -> ExitCode {
             config::Command::Configure(options) => config::configure(&options),
             config::Command::SetupModels(options) => config::setup_models(&options),
             config::Command::Supervise(options) => supervise::run(&options),
+            config::Command::DesktopDelete { state, offline } => {
+                workspace_history::delete_conversation(&state, offline)
+            }
             config::Command::DesktopMessages {
                 project,
                 state,
