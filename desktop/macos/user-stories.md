@@ -25,10 +25,10 @@ These are evaluation goals. The [desktop guide](README.md) describes the current
 
 | ID | What I want to do | Observable check |
 | --- | --- | --- |
-| 13 | Start a conversation before setup. | With no connection, project or tabs, write a multiline request. Find the one next action to send it. Cancel setup and continue typing where I left off. |
+| 13 | Start a conversation before setup. | With no connection, project or tabs, write a multiline request. Find the one next action to send it. Cancel setup and continue typing where I left off. Start a second draft, connect once, and find both drafts before sending either. |
 | 14 | Connect once and know which account will answer. | Try ChatGPT and an API key separately. Verify the provider and model before the first send. Reopen two projects without another sign-in. Recover from a missing key without sending to a different account. |
 | 15 | Start in the right folder. | Open an existing project and create an empty one. Identify the selected folder and a useful next action in each. Open a different project and leave the first conversation in place. |
-| 16 | Move a conversation when its scope changes. | Move from Chats to A, then B, then back. Predict the destination, context and file access. Check the original account, unsent work, previous file references and outstanding reviews. Cancel a move safely. |
+| 16 | Move a conversation when its scope changes. | Move from Chats to A, then B, then back. Predict the destination, context and file access. Check the original account, unsent work, previous file references and outstanding reviews. Cancel a move safely. Move a named draft into a folder with an existing chat. Verify the draft title and both conversations after relaunch. |
 | 17 | Choose what I share with a question. | Distinguish attaching a file from browsing a project. Compare text, references and images in the outgoing preview. Remove one item and recover from an oversized message without losing the others. |
 | 18 | Set a goal, request a plan or permit proposals. | Tell which option applies to one message and which applies to the chat. Check the next two turns. Explain what requires a separate approval before any file can change. |
 | 19 | Preview several changes together. | Move two elements, edit a label and add a comment. Switch focus, undo one edit and resize the preview. Match each remaining change to its note. Exit annotation mode and check the page, draft and disk separately. |
