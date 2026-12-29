@@ -23,7 +23,7 @@ struct ChangesPane: View {
                 } else {
                     Picker("Changes", selection: $review.section) {
                         Text("Notes · \(model.annotations.count)").tag(ReviewModel.Section.notes)
-                        Text("Proposals · \(review.items.count)").tag(ReviewModel.Section.edits)
+                        Text("Edits · \(review.items.count)").tag(ReviewModel.Section.edits)
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
@@ -125,6 +125,11 @@ struct DraftReview: View {
     private var proposalControls: some View {
         if model.localDraft {
             Button("Connect provider…") { model.setupProvider(for: model.root) }
+        } else if model.review.access == .editFiles {
+            Button("Continue in chat") {
+                model.revealConversation()
+                model.composerRequest = UUID()
+            }
         } else if let issue = model.proposalIssue {
             Text(issue).foregroundStyle(FlightDeck.muted)
                 .fixedSize(horizontal: false, vertical: true)

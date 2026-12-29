@@ -44,9 +44,9 @@ struct DiffReview: View {
                 Spacer()
             } else if review.items.isEmpty {
                 ContentUnavailableView {
-                    Label("No proposals yet", systemImage: "arrow.triangle.branch")
+                    Label("No edits yet", systemImage: "arrow.triangle.branch")
                 } description: {
-                    Text("Review the diff here before you decide whether to apply it.")
+                    Text("See file changes and review pending proposals here.")
                 } actions: {
                     proposalStart
                 }
@@ -84,7 +84,7 @@ struct DiffReview: View {
             Menu("Move Chat to Project") { ProjectChoices() }.fixedSize()
         } else if model.localDraft {
             Button("Connect provider…") { model.setupProvider(for: model.root) }
-        } else if !model.annotations.isEmpty {
+        } else if model.review.access != .editFiles && !model.annotations.isEmpty {
             if let issue = model.proposalIssue {
                 Text(issue)
                 Button("Review notes") { model.showNotes() }
@@ -172,7 +172,7 @@ struct DiffReview: View {
             }
             if let warning = review.warning(edit) {
                 HStack {
-                    Text(warning + (model.offline ? " Create a new proposal or reject this one." : " Request a revision or reject this proposal."))
+                    Text(warning)
                         .foregroundStyle(FlightDeck.warning)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()
@@ -224,10 +224,10 @@ struct DiffReview: View {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(edit.digest, forType: .string)
                 }
-            } label: { Label("Proposal details", systemImage: "info.circle").labelStyle(.iconOnly) }
+            } label: { Label("Edit details", systemImage: "info.circle").labelStyle(.iconOnly) }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .accessibilityLabel("Proposal details")
-            .help("Show proposal digest")
+            .accessibilityLabel("Edit details")
+            .help("Show edit digest")
             if !model.disconnected, !review.deciding, review.issue == nil, let next = review.nextPending {
                 Button("Next pending") { model.showEdits(next) }
                     .disabled(review.loading)
@@ -246,23 +246,31 @@ struct DiffReview: View {
                 Button("Reload diff") { model.showEdits(edit) }
             } else {
                 if edit.state == .applied { previewAction(edit) }
-                if !model.offline && edit.state.canRevise {
+                if review.access == .editFiles && edit.state != .pending {
+                    Button("Continue in chat") {
+                        model.revealConversation()
+                        model.composerRequest = UUID()
+                    }
+                } else if !model.offline && review.access == .review && edit.state.canRevise {
                     Button("Request revision…") { review.revision = edit }
                         .disabled(review.loading || review.diff == nil || model.busy || model.generating || model.paused)
                         .help("Request a new diff for separate approval. This decision stays in history.")
+                }
+                if review.access == .readOnly && edit.state == .pending {
+                    Text("Read only").help("Change file access in chat to apply this proposal.")
                 }
                 if let snapshot = review.displayed, review.canDecide(snapshot, approve: false) {
                     Button("Reject") {
                         Task { await model.decide(snapshot, approve: false) }
                     }
-                    .disabled(review.waiting != nil)
+                    .disabled(review.waiting != nil || model.busy || model.generating)
                 }
                 if let snapshot = review.displayed, review.canDecide(snapshot) {
                     Button("Approve & Apply #\(edit.id)") {
                         Task { await model.decide(snapshot, approve: true) }
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(review.waiting != nil)
+                    .disabled(review.waiting != nil || model.busy || model.generating)
                     .help("Apply the entire displayed proposal to the project")
                     .accessibilityLabel("Approve and apply #\(edit.id) to \(edit.path)")
                 }

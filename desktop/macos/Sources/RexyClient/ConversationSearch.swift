@@ -47,7 +47,7 @@ extension Workspace {
         while true {
             try Task.checkCancellation()
             let page = try await events(id, after: cursor)
-            guard page.mode == "plan" || page.mode == "review" else { return nil }
+            guard FileAccess(rawValue: page.mode ?? "") != nil else { return nil }
             if let match = ConversationMatch.find(in: page.events, term: term, offline: offline) {
                 latest = match
             }

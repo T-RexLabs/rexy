@@ -1,10 +1,19 @@
 import RexyClient
 import SwiftUI
 
+private extension FileAccess {
+    var title: String {
+        switch self {
+        case .readOnly: "Read only"
+        case .editFiles: "Edit files"
+        case .review: "Ask before editing"
+        }
+    }
+}
+
 struct WorkspaceStatus: View {
     @EnvironmentObject private var model: DesktopModel
     @State private var branch: String?
-    @State private var review = false
 
     var body: some View {
         HStack(spacing: 8) {
@@ -45,23 +54,23 @@ struct WorkspaceStatus: View {
                     .font(FlightDeck.TypeScale.caption.monospacedDigit()).help("Most recent model input and context limit")
             }
             Menu {
-                if model.review.enabled {
-                    Text("Edits need your approval for this entire chat.")
-                    Button("New Read-Only Chat") { model.select(UUID().uuidString) }
-                } else {
-                    Text("Rexy can read project files.")
-                    Button("Allow Edit Proposals…") { review = true }
-                }
+                Picker("File access", selection: Binding(get: { model.review.access }, set: model.changeAccess)) {
+                    ForEach(FileAccess.allCases, id: \.self) { choice in
+                        Text(choice.title).tag(choice)
+                    }
+                }.pickerStyle(.inline)
+                Divider()
+                Text("Also applies to new chats in this project.")
             } label: {
-                Label(model.review.enabled ? "Review edits" : "Read-only", systemImage: "shield")
-            }.fixedSize()
+                Label(model.review.access.title, systemImage: "shield")
+            }
+            .fixedSize()
+            .disabled(model.paused)
+            .help("File access for this chat and new chats in this project. Deletions require approval.")
         }
         .disabled(model.disconnected || model.busy || model.generating)
         .menuStyle(.borderlessButton).tint(FlightDeck.muted)
         .font(FlightDeck.TypeScale.secondary)
-        .confirmationDialog("Allow edit proposals for this chat?", isPresented: $review) {
-            Button("Allow Proposals") { model.enterReview() }
-        } message: { Text("You approve each edit before Rexy applies it. To return to read-only access, start a new chat.") }
         .confirmationDialog("Switch Git branches?", isPresented: Binding(get: { branch != nil },
             set: { if !$0 { branch = nil } }), presenting: branch) { name in
             Button("Switch to " + name) { model.switchBranch(name) }

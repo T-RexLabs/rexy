@@ -452,7 +452,7 @@ struct ConversationView: View {
                 .menuStyle(.borderlessButton).tint(FlightDeck.muted)
                 .help(model.hasProject ? "Move conversation to or from a project" : "This chat has no project file access. Choose a project to move it.")
                 if model.hasProject && !model.localDraft { WorkspaceStatus() }
-                if model.hasProject && !model.localDraft && !model.disconnected && !model.annotations.isEmpty {
+                if model.hasProject && !model.localDraft && !model.disconnected && model.review.access != .editFiles && !model.annotations.isEmpty {
                     if let issue = model.proposalIssue {
                         Text(issue).lineLimit(1)
                             .help(issue).accessibilityLabel(issue)

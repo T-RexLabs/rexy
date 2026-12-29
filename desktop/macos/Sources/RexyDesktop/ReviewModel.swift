@@ -25,7 +25,8 @@ final class ReviewModel {
     }
 
     var section = Section.notes
-    private(set) var enabled = false
+    var access: FileAccess = .readOnly
+    var enabled: Bool { access == .review }
     private(set) var items: [EditSummary] = []
     private(set) var selected: Int64?
     private(set) var focusLine: Int?
@@ -72,7 +73,7 @@ final class ReviewModel {
 
     func requested(_ id: String, revising parent: EditSummary?) {
         if let parent { setFeedback("", for: parent) }
-        enabled = true
+        access = .review
         section = .edits
         issue = nil
         waiting = id
@@ -92,17 +93,21 @@ final class ReviewModel {
 
     /// Edit states can change even when no new transcript event was recorded.
     func receive(_ page: EventPage, messages: [Event], session: String, on server: Workspace) {
-        guard page.mode == "review" else { return }
-        if !enabled {
-            enabled = true
-            section = .edits
-        }
+        guard let confirmed = FileAccess(rawValue: page.mode ?? "") else { return }
+        if access != confirmed { access = confirmed }
         let latest = page.edits ?? []
         if latest != items {
             let previous = Set(items.map(\.id))
+            let previousLatest = items.first(where: { $0.state == .applied })?.id
+            let applied = latest.first { $0.state == .applied && !items.contains($0) }
             items = latest
             if !deciding {
-                if let newEdit = latest.first(where: { !previous.contains($0.id) && $0.state == .pending }),
+                if applied != nil, let current, current.state == .pending {
+                    // A chat edit can invalidate a pending diff in the same file.
+                    select(current, session: session, on: server, line: focusLine)
+                } else if let applied, selected == previousLatest, previousLatest != nil {
+                    select(applied, session: session, on: server)
+                } else if let newEdit = latest.first(where: { !previous.contains($0.id) && $0.state == .pending }),
                    waiting != nil || current == nil {
                     // The diff can arrive while the provider is still composing its reply.
                     waiting = nil
@@ -124,7 +129,7 @@ final class ReviewModel {
     }
 
     func link(_ message: Event, session: String, on server: Workspace) async {
-        guard enabled, !items.isEmpty else { return }
+        guard !items.isEmpty else { return }
         do {
             let linked = try await server.edits(session, source: message.sequence)
             for edit in linked where items.contains(where: { $0.id == edit.id && $0.digest == edit.digest }) {
@@ -164,7 +169,7 @@ final class ReviewModel {
     }
 
     func canDecide(_ snapshot: ReviewedEdit, approve: Bool = true) -> Bool {
-        (!approve || snapshot.base == .current)
+        (!approve || (access != .readOnly && snapshot.base == .current))
             && !deciding && !loading && issue == nil && snapshot.edit.state == .pending
             && snapshot.edit == current && snapshot == displayed && diff != nil
     }
@@ -177,7 +182,7 @@ final class ReviewModel {
             try await server.decide(snapshot, approve: approve)
             let page = try await server.events(snapshot.session, after: 0)
             items = page.edits ?? []
-            guard page.mode == "review", let current, current.digest == snapshot.edit.digest,
+            guard FileAccess(rawValue: page.mode ?? "") != nil, let current, current.digest == snapshot.edit.digest,
                   current.state != .pending else {
                 throw ClientError("No final edit status returned.")
             }

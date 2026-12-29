@@ -16,6 +16,19 @@ public struct ProjectHistory: Codable, Equatable, Sendable {
         }
     }
 
+    private var access: FileAccess?
+    private var directory: Workspace.DirectoryID?
+
+    public mutating func rememberAccess(_ choice: FileAccess, in root: URL) {
+        directory = try? Workspace.DirectoryID(root)
+        access = choice
+    }
+
+    public func newChatAccess(in root: URL) -> FileAccess {
+        guard let directory, directory == (try? Workspace.DirectoryID(root)) else { return .readOnly }
+        return access ?? .readOnly
+    }
+
     public var rows: [Row] = []
     public var pinned: Set<String> = []
     public var archived: Set<String> = []

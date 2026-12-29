@@ -1,10 +1,16 @@
 import Foundation
 
+public enum FileAccess: String, Codable, CaseIterable, Sendable {
+    case readOnly = "plan"
+    case editFiles = "edit_files"
+    case review
+}
+
 /// A dedicated desktop server never connects to or replaces a terminal supervisor.
 public actor Workspace {
     // Foundation can shorten /private/var to /var while Rust canonicalizes the same path.
     // Compare the opened directory's filesystem identity, including its volume.
-    struct DirectoryID: Equatable {
+    struct DirectoryID: Equatable, Codable, Sendable {
         private let device: UInt64
         private let inode: UInt64
 
@@ -41,7 +47,6 @@ public actor Workspace {
 
     private let connection: Connection
     private let identity = UUID()
-    private var reviewing = Set<String>()
     private var ready = Set<String>()
 
     private init(connection: Connection) {
@@ -95,36 +100,40 @@ public actor Workspace {
         try await connection.call("session.catalog", Optional<String>.none)
     }
 
-    public func open(_ id: String) async throws {
+    @discardableResult
+    public func open(_ id: String, defaultAccess: FileAccess = .readOnly) async throws -> FileAccess {
         let result: Opened = try await connection.call("session.open", ["session": id])
         guard result.session == id else {
             throw ClientError("The server opened a different session.")
         }
         let page = try await events(id, after: 0)
-        switch page.mode {
-        case "review":
-            reviewing.insert(id)
-        case "plan":
-            break
-        case "work":
-            let mode: String = try await connection.call("session.mode", ["session": id, "mode": "plan"])
-            guard mode == "plan" else { throw ClientError("Plan mode was not confirmed.") }
-        default:
-            throw ClientError("This conversation is unavailable in Plan or Review mode.")
+        if let access = FileAccess(rawValue: page.mode ?? "") {
+            ready.insert(id)
+            return access
         }
+        guard page.mode == "work" else { throw ClientError("Unknown conversation access.") }
+        // A fresh server session must drop command access before it can accept messages.
+        try await changeAccess(.readOnly, in: id)
+        if defaultAccess != .readOnly { try await changeAccess(defaultAccess, in: id) }
         ready.insert(id)
+        return defaultAccess
+    }
+
+    private func changeAccess(_ access: FileAccess, in id: String) async throws {
+        let mode: String = try await connection.call("session.mode", ["session": id, "mode": access.rawValue])
+        guard mode == access.rawValue else { throw ClientError("File access was not confirmed.") }
+    }
+
+    public func setAccess(_ access: FileAccess, in id: String) async throws {
+        guard ready.contains(id) else { throw ClientError("Open the conversation first.") }
+        try await changeAccess(access, in: id)
     }
 
     public func send(_ prompt: Prompt, to id: String, propose: Bool = false) async throws {
         guard ready.contains(id) else {
             throw ClientError("Open the conversation before sending.")
         }
-        if propose {
-            // Review is a durable one-way transition. Older servers reject it before admission.
-            let mode: String = try await connection.call("session.mode", ["session": id, "mode": "review"])
-            guard mode == "review" else { throw ClientError("Review mode was not confirmed.") }
-            reviewing.insert(id)
-        }
+        if propose { try await enterReview(id) }
         struct Message: Encodable {
             let session: String
             let message_id: String
@@ -182,8 +191,8 @@ public actor Workspace {
     }
 
     public func review(_ session: String, edit: EditSummary) async throws -> ReviewedEdit {
-        guard reviewing.contains(session), !edit.digest.isEmpty else {
-            throw ClientError("Open the Review conversation before inspecting an edit.")
+        guard ready.contains(session), !edit.digest.isEmpty else {
+            throw ClientError("Open the conversation before inspecting an edit.")
         }
         let key = EditKey(session: session, id: edit.id, digest: nil)
         let diff: String = try await connection.call("edit.diff", key)
@@ -201,7 +210,7 @@ public actor Workspace {
         guard !approve || review.base == .current else {
             throw ClientError("Recheck this proposal against the current files before applying.")
         }
-        guard reviewing.contains(review.session), review.connection == identity, review.edit.state == .pending else {
+        guard ready.contains(review.session), review.connection == identity, review.edit.state == .pending else {
             throw ClientError("Reopen the current pending diff before deciding.")
         }
         let input = Decision(session: review.session, id: review.edit.id,
@@ -213,7 +222,6 @@ public actor Workspace {
 
     public func close() async {
         ready.removeAll()
-        reviewing.removeAll()
         await connection.close()
     }
 }
@@ -228,10 +236,7 @@ extension Workspace {
 
 extension Workspace {
     public func enterReview(_ id: String) async throws {
-        guard ready.contains(id) else { throw ClientError("Open the conversation first.") }
-        let mode: String = try await connection.call("session.mode", ["session": id, "mode": "review"])
-        guard mode == "review" else { throw ClientError("Review mode was not confirmed.") }
-        reviewing.insert(id)
+        try await setAccess(.review, in: id)
     }
 
     public func contextUsage(_ id: String) async throws -> Int? {

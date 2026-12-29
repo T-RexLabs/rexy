@@ -45,7 +45,7 @@ extension Event {
         case "workspace.read": return "Read file"
         case "workspace.search": return "Search project"
         case "workspace.list": return "List files"
-        case "workspace.edit", "workspace.replace", "workspace.apply_patch": return "Request changes"
+        case "workspace.edit", "workspace.replace", "workspace.apply_patch": return "File changes"
         case "tools.execute": return "Run tool program"
         default: return name ?? "Tool"
         }

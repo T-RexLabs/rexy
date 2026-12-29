@@ -239,7 +239,7 @@ struct ProposalSheet: View {
             return "This leaves #\(revision.id) unchanged. You review the new proposal separately."
         }
         return model.review.enabled ? "You approve each proposal before files change."
-            : "This enables proposals for the rest of this chat. Files change only when you approve a proposal."
+            : "This switches the chat to Ask before editing. You can change file access at any time between requests."
     }
 
     @ViewBuilder private var proposalOptions: some View {

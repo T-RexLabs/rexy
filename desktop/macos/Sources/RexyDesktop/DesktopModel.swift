@@ -14,6 +14,7 @@ final class DesktopModel: ObservableObject {
     @Published private(set) var offline = true
     @Published private(set) var provider: Provider?
     @Published private(set) var catalog: ModelCatalog?
+    @Published private(set) var changingAccess = false
     @Published private(set) var changingModel = false
     @Published private var modelRefresh: Task<Void, Never>?
     var refreshing: Bool { modelRefresh != nil }
@@ -396,7 +397,7 @@ final class DesktopModel: ObservableObject {
             .appendingPathComponent("RexyDesktop", isDirectory: true)
     }
 
-    var busy: Bool { connecting || organizing || sending || changingModel || review.deciding }
+    var busy: Bool { connecting || organizing || sending || changingAccess || changingModel || review.deciding }
 
     var providerFailure: Event? {
         guard !disconnected, !paused, !generating else { return nil }
@@ -529,7 +530,8 @@ final class DesktopModel: ObservableObject {
                     // An unsent chat has no archived messages to carry its manual title.
                     let title = moving ? sessions.first(where: { $0.id == sessionID })?.title : nil
                     initial = try await prepare(server, offline: offline, selected: selected, session: requested,
-                                                history: history, connection: profile?.connection, movedTitle: title)
+                                                history: history, connection: profile?.connection, movedTitle: title,
+                                                project: moving ? nil : url)
                     if moving, let choices = catalog?.choices, let incoming = initial.catalog?.choices,
                        incoming.current != choices.current || incoming.currentEffort != choices.currentEffort,
                        let entry = modelOptions.first(where: {
@@ -590,11 +592,13 @@ final class DesktopModel: ObservableObject {
         let session: String
         let sessions: [Session]
         var catalog: ModelCatalog?
+        let access: FileAccess
     }
 
     private func prepare(_ server: Workspace, offline: Bool, selected: String? = nil,
                          session: String? = nil, history: ProjectHistory = ProjectHistory(),
-                         connection: String? = nil, movedTitle: String? = nil) async throws -> Initial {
+                         connection: String? = nil, movedTitle: String? = nil,
+                         project: URL? = nil) async throws -> Initial {
         var id: String
         if let session {
             id = session
@@ -602,7 +606,13 @@ final class DesktopModel: ObservableObject {
             let key = connection ?? (offline ? "offline" : "configured")
             id = history.preferredSession(in: try await server.sessions(), connection: key) ?? UUID().uuidString
         }
-        try await server.open(id)
+        let defaultAccess: FileAccess
+        if let project, !isChats(project), !history.isIncoming(id) {
+            defaultAccess = history.newChatAccess(in: project)
+        } else {
+            defaultAccess = .readOnly
+        }
+        var access = try await server.open(id, defaultAccess: defaultAccess)
         if let title = movedTitle ?? history.pendingTitle(id, connection: connection ?? (offline ? "offline" : "configured")) {
             try await server.rename(id, title: title)
         }
@@ -610,13 +620,13 @@ final class DesktopModel: ObservableObject {
         // Keep a resumed conversation's model intact. A different setup choice starts a fresh chat.
         if let selected, snapshot?.choices.current != selected {
             id = UUID().uuidString
-            try await server.open(id)
+            access = try await server.open(id, defaultAccess: defaultAccess)
             snapshot = try await server.catalog(id)
             guard snapshot?.choices.current == selected else {
                 throw ClientError("Rexy couldn’t confirm the requested model. Reconnect the provider.")
             }
         }
-        return Initial(session: id, sessions: try await server.sessions(), catalog: snapshot)
+        return Initial(session: id, sessions: try await server.sessions(), catalog: snapshot, access: access)
     }
 
     private func install(_ server: Workspace, root url: URL, initial: Initial) {
@@ -637,7 +647,7 @@ final class DesktopModel: ObservableObject {
         do {
             let project = Workspace.projectRoot(url)
             let initial = try await prepare(server, offline: offline, history: projectHistory(url, project: project),
-                                            connection: activeConnection)
+                                            connection: activeConnection, project: project)
             install(server, root: project, initial: initial)
         } catch { self.error = error.localizedDescription }
     }
@@ -819,7 +829,7 @@ final class DesktopModel: ObservableObject {
             do {
                 let initial = try await prepare(workspace, offline: offline, session: id,
                                                 history: root.flatMap { projects[$0.path] } ?? ProjectHistory(),
-                                                connection: activeConnection)
+                                                connection: activeConnection, project: root)
                 stream?.cancel()
                 editor = nil
                 saveTabs()
@@ -847,6 +857,7 @@ final class DesktopModel: ObservableObject {
         paused = false
         transcript = Transcript()
         review = ReviewModel()
+        review.access = initial.access
         proposing = false
         let saved = drafts.removeValue(forKey: id)
         let disk = root.flatMap { restored.conversations[draftKey($0, connectionKey)]?.removeValue(forKey: id) }
@@ -876,8 +887,8 @@ final class DesktopModel: ObservableObject {
                     guard let cursor = self?.transcript.cursor else { return }
                     let page = try await server.events(id, after: cursor)
                     try Task.checkCancellation()
-                    guard page.mode == "plan" || page.mode == "review" else {
-                        throw ClientError("This conversation is outside Plan or Review mode.")
+                    guard FileAccess(rawValue: page.mode ?? "") != nil else {
+                        throw ClientError("Unknown file access for this conversation.")
                     }
                     if self?.tokenLimit != page.contextWindowTokens { self?.tokenLimit = page.contextWindowTokens }
                     if !page.more {
@@ -892,9 +903,17 @@ final class DesktopModel: ObservableObject {
                         }
                     }
                     if let self {
-                        let previous = self.review.pending
+                        let previous = self.review.items
                         self.review.receive(page, messages: self.transcript.messages, session: id, on: server)
-                        if previous != self.review.pending { self.refreshGit() }
+                        if previous != self.review.items {
+                            if previous.isEmpty && self.annotations.isEmpty && !self.review.items.isEmpty {
+                                self.review.section = .edits
+                            }
+                            if self.review.items.contains(where: { $0.state == .applied && !previous.contains($0) }) {
+                                self.diskRevision = UUID()
+                            }
+                            self.refreshGit()
+                        }
                     }
                     if page.events.contains(where: { $0.kind == "ended" || $0.kind == "assistant" }) {
                         let refreshed = try? await server.sessions()
@@ -1022,7 +1041,7 @@ final class DesktopModel: ObservableObject {
     }
 
     var latestDiscussion: Discussion? {
-        guard hasProject, !offline, !localDraft, let sessionID else { return nil }
+        guard hasProject, review.access != .editFiles, !offline, !localDraft, let sessionID else { return nil }
         if transcript.messages.isEmpty {
             guard includePrevious, let chat = previous.last, isChats(URL(fileURLWithPath: chat.path)),
                   let text = chat.lastExchange(in: continuation) else { return nil }
@@ -1198,13 +1217,19 @@ extension DesktopModel {
         }
     }
 
-    func enterReview() {
-        guard !disconnected, let sessionID, let workspace, !busy, !generating else { return }
-        connecting = true
+    func changeAccess(_ access: FileAccess) {
+        guard hasProject, let root, !disconnected, let sessionID, let workspace,
+              !busy, !generating, !paused else { return }
+        changingAccess = true
         Task {
-            defer { connecting = false }
-            do { try await workspace.enterReview(sessionID) }
-            catch { self.error = error.localizedDescription }
+            defer { changingAccess = false }
+            do {
+                try await workspace.setAccess(access, in: sessionID)
+                guard self.workspace === workspace, self.sessionID == sessionID else { return }
+                review.access = access
+                composerRequest = UUID()
+                projects[root.path, default: ProjectHistory()].rememberAccess(access, in: root)
+            } catch { self.error = error.localizedDescription }
         }
     }
 }

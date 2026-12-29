@@ -5,12 +5,14 @@ struct ComposerOptions: Equatable, Codable {
     var goal = ""
     var plan = false
 
-    private static let planRequest = "\n\nOutline a step-by-step plan. Ask about missing requirements before taking action."
+    private static let legacyPlan = "\n\nOutline a step-by-step plan. Ask about missing requirements before taking action."
+
+    private static let planRequest = legacyPlan + " Do not edit files in this turn."
 
     static func caption(_ message: String) -> String? {
         let prompt = DesktopAction.userText(message)
-        guard prompt.hasSuffix(planRequest) else { return ReviewRequest.chatCaption(message) }
-        let request = String(prompt.dropLast(planRequest.count))
+        guard let suffix = [planRequest, legacyPlan].first(where: { prompt.hasSuffix($0) }) else { return ReviewRequest.chatCaption(message) }
+        let request = String(prompt.dropLast(suffix.count))
         return (ReviewRequest.chatCaption(request) ?? request) + "\n\nPlan requested"
     }
 

@@ -17,6 +17,22 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertNotEqual(try Workspace.DirectoryID(root), expected)
     }
 
+    func testProjectAccessDoesNotFollowAReplacedFolder() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let project = root.appendingPathComponent("Project")
+        try files.createDirectory(at: project, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        var history = ProjectHistory()
+        XCTAssertEqual(history.newChatAccess(in: project), .readOnly)
+        history.rememberAccess(.editFiles, in: project)
+        let saved = try JSONDecoder().decode(ProjectHistory.self, from: JSONEncoder().encode(history))
+        XCTAssertEqual(saved.newChatAccess(in: project), .editFiles)
+        try files.moveItem(at: project, to: root.appendingPathComponent("Old"))
+        try files.createDirectory(at: project, withIntermediateDirectories: false)
+        XCTAssertEqual(saved.newChatAccess(in: project), .readOnly)
+    }
+
     func testPromptLimitCountsUTF8Bytes() throws {
         XCTAssertThrowsError(try Prompt(" \n "))
         let limit = String(repeating: "🌋", count: 1024)

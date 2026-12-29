@@ -1622,3 +1622,63 @@ extension WorkspaceTabsTests {
         XCTAssertEqual(try String(contentsOf: project.appendingPathComponent("site.css"), encoding: .utf8), "button {}\n")
     }
 }
+
+extension WorkspaceTabsTests {
+    @MainActor
+    func testChatPermissionsAndAppliedEditsSurviveSwitching() async throws {
+        guard let path = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else {
+            throw XCTSkip("Set REXY_TEST_SERVER to the matching rexy-server executable.")
+        }
+        _ = NSApplication.shared
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let project = root.appendingPathComponent("Site")
+        try files.createDirectory(at: project, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let state = root.appendingPathComponent("state")
+        let server = try await Workspace.connect(binary: URL(fileURLWithPath: path), root: project,
+                                                 state: state, offline: true)
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = DesktopModel(sessionsDirectory: state, historyDefaults: defaults)
+        defer { model.tabs.shutDown() }
+        await model.resume(server, root: project)
+        do {
+            let session = try XCTUnwrap(model.sessionID)
+            XCTAssertEqual(model.review.access, .readOnly)
+            let draft = #":edit {"path":"title.txt","content":"One","preview":false}"#
+            model.draft = draft
+            let focus = model.composerRequest
+            model.changeAccess(.editFiles)
+            try await waitFor { !model.busy && model.review.access == .editFiles }
+            XCTAssertNotEqual(model.composerRequest, focus)
+            XCTAssertEqual(model.draft, draft)
+            let revision = model.diskRevision
+            model.send()
+            try await waitFor { model.review.diff != nil && !model.busy && !model.generating }
+            XCTAssertEqual(try String(contentsOf: project.appendingPathComponent("title.txt"), encoding: .utf8), "One")
+            XCTAssertEqual(model.review.current?.state, .applied)
+            XCTAssertNotEqual(model.diskRevision, revision)
+            XCTAssertFalse(model.proposing)
+            XCTAssertTrue(model.tabs.items.isEmpty)
+            let next = UUID().uuidString
+            model.select(next)
+            try await waitFor { model.sessionID == next && !model.busy }
+            XCTAssertEqual(model.review.access, .editFiles)
+            model.changeAccess(.readOnly)
+            try await waitFor { model.review.access == .readOnly && !model.busy }
+            model.select(session)
+            try await waitFor { model.sessionID == session && model.review.diff != nil }
+            XCTAssertEqual(model.review.access, .editFiles)
+            XCTAssertEqual(model.review.section, .edits)
+            model.changeAccess(.readOnly)
+            try await waitFor { model.review.access == .readOnly && !model.busy }
+            XCTAssertEqual(model.review.current?.state, .applied)
+        } catch {
+            await server.close()
+            throw error
+        }
+        await server.close()
+    }
+}
