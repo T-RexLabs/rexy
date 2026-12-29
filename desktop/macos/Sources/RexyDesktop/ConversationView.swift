@@ -9,6 +9,7 @@ struct ConversationView: View {
 
     @FocusState private var composing: Bool
     @State private var positionedSession: String?
+    @State private var restoredSelection: NSRange?
     @State private var following = true
     @State private var reading = false
     @State private var lastFrame: CGRect?
@@ -393,7 +394,9 @@ struct ConversationView: View {
                           "Return to send · Shift Return for a new line")
                     .task(id: model.sessionID) {
                         await Task.yield()
-                        guard !Task.isCancelled, !model.editingWebNote, model.transcript.messages.isEmpty else { return }
+                        guard !Task.isCancelled, !model.editingWebNote else { return }
+                        restoredSelection = model.takeComposerSelection()
+                        guard restoredSelection != nil || model.transcript.messages.isEmpty else { return }
                         composing = true
                     }
                     .onReceive(NotificationCenter.default.publisher(for: NSTextView.didChangeSelectionNotification)) { event in
@@ -405,7 +408,10 @@ struct ConversationView: View {
                               !editor.hasMarkedText() else { return }
                         positionedSession = session
                         let length = editor.string.utf16.count
-                        if length > 0, editor.selectedRange().length == length {
+                        if let range = restoredSelection, NSMaxRange(range) <= length {
+                            restoredSelection = nil
+                            editor.setSelectedRange(range)
+                        } else if length > 0, editor.selectedRange().length == length {
                             editor.setSelectedRange(NSRange(location: length, length: 0))
                         }
                     }

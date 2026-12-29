@@ -6,23 +6,24 @@ struct FilePane: View {
     @EnvironmentObject private var model: DesktopModel
     let tabID: UUID
     let file: URL?
-    @State private var treeOverride: Bool?
     @State private var compact = false
-    private var showTree: Bool { treeOverride ?? !compact }
+    private var showTree: Bool { model.tabs.treeOverride ?? !compact }
     @State private var folder: URL?
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Button { treeOverride = !showTree } label: { Image(systemName: "sidebar.left") }
+                Button { model.tabs.treeOverride = !showTree } label: { Image(systemName: "sidebar.left") }
                     .disabled(model.root == nil || file == nil)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Toggle file list")
                     .help("Toggle file list")
                 if let file, let root = model.root, file.pathComponents.starts(with: root.pathComponents) {
                     Menu {
                         ForEach(file.deletingLastPathComponent().pathComponents.indices.dropFirst(root.pathComponents.count - 1), id: \.self) { i in
                             Button(file.pathComponents[i]) {
                                 folder = URL(fileURLWithPath: NSString.path(withComponents: Array(file.pathComponents.prefix(i + 1))))
-                                treeOverride = true
+                                model.tabs.treeOverride = true
                             }
                         }
                     } label: {
@@ -61,9 +62,14 @@ struct FilePane: View {
                     .accessibilityLabel("Find in Project")
                     .disabled(!DesktopCommand.findInProject.info(model).enabled)
                 }
-                Button("Open File…") { model.runCommand(.openFile) }
+                Button { model.runCommand(.openFile) } label: {
+                    Image(systemName: "doc.badge.plus")
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Open File…")
+                .help("Open File… (⇧⌘O)")
             }
-            .padding(.horizontal, 12).frame(height: 44)
+            .padding(.horizontal, 12).frame(height: 38)
             Divider()
             HSplitView {
                 if let root = model.root, showTree || file == nil {
@@ -147,22 +153,30 @@ private struct DirectoryList: View {
                     .foregroundStyle(FlightDeck.muted)
                 if !query.isEmpty { Button("Clear filter") { query = "" } }
             }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(results) { entry in
-                        Button {
-                            if entry.isDirectory { folder = entry.id }
-                            else if WorkspaceReference.isAvailable(entry.id) { model.tabs.show(.files(entry.id)) }
-                            else { model.error = "This file is unavailable. Refresh the folder and try again." }
-                        } label: {
-                            Label(entry.id.lastPathComponent, systemImage: entry.isDirectory ? "folder" : "doc.text")
-                                .lineLimit(1)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(6)
-                                .background(file == entry.id ? FlightDeck.selection : .clear,
-                                            in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
-                                .contentShape(Rectangle())
+            ScrollViewReader { reader in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(results) { entry in
+                            Button {
+                                if entry.isDirectory { folder = entry.id }
+                                else if WorkspaceReference.isAvailable(entry.id) { model.tabs.show(.files(entry.id)) }
+                                else { model.error = "This file is unavailable. Refresh the folder and try again." }
+                            } label: {
+                                Label(entry.id.lastPathComponent, systemImage: entry.isDirectory ? "folder" : "doc.text")
+                                    .lineLimit(1)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(6)
+                                    .background(file == entry.id ? FlightDeck.selection : .clear,
+                                                in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
+                                    .contentShape(Rectangle())
+                            }
+                            .id(entry.id)
                         }
+                    }
+                }
+                .onChange(of: listing) {
+                    if !listing, let file, entries.contains(where: { $0.id == file }) {
+                        reader.scrollTo(file, anchor: .center)
                     }
                 }
             }
@@ -207,6 +221,7 @@ private struct DirectoryList: View {
 
 struct TextPreview: View {
     @EnvironmentObject private var model: DesktopModel
+    @State private var resumePosition: FilePosition?
     @State private var anchor: Int?
     @State private var selection: ClosedRange<Int>?
     @State private var search = ""
@@ -234,9 +249,13 @@ struct TextPreview: View {
         VStack(spacing: 0) {
             ScrollViewReader { reader in
                 VStack(spacing: 0) {
-                    actions(reader)
                     if finding { findBar(reader) }
                     sourceView
+                    if let missingLine {
+                        Text("Line \(missingLine) unavailable").foregroundStyle(FlightDeck.warning).padding(6)
+                    }
+                    if let selection { selectionActions(selection, reader: reader) }
+                    footer(reader)
                 }
                 .onChange(of: model.tabs.lineRequest?.id) { revealRequested(reader) }
                 .onChange(of: loading) { if !loading { revealRequested(reader, restoring: true) } }
@@ -252,7 +271,6 @@ struct TextPreview: View {
                 }
             }
             .onChange(of: model.diskRevision) { reload = UUID() }
-            footer
         }
         .task(id: ReadRequest(file: file, token: reload)) { await load() }
     }
@@ -260,14 +278,16 @@ struct TextPreview: View {
     private var sourceView: some View {
             ScrollView(wraps ? .vertical : [.horizontal, .vertical]) {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(lines.indices, id: \.self) { i in
+                    ForEach(1..<(lines.count + 1), id: \.self) { number in
+                        let i = number - 1
                         let line = lines[i]
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
                             if numbers {
                                 Button {
-                                    select(i + 1, extending: NSEvent.modifierFlags.contains(.shift))
+                                    let flags = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
+                                    select(number, extending: flags.contains(.shift))
                                 } label: {
-                                    Text("\(i + 1)").foregroundStyle(selection?.contains(i + 1) == true ? FlightDeck.accent : FlightDeck.line)
+                                    Text("\(number)").foregroundStyle(selection?.contains(number) == true ? FlightDeck.accent : FlightDeck.line)
                                         .frame(width: 40, alignment: .trailing)
                                 }.buttonStyle(.plain).help("Select line · Shift-click for a range")
                             }
@@ -276,12 +296,21 @@ struct TextPreview: View {
                         }
                         .padding(.vertical, 2)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(selection?.contains(i + 1) == true ? FlightDeck.active : lineColor(line))
-                        .id(i + 1)
+                        .background(selection?.contains(number) == true ? FlightDeck.active : lineColor(line))
+                        // A programmatic jump can bypass the scroll position binding.
+                        // Track the row at the top after both wheel and keyboard navigation.
+                        .onGeometryChange(for: Bool.self) { proxy in
+                            let frame = proxy.frame(in: .scrollView)
+                            return frame.maxY > 0.5 && frame.minY <= (number == 1 ? 12.5 : 0.5)
+                        } action: { atTop in
+                            if atTop, let tabID {
+                                model.tabs.rememberTopLine(number, in: tabID)
+                            }
+                        }
                         .contextMenu {
-                            Button("Select Line") { select(i + 1, extending: false) }
-                            Button("Extend Selection") { select(i + 1, extending: true) }
-                            Button("Ask Rexy About Line") { select(i + 1, extending: false); attachSelection() }
+                            Button("Select Line") { select(number, extending: false) }
+                            Button("Extend Selection") { select(number, extending: true) }
+                            Button("Ask Rexy About Line") { select(number, extending: false); attachSelection() }
                         }
                     }
                 }
@@ -301,18 +330,20 @@ struct TextPreview: View {
             }
     }
 
-    private var footer: some View {
+    private func footer(_ reader: ScrollViewProxy) -> some View {
         VStack(spacing: 0) {
             Divider()
             HStack {
-                Label("Read only", systemImage: "lock")
-                if let missingLine {
-                    Text("Line \(missingLine) unavailable").foregroundStyle(FlightDeck.warning)
-                } else if syntax != nil, let language = Syntax.languages[file.pathExtension.lowercased()] {
+                navigation(reader)
+                Spacer(minLength: 0)
+                if syntax != nil, let language = Syntax.languages[file.pathExtension.lowercased()] {
                     Text(language).foregroundStyle(FlightDeck.working)
                         .help("Highlighted locally with Tree-sitter")
+                        .lineLimit(1)
                 }
-                Spacer()
+                Image(systemName: "lock")
+                    .help("File preview. Change Rexy’s editing permissions in chat.")
+                    .accessibilityLabel("Read-only file preview")
                 Button { reload = UUID() } label: { Image(systemName: "arrow.clockwise") }
                     .buttonStyle(.plain)
                     .disabled(loading)
@@ -347,6 +378,7 @@ struct TextPreview: View {
     }
 
     private func load() async {
+            resumePosition = tabID.flatMap { model.tabs.filePosition(in: $0) }
             selection = nil
             missingLine = nil
             anchor = nil
@@ -387,18 +419,37 @@ struct TextPreview: View {
     }
 
     private func go(_ line: Int, _ reader: ScrollViewProxy) {
-        guard (1...max(1, lines.count)).contains(line) else { missingLine = line; return }
+        guard line > 0, line <= lines.count else { missingLine = line; return }
         select(line, extending: false)
+        showSelection(line, reader)
+    }
+
+    private func showSelection(_ line: Int, _ reader: ScrollViewProxy) {
+        // Until the new viewport reports its first row, resume at this jump.
+        if let tabID { model.tabs.rememberTopLine(nil, in: tabID) }
         reader.scrollTo(line, anchor: .center)
     }
 
     private func revealRequested(_ reader: ScrollViewProxy, restoring: Bool = false) {
-        guard !loading, problem == nil, let tabID,
-              let range = model.tabs.takeLines(for: tabID, file: file) ??
-                (restoring ? model.tabs.previousSelection(in: tabID) : nil) else { return }
-        go(range.lowerBound, reader)
-        if range.upperBound > range.lowerBound && range.upperBound <= lines.count {
-            select(range.upperBound, extending: true)
+        guard !loading, problem == nil, let tabID else { return }
+        let request = model.tabs.takeLines(for: tabID, file: file)
+        let saved = restoring && request == nil ? resumePosition : nil
+        let range = request ?? saved?.selection
+        if let range {
+            if range.lowerBound >= 1 && range.upperBound <= lines.count {
+                anchor = range.lowerBound
+                selection = range
+                missingLine = nil
+                model.tabs.rememberSelection(range, in: tabID)
+            } else {
+                if restoring { model.tabs.rememberSelection(nil, in: tabID) }
+                missingLine = range.upperBound
+            }
+        }
+        if let first = saved?.topLine, !lines.isEmpty {
+            if first > 1 { reader.scrollTo(min(first, lines.count), anchor: .topLeading) }
+        } else if let range, missingLine == nil {
+            showSelection(range.lowerBound, reader)
         }
     }
 
@@ -429,29 +480,46 @@ struct TextPreview: View {
         return model.annotations.first { $0.file == file && $0.lines == selection }
     }
 
-    private func actions(_ reader: ScrollViewProxy) -> some View {
+    private func navigation(_ reader: ScrollViewProxy) -> some View {
         HStack {
             Button { finding.toggle(); inSearch = finding } label: { Image(systemName: "magnifyingglass") }
-                .keyboardShortcut(DesktopCommand.find.info(model).shortcut).help("Find in file")
+                .buttonStyle(.plain).accessibilityLabel("Find in file")
+                .keyboardShortcut(DesktopCommand.find.info(model).shortcut).help("Find in file (⌘F)")
                 .onChange(of: model.findRequest) {
                     if tabID == model.tabs.active.id { finding = true; inSearch = true }
                 }
-            TextField("Line", text: $jump).frame(width: 58)
+            TextField("Line", text: $jump).frame(width: 58).accessibilityLabel("Go to line")
                 .onSubmit { if let number = Int(jump) { go(number, reader) } }
-            Menu("Symbols") {
-                ForEach(symbols) { symbol in
-                    Button("\(symbol.name)  ·  \(symbol.id)") { go(symbol.id, reader) }
+            if !symbols.isEmpty {
+                Menu("Symbols") {
+                    ForEach(symbols) { symbol in
+                        Button("\(symbol.name)  ·  \(symbol.id)") { go(symbol.id, reader) }
+                    }
                 }
-            }.disabled(symbols.isEmpty).fixedSize()
-            Spacer()
-            if let selection {
-                Text(selection.lowerBound == selection.upperBound ? "L\(selection.lowerBound)" :
-                     "L\(selection.lowerBound)–\(selection.upperBound)").lineLimit(1)
-                Button { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(selectedText(), forType: .string) }
-                    label: { Image(systemName: "doc.on.doc") }.help("Copy selected lines")
-                Button(attachedSelection == nil ? "Attach lines…" : "Edit excerpt…") { attachSelection() }
-                    .disabled(model.busy)
+                .menuStyle(.borderlessButton).fixedSize()
             }
+        }
+        .controlSize(.small)
+    }
+
+    private func selectionActions(_ range: ClosedRange<Int>, reader: ScrollViewProxy) -> some View {
+        HStack {
+            let label = range.lowerBound == range.upperBound
+                ? "L\(range.lowerBound)" : "L\(range.lowerBound)–\(range.upperBound)"
+            Button(label) {
+                showSelection(range.lowerBound, reader)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(FlightDeck.accent)
+            .help("Show selected lines")
+            Spacer()
+            Button {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(selectedText(), forType: .string)
+            } label: { Image(systemName: "doc.on.doc") }
+            .help("Copy selected lines")
+            Button(attachedSelection == nil ? "Attach lines…" : "Edit excerpt…") { attachSelection() }
+                .disabled(model.busy)
         }
         .padding(.horizontal, 12).frame(height: 34).controlSize(.small)
     }

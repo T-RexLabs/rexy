@@ -50,6 +50,9 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | 56 | Know which copy I shared. | Two folders contain Menu.tsx. Refer to one file and quote the other. Revisit the selection, add a comment and check the draft after someone edits the source. |
 | 57 | Fit the context to my question. | Your selection makes the message too large. Keep your question and comment, send a file reference instead of the code, and check the message before sending. |
 | 20 | Make room for the task. | Give the site more space, check your notes and return to the conversation. |
+| 63 | Find my place in a busy workspace. | Open eight files including two with the same name. Return to this chat after using another one, narrow the workspace and reopen Rexy. Identify the current file and switch to the other copy. |
+| 64 | Keep reading while switching tools. | Select a passage, read further down and check another tab. Return to your place, expand the file and restore chat. Close and reopen the file. Find your selection and continue your draft. |
+| 65 | Navigate files from the keyboard. | Reach a tab outside the visible group, cycle in both directions, close it and bring it back. Check the tab order, which file is active and what Rexy can change. |
 
 ## Decide and iterate
 

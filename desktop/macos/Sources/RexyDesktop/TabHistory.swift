@@ -2,11 +2,18 @@ import AppKit
 import RexyClient
 import SwiftUI
 
+/// Only line numbers are stored. A newly opened preview reads the file again.
+struct FilePosition: Codable, Equatable {
+    var topLine: Int?
+    var selection: ClosedRange<Int>?
+}
+
 struct SavedTab: Codable, Equatable {
     let kind: String
     var value: String?
     var selected = false
     var linkedPreview: Bool?
+    var position: FilePosition?
 
     @MainActor
     init(_ tab: WorkspaceTab, root: URL) {
@@ -47,6 +54,7 @@ extension WorkspaceTabs {
             // A file outside the project must not become an empty Files pane.
             if case .files(.some) = tab.content, saved.value == nil { return nil }
             saved.selected = tab.id == active.id
+            saved.position = filePosition(in: tab.id)
             return saved
         }
         var retained: [SavedTab] = []

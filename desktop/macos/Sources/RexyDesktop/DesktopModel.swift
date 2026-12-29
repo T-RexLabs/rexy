@@ -117,8 +117,25 @@ final class DesktopModel: ObservableObject {
         layout = layout == .chat ? .split : .chat
     }
 
+    // Expanding the workspace removes the composer and its AppKit field editor.
+    private var expandedSelection: (session: String, range: NSRange)?
+
     func toggleWorkspaceFocus() {
+        if layout != .workspace {
+            expandedSelection = nil
+            if let sessionID, let editor = NSApp.keyWindow?.firstResponder as? NSTextView,
+               editor.isEditable, !editor.hasMarkedText(), editor.string == draft {
+                expandedSelection = (sessionID, editor.selectedRange())
+            }
+        }
         layout = layout == .workspace ? .split : .workspace
+    }
+
+    func takeComposerSelection() -> NSRange? {
+        defer { expandedSelection = nil }
+        guard let saved = expandedSelection, saved.session == sessionID,
+              NSMaxRange(saved.range) <= draft.utf16.count else { return nil }
+        return saved.range
     }
     var searchFocus: SearchFocus?
     @Published var searchMode: SearchMode?

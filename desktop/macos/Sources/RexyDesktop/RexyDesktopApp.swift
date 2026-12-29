@@ -68,13 +68,7 @@ struct RexyDesktopApp: App {
                 CommandButton(model: model, command: .workspace, inMenuBar: true)
                 CommandButton(model: model, command: .address, inMenuBar: true)
                 Menu("Go to Tab") {
-                    ForEach(Array(model.tabs.items.prefix(9).enumerated()), id: \.element.id) { index, tab in
-                        Button(model.tabs.title(for: tab)) {
-                            model.revealWorkspace()
-                            model.tabs.select(tab)
-                        }
-                        .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
-                    }
+                    WorkspaceTabList(model: model, shortcuts: true)
                 }
                 CommandButton(model: model, command: .next, inMenuBar: true)
                 CommandButton(model: model, command: .previous, inMenuBar: true)
@@ -140,8 +134,8 @@ struct WorkspaceWindow: View {
         .onChange(of: model.tabs.active.id) {
             if model.tabs.items.isEmpty { model.layout = .chat; model.composerRequest = UUID() }
             model.review.showingDraft = false
-            model.saveTabs()
         }
+        .onChange(of: model.tabs.items.map(\.id) + [model.tabs.active.id]) { model.saveTabs() }
         .onChange(of: model.layout) { model.saveTabs() }
         .sheet(item: $model.searchMode, onDismiss: finishSearch) { mode in
             SearchSheet(mode: mode, archive: archive) { result in

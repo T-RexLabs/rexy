@@ -69,18 +69,26 @@ final class WorkspaceTabs {
     }
     private(set) var lineRequest: LineRequest?
     private enum Closed { case page(URL), addressDraft(String), file(URL?), app, changes }
-    private var closed: [Closed] = []
+    private var closed: [(content: Closed, index: Int, position: FilePosition?)] = []
     var projectSearch = ProjectSearch()
     var fileRevision = UUID()
     private(set) var recentFiles: [URL] = []
-    @ObservationIgnored private var selections: [UUID: ClosedRange<Int>] = [:]
+    @ObservationIgnored private var positions: [UUID: FilePosition] = [:]
+    var treeOverride: Bool?
 
-    func rememberSelection(_ lines: ClosedRange<Int>, in tabID: UUID) {
-        guard active.id == tabID, case .files = active.content else { return }
-        selections[tabID] = lines
+    func rememberSelection(_ lines: ClosedRange<Int>?, in tabID: UUID) {
+        guard active.id == tabID, case .files(.some) = active.content else { return }
+        positions[tabID, default: FilePosition()].selection = lines
     }
 
-    func previousSelection(in tabID: UUID) -> ClosedRange<Int>? { selections[tabID] }
+    func rememberTopLine(_ line: Int?, in tabID: UUID) {
+        guard active.id == tabID, case .files(.some) = active.content else { return }
+        positions[tabID, default: FilePosition()].topLine = line
+    }
+
+    func filePosition(in tabID: UUID) -> FilePosition? { positions[tabID] }
+
+    func previousSelection(in tabID: UUID) -> ClosedRange<Int>? { positions[tabID]?.selection }
 
     func title(for tab: WorkspaceTab) -> String {
         guard case .files(let file?) = tab.content else { return tab.title }
@@ -169,8 +177,9 @@ final class WorkspaceTabs {
 
     @discardableResult
     func reopen() -> String? {
-        guard let content = closed.popLast() else { return nil }
-        switch content {
+        guard let entry = closed.popLast() else { return nil }
+        let count = items.count
+        switch entry.content {
         case .page(let url): newBrowser(url)
         case .addressDraft(let text): newBrowser().address = text
         case .file(let url):
@@ -181,11 +190,18 @@ final class WorkspaceTabs {
         case .app: show(.app)
         case .changes: show(.changes)
         }
+        // Reopening an already open file should just focus its current view.
+        if items.count > count {
+            positions[active.id] = entry.position
+            let index = min(entry.index, items.count - 1)
+            reorder(active.id, to: items[index].id)
+        }
         return nil
     }
 
     func restore(_ entries: [SavedTab], root: URL) {
         var next: [WorkspaceTab] = []
+        var restored: [UUID: FilePosition] = [:]
         var files: [URL?: Int] = [:]
         var selection = 0
         for entry in entries.prefix(Self.restorationLimit) {
@@ -216,6 +232,7 @@ final class WorkspaceTabs {
                 }
                 files[file] = next.count
                 tab = WorkspaceTab(content: .files(file))
+                if file != nil { restored[tab.id] = entry.position }
             case "app": tab = WorkspaceTab(content: .app)
             case "changes": tab = WorkspaceTab(content: .changes)
             default: continue
@@ -224,6 +241,7 @@ final class WorkspaceTabs {
         }
         guard !next.isEmpty else { return }
         shutDown()
+        positions = restored
         items = next
         active = next[min(selection, next.count - 1)]
     }
@@ -365,23 +383,24 @@ final class WorkspaceTabs {
 
     func close(_ tab: WorkspaceTab) {
         guard let index = items.firstIndex(where: { $0.id == tab.id }) else { return }
+        let content: Closed
         switch tab.content {
         case .browser(let browser):
             if browser.pageLoaded, let url = browser.webView.url,
                BrowserModel.allowed(url), browser.address == url.absoluteString {
-                closed.append(.page(url))
+                content = .page(url)
             } else {
-                closed.append(.addressDraft(browser.address))
+                content = .addressDraft(browser.address)
             }
             browser.close()
-        case .files(let url): closed.append(.file(url))
-        case .changes: closed.append(.changes)
-        case .app: closed.append(.app)
+        case .files(let url): content = .file(url)
+        case .changes: content = .changes
+        case .app: content = .app
         }
+        closed.append((content, index, positions.removeValue(forKey: tab.id)))
         if closed.count > 16 { closed.removeFirst() }
         if case .changes = tab.content { patch = nil }
         if case .app = tab.content { appWindow.stop() }
-        selections[tab.id] = nil
         items.remove(at: index)
         if items.isEmpty {
             active = WorkspaceTab(content: .files(nil))
@@ -392,7 +411,7 @@ final class WorkspaceTabs {
 
     func shutDown() {
         projectSearch = ProjectSearch()
-        selections.removeAll()
+        positions.removeAll()
         recentFiles.removeAll()
         lineRequest = nil
         appWindow.stop()
