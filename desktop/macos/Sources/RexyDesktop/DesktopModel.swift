@@ -490,7 +490,7 @@ final class DesktopModel: ObservableObject {
             if let requested {
                 select(requested, showReview: showReview)
             } else if let history = projects[url.path], let sessionID,
-                      history.legacyExclusions.contains(sessionID) || history.hidden.contains(sessionID) || history.archived.contains(sessionID) || history.relocated?.contains(sessionID) == true {
+                      history.hidden.contains(sessionID) || history.archived.contains(sessionID) || history.relocated?.contains(sessionID) == true {
                 let connection = activeConnection ?? (offline ? "offline" : "configured")
                 select(history.preferredSession(in: sessions, connection: connection) ?? UUID().uuidString)
             }
@@ -787,7 +787,7 @@ final class DesktopModel: ObservableObject {
         let source = draftKey(url, connectionKey)
         let target = draftKey(url, connection)
         let candidates = history.rows.filter { row in
-            row.id != sessionID && row.activity == nil && !history.legacyExclusions.contains(row.id) &&
+            row.id != sessionID && row.activity == nil &&
             !history.hidden.contains(row.id) && history.relocated?.contains(row.id) != true &&
             !history.isIncoming(row.id) && history.movedTitles?[row.id] == nil
         }

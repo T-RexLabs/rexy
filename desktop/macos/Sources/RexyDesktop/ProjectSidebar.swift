@@ -79,7 +79,6 @@ extension DesktopModel {
         merged.pinned.formUnion(previous.pinned)
         merged.archived.formUnion(previous.archived)
         merged.hidden.formUnion(previous.hidden)
-        merged.mergeLegacyExclusions(from: previous)
         merged.favorite = merged.favorite || previous.favorite
         merged.projectName = merged.projectName ?? previous.projectName
         return merged

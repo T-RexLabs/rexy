@@ -34,17 +34,6 @@ public struct ProjectHistory: Codable, Equatable, Sendable {
     public var archived: Set<String> = []
     public var hidden: Set<String> = []
     public var removedFromSidebar: Bool?
-    // Read old preferences without restoring or destroying previously hidden
-    // conversations on upgrade. Delete never adds an ID to this collection.
-    private var trash: [String: Set<String>]?
-    public var legacyExclusions: Set<String> { trash?[connectionKey] ?? [] }
-
-    public mutating func mergeLegacyExclusions(from previous: Self) {
-        for (connection, ids) in previous.trash ?? [:] {
-            if trash == nil { trash = [:] }
-            trash?[connection, default: []].formUnion(ids)
-        }
-    }
 
     public mutating func forget(_ id: String, connection: String) {
         pending?[connection]?.incoming.removeAll { $0.id == id }
@@ -128,8 +117,8 @@ public struct ProjectHistory: Codable, Equatable, Sendable {
     /// Only the live catalog can confirm that a saved conversation still exists.
     public func preferredSession(in sessions: [Session], connection: String) -> String? {
         var fallback: String?
-        let deleted = trash?[connection] ?? []
-        for session in sessions where !deleted.contains(session.id) && !hidden.contains(session.id) && !archived.contains(session.id) && relocated?.contains(session.id) != true {
+        for session in sessions where !hidden.contains(session.id) && !archived.contains(session.id) &&
+            relocated?.contains(session.id) != true {
             if connectionKey == connection, session.id == lastSession { return session.id }
             if fallback == nil { fallback = session.id }
         }
@@ -167,7 +156,7 @@ public struct ProjectHistory: Codable, Equatable, Sendable {
 
     public func visible(search: String, archive: Bool, matching: Set<String> = []) -> [Row] {
         let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matches = rows.filter { !legacyExclusions.contains($0.id) && relocated?.contains($0.id) != true && !hidden.contains($0.id) && archived.contains($0.id) == archive &&
+        let matches = rows.filter { relocated?.contains($0.id) != true && !hidden.contains($0.id) && archived.contains($0.id) == archive &&
             (term.isEmpty || matching.contains($0.id) || $0.name.localizedStandardContains(term)) }
         return matches.filter { pinned.contains($0.id) } + matches.filter { !pinned.contains($0.id) }
     }
