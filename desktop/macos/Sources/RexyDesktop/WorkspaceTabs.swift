@@ -70,6 +70,8 @@ final class WorkspaceTabs {
     private(set) var lineRequest: LineRequest?
     private enum Closed { case page(URL), addressDraft(String), file(URL?), app, changes }
     private var closed: [Closed] = []
+    var projectSearch = ProjectSearch()
+    var fileRevision = UUID()
     private(set) var recentFiles: [URL] = []
     @ObservationIgnored private var selections: [UUID: ClosedRange<Int>] = [:]
 
@@ -233,6 +235,7 @@ final class WorkspaceTabs {
     }
 
     func leaveProject() {
+        projectSearch = ProjectSearch()
         patch = nil
         lineRequest = nil
         for tab in items {
@@ -388,6 +391,7 @@ final class WorkspaceTabs {
     }
 
     func shutDown() {
+        projectSearch = ProjectSearch()
         selections.removeAll()
         recentFiles.removeAll()
         lineRequest = nil

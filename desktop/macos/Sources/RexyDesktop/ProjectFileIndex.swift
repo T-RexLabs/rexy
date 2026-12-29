@@ -5,6 +5,7 @@ struct ProjectFileTarget {
     let root: URL
     let path: String
     let line: Int?
+    var search: ProjectSearch?
 
     // A result can outlive a rename, a symlink change or the current project.
     func resolve(in project: URL?) -> URL? {
@@ -18,10 +19,16 @@ struct ProjectFileTarget {
 
 extension DesktopModel {
     func openProjectFile(_ target: ProjectFileTarget) {
-        guard DesktopCommand.quickOpen.info(self).enabled,
+        let command: DesktopCommand = target.search == nil ? .quickOpen : .findInProject
+        guard command.info(self).enabled,
               let file = target.resolve(in: root) else {
             error = "This file is no longer available in the current project."
             return
+        }
+        if let search = target.search {
+            tabs.projectSearch = search
+            // A visible tab may still show the version from before a disk edit.
+            if commandFile == file { tabs.fileRevision = UUID() }
         }
         revealWorkspace()
         tabs.showFile(file, lines: target.line.map { $0...$0 })
@@ -87,40 +94,10 @@ struct ProjectFileIndex: Sendable {
 
     let entries: [Entry]
     let partial: Bool
-    private static let ignored: Set<String> = ["node_modules", "target", "build", "vendor", "dist", "DerivedData"]
 
     static func scan(_ root: URL, limit: Int = 50_000) async throws -> Self {
-        guard root.isFileURL, Workspace.projectRoot(root).path == root.path else {
-            throw CocoaError(.fileReadNoPermission)
-        }
-        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
-        var partial = false
-        guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: Array(keys),
-            options: [.skipsHiddenFiles, .skipsPackageDescendants], errorHandler: { _, _ in
-                partial = true
-                return true
-            }) else { throw CocoaError(.fileReadNoPermission) }
-        var entries: [Entry] = []
-        var count = 0
-        while let file = walker.nextObject() as? URL {
-            try Task.checkCancellation()
-            count += 1
-            if count > limit { partial = true; break }
-            guard let info = try? file.resourceValues(forKeys: keys) else {
-                partial = true
-                walker.skipDescendants()
-                continue
-            }
-            if info.isSymbolicLink == true { continue }
-            if info.isDirectory == true {
-                if ignored.contains(file.lastPathComponent) { walker.skipDescendants() }
-            } else if info.isRegularFile == true {
-                // Foundation can enumerate /var as /private/var. Use the walker's
-                // depth for the relative path and resolve it again before opening.
-                entries.append(Entry(file.pathComponents.suffix(walker.level).joined(separator: "/")))
-            }
-        }
-        return Self(entries: entries, partial: partial)
+        let files = try await ProjectFiles.scan(root, limit: limit)
+        return Self(entries: files.paths.map(Entry.init), partial: files.partial)
     }
 
     struct Results: Sendable {

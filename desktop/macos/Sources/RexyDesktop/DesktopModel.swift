@@ -77,7 +77,6 @@ final class DesktopModel: ObservableObject {
     @Published private(set) var progress: String?
     @Published private(set) var stopping = false
     var generating: Bool { progress != nil }
-    @Published var sourceQuery: SourceQuery?
     @Published var suggestActions = false
     @Published var options = ComposerOptions()
     @Published private(set) var repository: GitProject?

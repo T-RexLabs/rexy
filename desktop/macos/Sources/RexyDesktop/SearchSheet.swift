@@ -1,4 +1,5 @@
 import SwiftUI
+import RexyClient
 
 // AppKit can leave the window itself focused after a sheet closes. Keep the
 // input control, since a shared field editor can move to another text field.
@@ -35,6 +36,7 @@ struct SearchSheet: View {
     let archive: Bool
     let open: (Destination) -> Void
     @State private var commandQuery = ""
+    @State private var initialSearch: ProjectSearch?
 
     var body: some View {
         Group {
@@ -48,21 +50,30 @@ struct SearchSheet: View {
                 CommandPalette(query: commandQuery) { command in
                     switch command {
                     case .search: mode = .conversations
-                    case .quickOpen:
+                    case .quickOpen, .findInProject:
                         guard command.info(model).enabled else { return }
                         model.recordCommand(command)
-                        mode = .files
+                        mode = command == .quickOpen ? .files : .projectText
                     default: open(.command(command))
                     }
                 }
             case .files:
                 if model.hasProject, let root = model.root {
-                    QuickOpen(root: root) { open(.file($0)) }.id(root)
+                    QuickOpen(root: root, findText: { text in
+                        initialSearch = ProjectSearch(text: text)
+                        mode = .projectText
+                    }) { open(.file($0)) }.id(root)
+                }
+            case .projectText:
+                if model.hasProject, let root = model.root {
+                    FindInProject(root: root, initial: initialSearch ?? model.tabs.projectSearch) {
+                        open(.file($0))
+                    }.id(root)
                 }
             }
         }
         .buttonStyle(.plain)
-        .frame(width: 664, height: mode == .files ? 358 : 490)
+        .frame(width: 664, height: mode == .files || mode == .projectText ? 358 : 490)
         .background(FlightDeck.field)
         .foregroundStyle(FlightDeck.text)
     }

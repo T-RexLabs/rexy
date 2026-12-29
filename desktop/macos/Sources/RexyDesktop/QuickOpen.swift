@@ -3,6 +3,7 @@ import SwiftUI
 struct QuickOpen: View {
     @EnvironmentObject private var model: DesktopModel
     let root: URL
+    let findText: (String) -> Void
     let open: (ProjectFileTarget) -> Void
     @State private var text = ""
     @FocusState private var focused: Bool
@@ -81,8 +82,19 @@ struct QuickOpen: View {
         let items = rows
         let current = selected ?? items.first?.id
         if items.isEmpty {
-            placeholder(searched != query.lookup ? "Searching…" : index?.entries.isEmpty == true ?
-                        "No project files" : "No matching files")
+            VStack(spacing: 10) {
+                if searched != query.lookup {
+                    Text("Searching…")
+                } else if index?.entries.isEmpty == true {
+                    Text("No project files")
+                } else {
+                    Text("No matching files")
+                    Button("Find in Project…") { findText(text) }
+                        .foregroundStyle(FlightDeck.accent)
+                }
+            }
+            .foregroundStyle(FlightDeck.muted)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             let opened = Set(openFiles)
             let visited = Set(model.tabs.recentFiles.compactMap(relative))

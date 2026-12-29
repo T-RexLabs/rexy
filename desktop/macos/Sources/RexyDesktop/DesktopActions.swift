@@ -3,7 +3,7 @@ import SwiftUI
 
 extension DesktopModel {
     func execute(_ action: DesktopAction) {
-        guard !busy, let root else { return }
+        guard !busy, root != nil else { return }
         switch action {
         case .web(let url): follow(url)
         case .file(let path): openSource(path, at: nil)
@@ -12,7 +12,9 @@ extension DesktopModel {
                 error = "Move this chat to a project to inspect its files."
                 return
             }
-            sourceQuery = SourceQuery(text: value, root: root)
+            guard DesktopCommand.findInProject.info(self).enabled else { return }
+            tabs.projectSearch = ProjectSearch(text: value)
+            runCommand(.findInProject)
         case .review:
             requestProposal()
         case .select(let selector):
@@ -54,39 +56,5 @@ extension DesktopModel {
         }
         revealWorkspace()
         tabs.showFile(url, lines: line.map { $0...$0 })
-    }
-}
-
-struct SourceQuery: Identifiable {
-    let id = UUID()
-    let text: String
-    let root: URL
-}
-
-struct SourceResults: View {
-    @EnvironmentObject private var model: DesktopModel
-    let query: SourceQuery
-    @State private var results: [DesktopAction.Match]?
-
-    var body: some View {
-        VStack(alignment: .leading) {
-            Text("Find source").font(FlightDeck.TypeScale.title)
-            Text(verbatim: query.text).lineLimit(2).foregroundStyle(FlightDeck.inlineCode)
-            if let results {
-                if results.isEmpty {
-                    Text("No match in the scanned source files. Try a shorter phrase or ask Rexy.")
-                }
-                List(results) { match in
-                    Button("\(match.id) · L\(match.line)") {
-                        model.sourceQuery = nil
-                        model.openSource(match.id, at: match.line)
-                    }.buttonStyle(.plain)
-                }
-            } else { ProgressView() }
-            Spacer()
-            Button("Close") { model.sourceQuery = nil }.keyboardShortcut(.cancelAction)
-        }
-        .padding(20).frame(width: 500, height: 360)
-        .task(id: query.id) { results = await DesktopAction.sources(containing: query.text, in: query.root) }
     }
 }

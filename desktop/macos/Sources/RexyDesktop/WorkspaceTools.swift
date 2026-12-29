@@ -13,6 +13,7 @@ struct WorkspaceTools: View {
         ProjectFilesCommand()
         if model.hasProject {
             CommandButton(model: model, command: .quickOpen)
+            CommandButton(model: model, command: .findInProject)
             CommandButton(model: model, command: .openFile)
         }
         CommandButton(model: model, command: .appWindow, label: "App Window")

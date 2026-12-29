@@ -42,6 +42,15 @@ struct FilePane: View {
                     .accessibilityLabel("Reveal file in Finder")
                 }
                 Spacer()
+                if model.hasProject {
+                    Button { model.runCommand(.findInProject) } label: {
+                        Image(systemName: "text.magnifyingglass")
+                    }
+                    .buttonStyle(.plain)
+                    .help("Find in Project (⇧⌘F)")
+                    .accessibilityLabel("Find in Project")
+                    .disabled(!DesktopCommand.findInProject.info(model).enabled)
+                }
                 Button("Open File…") { model.runCommand(.openFile) }
             }
             .padding(.horizontal, 12).frame(height: 44)
@@ -53,6 +62,7 @@ struct FilePane: View {
                 }
                 if let file {
                     TextPreview(file: file, diff: ["diff", "patch"].contains(file.pathExtension), tabID: tabID)
+                        .id(model.tabs.fileRevision)
                 } else if model.root == nil {
                     ContentUnavailableView("Open a text file", systemImage: "doc.text",
                         description: Text("Open a project to browse its files."))

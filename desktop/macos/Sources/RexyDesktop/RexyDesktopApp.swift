@@ -62,6 +62,7 @@ struct RexyDesktopApp: App {
             CommandMenu("Workspace") {
                 CommandButton(model: model, command: .palette, inMenuBar: true)
                 CommandButton(model: model, command: .search, inMenuBar: true)
+                CommandButton(model: model, command: .findInProject, inMenuBar: true)
                 Divider()
                 CommandButton(model: model, command: .sidebar, inMenuBar: true)
                 CommandButton(model: model, command: .workspace, inMenuBar: true)
@@ -160,7 +161,6 @@ struct WorkspaceWindow: View {
         .sheet(isPresented: $model.showingProviders, onDismiss: model.finishSetup) {
             ProviderSetup().environmentObject(model)
         }
-        .sheet(item: $model.sourceQuery) { query in SourceResults(query: query).environmentObject(model) }
         .sheet(item: Binding(get: { model.review.preparing }, set: { model.review.preparing = $0 }), onDismiss: {
             if !model.busy { model.composerRequest = UUID() }
         }) { ProposalSheet(previous: $0) }

@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum SearchMode: String, Identifiable {
-    case conversations, commands, files
+    case conversations, commands, files, projectText
     var id: String { rawValue }
 }
 
@@ -10,7 +10,7 @@ enum SearchMode: String, Identifiable {
 enum DesktopCommand: String, CaseIterable, Identifiable {
     case palette, search, newChat, rename, move, attach, goal, plan, compose
     case reconnect, resume, retry, pause
-    case openProject, newProject, provider, offline, configuration, files, quickOpen, openFile, find, revealFile
+    case openProject, newProject, provider, offline, configuration, files, quickOpen, findInProject, openFile, find, revealFile
     case changes, annotations, preview, browser, address, annotate, reload, phone, desktop
     case appWindow, sidebar, workspace, expand, reopen, close, next, previous
 
@@ -90,6 +90,9 @@ enum DesktopCommand: String, CaseIterable, Identifiable {
         case .offline: return Info(.project, "Open Test Project Offline…", "folder", enabled: ready)
         case .configuration: return Info(.project, "Use Rexy Configuration…", "gearshape", enabled: ready)
         case .files: return Info(.project, "Project Files", "folder", "browse explorer tree", enabled: project)
+        case .findInProject:
+            return Info(.project, "Find in Project…", "text.magnifyingglass", "search text contents across files source",
+                        .init("f", modifiers: shift), enabled: project && !model.editingWebNote)
         case .quickOpen:
             return Info(.project, "Quick Open…", "doc.text.magnifyingglass", "find file search path jump to line",
                         .init("p"), enabled: project && !model.editingWebNote)
@@ -159,6 +162,7 @@ extension DesktopModel {
         case .palette: presentSearch(.commands)
         case .search: presentSearch(.conversations)
         case .quickOpen: presentSearch(.files)
+        case .findInProject: presentSearch(.projectText)
         case .newChat: newChat()
         case .rename: renameTitle = title; renameChat = activeChat
         case .move: pickProject(move: true)
