@@ -162,7 +162,9 @@ struct DiffReview: View {
                     Text("−\(diff.deletions)").foregroundStyle(FlightDeck.error)
                 }
             }
-            if let original = edit.undoOf {
+            if let ids = edit.undoEdits {
+                Text("Reverses \(ids.count) edits from one request").foregroundStyle(FlightDeck.muted)
+            } else if let original = edit.undoOf {
                 Text("Reverses edit #\(original)").foregroundStyle(FlightDeck.muted)
             }
             if let source = review.sources[edit.id],

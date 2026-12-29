@@ -221,6 +221,23 @@ impl Ledger {
         Ok(())
     }
 
+    // Compare the entire request with the latest applications. Proposals
+    // approved out of order must be reversed in application order.
+    pub(super) fn latest_applications(
+        &self,
+        session: &str,
+        count: u16,
+    ) -> rusqlite::Result<Vec<i64>> {
+        let mut query = self.connection.prepare(
+            "SELECT id FROM edits WHERE session = ?1 AND state = 'applied' AND instr(action, ?2) != 1
+             ORDER BY resolved_at DESC, id DESC LIMIT ?3",
+        )?;
+        let rows = query.query_map(params![session, super::PROPOSAL_ACTION, count], |row| {
+            row.get(0)
+        })?;
+        rows.collect()
+    }
+
     pub(super) fn list(&self, session: &str) -> rusqlite::Result<Vec<EditSummary>> {
         let sql = format!(
             "SELECT {SUMMARY} FROM edits WHERE session = ?1 AND instr(action, ?2) != 1
@@ -329,6 +346,18 @@ fn summary(row: &Row<'_>) -> rusqlite::Result<EditSummary> {
         digest: row.get(2)?,
         state,
         detail: row.get(4)?,
+        undo_edits: row
+            .get_ref(5)?
+            .as_str()?
+            .strip_prefix("desktop-undo-request-")
+            .and_then(|rest| rest.split_once('-'))
+            .and_then(|(ids, _)| {
+                ids.split('.')
+                    .map(str::parse)
+                    .collect::<Result<Vec<_>, _>>()
+                    .ok()
+            })
+            .unwrap_or_default(),
         undo_of: row
             .get_ref(5)?
             .as_str()?

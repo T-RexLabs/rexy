@@ -1,6 +1,28 @@
 import RexyClient
 import SwiftUI
 
+struct RequestUndoButton: View {
+    @EnvironmentObject private var model: DesktopModel
+    let request: Int64
+
+    var body: some View {
+        let review = model.review
+        if review.access != .readOnly, let group = review.requestUndo(request) {
+            let action = review.access == .review
+                ? (group.redo ? "Propose redo" : "Propose undo")
+                : (group.redo ? "Redo" : "Undo")
+            let stale = group.edits.contains { review.changedOutside.contains($0.path) }
+            Button { model.undoEdit(group.target) } label: {
+                Label("\(action) \(group.edits.count) edits",
+                      systemImage: group.redo ? "arrow.uturn.forward" : "arrow.uturn.backward")
+            }
+            .disabled(!model.canUndoEdit || stale)
+            .help(stale ? "The files changed. Refresh the comparison in Summary."
+                  : "\(action) all edits from this request")
+        }
+    }
+}
+
 struct UndoEditButton: View {
     @EnvironmentObject private var model: DesktopModel
     let edit: EditSummary
@@ -11,11 +33,15 @@ struct UndoEditButton: View {
             let action = model.review.access == .review
                 ? (reversal.undone ? "Propose redo" : "Propose undo")
                 : (reversal.undone ? "Redo" : "Undo")
+            let grouped = reversal.target.id != edit.id && model.review.items.contains {
+                $0.state == .applied && $0.undoEdits?.contains(edit.id) == true
+            }
             Button { model.undoEdit(UndoTarget(edit: reversal.target)) } label: {
                 Label(action, systemImage: reversal.undone ? "arrow.uturn.forward" : "arrow.uturn.backward")
             }
-            .disabled(!model.canUndoEdit || model.review.changedOutside.contains(edit.path))
-            .help(model.review.changedOutside.contains(edit.path)
+            .disabled(grouped || !model.canUndoEdit || model.review.changedOutside.contains(edit.path))
+            .help(grouped ? "Use the conversation to reverse these edits together." :
+                  model.review.changedOutside.contains(edit.path)
                   ? "The file changed. Refresh the comparison in Summary."
                   : "\(action) #\(edit.id) · \(edit.path)")
             .accessibilityLabel("\(action) edit #\(edit.id)")

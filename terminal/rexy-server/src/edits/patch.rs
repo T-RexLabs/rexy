@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const INVALID: &str = "invalid_patch";
 const SIZE_LIMIT: &str = "patch_exceeds_16384_bytes_split_into_smaller_patches";
 const FILE_LIMIT: &str = "patch_exceeds_8_files_split_into_smaller_patches";
-const MAX_FILES: usize = 8;
+pub(super) const MAX_FILES: usize = 8;
 const MAX_PATCH_BYTES: usize = 16 * 1024;
 const MISSING_ANCHOR: [&str; 32] = indexed_codes!("patch_anchor_must_match_a_full_line_hunk_");
 const AMBIGUOUS_ANCHOR: [&str; 32] = indexed_codes!("patch_anchor_not_unique_hunk_");

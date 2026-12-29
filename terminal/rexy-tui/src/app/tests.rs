@@ -200,6 +200,7 @@ fn lua_commands_read_the_transcript_and_edits() -> io::Result<()> {
     }
     app.edits.update(vec![rexy_protocol::EditSummary {
         undo_of: None,
+        undo_edits: Vec::new(),
         id: 4,
         path: "src/main.rs".into(),
         digest: "d".into(),

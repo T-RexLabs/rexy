@@ -169,6 +169,7 @@ struct ConversationView: View {
                             ForEach(model.review.linkedEdits(for: request.sequence)) { edit in
                                 DecisionCard(request: request.sequence, editID: edit.id)
                             }
+                            RequestUndoButton(request: request.sequence)
                         }
                     }
                     if let progress = model.progress {
@@ -505,7 +506,7 @@ private struct DecisionCard: View {
                     .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
                 }
                 .buttonStyle(.plain)
-                if edit.state == .applied,
+                if edit.state == .applied, model.review.requestUndo(request) == nil,
                    model.review.reversal(of: edit).target.id == model.review.items.first(where: { $0.state == .applied })?.id {
                     UndoEditButton(edit: edit)
                 }

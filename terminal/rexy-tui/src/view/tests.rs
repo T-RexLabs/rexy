@@ -2800,5 +2800,6 @@ fn pending_edit(id: i64, path: &str, digest: String) -> rexy_protocol::EditSumma
         state: rexy_protocol::EditState::Pending,
         detail: None,
         undo_of: None,
+        undo_edits: Vec::new(),
     }
 }

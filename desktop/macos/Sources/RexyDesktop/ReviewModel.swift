@@ -64,7 +64,10 @@ final class ReviewModel {
     func reversal(of edit: EditSummary) -> (target: EditSummary, undone: Bool) {
         var target = edit
         var undone = false
-        while let next = items.first(where: { $0.undoOf == target.id && $0.id > target.id && $0.state == .applied }) {
+        while let next = items.first(where: {
+            $0.state == .applied && $0.id > target.id &&
+                ($0.undoOf == target.id || $0.undoEdits?.contains(target.id) == true)
+        }) {
             target = next
             undone.toggle()
         }
@@ -97,6 +100,22 @@ final class ReviewModel {
 
     func linkedEdits(for request: Int64) -> [EditSummary] {
         items.filter { sources[$0.id] == request }
+    }
+
+    // A follow-up reversal is one recorded group. Redo that group once,
+    // even when the original request changed the same file several times.
+    func requestUndo(_ request: Int64) -> (target: UndoTarget, edits: [EditSummary], redo: Bool)? {
+        let edits = linkedEdits(for: request).filter { $0.state == .applied }
+        guard edits.count > 1, let first = edits.first,
+              let latest = items.first(where: { $0.state == .applied }) else { return nil }
+        let current = reversal(of: first)
+        guard latest.id == current.target.id else { return nil }
+        if current.target.id == first.id {
+            guard edits.allSatisfy({ reversal(of: $0).target.id == $0.id }) else { return nil }
+            return (UndoTarget(source: request, edits: edits), edits, false)
+        }
+        guard edits.allSatisfy({ reversal(of: $0).target.id == latest.id }) else { return nil }
+        return (UndoTarget(edit: latest), edits, current.undone)
     }
 
     func requested(_ id: String, revising parent: EditSummary?) {

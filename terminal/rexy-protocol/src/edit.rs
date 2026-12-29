@@ -49,6 +49,9 @@ pub struct EditSummary {
     /// Original edit reversed by this operator action, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undo_of: Option<i64>,
+    /// All original edits reversed together by a request-level undo.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub undo_edits: Vec<i64>,
 }
 
 /// A bounded page of edits with recorded attribution to a task.

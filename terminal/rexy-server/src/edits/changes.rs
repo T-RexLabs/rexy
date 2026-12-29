@@ -30,6 +30,25 @@ fn text(image: Option<&Image>) -> &str {
     image.map_or("", |file| file.text.as_str())
 }
 
+// Visit newest first. An intervening outside change breaks the chain,
+// even if the latest file still matches the recorded result.
+fn combine_inverse(files: &mut BTreeMap<String, Patch>, plan: &Plan) -> bool {
+    for patch in plan.files().iter().rev() {
+        if let Some(inverse) = files.get_mut(&patch.path) {
+            if inverse.after != patch.after {
+                return false;
+            }
+            inverse.after.clone_from(&patch.before);
+        } else {
+            if files.len() == super::patch::MAX_FILES {
+                return false;
+            }
+            files.insert(patch.path.clone(), reverse(patch));
+        }
+    }
+    true
+}
+
 impl Change {
     // Bind block indices to the actual rendered diff as well as both images.
     // A different diff after a timeout must never reverse the wrong block.
@@ -156,6 +175,40 @@ impl Edits {
         Ok(json!(result))
     }
 
+    fn request_inverse(
+        &self,
+        session: &str,
+        source: i64,
+        ids: &[i64],
+    ) -> Result<Option<Plan>, crate::Failure> {
+        let task = self.task_list(session, source, None)?;
+        let applied = task
+            .edits
+            .iter()
+            .filter(|edit| edit.state == EditState::Applied);
+        if task.before.is_some() || !applied.map(|edit| edit.id).eq(ids.iter().copied()) {
+            return Ok(None);
+        }
+        let latest = self
+            .ledger
+            .latest_applications(session, u16::try_from(ids.len())?)?;
+        if latest.len() != ids.len() || !latest.iter().all(|id| ids.contains(id)) {
+            return Ok(None);
+        }
+
+        let mut files = BTreeMap::new();
+        for id in latest {
+            let Some(edit) = self.ledger.ordinary_edit(session, id)? else {
+                return Ok(None);
+            };
+            if !self.same_checkout(id)? || !combine_inverse(&mut files, &edit.plan) {
+                return Ok(None);
+            }
+        }
+        files.retain(|_, patch| patch.before != patch.after);
+        Ok((!files.is_empty()).then(|| Plan::Group(files.into_values().collect())))
+    }
+
     fn inverse(
         &self,
         session: &str,
@@ -163,6 +216,7 @@ impl Edits {
         base: &Value,
     ) -> Result<Option<Plan>, crate::Failure> {
         match target {
+            UndoTarget::Request { source, ids } => self.request_inverse(session, *source, ids),
             UndoTarget::Edit { id, digest } => {
                 let Some(edit) = self.ledger.ordinary_edit(session, *id)? else {
                     return Ok(None);
@@ -208,6 +262,13 @@ impl Edits {
         }
         let action = match target {
             UndoTarget::Edit { id, .. } => format!("desktop-undo-edit-{id}-{session}-{request}"),
+            UndoTarget::Request { ids, .. } => {
+                if !(2..=32).contains(&ids.len()) || ids.iter().any(|id| *id <= 0) {
+                    return Ok(Err(UNAVAILABLE));
+                }
+                let keys = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(".");
+                format!("desktop-undo-request-{keys}-{session}-{request}")
+            }
             UndoTarget::File { .. } => format!("desktop-undo-file-{session}-{request}"),
         };
         let Some(_lock) = self.try_lock()? else {
@@ -246,6 +307,34 @@ impl Edits {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_undo_keeps_the_earliest_image_and_refuses_gaps() {
+        let image = |s: &str| {
+            Some(Image {
+                text: s.to_owned(),
+                executable: false,
+            })
+        };
+        let change = |path: &str, before: &str, after: &str| {
+            Plan::Single(Patch {
+                path: path.into(),
+                before: image(before),
+                after: image(after),
+            })
+        };
+        let mut files = BTreeMap::new();
+        assert!(combine_inverse(&mut files, &change("a", "second", "third")));
+        assert!(combine_inverse(&mut files, &change("b", "old", "new")));
+        assert!(!combine_inverse(
+            &mut files,
+            &change("a", "first", "external")
+        ));
+        assert!(combine_inverse(&mut files, &change("a", "first", "second")));
+        assert_eq!(files.len(), 2);
+        assert_eq!(files["a"].before, image("third"));
+        assert_eq!(files["a"].after, image("first"));
+    }
 
     #[test]
     fn a_partial_reversal_preserves_other_blocks_and_line_endings() -> Result<(), crate::Failure> {

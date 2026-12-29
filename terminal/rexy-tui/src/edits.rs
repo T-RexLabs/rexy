@@ -389,6 +389,7 @@ mod tests {
     fn summary(id: i64, state: EditState) -> EditSummary {
         EditSummary {
             undo_of: None,
+            undo_edits: Vec::new(),
             id,
             state,
             path: "file.txt".into(),

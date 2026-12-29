@@ -5453,3 +5453,76 @@ fn review_provider_can_only_inspect_and_stage_the_requested_patch() -> Result<()
     assert!(!workspace.join("page.html").exists());
     Ok(())
 }
+
+#[test]
+fn desktop_request_undo_checks_both_files_before_reversing_either() -> Result<(), Failure> {
+    use sha2::{Digest, Sha256};
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("site");
+    fs::create_dir(&workspace)?;
+    let paths = ["index.html", "site.css"];
+    for path in paths {
+        fs::write(workspace.join(path), "before")?;
+    }
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()),
+    )?;
+    let (_server, mut call) = connect_configured(root.path(), &workspace, &config, false, |cmd| {
+        cmd.env("REXY_DESKTOP", "1");
+    })?;
+    call("initialize", json!({"version": VERSION}))?;
+    call("session.open", json!({"session":"shared"}))?;
+    for mode in ["plan", "edit_files"] {
+        call("session.mode", json!({"session":"shared","mode": mode}))?;
+    }
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"both","text":"Edit the heading and style."}),
+    )?;
+    for path in paths {
+        let (socket, _, _) = read_provider_request(&listener)?;
+        let edit = json!({"finish":"turn_tools","calls":[{"name":"workspace.edit","arguments":{
+            "path":path,"revision":format!("{:x}", Sha256::digest("before")),
+            "content":"after","preview":false}}]});
+        write_openai_stream(socket, "openai-fixture", &edit.to_string())?;
+    }
+    let (socket, _, _) = read_provider_request(&listener)?;
+    write_openai_stream(
+        socket,
+        "openai-fixture",
+        &json!({"finish":"reply","text":"Updated both."}).to_string(),
+    )?;
+    let page = wait_for_reply(&mut call, "Updated both.")?;
+    let source = page["events"]
+        .as_array()
+        .and_then(|events| events.iter().find(|e| e["kind"] == "user"))
+        .ok_or("Missing owner message")?["sequence"]
+        .clone();
+    let ids = json!([page["edits"][0]["id"], page["edits"][1]["id"]]);
+    let undo = |source: &Value| {
+        json!({"session":"shared","target":{"kind":"request","source":source,"ids":ids},
+        "request":"12345678901234567890123456789012"})
+    };
+    for path in paths {
+        assert_eq!(fs::read_to_string(workspace.join(path))?, "after");
+    }
+    assert!(call("edit.undo", undo(&json!(9999))).is_err());
+    let style = workspace.join("site.css");
+    fs::write(&style, "external")?;
+    assert!(call("edit.undo", undo(&source)).is_err());
+    assert_eq!(fs::read_to_string(workspace.join("index.html"))?, "after");
+    assert_eq!(fs::read_to_string(&style)?, "external");
+    fs::write(&style, "after")?;
+    let receipt = call("edit.undo", undo(&source))?;
+    assert_eq!(call("edit.undo", undo(&source))?, receipt);
+    for path in paths {
+        assert_eq!(fs::read_to_string(workspace.join(path))?, "before");
+    }
+    let result = call("session.events", json!({"session":"shared","after":0}))?;
+    assert_eq!(result["edits"][0]["undo_edits"], ids);
+    Ok(())
+}

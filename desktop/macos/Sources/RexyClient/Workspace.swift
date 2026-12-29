@@ -259,8 +259,20 @@ public struct UndoTarget: Encodable, Sendable {
     let kind: String
     let id: Int64?
     let path: String?
-    let digest: String
+    let digest: String?
     let section: Int?
+    private(set) var source: Int64?
+    private(set) var ids: [Int64]?
+
+    public init(source: Int64, edits: [EditSummary]) {
+        kind = "request"
+        self.source = source
+        ids = edits.map(\.id)
+        id = nil
+        path = nil
+        digest = nil
+        section = nil
+    }
 
     public init(edit: EditSummary) {
         kind = "edit"

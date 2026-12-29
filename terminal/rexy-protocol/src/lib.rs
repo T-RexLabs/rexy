@@ -1537,6 +1537,13 @@ pub enum UndoTarget {
         /// Immutable edit digest.
         digest: String,
     },
+    /// Reverse all applied edits attributed to one desktop message.
+    Request {
+        /// Sequence of the owner message in this session.
+        source: i64,
+        /// Immutable ledger IDs shown in chat, newest first.
+        ids: Vec<i64>,
+    },
     /// Revert a file or a single block in the conversation comparison.
     File {
         /// Project-relative file from edit.changes.
