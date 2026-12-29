@@ -22,6 +22,34 @@ final class ConversationExperienceTests: XCTestCase {
         XCTAssertTrue(AssistantText.sourceLinks(in: standalone).isEmpty)
     }
 
+    func testQueueIsBoundToOneReplyAndUnchangedOutgoingContext() throws {
+        var transcript = Transcript()
+        let followUp = QueuedFollowUp(source: 1, text: "Next", images: ["one"], access: .readOnly,
+                                      model: "test", connection: "account")
+        func ready(_ text: String = "Next", images: [String] = ["one"], access: FileAccess = .readOnly,
+                   model: String = "test", connection: String = "account") -> Bool {
+            followUp.canDeliver(after: transcript, text: text, images: images, access: access,
+                                model: model, connection: connection)
+        }
+        transcript.receive(try page("""
+        {"events":[{"kind":"user","sequence":1},{"kind":"suspended","sequence":2}],"through":2,"more":false}
+        """))
+        XCTAssertFalse(ready())
+        transcript.receive(try page("""
+        {"events":[{"kind":"assistant","sequence":3}],"through":3,"more":false}
+        """))
+        XCTAssertTrue(ready())
+        XCTAssertFalse(ready("Changed"))
+        XCTAssertFalse(ready(images: []))
+        XCTAssertFalse(ready(access: .editFiles))
+        XCTAssertFalse(ready(model: "other"))
+        XCTAssertFalse(ready(connection: "other"))
+        transcript.receive(try page("""
+        {"events":[{"kind":"user","sequence":4},{"kind":"assistant","sequence":5}],"through":5,"more":false}
+        """))
+        XCTAssertFalse(ready())
+    }
+
     func testLiveProgressDoesNotRequireReplyTextAndPauseOverridesStaleWork() throws {
         let waiting = try page("""
         {"events":[],"through":1,"more":false,"activity":{"work":{"step":"waiting_for_model"}}}

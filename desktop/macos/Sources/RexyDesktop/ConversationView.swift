@@ -334,7 +334,7 @@ struct ConversationView: View {
     private var composer: some View {
         let bytes = model.message.trimmingCharacters(in: .whitespacesAndNewlines).utf8.count
         let canSend = !model.editingWebNote && !model.disconnected && !model.paused &&
-            !model.generating && (1...4096).contains(bytes)
+            !model.stopping && (1...4096).contains(bytes)
         return VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
                 ComposerChips(editingGoal: $editingGoal)
@@ -363,11 +363,13 @@ struct ConversationView: View {
                             return .handled
                         }
                         if key.phase == .down && canSend && !model.busy {
-                            model.send()
+                            if model.generating { model.queueFollowUp() }
+                            else { model.send() }
                         }
                         return .handled
                     }
-                    .help(model.generating || model.paused ? "Your follow-up stays here until you send it" :
+                    .help(model.generating ? "Return to queue after this reply · Editing cancels the queue" :
+                          model.paused ? "Resume the current request before sending a follow-up" :
                           "Return to send · Shift Return for a new line")
                     .task(id: model.sessionID) {
                         await Task.yield()
@@ -401,6 +403,18 @@ struct ConversationView: View {
                     if !model.localDraft { ModelMenu() }
                     Spacer(minLength: 0)
                     if model.generating {
+                        if model.followUp != nil {
+                            Button { model.cancelFollowUp() } label: {
+                                Label("Queued", systemImage: "xmark.circle.fill")
+                                    .foregroundStyle(FlightDeck.accent)
+                            }
+                            .accessibilityLabel("Cancel queued follow-up")
+                            .help("Cancel delivery and keep the draft")
+                        } else if bytes > 0 {
+                            Button("Queue") { model.queueFollowUp() }
+                                .disabled(!canSend)
+                                .help("Send after this reply (Return)")
+                        }
                         Button { model.stopGeneration() } label: {
                             Image(systemName: "stop.fill").frame(width: 30, height: 30)
                                 .foregroundStyle(FlightDeck.background)

@@ -66,14 +66,19 @@ final class DesktopModel: ObservableObject {
         return catalog.choices.models.filter { !$0.id.isEmpty }
     }
     @Published var error: String?
-    @Published var draft = ""
+    @Published private(set) var followUp: QueuedFollowUp?
+    @Published var draft = "" {
+        didSet { if draft != oldValue { cancelFollowUp() } }
+    }
     @Published private(set) var paused = false
     @Published private(set) var progress: String?
     @Published private(set) var stopping = false
     var generating: Bool { progress != nil }
     @Published var sourceQuery: SourceQuery?
     @Published var suggestActions = false
-    @Published var options = ComposerOptions()
+    @Published var options = ComposerOptions() {
+        didSet { if options != oldValue { cancelFollowUp() } }
+    }
     @Published private(set) var repository: GitProject?
     @Published private(set) var inputTokens: Int?
     @Published private(set) var tokenLimit: Int?
@@ -81,7 +86,9 @@ final class DesktopModel: ObservableObject {
     @Published private(set) var pendingReviews: [PendingReview]?
     var pendingInWorktree: Bool? { pendingReviews.map { !$0.isEmpty } }
     private var gitTask: Task<Void, Never>?
-    @Published var annotations: [Annotation] = []
+    @Published var annotations: [Annotation] = [] {
+        didSet { cancelFollowUp() }
+    }
     @Published var editor: Annotation?
     @Published var review = ReviewModel()
     @Published var proposing = false
@@ -844,6 +851,7 @@ final class DesktopModel: ObservableObject {
     }
 
     private func activate(_ initial: Initial, on server: Workspace) {
+        cancelFollowUp()
         cancelModelRefresh()
         let id = initial.session
         if messageLocation?.session != id || messageLocation?.project != root?.path { messageLocation = nil }
@@ -913,6 +921,7 @@ final class DesktopModel: ObservableObject {
                             self.refreshGit()
                         }
                     }
+                    if !page.more, page.progress == nil { self?.deliverFollowUp() }
                     if page.events.contains(where: { $0.kind == "ended" || $0.kind == "assistant" }) {
                         let refreshed = try? await server.sessions()
                         if !Task.isCancelled, let refreshed { self?.sessions = refreshed }
@@ -927,6 +936,7 @@ final class DesktopModel: ObservableObject {
                 } catch {
                     guard !Task.isCancelled else { return }
                     self?.cancelModelRefresh()
+                    self?.cancelFollowUp()
                     self?.connectionIssue = error.localizedDescription
                     self?.progress = nil
                     self?.stopping = false
@@ -1051,6 +1061,37 @@ final class DesktopModel: ObservableObject {
         }
     }
 
+    func queueFollowUp() {
+        guard generating, !stopping, !paused, !busy, !disconnected, followUp == nil,
+              let source = transcript.messages.last(where: { $0.kind == "user" }) else { return }
+        guard !tabs.hasUnfinishedNote else {
+            error = "Save or cancel the open page note before queuing."
+            return
+        }
+        let text = message
+        let images = annotations.compactMap(\.image)
+        do {
+            _ = try Prompt(text, images: images)
+            followUp = QueuedFollowUp(source: source.sequence, text: text, images: images,
+                                      access: review.access, model: catalog?.choices.current,
+                                      connection: activeConnection)
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func cancelFollowUp() {
+        if followUp != nil { followUp = nil }
+    }
+
+    private func deliverFollowUp() {
+        guard let followUp else { return }
+        cancelFollowUp()
+        guard !paused, !stopping, !busy, !disconnected, !showingProviders, !tabs.hasUnfinishedNote,
+              followUp.canDeliver(after: transcript, text: message, images: annotations.compactMap(\.image),
+                                  access: review.access, model: catalog?.choices.current,
+                                  connection: activeConnection) else { return }
+        send()
+    }
+
     func resumeGeneration() {
         let failure = providerFailure
         guard !disconnected, let workspace, let sessionID, paused || failure != nil, !busy else { return }
@@ -1072,6 +1113,7 @@ final class DesktopModel: ObservableObject {
 
     func stopGeneration() {
         guard !disconnected, generating, !stopping, let workspace, let sessionID else { return }
+        cancelFollowUp()
         stopping = true
         Task {
             do {
