@@ -9,6 +9,8 @@ struct ConversationView: View {
 
     @FocusState private var composing: Bool
     @State private var positionedSession: String?
+    @State private var following = true
+    @State private var lastFrame: CGRect?
     @State private var editingGoal = false
     @State private var preparing: Event?
     @AppStorage("desktop.bodySize") private var bodySize = FlightDeck.TypeScale.Conversation.defaultSize
@@ -36,38 +38,8 @@ struct ConversationView: View {
                 } else {
                     transcript
                 }
-                if let failure = model.providerFailure {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(failure.needsProviderSignIn
-                             ? "Check your provider credentials, then retry the request."
-                             : "The provider stopped the request.")
-                            .foregroundStyle(FlightDeck.warning)
-                            .fixedSize(horizontal: false, vertical: true)
-                        HStack {
-                            if failure.needsProviderSignIn {
-                                Button(model.activeConnection == nil ? "Reload Configuration" : "Connect Provider…") {
-                                    model.repairProvider()
-                                }
-                            }
-                            Spacer()
-                            Button("Retry") { model.resumeGeneration() }
-                                .help("Retry the previous request without sending the draft")
-                        }
-                        .disabled(model.busy)
-                    }
-                    .padding(12)
-                }
-                if let issue = model.connectionIssue {
-                    HStack {
-                        Text("Disconnected. Your draft is still here.")
-                            .foregroundStyle(FlightDeck.warning)
-                            .help(issue)
-                        Spacer()
-                        Button("Reconnect") { model.reconnect() }
-                            .disabled(model.busy)
-                    }
-                    .padding(12)
-                } else if model.review.pending > 0 && !showingPendingEdit {
+                RequestRecovery()
+                if !model.disconnected && model.review.pending > 0 && !showingPendingEdit {
                     Button { model.showEdits() } label: {
                         HStack {
                             Image(systemName: "arrow.triangle.branch")
@@ -90,7 +62,9 @@ struct ConversationView: View {
         .sheet(isPresented: $editingGoal) {
             ChatGoalEditor(goal: model.options.goal).environmentObject(model)
         }
-        .sheet(item: $preparing) { request in
+        .sheet(item: $preparing, onDismiss: {
+            if !model.busy { model.composerRequest = UUID() }
+        }) { request in
             ProposalSheet(previous: request)
         }
     }
@@ -161,11 +135,11 @@ struct ConversationView: View {
 
     private var transcript: some View {
         GeometryReader { viewport in
-            messages(minHeight: viewport.size.height)
+            messages(viewport: viewport.size)
         }
     }
 
-    private func messages(minHeight: CGFloat) -> some View {
+    private func messages(viewport: CGSize) -> some View {
         ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 18) {
@@ -175,12 +149,16 @@ struct ConversationView: View {
                         let request = ConversationRow.reviewRequest(at: index, in: rows)
                         Group {
                             if row.first.kind == "assistant" {
-                                let operations = index > 0 ? rows[index - 1].operations : []
-                                reply(row.first, operations: operations, request: request, latest: index == rows.count - 1)
-                            } else if row.operations.isEmpty {
+                                let hadTools = index > 0 && !rows[index - 1].operations.isEmpty
+                                reply(row.first, hadTools: hadTools, request: request, latest: index == rows.count - 1)
+                            } else if !row.operations.isEmpty {
+                                VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
+                                    RexyWordmark()
+                                    ActivityRow(events: row.operations)
+                                }
+                            } else if row.first.kind != "suspended" || index != rows.count - 1 ||
+                                        (!model.paused && model.providerFailure == nil && !model.disconnected) {
                                 message(row.first)
-                            } else if index + 1 == rows.count || rows[index + 1].first.kind != "assistant" {
-                                ActivityRow(events: row.operations)
                             }
                         }
                         .background {
@@ -199,37 +177,82 @@ struct ConversationView: View {
                             }
                         }
                     }
-                    if let draft = model.transcript.draft {
-                        HStack(alignment: .top) {
-                            RexyWorkingMark()
-                            Text(verbatim: draft).foregroundStyle(FlightDeck.muted)
+                    if let progress = model.progress {
+                        VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
+                            if rows.last?.first.kind != "tool" { RexyWordmark() }
+                            if let draft = model.transcript.draft, !draft.isEmpty {
+                                AssistantText(text: draft, fonts: fonts, streaming: true)
+                            }
+                            if model.stopping || model.transcript.draft?.isEmpty != false {
+                                HStack(spacing: 8) {
+                                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                                    Text(model.stopping ? "Pausing…" : progress)
+                                }
+                                .foregroundStyle(FlightDeck.muted)
+                                .font(FlightDeck.TypeScale.secondary)
+                            }
                         }
                     }
                     Color.clear.frame(height: 1).id("end")
                 }
-                .padding(FlightDeck.Spacing.transcript)
-                // Short conversations start at the top even with a bottom scroll anchor.
-                .frame(maxWidth: 820, minHeight: minHeight, alignment: .topLeading)
+                .padding([.top, .horizontal], FlightDeck.Spacing.transcript)
+                // Short conversations start at the top.
+                .frame(maxWidth: 820, minHeight: viewport.height, alignment: .topLeading)
                 .frame(maxWidth: .infinity)
                 .lineSpacing(fonts.lineSpacing)
                 .font(fonts.body)
                 .textSelection(.enabled)
+                .onGeometryChange(for: CGRect.self) { proxy in
+                    proxy.frame(in: .scrollView)
+                } action: { frame in
+                    // A growing response changes the bottom edge. Only moving up leaves follow mode.
+                    if frame.maxY <= viewport.height + 8 {
+                        following = true
+                    } else if let lastFrame, frame.width == lastFrame.width,
+                              frame.minY > lastFrame.minY + 0.5 {
+                        following = false
+                    }
+                    lastFrame = frame
+                }
             }
-            .defaultScrollAnchor(.bottom)
-            // Clearing a filter removes the highlight without moving the reader.
+            .onChange(of: model.sending) {
+                if model.sending && !model.paused && model.providerFailure == nil { following = true }
+            }
+            .overlay(alignment: .bottom) {
+                if !following {
+                    Button {
+                        model.messageLocation = nil
+                        following = true
+                        reader.scrollTo("end", anchor: .bottom)
+                    } label: {
+                        Image(systemName: "arrow.down")
+                            .frame(width: 30, height: 30)
+                            .background(FlightDeck.panel, in: Circle())
+                            .overlay(Circle().strokeBorder(FlightDeck.line.opacity(0.5)))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Jump to latest")
+                    .accessibilityLabel("Jump to latest")
+                    .padding(.bottom, 8)
+                }
+            }
+            .onChange(of: model.sessionID) {
+                lastFrame = nil
+                following = true
+            }
             .onChange(of: model.messageLocation) {
                 if let target = model.messageLocation, target.session == model.sessionID {
                     reader.scrollTo(target.sequence, anchor: .center)
                 }
             }
-            .task(id: ScrollTarget(last: model.transcript.messages.last?.sequence,
+            .task(id: ScrollTarget(viewport: viewport, last: model.transcript.messages.last?.sequence,
                                    draft: model.transcript.draft?.utf8.count,
-                                   reviewing: model.review.pending > 0)) {
+                                   progress: model.progress, reviewing: model.review.pending > 0)) {
                 await Task.yield()
                 guard !Task.isCancelled else { return }
                 if let target = model.messageLocation, target.session == model.sessionID {
                     reader.scrollTo(target.sequence, anchor: .center)
-                } else {
+                } else if following {
                     reader.scrollTo("end", anchor: .bottom)
                 }
             }
@@ -266,15 +289,20 @@ struct ConversationView: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
             }
         default:
-            Text(event.detail ?? event.reason ?? "Session paused")
-                .foregroundStyle(FlightDeck.warning)
+            if let detail = event.detail ?? event.reason {
+                DisclosureGroup(event.interruption) {
+                    Text(verbatim: detail).foregroundStyle(FlightDeck.muted)
+                }
+                .font(FlightDeck.TypeScale.secondary)
+            } else {
+                Text(event.interruption).foregroundStyle(FlightDeck.warning)
+            }
         }
     }
 
-    private func reply(_ event: Event, operations: [Event], request: Event?, latest: Bool) -> some View {
+    private func reply(_ event: Event, hadTools: Bool, request: Event?, latest: Bool) -> some View {
         VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
-            RexyWordmark().foregroundStyle(FlightDeck.text)
-            if !operations.isEmpty { ActivityRow(events: operations) }
+            if !hadTools { RexyWordmark().foregroundStyle(FlightDeck.text) }
             AssistantText(text: event.text ?? "", fonts: fonts,
                           hasReview: request.map { !model.review.linkedEdits(for: $0.sequence).isEmpty } ?? false)
             HStack(spacing: 12) {
@@ -313,7 +341,8 @@ struct ConversationView: View {
 
     private var composer: some View {
         let bytes = model.message.trimmingCharacters(in: .whitespacesAndNewlines).utf8.count
-        let canSend = !model.editingWebNote && !model.disconnected && (1...4096).contains(bytes)
+        let canSend = !model.editingWebNote && !model.disconnected && !model.paused &&
+            !model.generating && (1...4096).contains(bytes)
         return VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
                 ComposerChips(editingGoal: $editingGoal)
@@ -329,7 +358,8 @@ struct ConversationView: View {
                         }
                     }.disabled(model.editingWebNote)
                 }
-                ConversationField(prompt: "Ask Rexy or describe a change…", text: $model.draft)
+                ConversationField(prompt: model.generating || model.paused ? "Draft a follow-up…" : "Ask Rexy or describe a change…",
+                                  text: $model.draft)
                     .focused($composing)
                     .onKeyPress(keys: [.return], phases: [.down, .repeat]) { key in
                         guard composing, key.modifiers.intersection([.command, .control, .option]).isEmpty,
@@ -340,12 +370,13 @@ struct ConversationView: View {
                             editor.insertText("\n", replacementRange: editor.selectedRange())
                             return .handled
                         }
-                        if key.phase == .down && canSend && !model.busy && !model.generating && !model.paused {
+                        if key.phase == .down && canSend && !model.busy {
                             model.send()
                         }
                         return .handled
                     }
-                    .help("Return to send · Shift Return for a new line")
+                    .help(model.generating || model.paused ? "Your follow-up stays here until you send it" :
+                          "Return to send · Shift Return for a new line")
                     .task(id: model.sessionID) {
                         await Task.yield()
                         guard !Task.isCancelled, !model.editingWebNote, model.transcript.messages.isEmpty else { return }
@@ -364,7 +395,11 @@ struct ConversationView: View {
                             editor.setSelectedRange(NSRange(location: length, length: 0))
                         }
                     }
-                    .onChange(of: model.composerRequest) { composing = true }
+                    .onChange(of: model.composerRequest) {
+                        // Returning from Resume or a sheet can select the entire unsent follow-up.
+                        if !composing { positionedSession = nil }
+                        composing = true
+                    }
                     .lineLimit(2...8)
                     .onPasteCommand(of: [.image]) { _ in model.pasteImage() }
                     .padding(.horizontal, 5).padding(.vertical, 6)
@@ -373,40 +408,37 @@ struct ConversationView: View {
                         .frame(width: 24, height: 24)
                     if !model.localDraft { ModelMenu() }
                     Spacer(minLength: 0)
-                    if model.paused {
-                        Button { model.resumeGeneration() } label: {
-                            Label("Resume", systemImage: "play.fill").foregroundStyle(FlightDeck.accent)
-                        }.help("Resume the paused request without sending the draft")
-                    } else if model.generating {
+                    if model.generating {
                         Button { model.stopGeneration() } label: {
                             Image(systemName: "stop.fill").frame(width: 30, height: 30)
                                 .foregroundStyle(FlightDeck.background)
                                 .background(FlightDeck.accent, in: Circle())
                         }
-                        .help("Stop generation").accessibilityLabel("Stop generation")
+                        .help("Pause this request").accessibilityLabel("Stop generation")
+                        .disabled(model.stopping)
                     } else if model.localDraft {
                         Button("Connect to send") { model.setupProvider(for: model.root) }
                             .foregroundStyle(FlightDeck.accent)
                             .keyboardShortcut(.return, modifiers: .command)
-                    } else {
-                    Button { model.send() } label: {
-                        if model.sending {
-                            ProgressView().controlSize(.small).frame(width: 28, height: 28)
-                                .accessibilityLabel("Sending")
-                        } else {
-                            Image(systemName: "paperplane")
-                                .rotationEffect(.degrees(45))
-                                .font(FlightDeck.TypeScale.icon.weight(.medium))
-                                .foregroundStyle(FlightDeck.background)
-                                .frame(width: 30, height: 30)
-                                .background(FlightDeck.accent, in: Circle())
+                    } else if !model.paused {
+                        Button { model.send() } label: {
+                            if model.sending {
+                                ProgressView().controlSize(.small).frame(width: 28, height: 28)
+                                    .accessibilityLabel("Sending")
+                            } else {
+                                Image(systemName: "paperplane")
+                                    .rotationEffect(.degrees(45))
+                                    .font(FlightDeck.TypeScale.icon.weight(.medium))
+                                    .foregroundStyle(FlightDeck.background)
+                                    .frame(width: 30, height: 30)
+                                    .background(FlightDeck.accent, in: Circle())
+                            }
                         }
-                    }
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(!canSend || model.sending)
-                    .help(bytes > 4096 ? "Shorten your message to send" :
-                        "Send message (Return)")
-                    .accessibilityLabel("Send message")
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .disabled(!canSend || model.sending)
+                        .help(bytes > 4096 ? "Shorten your message to send" :
+                            "Send message (Return)")
+                        .accessibilityLabel("Send message")
                     }
                 }
                 .foregroundStyle(FlightDeck.muted)
@@ -486,38 +518,11 @@ private struct DecisionCard: View {
 }
 
 private struct ScrollTarget: Equatable {
+    let viewport: CGSize
     let last: Int64?
     let draft: Int?
+    let progress: String?
     let reviewing: Bool
-}
-
-private struct ActivityRow: View {
-    let events: [Event]
-    private static let titles = ["workspace.read": "Read file", "workspace.search": "Searched project",
-                                 "workspace.list": "Listed files", "workspace.apply_patch": "Prepared patch",
-                                 "workspace.edit": "Prepared edit", "workspace.replace": "Prepared replacement"]
-    private var summary: String {
-        let reads = events.filter { $0.name == "workspace.read" }.count
-        let edits = events.filter { ["workspace.edit", "workspace.replace", "workspace.apply_patch"].contains($0.name) }.count
-        if reads + edits == events.count {
-            var labels: [String] = []
-            if reads > 0 { labels.append(reads == 1 ? "1 file read" : "\(reads) file reads") }
-            if edits > 0 { labels.append(edits == 1 ? "1 edit request" : "\(edits) edit requests") }
-            return labels.joined(separator: " · ")
-        }
-        return "Workspace activity · \(events.count)"
-    }
-
-    var body: some View {
-        DisclosureGroup {
-            ForEach(events) { event in
-                let name = event.name ?? "Tool"
-                Text(Self.titles[name] ?? name).help(name)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        } label: { Label(summary, systemImage: "checklist") }
-        .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
-    }
 }
 
 private struct ChatStart: View {

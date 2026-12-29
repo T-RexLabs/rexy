@@ -10,8 +10,9 @@ struct DiffReview: View {
         VStack(spacing: 0) {
             if review.waiting != nil {
                 HStack {
-                    ProgressView().controlSize(.small)
-                    Text(model.paused ? "Request paused" : "Waiting for Rexy’s proposal…")
+                    if !model.paused && !model.disconnected { ProgressView().controlSize(.small) }
+                    Text(model.disconnected ? "Disconnected" : model.paused ? "Request paused" :
+                         model.stopping ? "Pausing…" : model.progress ?? "Waiting for Rexy’s proposal…")
                     Spacer()
                     if model.layout == .workspace {
                         Button("Show chat") { model.revealConversation() }
@@ -20,6 +21,7 @@ struct DiffReview: View {
                         } else if model.generating {
                             Button("Stop") { model.stopGeneration() }
                                 .accessibilityLabel("Stop generation")
+                                .disabled(model.stopping)
                         }
                     }
                 }

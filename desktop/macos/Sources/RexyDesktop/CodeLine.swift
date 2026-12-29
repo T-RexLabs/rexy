@@ -93,6 +93,33 @@ enum TranscriptProse {
         }
     }
 
+    struct ListItem: Equatable {
+        let marker: String
+        let text: String
+    }
+
+    /// Keep mixed prose, indented code and continuation lines intact.
+    static func list(_ text: String) -> [ListItem]? {
+        let lines = text.components(separatedBy: "\n")
+        guard lines.count > 1 else { return nil }
+        var result: [ListItem] = []
+        for line in lines {
+            guard let space = line.firstIndex(of: " "), space != line.startIndex else { return nil }
+            let prefix = line[..<space]
+            let marker: String
+            if prefix == "-" || prefix == "*" {
+                marker = "•"
+            } else if (2...4).contains(prefix.count), prefix.last == ".",
+                      prefix.dropLast().allSatisfy({ $0.isASCII && $0.isNumber }) {
+                marker = String(prefix)
+            } else { return nil }
+            let item = String(line[line.index(after: space)...])
+            guard !item.isEmpty else { return nil }
+            result.append(ListItem(marker: marker, text: item))
+        }
+        return result
+    }
+
     private static func cells(_ line: String) -> [String]? {
         let row = line.trimmingCharacters(in: .whitespaces)
         guard row.hasPrefix("|"), row.hasSuffix("|"), !row.contains("\\|") else { return nil }
@@ -107,6 +134,7 @@ struct AssistantText: View {
     let text: String
     let fonts: FlightDeck.TypeScale.Conversation
     var hasReview = false
+    var streaming = false
 
     var body: some View {
         let sections = text.components(separatedBy: "```")
@@ -115,14 +143,17 @@ struct AssistantText: View {
                 let blocks = TranscriptProse.blocks(sections[i])
                 ForEach(blocks.indices, id: \.self) { index in
                     switch blocks[index] {
-                    case .text(let value): paragraph(value)
+                    case .text(let value): prose(value)
                     case .table(let rows): table(rows)
                     }
                 }
             } else if let end = sections[i].firstIndex(of: "\n") {
                 let language = String(sections[i][..<end]).lowercased()
                 let source = String(sections[i][sections[i].index(after: end)...])
-                if language == "rexy", let action = DesktopAction(source) {
+                if streaming {
+                    // Partial actions must never be executable. Highlight code only when complete.
+                    if language != "rexy" { Text(verbatim: source).font(fonts.code) }
+                } else if language == "rexy", let action = DesktopAction(source) {
                     // The linked decision or Prepare changes below the reply handles an
                     // already submitted request. Never ask for a new attachment there.
                     if action != .review || (!hasReview && model.proposalIssue == nil) {
@@ -140,20 +171,31 @@ struct AssistantText: View {
         }
     }
 
-    private func paragraph(_ value: String) -> some View {
-        let rendered = Self.render(value, fonts: fonts, projectLinks: model.hasProject)
-        return Text(rendered)
-            .tint(FlightDeck.inlineCode)
-            .accessibilityActions {
-                ForEach(Self.sourceLinks(in: rendered), id: \.self) { link in
-                    let line = link.fragment.map { ":\($0)" } ?? ""
-                    Button("Open \(link.path.dropFirst())\(line)") { model.follow(link) }
+    @ViewBuilder
+    private func prose(_ value: String) -> some View {
+        if let items = TranscriptProse.list(value) {
+            // Grid merges the entire list into a single accessibility label on macOS.
+            let markerSize = items.map(\.marker.count).max() ?? 1
+            VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
+                ForEach(items.indices, id: \.self) { i in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(verbatim: items[i].marker)
+                            .foregroundStyle(FlightDeck.muted)
+                            .monospacedDigit()
+                            .frame(width: CGFloat(markerSize) * fonts.size * 0.65, alignment: .trailing)
+                        paragraph(items[i].text)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityElement(children: .contain)
+                    }
                 }
             }
-            .environment(\.openURL, OpenURLAction { url in
-                model.follow(url)
-                return .handled
-            })
+        } else { paragraph(value) }
+    }
+
+    private func paragraph(_ value: String) -> some View {
+        let project = !streaming && model.hasProject ? model.root : nil
+        let rendered = Self.render(value, fonts: fonts, projectLinks: project != nil)
+        return ReplyParagraph(rendered: rendered, project: project)
     }
 
     private func table(_ rows: [[String]]) -> some View {
@@ -181,6 +223,16 @@ struct AssistantText: View {
         }
     }
 
+    static func checkLinks(in paragraph: AttributedString, available: Set<URL>) -> AttributedString {
+        var result = paragraph
+        for run in paragraph.runs {
+            guard let link = run.link, link.scheme == "rexy-file", !available.contains(link) else { continue }
+            result[run.range].link = nil
+            result[run.range].underlineStyle = nil
+        }
+        return result
+    }
+
     static func sourceLinks(in paragraph: AttributedString) -> [URL] {
         var seen = Set<URL>()
         return paragraph.runs.compactMap { run in
@@ -205,15 +257,60 @@ struct AssistantText: View {
                 part[run.range].font = fonts.code
                 part[run.range].foregroundColor = FlightDeck.inlineCode
                 part[run.range].backgroundColor = FlightDeck.field
-                let link = WorkspaceReference.link(value).flatMap { url in
-                    url.scheme == "rexy-file" && !projectLinks ? nil : url
-                }
-                part[run.range].link = link
-                if link != nil { part[run.range].underlineStyle = .single }
+                // A citation and the quoted line can share a single inline code span.
+                let citation = value.range(of: #"^[^:\n]+:[1-9][0-9]*(?=\s+[—–-]\s+)"#, options: .regularExpression)
+                let target = citation.map { String(value[$0]) } ?? value
+                guard let link = WorkspaceReference.link(target),
+                      projectLinks || link.scheme != "rexy-file" else { continue }
+                let start = run.range.lowerBound
+                let end = part.characters.index(start, offsetBy: target.count)
+                part[start..<end].link = link
+                part[start..<end].underlineStyle = .single
             }
             result += part
         }
         return result
+    }
+}
+
+/// Only decorate project references that resolve to readable files. Recheck on open.
+private struct ReplyParagraph: View {
+    @EnvironmentObject private var model: DesktopModel
+    let rendered: AttributedString
+    let project: URL?
+    @State private var available = Set<URL>()
+
+    private struct Lookup: Equatable {
+        let project: URL?
+        let revision: UUID
+        let links: [URL]
+    }
+
+    var body: some View {
+        let links = AssistantText.sourceLinks(in: rendered)
+        let lookup = Lookup(project: project, revision: model.diskRevision, links: links)
+        Text(AssistantText.checkLinks(in: rendered, available: available))
+            .tint(FlightDeck.inlineCode)
+            .task(id: lookup) {
+                guard let project, !links.isEmpty else {
+                    if !available.isEmpty { available = [] }
+                    return
+                }
+                let valid = await Task.detached {
+                    Set(links.filter { WorkspaceReference.file(String($0.path.dropFirst()), root: project) != nil })
+                }.value
+                if !Task.isCancelled { available = valid }
+            }
+            .accessibilityActions {
+                ForEach(links.filter(available.contains), id: \.self) { link in
+                    let line = link.fragment.map { ":\($0)" } ?? ""
+                    Button("Open \(link.path.dropFirst())\(line)") { model.follow(link) }
+                }
+            }
+            .environment(\.openURL, OpenURLAction { url in
+                model.follow(url)
+                return .handled
+            })
     }
 }
 

@@ -32,6 +32,8 @@ extension DesktopModel {
 
     var proposalIssue: String? {
         if disconnected { return "Reconnect before proposing changes." }
+        if paused { return "Resume the paused request before proposing changes." }
+        if generating { return "Wait for the current response before proposing changes." }
         if localDraft { return "Connect a provider to propose changes." }
         if !hasProject && sessionID != nil { return "Choose a project to propose changes." }
         if annotations.isEmpty { return "Attach a target or file to review first." }

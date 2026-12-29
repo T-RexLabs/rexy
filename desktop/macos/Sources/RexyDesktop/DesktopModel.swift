@@ -67,7 +67,9 @@ final class DesktopModel: ObservableObject {
     @Published var error: String?
     @Published var draft = ""
     @Published private(set) var paused = false
-    @Published private(set) var generating = false
+    @Published private(set) var progress: String?
+    @Published private(set) var stopping = false
+    var generating: Bool { progress != nil }
     @Published var sourceQuery: SourceQuery?
     @Published var suggestActions = false
     @Published var options = ComposerOptions()
@@ -835,7 +837,8 @@ final class DesktopModel: ObservableObject {
         catalog = initial.catalog
         connectionIssue = nil
         error = archiveUnreadable ? "Couldn’t restore local drafts. The saved copy is unchanged." : nil
-        generating = false
+        progress = nil
+        stopping = false
         paused = false
         transcript = Transcript()
         review = ReviewModel()
@@ -872,9 +875,11 @@ final class DesktopModel: ObservableObject {
                         throw ClientError("This conversation is outside Plan or Review mode.")
                     }
                     if self?.tokenLimit != page.contextWindowTokens { self?.tokenLimit = page.contextWindowTokens }
-                    if self?.paused != (page.paused == true) { self?.paused = page.paused == true }
-                    let running = page.paused != true && (page.draft != nil || page.activity?.work != nil || (page.conversation?.waiting ?? 0) > 0)
-                    if self?.generating != running { self?.generating = running }
+                    if !page.more {
+                        if self?.paused != (page.paused == true) { self?.paused = page.paused == true }
+                        if self?.progress != page.progress { self?.progress = page.progress }
+                        if self?.stopping == true && page.progress == nil { self?.stopping = false }
+                    }
                     if self?.transcript.cursor != page.through || self?.transcript.draft != page.draft {
                         self?.transcript.receive(page)
                         if cursor == 0 || page.events.contains(where: { $0.kind == "user" }) {
@@ -901,7 +906,8 @@ final class DesktopModel: ObservableObject {
                     guard !Task.isCancelled else { return }
                     self?.cancelModelRefresh()
                     self?.connectionIssue = error.localizedDescription
-                    self?.generating = false
+                    self?.progress = nil
+                    self?.stopping = false
                     self?.paused = false
                     self?.tabs.appWindow.stop()
                     self?.revealConversation()
@@ -988,17 +994,25 @@ final class DesktopModel: ObservableObject {
                 }
                 if let failure { transcript.didRetry(failure.sequence) }
                 paused = false
+                composerRequest = UUID()
             } catch { self.error = error.localizedDescription }
         }
     }
 
     func stopGeneration() {
-        guard !disconnected, let workspace, let sessionID else { return }
+        guard !disconnected, generating, !stopping, let workspace, let sessionID else { return }
+        stopping = true
         Task {
             do {
-                _ = try await workspace.interrupt(sessionID)
-                if self.sessionID == sessionID { generating = false }
-            } catch { self.error = error.localizedDescription }
+                // A receipt only acknowledges the request. The events page owns pause state.
+                let accepted = try await workspace.interrupt(sessionID)
+                guard self.workspace === workspace, self.sessionID == sessionID else { return }
+                if !accepted { stopping = false }
+            } catch {
+                guard self.workspace === workspace, self.sessionID == sessionID else { return }
+                stopping = false
+                self.error = error.localizedDescription
+            }
         }
     }
 
@@ -1017,7 +1031,7 @@ final class DesktopModel: ObservableObject {
 
     func send(proposal: Prompt? = nil, revising revision: EditSummary? = nil,
               previous: Event? = nil, feedback: String = "") {
-        guard !disconnected, let workspace, let sessionID, !busy else { return }
+        guard !disconnected, let workspace, let sessionID, !busy, !generating, !paused else { return }
         if localDraft { setupProvider(for: root); return }
         if proposal != nil && !hasProject {
             error = "Move this chat to a project before requesting changes."
