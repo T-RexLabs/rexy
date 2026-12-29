@@ -2,6 +2,8 @@
 
 This development build puts a real Rexy conversation beside a resizable workspace. It uses SwiftUI, AppKit, WebKit and the terminal’s Flight Deck palette.
 
+Use the [desktop user stories](user-stories.md) to evaluate a build from first launch through review and recovery.
+
 ## Run locally
 
 Use macOS 14 or newer, Xcode 16.2 or newer, Rustup and Python 3. Run from the repository root on the desktop branch.
