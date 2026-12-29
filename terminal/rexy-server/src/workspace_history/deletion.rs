@@ -49,7 +49,7 @@ fn database_for(state: &Path, offline: bool, project: &Path) -> Result<PathBuf, 
     Ok(source.database)
 }
 
-fn connect(database: &Path) -> Result<Connection, Failure> {
+fn connect(database: &Path) -> Result<(Connection, bool), Failure> {
     let edits = database.with_extension("sqlite3-edits");
     for path in [database, edits.as_path()] {
         if !path.symlink_metadata()?.is_file() {
@@ -66,7 +66,21 @@ fn connect(database: &Path) -> Result<Connection, Failure> {
         "ATTACH DATABASE ?1 AS ledger",
         [edits.to_str().ok_or("Invalid ledger path")?],
     )?;
-    Ok(db)
+    // A project without a provider may have no guidance history.
+    let pins = database.with_extension("improvements.sqlite3");
+    let has_pins = match pins.symlink_metadata() {
+        Ok(metadata) if metadata.is_file() => {
+            db.execute(
+                "ATTACH DATABASE ?1 AS guidance",
+                [pins.to_str().ok_or("Invalid guidance path")?],
+            )?;
+            true
+        }
+        Ok(_) => return Err("Invalid guidance storage".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error.into()),
+    };
+    Ok((db, has_pins))
 }
 
 fn delete_visits(state: &Path, offline: bool, visits: Vec<Visit>) -> Result<(), Failure> {
@@ -86,10 +100,16 @@ fn delete_visits(state: &Path, offline: bool, visits: Vec<Visit>) -> Result<(), 
         .map(|path| connect(path))
         .collect::<Result<Vec<_>, _>>()?;
     let mut writes = Vec::new();
-    for (db, sessions) in stores.iter_mut().zip(groups.values()) {
+    for ((db, has_pins), sessions) in stores.iter_mut().zip(groups.values()) {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         for session in sessions {
             remove_visit(&tx, session)?;
+            if *has_pins {
+                tx.execute(
+                    "DELETE FROM guidance.session_revisions WHERE session=?1",
+                    [session],
+                )?;
+            }
         }
         writes.push(tx);
     }

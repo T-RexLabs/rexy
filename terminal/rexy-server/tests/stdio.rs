@@ -6691,9 +6691,33 @@ fn desktop_delete_removes_decisions_without_reverting_files() -> Result<()> {
         serde_json::to_writer(child.stdin.take().ok_or("stdin")?, &visits)?;
         Ok(child.wait()?.success())
     };
+    // Offline projects lack the per-session guidance pins used by live providers.
+    let database = fs::read_dir(root.join("state"))?
+        .filter_map(std::result::Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "sqlite3"))
+        .ok_or("missing session database")?;
+    let pins = database.with_extension("improvements.sqlite3");
+    let index = rusqlite::Connection::open(&pins)?;
+    index.execute_batch(
+        "CREATE TABLE session_revisions(session TEXT PRIMARY KEY, digest TEXT NOT NULL);
+         INSERT INTO session_revisions VALUES ('discard','shared'), ('kept','shared');",
+    )?;
+    let pinned = |id: &str| {
+        index.query_row(
+            "SELECT EXISTS(SELECT 1 FROM session_revisions WHERE session=?1)",
+            [id],
+            |row| row.get::<_, bool>(0),
+        )
+    };
     assert!(!delete(&["discard", "missing"])?);
+    assert!(pinned("discard")?);
     assert_eq!(server.history("discard", cursor)?.edits.len(), 2);
     assert!(delete(&["discard"])?);
+    assert!(!pinned("discard")?);
+    assert!(pinned("kept")?);
+    drop(index);
+    fs::remove_file(pins)?;
     assert!(server.history("discard", 0).is_err());
     server.history("kept", 0)?;
     assert_eq!(
