@@ -54,13 +54,13 @@ struct MacWindowPane: View {
                 Image(systemName: "macwindow.on.rectangle")
                     .font(.system(size: 42, weight: .light))
                     .foregroundStyle(FlightDeck.accent)
-                Text("Annotate an app window").font(.title2.bold())
+                Text("Annotate an app window").font(FlightDeck.TypeScale.title)
                 Text("Choose one running window to preview here. Freeze it to mark a region or use Accessibility to select controls.")
                     .multilineTextAlignment(.center)
                 Button("Choose Window…") { window.choose() }
                     .buttonStyle(.borderedProminent).controlSize(.large)
                 Text("The preview stays on this Mac. Only attached notes and their geometry go into your message.")
-                    .font(.callout).foregroundStyle(FlightDeck.muted)
+                    .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
                     .multilineTextAlignment(.center)
                 Divider()
                 DisclosureGroup("Inspect without sharing a window", isExpanded: $sampling) {
@@ -76,7 +76,7 @@ struct MacWindowPane: View {
     private var windowList: some View {
         VStack(alignment: .leading) {
             HStack {
-                Text("Choose one window").font(.headline)
+                Text("Choose one window").font(FlightDeck.TypeScale.label)
                 Spacer()
                 Button("Cancel") { window.stop() }
             }
@@ -102,7 +102,7 @@ struct MacWindowPane: View {
         HStack(spacing: 10) {
             Button { window.choose() } label: {
                 Label(source.name, systemImage: "macwindow").lineLimit(1)
-                Image(systemName: "chevron.down").font(.caption)
+                Image(systemName: "chevron.down").font(FlightDeck.TypeScale.caption)
             }
             .buttonStyle(.plain)
             .help("Stop sharing and choose another window")
@@ -157,7 +157,7 @@ struct MacWindowPane: View {
                         }
                     }
                 }
-                .font(.callout)
+                .font(FlightDeck.TypeScale.secondary)
             }
             HStack {
                 Label(window.frozen ? "Frozen" : "Live", systemImage: window.frozen ? "pause.circle" : "circle.fill")

@@ -60,6 +60,22 @@ enum MacControl {
         return result
     }
 
+    // The local picker needs no screen pixels and must never fall back to the
+    // system-wide pointer if the selected application's window disappears.
+    static func mainWindow(pid: pid_t) -> WindowControls? {
+        guard pid > 0, pid != getpid(), AXIsProcessTrusted() else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.4)
+        guard let value = attribute(app, kAXMainWindowAttribute) ?? attribute(app, kAXFocusedWindowAttribute),
+              CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        let window = value as! AXUIElement
+        AXUIElementSetMessagingTimeout(window, 0.4)
+        guard belongs(window, to: pid), let rect = frame(of: window), let geometry = WindowGeometry(rect) else {
+            return nil
+        }
+        return snapshot(pid: pid, geometry: geometry)
+    }
+
     // Query only the chosen process. Global hit testing would select Rexy when it covers the window.
     static func snapshot(pid: pid_t, geometry: WindowGeometry) -> WindowControls? {
         guard pid > 0, pid != getpid(), AXIsProcessTrusted() else { return nil }
