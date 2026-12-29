@@ -28,6 +28,32 @@ impl Store {
         name: &str,
         value: &str,
     ) -> Result<(), Error> {
+        self.write_session_preference(session, actor, name, value, false)
+    }
+
+    /// Updates a preference only between requests. A pending turn must run
+    /// with the authority under which it was admitted, including after restart.
+    ///
+    /// # Errors
+    /// Returns an error for an unowned or busy session or a storage failure.
+    pub fn set_idle_session_preference(
+        &mut self,
+        session: &str,
+        actor: &str,
+        name: &str,
+        value: &str,
+    ) -> Result<(), Error> {
+        self.write_session_preference(session, actor, name, value, true)
+    }
+
+    fn write_session_preference(
+        &mut self,
+        session: &str,
+        actor: &str,
+        name: &str,
+        value: &str,
+        require_idle: bool,
+    ) -> Result<(), Error> {
         let transaction = self.write()?;
         let leased: bool = transaction
             .query_row(
@@ -40,6 +66,21 @@ impl Store {
             .ok_or(Error::GoalUnavailable)?;
         if leased {
             return Err(Error::RetryBusy);
+        }
+        if require_idle {
+            let pending: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM worker_pauses WHERE session_id = ?1)
+                    OR EXISTS(SELECT 1 FROM activations WHERE session_id = ?1 AND status = 'pending')
+                    OR EXISTS(SELECT 1 FROM deliverable_inbox WHERE session_id = ?1
+                              AND kind = 'message' AND consumed_sequence IS NULL)
+                    OR EXISTS(SELECT 1 FROM model_turns WHERE session_id = ?1
+                              AND handled = 0 AND suppressed = 0)",
+                [session],
+                |row| row.get(0),
+            )?;
+            if pending {
+                return Err(Error::RetryBusy);
+            }
         }
         transaction.execute(
             "INSERT INTO session_preferences (session_id, name, value) VALUES (?1, ?2, ?3)

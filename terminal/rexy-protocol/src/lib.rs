@@ -122,8 +122,10 @@ pub enum WorkspaceMode {
     ReadOnly,
     /// Inspect and plan with a read-only workspace.
     Plan,
-    /// Opt-in, permanently restricted to workspace inspection and reviewed proposals.
+    /// Workspace inspection and reviewed proposals.
     Review,
+    /// Desktop project file edits without command or extension access.
+    EditFiles,
 }
 
 impl WorkspaceMode {
@@ -135,6 +137,7 @@ impl WorkspaceMode {
             Self::ReadOnly => "read_only",
             Self::Plan => "plan",
             Self::Review => "review",
+            Self::EditFiles => "edit_files",
         }
     }
 
@@ -146,6 +149,7 @@ impl WorkspaceMode {
             Self::ReadOnly => "Read-only",
             Self::Plan => "Plan",
             Self::Review => "Review",
+            Self::EditFiles => "Edit files",
         }
     }
 
@@ -156,7 +160,7 @@ impl WorkspaceMode {
             Self::Work => Self::ReadOnly,
             Self::ReadOnly => Self::Plan,
             Self::Plan => Self::Work,
-            Self::Review => Self::Review,
+            Self::Review | Self::EditFiles => self,
         }
     }
 }

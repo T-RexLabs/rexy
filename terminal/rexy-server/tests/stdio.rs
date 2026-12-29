@@ -6124,6 +6124,139 @@ fn a_finding_arriving_during_a_model_call_reaches_the_next_tool_followup() -> Re
 }
 
 #[test]
+fn desktop_file_access_cannot_upgrade_a_standalone_or_paused_turn() -> Result<()> {
+    use rexy_protocol::WorkspaceMode;
+    let switch = |mode| Call::SessionMode {
+        session: "test".into(),
+        mode,
+    };
+    for standalone in [true, false] {
+        let root = tempfile::tempdir()?;
+        let mut server = Server::start_configured(root.path(), "project", 500, &[], |command| {
+            command.env("REXY_DESKTOP", "1");
+            if standalone {
+                command.env("REXY_CHAT_ONLY", "1");
+            }
+        })?;
+        server.open("test")?;
+        server.call(&switch(WorkspaceMode::Plan))?;
+        if !standalone {
+            server.send("test", "first", "First")?;
+            server.until("test", 0, |_, events| {
+                events
+                    .iter()
+                    .any(|event| matches!(event.item, EventItem::Started))
+            })?;
+            assert!(server.call(&switch(WorkspaceMode::EditFiles)).is_err());
+            server.call(&Call::Interrupt {
+                session: "test".into(),
+            })?;
+            server.until("test", 0, |page, events| page.paused && ended(events))?;
+            server.send("test", "queued", "Second")?;
+        }
+        for mode in [
+            WorkspaceMode::EditFiles,
+            WorkspaceMode::Review,
+            WorkspaceMode::Work,
+        ] {
+            assert!(server.call(&switch(mode)).is_err());
+        }
+        assert_eq!(server.history("test", 0)?.mode, Some(WorkspaceMode::Plan));
+    }
+    Ok(())
+}
+
+#[test]
+fn desktop_file_access_limits_writes_and_keeps_old_proposals_pending() -> Result<()> {
+    use rexy_protocol::{EditState, WorkspaceMode};
+    use sha2::{Digest, Sha256};
+    let root = tempfile::tempdir()?;
+    let start = || {
+        Server::start_configured(root.path(), "project", 0, &[], |command| {
+            command.env("REXY_DESKTOP", "1");
+        })
+    };
+    let mut server = start()?;
+    let project = root.path().join("project");
+    let file = project.join("title.txt");
+    let switch = |mode| Call::SessionMode {
+        session: "desktop".into(),
+        mode,
+    };
+    server.open("desktop")?;
+    server.call(&switch(WorkspaceMode::Plan))?;
+    server.call(&switch(WorkspaceMode::Review))?;
+    server.send(
+        "desktop",
+        "preview",
+        r#":edit {"path":"old.txt","content":"pending","preview":false}"#,
+    )?;
+    let mut cursor = server.until("desktop", 0, |_, events| ended(events))?.0;
+    let pending = server.history("desktop", cursor)?.edits[0].clone();
+    server.call(&switch(WorkspaceMode::EditFiles))?;
+    assert!(server.call(&switch(WorkspaceMode::Work)).is_err());
+    let revision = format!("{:x}", Sha256::digest("One"));
+    for (index, request) in [
+        r#":exec {"argv":["touch","bypass"]}"#,
+        r#":edit {"path":".rexy/private","content":"new","preview":false}"#,
+        r#":edit {"path":"title.txt","content":"One","preview":false}"#,
+        r#":edit {"path":"title.txt","content":"bad","preview":false}"#,
+        &format!(":replace {}", json!({"path":"title.txt","revision":revision,"expected_text":"One","replacement":"Two","preview":false})),
+    ].iter().enumerate() {
+        server.send("desktop", &format!("message-{index}"), request)?;
+        cursor = server.until("desktop", cursor, |_, events| ended(events))?.0;
+    }
+    assert_eq!(fs::read_to_string(&file)?, "Two");
+    assert!(!project.join(".rexy/private").exists());
+    assert!(!project.join("bypass").exists());
+    assert!(!project.join("old.txt").exists());
+    drop(server);
+    let mut server = start()?;
+    server.open("desktop")?;
+    let history = server.history("desktop", cursor)?;
+    assert_eq!(history.mode, Some(WorkspaceMode::EditFiles));
+    assert!(history.commands.is_empty());
+    assert_eq!(history.edits.len(), 3);
+    assert!(history
+        .edits
+        .iter()
+        .any(|e| e.id == pending.id && e.state == EditState::Pending));
+    let deletion = json!({"path":"title.txt","revision":format!("{:x}",Sha256::digest("Two")),"content":null,"preview":false});
+    server.send("desktop", "delete", &format!(":edit {deletion}"))?;
+    cursor = server
+        .until("desktop", cursor, |_, events| ended(events))?
+        .0;
+    assert_eq!(fs::read_to_string(&file)?, "Two");
+    assert_eq!(
+        server
+            .history("desktop", cursor)?
+            .edits
+            .iter()
+            .filter(|e| e.state == EditState::Pending)
+            .count(),
+        2
+    );
+    server.call(&switch(WorkspaceMode::Plan))?;
+    assert!(server
+        .call(&Call::EditDecide {
+            session: "desktop".into(),
+            id: pending.id,
+            digest: pending.digest,
+            approve: true
+        })
+        .is_err());
+    server.send(
+        "desktop",
+        "read",
+        r#":edit {"path":"blocked.txt","content":"no","preview":false}"#,
+    )?;
+    server.until("desktop", cursor, |_, events| ended(events))?;
+    assert!(!project.join("blocked.txt").exists());
+    server.call(&switch(WorkspaceMode::Review))?;
+    Ok(())
+}
+
+#[test]
 fn review_stages_even_direct_writes_and_binds_decisions_across_restart() -> Result<()> {
     use rexy_protocol::{EditState, WorkspaceMode};
     use sha2::{Digest, Sha256};

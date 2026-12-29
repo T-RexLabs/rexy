@@ -497,6 +497,34 @@ impl Server {
         self.require_owner(session)?;
         let current =
             crate::mode::get(&self.store, session).map_err(|error| store_error(&error))?;
+        // The desktop can change file access between turns. It cannot grant
+        // Work authority, or promote a queued request to a more powerful mode.
+        let desktop = std::env::var_os("REXY_DESKTOP").is_some_and(|value| value == "1");
+        let project = std::env::var_os("REXY_CHAT_ONLY").is_none_or(|value| value != "1");
+        if desktop && crate::mode::desktop_access(current) {
+            self.require_review_session(session)?;
+            if !project || !crate::mode::desktop_access(mode) {
+                return Err(rpc_error(-32006, "Choose file access in a project chat."));
+            }
+            if current != mode {
+                crate::mode::set_idle(&mut self.store, session, mode).map_err(
+                    |error| match error {
+                        Error::RetryBusy => rpc_error(
+                            -32006,
+                            "Finish the current request before changing file access.",
+                        ),
+                        _ => store_error(&error),
+                    },
+                )?;
+            }
+            return encode(mode);
+        }
+        if mode == WorkspaceMode::EditFiles || current == WorkspaceMode::EditFiles {
+            return Err(rpc_error(
+                -32006,
+                "Edit files requires a desktop project chat.",
+            ));
+        }
         // Never reinterpret a queued or recovered proposal as permission to write.
         if current == WorkspaceMode::Review {
             if mode != current {
@@ -709,10 +737,15 @@ impl Server {
 
         self.require_review_session(session)?;
         let mode = crate::mode::get(&self.store, session).map_err(|error| store_error(&error))?;
-        if approve && !matches!(mode, WorkspaceMode::Work | WorkspaceMode::Review) {
+        if approve
+            && !matches!(
+                mode,
+                WorkspaceMode::Work | WorkspaceMode::Review | WorkspaceMode::EditFiles
+            )
+        {
             return Err(rpc_error(
                 -32006,
-                "An edit decision requires Work or Review mode.",
+                "Switch out of read-only access before applying an edit.",
             ));
         }
         let accepted = self
@@ -773,7 +806,7 @@ impl Server {
                 self.require_review_session(&session)?;
                 let mode =
                     crate::mode::get(&self.store, &session).map_err(|error| store_error(&error))?;
-                if mode != rexy_protocol::WorkspaceMode::Review {
+                if !crate::mode::desktop_access(mode) {
                     return Err(rpc_error(-32006, "Open the session in Review mode."));
                 }
                 let status = self

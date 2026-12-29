@@ -76,7 +76,7 @@ pub(crate) fn desktop_messages(
     let access: String = db.query_row(
         "SELECT p.value FROM sessions s JOIN session_preferences p ON p.session_id = s.id
          WHERE s.id = ?1 AND s.owner = ?2 AND p.name = 'rexy.workspace_mode'
-           AND p.value IN ('plan','review')",
+           AND p.value IN ('plan','review','edit_files')",
         params![session, crate::app::ACTOR],
         |row| row.get(0),
     )?;

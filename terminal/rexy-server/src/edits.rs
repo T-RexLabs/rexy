@@ -355,7 +355,7 @@ impl Edits {
         };
         self.recover()?;
         if approve
-            && mode == WorkspaceMode::Review
+            && matches!(mode, WorkspaceMode::Review | WorkspaceMode::EditFiles)
             && edit.state == EditState::Pending
             && !self.same_checkout(id)?
         {
@@ -746,14 +746,6 @@ impl Propose {
         arguments: &Value,
         review: bool,
     ) -> Result<i64, &'static str> {
-        if let Some(id) = self
-            .edits
-            .ledger
-            .find_action(context.action_id)
-            .map_err(|_| "edit_storage")?
-        {
-            return Ok(id);
-        }
         let base = review.then(|| self.edits.review_base());
         let plan = if self.capability == PATCH_PIN {
             let args = patch::Arguments::parse(arguments)?;
@@ -909,38 +901,50 @@ impl TurnTool for Propose {
     }
 
     fn execute(&mut self, context: &TurnContext<'_>, arguments: &Value) -> Outcome {
-        let review = match crate::mode::get(context.store(), context.session) {
-            Ok(WorkspaceMode::Review) => true,
-            Ok(WorkspaceMode::Work) => false,
-            _ => return Outcome::Failed("turn_tool_unavailable"),
+        let Ok(mode @ (WorkspaceMode::Review | WorkspaceMode::EditFiles | WorkspaceMode::Work)) =
+            crate::mode::get(context.store(), context.session)
+        else {
+            return Outcome::Failed("turn_tool_unavailable");
         };
+        let desktop = mode != WorkspaceMode::Work;
         let immediate = arguments.get("preview").and_then(Value::as_bool) == Some(false);
         if self.capability != PATCH_PIN
-            && (review || immediate)
+            && (desktop || immediate)
             && !arguments["path"]
                 .as_str()
                 .is_some_and(workspace::automatic_write_path)
         {
             return Outcome::Failed("edit_path_protected");
         }
-        let id = match self.prepare(context, arguments, review) {
+        // A replay can observe a recorded proposal, never authorize it.
+        match self.edits.ledger.find_action(context.action_id) {
+            Ok(Some(id)) => return self.outcome(context.session, id, desktop),
+            Err(_) => return Outcome::Failed("edit_storage"),
+            Ok(None) => {}
+        }
+        let id = match self.prepare(context, arguments, desktop) {
             Ok(id) => id,
             Err(error) => return Outcome::Failed(error),
         };
         // A model-controlled preview flag cannot authorize a Review write.
-        if !review && immediate && !context.pause_requested() {
+        if mode != WorkspaceMode::Review && immediate && !context.pause_requested() {
             let Ok(Some(edit)) = self.edits.ledger.get(context.session, id) else {
                 return Outcome::Unknown("edit_storage");
             };
+            // Deleting a file, even as one part of a larger patch, needs
+            // an explicit decision. Never apply only part of the group.
+            if desktop && edit.plan.files().iter().any(|file| file.after.is_none()) {
+                return self.outcome(context.session, id, true);
+            }
             if self
                 .edits
-                .decide(context.session, id, &edit.digest, true)
+                .decide_in_mode(context.session, id, &edit.digest, true, mode)
                 .is_err()
             {
                 return Outcome::Unknown("edit_interrupted");
             }
         }
-        self.outcome(context.session, id, review)
+        self.outcome(context.session, id, desktop)
     }
 
     fn reconcile(&mut self, context: &TurnContext<'_>) -> Option<Outcome> {

@@ -87,9 +87,9 @@ Use only the current tool list as evidence of access. Earlier messages may descr
 const NO_PROJECT: &str = r"This chat has no project or callable tools. You can reason about messages and attachments the user sends, for example review pasted code or draft a change in chat. You cannot independently access files, browse or run commands. Ask follow-up questions directly in chat.
 If the user needs to share a file, they can choose + → Files. Only if they ask how to grant project access, explain that they can choose No project below the composer and select a folder. A project is optional.";
 
-const DESKTOP_READ: &str = r"The project footer says Read-only. You can inspect project files using the offered tools and answer questions. You cannot change files or run commands. If edits are requested the user can choose Read-only → Allow Edit Proposals. Plan in the composer asks for a plan for one message and does not change file access.";
+const DESKTOP_READ: &str = r"The project footer says Read only. You can inspect project files using the offered tools and answer questions. You cannot change files or run commands. If edits are requested the user can choose Read only → Edit files or Ask before editing. Plan in the composer asks for a plan for one message and does not change file access.";
 
-const DESKTOP_REVIEW: &str = r"The project footer says Review edits. You can inspect project files and propose changes. The user must approve each proposal before it is applied. You cannot run commands. Plan in the composer asks for a plan for one message and does not change file access.";
+const DESKTOP_REVIEW: &str = r"The project footer says Ask before editing. You can inspect project files and propose changes. The user must approve each proposal before it is applied. You cannot run commands. Plan in the composer asks for a plan for one message and does not change file access.";
 
 /// Validation duties before a development reply in Work mode.
 const WORK_VALIDATION: &str = r"Use the saved roadmap as your task list. Include applicable project requirements. Reconcile failed edits against the requested scope before marking work done. Check that a smaller retry covered every required change. When review_required is true, record the implementation steps and acceptance outcomes once. Keep the requested scope. For standards and new applications identify requirements and exclusions before writing code. As each task starts, finishes or becomes blocked, send update_plan.updates for its ID. Report partial work as in_progress. Before moving on, mark done with the observed outcome and successful tool_result sequences. Reuse earlier results. Record a specific obstacle for blocked or needs_decision. Continue all other open work. Correct issues reported in the roadmap before replying. Task reports cannot certify a verified goal. Before replying after making a development change in Work mode, complete the applicable agreed validation: implement requested or agreed tests, run them, run relevant static checks and build the requested artifact. If the test command reports no tests, no tests passed; add and run the agreed tests before claiming completion. Distinguish a build, a fixture test and a live run. If output was cleared, check the original result before claiming test coverage. Report gaps and unresolved failures without assuming a common cause. Exercise local runtime behavior when it is part of the requested scope. This also applies when task admission permits unverified work: unverified means no independent verdict, not permission to omit ordinary validation. Continue useful authorized work until it is done or genuinely blocked. Do not list agreed unfinished work as optional next steps. After making a change for an accepted task, summarize the change in your reply. The host shows verification status separately. Ask the user a question only when you need a specific decision or permission to continue.";
@@ -166,7 +166,7 @@ pub(in crate::model) fn system<'a>(base: &'a str, request: &Request) -> Cow<'a, 
     if desktop == Some("no_project") {
         return Cow::Owned([base, COMMUNICATION, DESKTOP, NO_PROJECT].join("\n"));
     }
-    let restricted = matches!(mode, Some("read_only" | "plan" | "review"));
+    let restricted = matches!(mode, Some("read_only" | "plan" | "review" | "edit_files"));
     let developing = !restricted && development(request);
     let mut sections = vec![base];
     if request.turn_tools.iter().any(|tool| !tool.deferred) {
@@ -174,6 +174,8 @@ pub(in crate::model) fn system<'a>(base: &'a str, request: &Request) -> Cow<'a, 
             "## Tools",
             if mode == Some("review") {
                 "Use workspace.list, workspace.search and workspace.read to identify the relevant source. Stage the requested change with workspace.replace, workspace.edit or workspace.apply_patch. Supply current file revisions and preview=true. Every edit requires operator review, regardless of preview. Use one coherent patch for related files. Explain what you proposed and what remains unverified. Only the operator can apply a proposal."
+            } else if mode == Some("edit_files") {
+                "Use workspace.list, workspace.search and workspace.read to inspect current files. For requested edits use workspace.replace, workspace.edit or workspace.apply_patch with current revisions and preview=false. Apply follow-up refinements to the current result. Use preview=true only when asked to propose or compare before applying. For questions or planning, answer without editing. File deletions need approval. Report what actually changed based on tool results. You cannot run commands."
             } else if restricted {
                 RESTRICTED_TOOL_USE
             } else {
@@ -195,6 +197,9 @@ pub(in crate::model) fn system<'a>(base: &'a str, request: &Request) -> Cow<'a, 
         match (desktop, mode) {
             (Some("project"), Some("plan")) => {
                 sections.extend(["## Desktop", DESKTOP, DESKTOP_READ]);
+            }
+            (Some("project"), Some("edit_files")) => {
+                sections.extend(["## Desktop", DESKTOP, "The project footer says Edit files. Ordinary project edits take effect immediately."]);
             }
             (Some("project"), Some("review")) => {
                 sections.extend(["## Desktop", DESKTOP, DESKTOP_REVIEW]);

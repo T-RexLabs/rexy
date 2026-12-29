@@ -987,7 +987,11 @@ fn desktop_capabilities_follow_the_chat_and_project_permissions() {
     assert!(!instructions.contains("request_user_input") && !instructions.contains("update_plan"));
     assert!(!instructions.contains("Work mode") && !instructions.contains("Plan mode:"));
 
-    for (mode, expected) in [("plan", "Read-only"), ("review", "Review edits")] {
+    for (mode, expected) in [
+        ("plan", "Read only"),
+        ("review", "Ask before editing"),
+        ("edit_files", "Edit files"),
+    ] {
         let project = request(vec![state(
             &json!({"host":{"workspace_mode":mode,"desktop":"project"}}),
         )]);

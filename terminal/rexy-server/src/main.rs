@@ -356,6 +356,8 @@ fn serve_workspace(
             let desktop = std::env::var_os("REXY_DESKTOP").is_some_and(|value| value == "1");
             if chat_only {
                 gateway.set_session_tool_filter(|_, _, _| false);
+            } else if desktop {
+                gateway.set_session_tool_filter(crate::mode::desktop_tool_allowed);
             } else {
                 gateway.set_session_tool_filter(crate::mode::tool_allowed);
             }
@@ -366,15 +368,7 @@ fn serve_workspace(
                 if chat_only {
                     return serde_json::json!({"workspace_mode":mode,"desktop":"no_project"});
                 }
-                if desktop
-                    && matches!(
-                        mode,
-                        Some(
-                            rexy_protocol::WorkspaceMode::Plan
-                                | rexy_protocol::WorkspaceMode::Review
-                        )
-                    )
-                {
+                if desktop && mode.is_some_and(crate::mode::desktop_access) {
                     let mut status = serde_json::json!({"workspace_mode":mode,"desktop":"project"});
                     if let Some(changes) = workspace_changes::observe(&workspace, store, session) {
                         status["workspace_changes"] = serde_json::json!(changes);
