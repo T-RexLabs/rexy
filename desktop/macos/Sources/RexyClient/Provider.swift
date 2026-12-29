@@ -94,7 +94,16 @@ public struct ProviderProfile: Sendable {
         var seen = Set<String>()
         let models = (result ?? []).filter { Self.valid($0.id) && seen.insert($0.id).inserted }
         guard !models.isEmpty else { throw ClientError(failure) }
-        return models
+        // The official OpenAI catalog mixes chat and dedicated media endpoints.
+        // Keep unknown model families and leave configured gateway catalogs alone.
+        guard provider == .openai else { return models }
+        let media = ["gpt-image", "chatgpt-image", "gpt-realtime", "gpt-audio", "gpt-live",
+                     "gpt-4o-realtime", "gpt-4o-audio", "gpt-4o-mini-audio", "gpt-4o-mini-realtime", "sora"]
+        let chat = models.filter { model in
+            !media.contains { model.id == $0 || model.id.hasPrefix($0 + "-") }
+        }
+        guard !chat.isEmpty else { throw ClientError("Connected to OpenAI, but no chat models are available for this key.") }
+        return chat
     }
 
     private static func valid(_ model: String) -> Bool {

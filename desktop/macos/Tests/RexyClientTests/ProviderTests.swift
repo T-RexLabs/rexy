@@ -33,7 +33,7 @@ final class ProviderTests: XCTestCase {
           'logout --account default') exit 0 ;;
           'login --account default') exit 0 ;;
           'setup-models --provider chatgpt') echo null ;;
-          'setup-models --provider openai') echo "diagnostic" >&2; echo '[{"id":"test","label":"Test"},{"id":"test","label":"duplicate"}]' ;;
+          'setup-models --provider openai') echo "diagnostic" >&2; echo '[{"id":"gpt-live-1.2","label":"Live"},{"id":"gpt-realtime","label":"Realtime"},{"id":"gpt-image-2","label":"Image"},{"id":"gpt-audio-mini","label":"Audio"},{"id":"test","label":"Test"},{"id":"test","label":"duplicate"}]' ;;
           *) echo "rate limiting $ANTHROPIC_API_KEY" >&2; exit 1 ;;
         esac
         """#
