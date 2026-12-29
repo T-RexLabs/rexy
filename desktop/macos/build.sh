@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 root="$(cd ../.. && pwd)"
 app="$root/build/Rexy.app"
+identity="${REXY_DESKTOP_SIGN_IDENTITY:--}"
 
 (cd "$root" && cargo build --locked -p rexy-server)
 cargo build --locked --release --manifest-path Highlight/Cargo.toml
@@ -15,7 +16,7 @@ cp "$bin/RexyDesktop" "$app/Contents/MacOS/"
 # Online startup loads the task checker next to the server, even for Plan sessions.
 for helper in rexy-server rexy-task-checker; do
     cp "${CARGO_TARGET_DIR:-$root/target}/debug/$helper" "$app/Contents/Helpers/"
-    codesign --force --sign - "$app/Contents/Helpers/$helper"
+    codesign --force --sign "$identity" "$app/Contents/Helpers/$helper"
 done
 cp "${CARGO_TARGET_DIR:-$PWD/Highlight/target}/release/rexy-highlight" "$app/Contents/Helpers/"
 mkdir -p "$app/Contents/Resources" "$root/build/Rexy.iconset"
@@ -24,7 +25,7 @@ swift "$root/build/icon.swift" "$root/build/Rexy.iconset"
 iconutil -c icns "$root/build/Rexy.iconset" -o "$app/Contents/Resources/Rexy.icns"
 cp Info.plist "$app/Contents/"
 plutil -lint "$app/Contents/Info.plist"
-codesign --force --sign - "$app/Contents/Helpers/rexy-highlight"
-codesign --force --sign - "$app"
+codesign --force --sign "$identity" "$app/Contents/Helpers/rexy-highlight"
+codesign --force --sign "$identity" "$app"
 codesign --verify --deep --strict "$app"
 printf 'Built %s\n' "$app"
