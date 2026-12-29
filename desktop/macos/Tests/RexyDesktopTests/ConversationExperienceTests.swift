@@ -60,6 +60,16 @@ final class ConversationExperienceTests: XCTestCase {
         XCTAssertTrue(TranscriptPosition.followsLatest(false, previous: earlier, frame: bottom, viewport: 600))
     }
 
+    @MainActor
+    func testAlternativeSampleShowsAChangeAndSkipsFileHeaders() {
+        let first = UnifiedDiff("--- a\n+++ b\n@@ -1 +1,2 @@\n-Old\n+\n+First Light")
+        XCTAssertEqual(ReviewModel.sample(first), "+ First Light")
+        let second = UnifiedDiff("@@ -1 +1 @@\n-Old\n+Lake Light")
+        XCTAssertEqual(ReviewModel.sample(second), "+ Lake Light")
+        XCTAssertEqual(ReviewModel.sample(UnifiedDiff("@@ -1 +0,0 @@\n-Old")), "− Old")
+        XCTAssertNil(ReviewModel.sample(UnifiedDiff("--- a\n+++ b")))
+    }
+
     func testLiveProgressDoesNotRequireReplyTextAndPauseOverridesStaleWork() throws {
         let waiting = try page("""
         {"events":[],"through":1,"more":false,"activity":{"work":{"step":"waiting_for_model"}}}

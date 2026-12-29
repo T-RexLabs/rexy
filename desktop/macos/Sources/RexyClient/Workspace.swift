@@ -190,13 +190,18 @@ public actor Workspace {
         return result.edits
     }
 
-    public func review(_ session: String, edit: EditSummary) async throws -> ReviewedEdit {
+    public func savedDiff(_ session: String, edit: EditSummary) async throws -> String {
         guard ready.contains(session), !edit.digest.isEmpty else {
             throw ClientError("Open the conversation before inspecting an edit.")
         }
         let key = EditKey(session: session, id: edit.id, digest: nil)
         let diff: String = try await connection.call("edit.diff", key)
         guard !diff.isEmpty else { throw ClientError("The diff is unavailable.") }
+        return diff
+    }
+
+    public func review(_ session: String, edit: EditSummary) async throws -> ReviewedEdit {
+        let diff = try await savedDiff(session, edit: edit)
         // A failed check must still allow inspection and rejection of the saved diff.
         var base = ReviewedEdit.Base.unavailable
         if edit.state == .pending {

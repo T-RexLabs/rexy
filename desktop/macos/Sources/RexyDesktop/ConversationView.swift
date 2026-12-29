@@ -10,6 +10,7 @@ struct ConversationView: View {
     @FocusState private var composing: Bool
     @State private var positionedSession: String?
     @State private var following = true
+    @State private var reading = false
     @State private var lastFrame: CGRect?
     @State private var editingGoal = false
     @AppStorage("desktop.bodySize") private var bodySize = FlightDeck.TypeScale.Conversation.defaultSize
@@ -58,6 +59,10 @@ struct ConversationView: View {
             }
         }
         .background(FlightDeck.background)
+        .task(id: model.review.competingIDs) {
+            guard let session = model.sessionID, let server = model.workspace else { return }
+            await model.review.describeAlternatives(session: session, on: server)
+        }
         .sheet(isPresented: $editingGoal) {
             ChatGoalEditor(goal: model.options.goal).environmentObject(model)
         }
@@ -200,11 +205,16 @@ struct ConversationView: View {
                 .onGeometryChange(for: CGRect.self) { proxy in
                     proxy.frame(in: .scrollView)
                 } action: { frame in
-                    following = TranscriptPosition.followsLatest(following, previous: lastFrame,
-                                                                frame: frame, viewport: viewport.height)
+                    if #available(macOS 15, *) {
+                        if reading { following = frame.maxY <= viewport.height + 8 }
+                    } else {
+                        following = TranscriptPosition.followsLatest(following, previous: lastFrame,
+                                                                    frame: frame, viewport: viewport.height)
+                    }
                     lastFrame = frame
                 }
             }
+            .trackReading($reading)
             .onChange(of: model.sending) {
                 if model.sending && !model.paused && model.providerFailure == nil { following = true }
             }
@@ -228,6 +238,7 @@ struct ConversationView: View {
             }
             .onChange(of: model.sessionID, initial: true) {
                 lastFrame = nil
+                reading = false
                 following = true
             }
             .onChange(of: model.messageLocation) {
@@ -506,7 +517,13 @@ private struct DecisionCard: View {
                     HStack {
                         Image(systemName: "doc.text")
                         Text("#\(edit.id)").monospacedDigit().foregroundStyle(FlightDeck.muted)
-                        Text(edit.path).lineLimit(1).truncationMode(.middle)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(edit.path).lineLimit(1).truncationMode(.middle)
+                            if let sample = model.review.alternatives[edit.id] {
+                                Text(verbatim: sample).lineLimit(1).truncationMode(.middle)
+                                    .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
+                            }
+                        }
                         Spacer()
                         Text(model.review.status(edit)).foregroundStyle(edit.state.color)
                         Image(systemName: "chevron.right")
@@ -521,6 +538,19 @@ private struct DecisionCard: View {
                     UndoEditButton(edit: edit)
                 }
             }
+        }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func trackReading(_ reading: Binding<Bool>) -> some View {
+        if #available(macOS 15, *) {
+            onScrollPhaseChange { _, phase in
+                reading.wrappedValue = phase == .interacting || phase == .decelerating || phase == .tracking
+            }
+        } else {
+            self
         }
     }
 }

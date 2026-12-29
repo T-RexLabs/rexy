@@ -115,6 +115,10 @@ struct DiffReview: View {
                             HStack {
                                 Text("#\(edit.id)").foregroundStyle(FlightDeck.muted)
                                 Text(verbatim: edit.path).lineLimit(1).truncationMode(.middle)
+                                if let sample = review.alternatives[edit.id] {
+                                    Text(verbatim: sample).lineLimit(1).truncationMode(.middle)
+                                        .foregroundStyle(FlightDeck.muted)
+                                }
                                 Spacer()
                                 Text(review.status(edit)).foregroundStyle(edit.state.color)
                             }

@@ -47,6 +47,43 @@ final class ReviewModel {
     private var blocked: [Int64: ReviewedEdit.Base] = [:]
     private var lookup = UUID()
 
+    private(set) var alternatives: [Int64: String] = [:]
+
+    var competingIDs: [Int64] {
+        items.filter { edit in
+            items.contains { other in
+                guard other.id != edit.id, other.path == edit.path else { return false }
+                if other.state == .pending && edit.state == .pending { return true }
+                guard let request = sources[edit.id] else { return false }
+                return sources[other.id] == request
+            }
+        }.map(\.id)
+    }
+
+    // Only fetch a saved diff for ambiguous rows. The selected approval and
+    // its live base check remain independent of these read-only previews.
+    func describeAlternatives(session: String, on server: Workspace) async {
+        let ids = competingIDs
+        var previews = alternatives.filter { ids.contains($0.key) }
+        for edit in items where ids.contains(edit.id) && previews[edit.id] == nil {
+            guard !Task.isCancelled else { return }
+            if let diff = try? await server.savedDiff(session, edit: edit) {
+                previews[edit.id] = Self.sample(UnifiedDiff(diff))
+            }
+        }
+        guard !Task.isCancelled, competingIDs == ids else { return }
+        alternatives = previews
+    }
+
+    static func sample(_ diff: UnifiedDiff) -> String? {
+        let changed = diff.lines.first { $0.style == .added && !$0.text.dropFirst().trimmingCharacters(in: .whitespaces).isEmpty }
+            ?? diff.lines.first { $0.style == .removed }
+        guard let changed else { return nil }
+        let text = changed.text.dropFirst().trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix = changed.style == .added ? "+ " : "− "
+        return prefix + text.prefix(100) + (text.count > 100 ? "…" : "")
+    }
+
     var pending: Int { items.filter { $0.state == .pending }.count }
     var current: EditSummary? { items.first { $0.id == selected } }
 
