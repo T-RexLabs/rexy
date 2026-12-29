@@ -157,6 +157,7 @@ final class DesktopModel: ObservableObject {
     struct MessageLocation: Equatable {
         let session: String
         let sequence: Int64
+        let project: String
         let request = UUID()
     }
 
@@ -604,6 +605,9 @@ final class DesktopModel: ObservableObject {
             id = history.preferredSession(in: try await server.sessions(), connection: key) ?? UUID().uuidString
         }
         try await server.open(id)
+        if let title = history.pendingTitle(id, connection: connection ?? (offline ? "offline" : "configured")) {
+            try await server.rename(id, title: title)
+        }
         var snapshot = offline ? nil : try await server.catalog(id)
         // Keep a resumed conversation's model intact. A different setup choice starts a fresh chat.
         if let selected, snapshot?.choices.current != selected {
@@ -618,7 +622,6 @@ final class DesktopModel: ObservableObject {
     }
 
     private func install(_ server: Workspace, root url: URL, initial: Initial) {
-        messageLocation = nil
         workspace = server
         root = url
         repository = nil
@@ -777,7 +780,9 @@ final class DesktopModel: ObservableObject {
         Task {
             defer { connecting = false }
             do {
-                let initial = try await prepare(workspace, offline: offline, session: id)
+                let initial = try await prepare(workspace, offline: offline, session: id,
+                                                history: root.flatMap { projects[$0.path] } ?? ProjectHistory(),
+                                                connection: activeConnection)
                 stream?.cancel()
                 editor = nil
                 saveTabs()
@@ -794,7 +799,7 @@ final class DesktopModel: ObservableObject {
     private func activate(_ initial: Initial, on server: Workspace) {
         cancelModelRefresh()
         let id = initial.session
-        if messageLocation?.session != id { messageLocation = nil }
+        if messageLocation?.session != id || messageLocation?.project != root?.path { messageLocation = nil }
         sessionID = nil
         sessions = initial.sessions
         catalog = initial.catalog
@@ -1199,6 +1204,41 @@ extension DesktopModel {
             openProject(url, offline: true, requested: id, local: true)
         } else {
             openHistory(url, id: id)
+        }
+    }
+}
+
+extension DesktopModel {
+    func transferDraft(_ source: SidebarChat, to target: URL, id: String) {
+        let old = draftKey(source.url, source.connection)
+        let new = draftKey(target, source.connection)
+        let live = source.url == root ? drafts.removeValue(forKey: source.id)
+            : savedDrafts[old]?.conversations.removeValue(forKey: source.id)
+        let disk = restored.conversations[old]?.removeValue(forKey: source.id)
+        let oldKey = tabKey(source.id, project: source.url.path, connection: source.connection)
+        let newKey = tabKey(id, project: target.path, connection: source.connection)
+        if let goal = historyDefaults.string(forKey: oldKey + ".goal") {
+            historyDefaults.set(goal, forKey: newKey + ".goal")
+        }
+        if let include = historyDefaults.object(forKey: oldKey + ".include") {
+            historyDefaults.set(include, forKey: newKey + ".include")
+        }
+        guard let value = live?.content ?? disk else { return }
+        let notes = value.annotations.map { $0.leavingProject() }
+        if let live {
+            live.tabs.leaveProject()
+            live.tabs.save(key: newKey, root: target)
+            let moved = Draft(reviewCount: 0, text: value.text, annotations: notes, tabs: live.tabs,
+                              options: value.options, suggestActions: value.suggestActions, pending: nil,
+                              includePrevious: value.includePrevious)
+            if target == root { drafts[id] = moved }
+            else {
+                savedDrafts[new, default: SavedDrafts(lastSession: projects[target.path]?.lastSession,
+                                                     conversations: [:])].conversations[id] = moved
+            }
+        } else {
+            restored.conversations[new, default: [:]][id] = ComposerDraft(text: value.text, annotations: notes,
+                options: value.options, suggestActions: value.suggestActions, includePrevious: value.includePrevious)
         }
     }
 }

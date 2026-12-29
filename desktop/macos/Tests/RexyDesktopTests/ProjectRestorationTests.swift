@@ -21,7 +21,7 @@ final class ProjectRestorationTests: XCTestCase {
     private func waitForProject(_ model: DesktopModel) async throws {
         let clock = ContinuousClock()
         let deadline = clock.now + .seconds(12)
-        while model.connecting {
+        while model.connecting || model.organizing {
             if clock.now >= deadline { throw ClientError("Opening the project timed out.") }
             try await Task.sleep(for: .milliseconds(50))
         }
@@ -543,6 +543,81 @@ extension ProjectRestorationTests {
 
 extension ProjectRestorationTests {
     @MainActor
+    func testBackgroundMoveAndLocalSearchWithIdenticalIDsAcrossProjects() async throws {
+        guard let path = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else { throw XCTSkip("No server") }
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = root.appendingPathComponent("state")
+        let binary = URL(fileURLWithPath: path)
+        let model = DesktopModel(server: binary, sessionsDirectory: state, historyDefaults: defaults)
+        let second = root.appendingPathComponent("Second", isDirectory: true)
+        try FileManager.default.createDirectory(at: second, withIntermediateDirectories: false)
+        let id = UUID().uuidString
+        model.openProject(project, offline: true, requested: id)
+        try await waitForProject(model)
+        let origin = try XCTUnwrap(model.root)
+        model.draft = "This is the first sentence. Find the saffron pattern."
+        model.send()
+        let deadline = ContinuousClock.now + .seconds(12)
+        while model.transcript.messages.count < 2 || model.sending {
+            guard ContinuousClock.now < deadline else { throw ClientError("No offline response") }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        model.draft = "unpublished note"
+        model.options.plan = true
+        model.openProject(second, offline: true, requested: id)
+        try await waitForProject(model)
+        let active = try XCTUnwrap(model.root)
+        model.draft = "unchanged"
+        let source = SidebarChat(url: origin, id: id, connection: "offline")
+        model.rename(source, to: "Better title")
+        XCTAssertEqual(model.projects[origin.path]?.rows.first?.name, "Better title")
+        let scope = SidebarScope(model, query: "saffron", archive: false)
+        let group = try XCTUnwrap(scope.groups.first { $0.url == origin })
+        let match = try await model.searchMessages(group, id: id, term: scope.term)
+        let hit = try XCTUnwrap(match)
+        let results = SidebarResults(scope: scope, hits: [origin.path: [id: hit]])
+        XCTAssertTrue(results.matches(for: scope, in: model, project: active).isEmpty)
+        XCTAssertNotNil(model.draftMatch(id, term: "unpublished", project: origin))
+        XCTAssertTrue(model.openFirstMatch("saffron", archived: false, results: results))
+        try await waitForProject(model)
+        XCTAssertEqual(model.root, origin)
+        XCTAssertEqual(model.messageLocation?.sequence, hit.sequence)
+        XCTAssertEqual(model.sessions.first?.title, "Better title")
+        model.openHistory(active, id: id)
+        try await waitForProject(model)
+        model.moveBackground(source, to: active)
+        try await waitForProject(model)
+        XCTAssertEqual(model.root, active)
+        XCTAssertEqual(model.sessionID, id)
+        XCTAssertEqual(model.draft, "unchanged")
+        XCTAssertEqual(model.projects[origin.path]?.relocated, [id])
+        let moved = try XCTUnwrap(model.projects[active.path]?.rows.first(where: { $0.id != id }))
+        XCTAssertEqual(moved.name, "Better title")
+        XCTAssertTrue(model.prepareToQuit { _ in .alertFirstButtonReturn })
+        await model.workspace?.close()
+        let resumed = DesktopModel(server: binary, sessionsDirectory: state, historyDefaults: defaults)
+        resumed.resumeLastConversation()
+        try await waitForProject(resumed)
+        XCTAssertEqual(resumed.sessionID, id)
+        XCTAssertEqual(resumed.draft, "unchanged")
+        XCTAssertEqual(resumed.draftStatus(moved.id).text, "unpublished note")
+        let movedGroup = SearchGroup(url: active, connection: "offline", ids: [moved.id])
+        let earlier = try await resumed.searchMessages(movedGroup, id: moved.id, term: "saffron")
+        XCTAssertEqual(earlier?.sequence, -2)
+        resumed.openHistory(active, id: moved.id)
+        try await waitForProject(resumed)
+        XCTAssertEqual(resumed.title, "Better title")
+        XCTAssertEqual(resumed.previous.first?.lines.count, 2)
+        XCTAssertEqual(resumed.draft, "unpublished note")
+        XCTAssertTrue(resumed.options.plan)
+        XCTAssertTrue(resumed.transcript.messages.isEmpty)
+        XCTAssertFalse(resumed.review.enabled)
+        await resumed.workspace?.close()
+    }
+
+    @MainActor
     func testRelaunchRestoresStandaloneAttachmentWithoutSubmittingIt() async throws {
         guard let path = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else { throw XCTSkip("No server") }
         let suite = UUID().uuidString
@@ -579,5 +654,26 @@ extension ProjectRestorationTests {
         XCTAssertTrue(resumed.prepareToQuit { _ in .alertFirstButtonReturn })
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
         await resumed.workspace?.close()
+    }
+}
+
+extension ProjectRestorationTests {
+    func testBackgroundChangesRemainWithOriginalConnectionWhileAwaitingOpen() throws {
+        let session = try JSONDecoder().decode(Session.self, from: Data(#"{"session":"original","title":"Old"}"#.utf8))
+        var history = ProjectHistory()
+        history.connection = "openai-first"
+        history.record([session], active: session.id, provider: "openai")
+        let row = try XCTUnwrap(history.rows.first)
+        history.setTitle("Edited", for: session.id)
+        history.receive(row, as: "destination")
+        history.connection = "openai-second"
+        history.record([session], active: session.id, provider: "openai")
+        XCTAssertEqual(history.rows.map(\.name), ["Old"])
+        XCTAssertNil(history.pendingTitle(session.id, connection: "openai-second"))
+        history = try JSONDecoder().decode(ProjectHistory.self, from: JSONEncoder().encode(history))
+        history.connection = "openai-first"
+        history.record([session], active: session.id, provider: "openai")
+        XCTAssertEqual(history.rows.map(\.name), ["Old", "Edited"])
+        XCTAssertTrue(history.isIncoming("destination"))
     }
 }

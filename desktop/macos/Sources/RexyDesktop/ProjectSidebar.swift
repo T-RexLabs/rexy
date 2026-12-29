@@ -20,13 +20,15 @@ extension DesktopModel {
         }
     }
 
-    func openFirstMatch(_ query: String, archived: Bool, matches: [String: ConversationMatch] = [:]) -> Bool {
+    func openFirstMatch(_ query: String, archived: Bool, results: SidebarResults = SidebarResults()) -> Bool {
         guard !busy else { return false }
+        let key = SidebarScope(self, query: query, archive: archived)
         for url in sortedProjects {
+            let matches = results.matches(for: key, in: self, project: url)
             guard let item = projects[url.path], !item.collapsed || !query.isEmpty,
                   let row = item.visible(search: query, archive: archived,
-                                         matching: url == root ? Set(matches.keys) : []).first else { continue }
-            openResult(url, id: row.id, match: url == root ? matches[row.id] : nil)
+                                         matching: Set(matches.keys)).first else { continue }
+            openResult(url, id: row.id, match: matches[row.id])
             return true
         }
         return false
@@ -34,7 +36,7 @@ extension DesktopModel {
 
     func openResult(_ url: URL, id: String, match: ConversationMatch?) {
         guard !busy else { return }
-        messageLocation = match?.sequence.map { MessageLocation(session: id, sequence: $0) }
+        messageLocation = match?.sequence.map { MessageLocation(session: id, sequence: $0, project: url.path) }
         openHistory(url, id: id)
     }
 
@@ -56,7 +58,9 @@ extension DesktopModel {
         guard let root, let sessionID else { return }
         let key = root.path
         var item = projects[key] ?? ProjectHistory()
-        if item.connection != activeConnection { item.rows = [] }
+        if item.connectionKey != connectionKey {
+            item.rows = []
+        }
         item.removedFromSidebar = nil
         item.connection = activeConnection
         item.localOnly = localDraft
@@ -65,7 +69,10 @@ extension DesktopModel {
                 session.fallbackTitle != nil || item.pinned.contains(session.id) ||
                 item.archived.contains(session.id) || item.trashed.contains(session.id) || hasWork(session.id) ||
                 historyDefaults.string(forKey: tabKey(session.id, project: key, connection: connectionKey) + ".goal") != nil ||
-                item.movedTitles?[session.id] != nil
+                item.pendingTitle(session.id, connection: connectionKey) != nil || item.movedTitles?[session.id] != nil
+        }
+        for session in sessions where session.title != nil && item.pendingTitle(session.id, connection: connectionKey) == session.title {
+            item.clearTitle(session.id)
         }
         if let title = previous.first?.title {
             if item.movedTitles == nil { item.movedTitles = [:] }
@@ -114,13 +121,29 @@ extension DesktopModel {
         recent.removeAll { $0.path == folder.path }
     }
 
+    func rename(_ source: SidebarChat, to title: String) {
+        guard !busy, let item = projects[source.url.path], item.connectionKey == source.connection else { return }
+        guard !title.isEmpty, title.utf8.count <= 160, title.rangeOfCharacter(from: .controlCharacters) == nil else {
+            error = "Use a single line of up to 160 UTF-8 bytes for the title."
+            return
+        }
+        if source.url == root && !disconnected && !item.isIncoming(source.id) {
+            rename(source.id, to: title)
+        } else {
+            projects[source.url.path]?.setTitle(title, for: source.id)
+        }
+    }
+
     func rename(_ id: String, to title: String) {
         guard !disconnected, let workspace, !busy, !title.isEmpty else { return }
         Task {
             do {
                 try await workspace.rename(id, title: title)
                 let updated = try await workspace.sessions()
-                if self.workspace === workspace { sessions = updated }
+                if self.workspace === workspace, let root {
+                    projects[root.path]?.clearTitle(id)
+                    sessions = updated
+                }
             } catch { self.error = error.localizedDescription }
         }
     }
@@ -137,12 +160,18 @@ extension DesktopModel {
     }
 }
 
-/// Bind transient hits to one live server, one visibility filter and one query.
+/// Scope results by project and connection. Session IDs alone are not unique.
+struct SearchGroup: Equatable {
+    let url: URL
+    let connection: String
+    let ids: [String]
+}
 struct SidebarScope: Equatable {
     let server: ObjectIdentifier?
     let projectPath: String?
     let connection: String
     let sessions: [String]
+    let groups: [SearchGroup]
     let term: String
     let lastMessage: Int64?
     let active: String?
@@ -154,6 +183,10 @@ struct SidebarScope: Equatable {
         term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         active = model.sessionID
         lastMessage = term.isEmpty ? nil : model.transcript.messages.last?.sequence
+        groups = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? [] : model.sortedProjects.compactMap { url in
+            guard let item = model.projects[url.path] else { return nil }
+            return SearchGroup(url: url, connection: item.connectionKey, ids: item.visible(search: "", archive: archive).map(\.id))
+        }
         let project = model.root.flatMap { model.projects[$0.path] }
         let catalog = Set(model.sessions.map(\.id))
         sessions = project?.visible(search: "", archive: archive).map(\.id).filter(catalog.contains) ?? []
@@ -162,16 +195,17 @@ struct SidebarScope: Equatable {
 
 struct SidebarResults {
     var scope: SidebarScope?
-    var hits: [String: ConversationMatch] = [:]
+    var hits: [String: [String: ConversationMatch]] = [:]
     var searching = false
     var incomplete = false
 
     @MainActor
-    func matches(for key: SidebarScope, in model: DesktopModel) -> [String: ConversationMatch] {
+    func matches(for key: SidebarScope, in model: DesktopModel, project: URL? = nil) -> [String: ConversationMatch] {
         guard !key.term.isEmpty else { return [:] }
-        var result = scope == key ? hits : [:]
-        for id in key.sessions {
-            if let draft = model.draftMatch(id, term: key.term) { result[id] = draft }
+        guard let url = project ?? model.root, let group = key.groups.first(where: { $0.url == url }) else { return [:] }
+        var result = scope == key ? hits[url.path] ?? [:] : [:]
+        for id in group.ids {
+            if let draft = model.draftMatch(id, term: key.term, project: url, connection: group.connection) { result[id] = draft }
         }
         return result
     }
@@ -186,7 +220,7 @@ struct ProjectSidebar: View {
     @State private var countedServer: ObjectIdentifier?
     @Binding var archive: Bool
     @State private var renameProject: URL?
-    @State private var renameID: String?
+    @State private var renameID: SidebarChat?
     @State private var name = ""
 
     var body: some View {
@@ -196,7 +230,19 @@ struct ProjectSidebar: View {
                 if !urls.contains(where: { !model.isChats($0) }) {
                     Button("Open project…") { model.pickProject() }.padding(9)
                 }
-                ForEach(urls, id: \.path) { url in
+                let visible = urls.filter { url in
+                    scope.term.isEmpty || !rows(in: url).isEmpty
+                }
+                if !scope.term.isEmpty {
+                    if results.scope != scope || results.searching {
+                        searchStatus("Searching messages…")
+                    } else if results.incomplete {
+                        searchStatus("Some chats unavailable")
+                    } else if visible.isEmpty {
+                        searchStatus("No matches")
+                    }
+                }
+                ForEach(visible, id: \.path) { url in
                     VStack(alignment: .leading, spacing: 0) {
                         group(url, model.projects[url.path] ?? ProjectHistory())
                     }.padding(.bottom, 13)
@@ -246,25 +292,20 @@ struct ProjectSidebar: View {
     private func search(_ key: SidebarScope) async {
         guard !Task.isCancelled else { return }
         results = SidebarResults(scope: key)
-        guard !key.term.isEmpty, let server = model.workspace, key.server == ObjectIdentifier(server) else { return }
+        guard !key.term.isEmpty else { return }
         results.searching = true
-        let offline = model.offline
         do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
-        for id in key.sessions {
-            do {
-                let match = try await server.messageMatch(in: id, term: key.term, offline: offline)
-                guard !Task.isCancelled, results.scope == key, model.workspace === server else { return }
-                if let match {
-                    results.hits[id] = match
-                } else {
-                    let earlier = try model.earlierChats(id)
-                    results.hits[id] = earlier.reversed().lazy.flatMap(\.lines).compactMap {
-                        ConversationMatch(text: $0.text, term: key.term)
-                    }.first
+        for group in key.groups {
+            for id in group.ids {
+                do {
+                    try Task.checkCancellation()
+                    let match = try await model.searchMessages(group, id: id, term: key.term)
+                    guard !Task.isCancelled, results.scope == key else { return }
+                    if let match { results.hits[group.url.path, default: [:]][id] = match }
+                } catch {
+                    guard !Task.isCancelled, results.scope == key else { return }
+                    results.incomplete = true
                 }
-            } catch {
-                guard !Task.isCancelled, results.scope == key else { return }
-                results.incomplete = true
             }
         }
         if results.scope == key { results.searching = false }
@@ -293,6 +334,15 @@ struct ProjectSidebar: View {
             guard !Task.isCancelled, model.workspace === server else { return }
             counts[id] = page?.edits?.filter { $0.state == .pending }.count
         }
+    }
+
+    private func searchStatus(_ status: String) -> some View {
+        Text(status).font(FlightDeck.TypeScale.caption).foregroundStyle(FlightDeck.muted).padding(10)
+    }
+
+    private func rows(in url: URL) -> [ProjectHistory.Row] {
+        let matches = results.matches(for: scope, in: model, project: url)
+        return model.projects[url.path]?.visible(search: query, archive: archive, matching: Set(matches.keys)) ?? []
     }
 
     @ViewBuilder
@@ -337,18 +387,8 @@ struct ProjectSidebar: View {
             }
         }
         if expanded {
-            let matches = current ? results.matches(for: scope, in: model) : [:]
+            let matches = results.matches(for: scope, in: model, project: url)
             let rows = item.visible(search: query, archive: archive, matching: Set(matches.keys))
-            if !scope.term.isEmpty {
-                if current && scope.server != nil {
-                    let status = results.scope != scope || results.searching ? "Searching messages…"
-                        : results.incomplete ? "Some chats unavailable" : rows.isEmpty ? "No matches" : "Titles, messages and drafts"
-                    Text(status).font(FlightDeck.TypeScale.caption).foregroundStyle(FlightDeck.muted).padding(.leading, 32)
-                } else {
-                    Text(rows.isEmpty ? "No matching titles" : "Titles only")
-                        .font(FlightDeck.TypeScale.caption).foregroundStyle(FlightDeck.muted).padding(.leading, 32)
-                }
-            }
             ForEach(rows) { row in
                 let selected = current && model.sessionID == row.id
                 let match = matches[row.id]
@@ -358,8 +398,9 @@ struct ProjectSidebar: View {
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .help(row.name + (match.map { "\n" + $0.excerpt } ?? ""))
                 .contextMenu {
-                    if selected { Menu("Move to Project") { ProjectChoices() } }
-                    Button("Rename…") { name = row.name; renameID = row.id }.disabled(!current || model.disconnected)
+                    let source = SidebarChat(url: url, id: row.id, connection: item.connectionKey)
+                    Menu("Move to Project") { ProjectChoices(source: selected ? nil : source) }.disabled(model.busy)
+                    Button("Rename…") { name = row.name; renameID = source }.disabled(model.busy)
                     Button(item.pinned.contains(row.id) ? "Unpin" : "Pin") {
                         toggle(row.id, in: \.pinned, url: url)
                     }

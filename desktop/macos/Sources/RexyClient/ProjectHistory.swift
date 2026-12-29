@@ -42,6 +42,52 @@ public struct ProjectHistory: Codable, Equatable, Sendable {
     public var previewOrigin: String?
     public var relocated: Set<String>?
     public var movedTitles: [String: String]?
+    // A background move creates the destination session only when the user opens it.
+    private struct Pending: Codable, Equatable, Sendable {
+        var incoming: [Row] = []
+        var titles: [String: String] = [:]
+    }
+    private var pending: [String: Pending]?
+
+    public func isIncoming(_ id: String) -> Bool {
+        pending?[connectionKey]?.incoming.contains { $0.id == id } == true
+    }
+
+    public func pendingTitle(_ id: String, connection: String) -> String? {
+        pending?[connection]?.titles[id]
+    }
+
+    public mutating func clearTitle(_ id: String) {
+        let key = connectionKey
+        pending?[key]?.titles[id] = nil
+    }
+
+    public mutating func setTitle(_ title: String, for id: String) {
+        guard let index = rows.firstIndex(where: { $0.id == id }) else { return }
+        let key = connectionKey
+        if pending == nil { pending = [:] }
+        pending?[key, default: Pending()].titles[id] = title
+        rows[index] = Row(id: id, name: title, activity: rows[index].activity)
+        if let position = pending?[key]?.incoming.firstIndex(where: { $0.id == id }) {
+            pending?[key]?.incoming[position] = rows[index]
+        }
+    }
+
+    public mutating func receive(_ row: Row, as id: String) {
+        let key = connectionKey
+        if pending == nil { pending = [:] }
+        let copy = Row(id: id, name: row.name, activity: row.activity)
+        pending?[key, default: Pending()].incoming.insert(copy, at: 0)
+        rows.insert(copy, at: 0)
+        if row.name.utf8.count <= 160 { setTitle(row.name, for: id) }
+        else {
+            if movedTitles == nil { movedTitles = [:] }
+            movedTitles?[id] = row.name
+        }
+        removedFromSidebar = nil
+        collapsed = false
+    }
+
     public var localOnly: Bool?
     public var connection: String?
     public var provider: String?
@@ -71,7 +117,12 @@ public struct ProjectHistory: Codable, Equatable, Sendable {
         let previous = self.provider == provider ? Dictionary(rows.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first }) : [:]
         self.provider = provider
         lastSession = active
-        rows = sessions.map {
+        let key = connectionKey
+        let live = Set(sessions.map(\.id))
+        pending?[key]?.incoming.removeAll { live.contains($0.id) }
+        let waiting = pending?[key]?.incoming ?? []
+        let pendingTitles = pending?[key]?.titles
+        rows = waiting + sessions.map {
             var name = $0.name
             if $0.title == nil, name == ReviewRequest.proposalTitle {
                 // A manual title always wins. The server fallback otherwise describes
@@ -85,7 +136,7 @@ public struct ProjectHistory: Codable, Equatable, Sendable {
             let concise = String(name.split(whereSeparator: { $0.isNewline }).first ?? "")
                 .split(whereSeparator: { $0.isWhitespace }).prefix(8).joined(separator: " ")
             let inherited = movedTitles?[$0.id]
-            let title = $0.title ?? inherited ?? String(concise.prefix(56))
+            let title = pendingTitles?[$0.id] ?? $0.title ?? inherited ?? String(concise.prefix(56))
             return Row(id: $0.id, name: title.isEmpty ? "New chat" : title,
                        activity: $0.activityMs.map { Date(timeIntervalSince1970: Double($0) / 1000) })
         }

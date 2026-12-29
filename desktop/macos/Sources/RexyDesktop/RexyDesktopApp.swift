@@ -171,7 +171,7 @@ struct WorkspaceWindow: View {
         }
         .onChange(of: model.layout) { model.saveTabs() }
         .onChange(of: model.root) {
-            query = ""
+            if model.messageLocation == nil { query = "" }
         }
         .onChange(of: query) { model.messageLocation = nil }
         .onChange(of: model.searchRequest) {
@@ -233,7 +233,7 @@ struct WorkspaceWindow: View {
                 Image(systemName: "magnifyingglass").font(FlightDeck.TypeScale.icon).frame(width: 20)
                 TextField("Search", text: $query, prompt: Text(""))
                     .accessibilityLabel("Search conversations")
-                    .help("Search chat titles and messages in the open project. Other projects show title matches only.")
+                    .help("Search titles, messages and drafts across chats and projects.")
                     .overlay(alignment: .leading) {
                         if query.isEmpty && !searching {
                             Text("Search").foregroundStyle(FlightDeck.muted)
@@ -246,7 +246,7 @@ struct WorkspaceWindow: View {
                         searching = false
                     }
                     .onSubmit {
-                        if model.openFirstMatch(query, archived: archive, matches: results.matches(for: scope, in: model)) {
+                        if model.openFirstMatch(query, archived: archive, results: results) {
                             searching = false
                         }
                     }

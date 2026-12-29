@@ -44,9 +44,9 @@ extension DesktopModel {
         return base.appendingPathComponent(id + ".json")
     }
 
-    func earlierChats(_ id: String) throws -> [EarlierChat] {
+    func earlierChats(_ id: String, connection: String? = nil) throws -> [EarlierChat] {
         guard UUID(uuidString: id) != nil else { return [] }
-        let file = try archiveURL(id, connection: connectionKey)
+        let file = try archiveURL(id, connection: connection ?? connectionKey)
         guard FileManager.default.fileExists(atPath: file.path) else { return [] }
         return try JSONDecoder().decode([EarlierChat].self, from: Data(contentsOf: file))
     }
@@ -74,6 +74,11 @@ extension DesktopModel {
         }
         guard !entries.isEmpty else { return }
         guard connection == connectionKey else { throw ClientError("Keep the original provider when moving a chat.") }
+        try writeEarlier(entries, to: id, connection: connection)
+    }
+
+    func writeEarlier(_ entries: [EarlierChat], to id: String, connection: String) throws {
+        guard !entries.isEmpty else { return }
         let file = try archiveURL(id, connection: connection)
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
@@ -93,9 +98,9 @@ struct PreviousConversation: View {
     let fonts: FlightDeck.TypeScale.Conversation
 
     var body: some View {
-        ForEach(model.previous) { chat in
-            // Scope row indices to their original session. In a shared lazy stack
-            // every segment otherwise starts with the same row identifiers.
+        ForEach(Array(model.previous.enumerated()), id: \.element.id) { segment, chat in
+            // Reserve negative positions for earlier messages. Server events use positive sequences.
+            let offset = model.previous.prefix(segment).reduce(0) { $0 + $1.lines.count }
             VStack(alignment: .leading, spacing: 18) {
                 HStack {
                     Text("Earlier in " + (chat.name == "No project" ? "Chats" : chat.name))
@@ -107,21 +112,31 @@ struct PreviousConversation: View {
                 .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
                 ForEach(chat.lines.indices, id: \.self) { index in
                     let line = chat.lines[index]
-                    if line.user {
-                        Text(verbatim: line.text)
-                            .padding(.vertical, 10).padding(.horizontal, 14)
-                            .background(FlightDeck.panel, in: UnevenRoundedRectangle(
-                                topLeadingRadius: 17, bottomLeadingRadius: 17,
-                                bottomTrailingRadius: 5, topTrailingRadius: 17))
-                            .padding(.leading, 48)
-                            .frame(maxWidth: .infinity, alignment: .trailing)
-                    } else {
-                        VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
-                            RexyWordmark().foregroundStyle(FlightDeck.text)
-                            Text(AssistantText.render(line.text, fonts: fonts))
-                                .lineSpacing(fonts.lineSpacing)
+                    let position = -Int64(offset + index + 1)
+                    Group {
+                        if line.user {
+                            Text(verbatim: line.text)
+                                .padding(.vertical, 10).padding(.horizontal, 14)
+                                .background(FlightDeck.panel, in: UnevenRoundedRectangle(
+                                    topLeadingRadius: 17, bottomLeadingRadius: 17,
+                                    bottomTrailingRadius: 5, topTrailingRadius: 17))
+                                .padding(.leading, 48)
+                                .frame(maxWidth: .infinity, alignment: .trailing)
+                        } else {
+                            VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
+                                RexyWordmark().foregroundStyle(FlightDeck.text)
+                                Text(AssistantText.render(line.text, fonts: fonts))
+                                    .lineSpacing(fonts.lineSpacing)
+                            }
                         }
                     }
+                    .background {
+                        if model.messageLocation?.sequence == position {
+                            RoundedRectangle(cornerRadius: FlightDeck.Radius.row)
+                                .fill(FlightDeck.accent.opacity(0.10)).padding(-5)
+                        }
+                    }
+                    .id(position)
                 }
             }
             .font(fonts.body).textSelection(.enabled)
@@ -134,5 +149,101 @@ struct PreviousConversation: View {
             }
             .font(FlightDeck.TypeScale.secondary)
         }
+    }
+}
+
+extension DesktopModel {
+    func searchMessages(_ group: SearchGroup, id: String, term: String) async throws -> ConversationMatch? {
+        guard let item = projects[group.url.path], item.connectionKey == group.connection else { return nil }
+        let offline = group.connection == "offline"
+        if !item.isIncoming(id) {
+            if group.url == root, connectionKey == group.connection, let workspace, !disconnected {
+                if let hit = try await workspace.messageMatch(in: id, term: term, offline: offline) { return hit }
+            } else {
+                var cursor: Int64 = 0
+                var latest: ConversationMatch?
+                while true {
+                    try Task.checkCancellation()
+                    let page = try await StoredMessages.read(binary: serverURL(), sessions: sessionsDirectory(),
+                                                             project: group.url, connection: group.connection, id: id, after: cursor)
+                    if let hit = ConversationMatch.find(in: page.events, term: term, offline: offline) { latest = hit }
+                    if !page.more { break }
+                    cursor = page.through
+                }
+                if let latest { return latest }
+            }
+        }
+        let earlier = try earlierChats(id, connection: group.connection)
+        let lines = earlier.flatMap(\.lines)
+        for index in lines.indices.reversed() {
+            if let hit = ConversationMatch(text: lines[index].text, term: term, sequence: -Int64(index + 1)) { return hit }
+        }
+        return nil
+    }
+}
+
+extension DesktopModel {
+    func moveBackground(_ source: SidebarChat, to folder: URL) {
+        let target = Workspace.projectRoot(folder)
+        guard !busy, source.url != target, let item = projects[source.url.path],
+              item.connectionKey == source.connection,
+              let row = item.rows.first(where: { $0.id == source.id }),
+              item.relocated?.contains(source.id) != true, !item.trashed.contains(source.id) else { return }
+        if source.url == root && source.id == sessionID { moveConversation(to: target); return }
+        if let existing = projects[target.path], existing.connectionKey != source.connection {
+            error = "This project uses a different connection. Open the chat to move it with its original connection."
+            return
+        }
+        organizing = true
+        Task {
+            defer { organizing = false }
+            do {
+                let id = UUID().uuidString
+                let entries = try await backgroundEntries(source, item: item, title: row.name)
+                try writeEarlier(entries, to: id, connection: source.connection)
+                var destination = projects[target.path] ?? ProjectHistory()
+                destination.connection = item.connection
+                destination.provider = item.provider
+                if destination.localOnly == nil { destination.localOnly = item.localOnly }
+                destination.receive(row, as: id)
+                if item.pinned.contains(source.id) { destination.pinned.insert(id) }
+                if item.archived.contains(source.id) { destination.archived.insert(id) }
+                transferDraft(source, to: target, id: id)
+                var updated = projects
+                if updated[source.url.path]?.relocated == nil { updated[source.url.path]?.relocated = [] }
+                updated[source.url.path]?.relocated?.insert(source.id)
+                updated[source.url.path]?.pinned.remove(source.id)
+                updated[source.url.path]?.archived.remove(source.id)
+                updated[target.path] = destination
+                projects = updated
+                if !recent.contains(target) { recent.append(target) }
+                checkpointDrafts()
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func backgroundEntries(_ source: SidebarChat, item: ProjectHistory, title: String) async throws -> [EarlierChat] {
+        var entries = try earlierChats(source.id, connection: source.connection)
+        if item.isIncoming(source.id) { return entries }
+        var lines: [EarlierChat.Line] = []
+        var cursor: Int64 = 0
+        var pending = false
+        while true {
+            let page = try await StoredMessages.read(binary: serverURL(), sessions: sessionsDirectory(), project: source.url,
+                                                     connection: source.connection, id: source.id, after: cursor)
+            for event in page.events {
+                guard let text = event.text else { continue }
+                let user = event.kind == "user"
+                lines.append(.init(user: user, text: user ? EarlierChat.visibleText(text, prior: entries) : text))
+            }
+            pending = page.pending
+            if !page.more { break }
+            cursor = page.through
+        }
+        if !lines.isEmpty || pending {
+            entries.append(EarlierChat(id: source.id, path: source.url.path, name: projectLabel(source.url),
+                                       title: title, pending: pending ? 1 : 0, lines: lines))
+        }
+        return entries
     }
 }

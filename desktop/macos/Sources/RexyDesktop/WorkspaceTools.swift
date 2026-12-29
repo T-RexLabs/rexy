@@ -1,4 +1,5 @@
 import SwiftUI
+import RexyClient
 
 struct WorkspaceTools: View {
     @EnvironmentObject private var model: DesktopModel
@@ -31,20 +32,32 @@ struct WorkspaceTools: View {
     }
 }
 
+struct SidebarChat {
+    let url: URL
+    let id: String
+    let connection: String
+}
+
 struct ProjectChoices: View {
     @EnvironmentObject private var model: DesktopModel
+    var source: SidebarChat?
+
+    private func move(to url: URL) {
+        if let source { model.moveBackground(source, to: url) }
+        else { model.moveConversation(to: url) }
+    }
 
     var body: some View {
-        if model.hasProject {
-            Button("Remove from Project") { model.moveToChats() }
+        let origin = source?.url ?? model.root
+        if let origin, !model.isChats(origin), let chats = model.chatsURL {
+            Button("Remove from Project") { move(to: chats) }
             Divider()
         }
-        ForEach(model.sortedProjects.filter { !model.isChats($0) && $0 != model.root }, id: \.path) { url in
-            Button(model.projectLabel(url)) { model.moveConversation(to: url) }
-                .help(url.path)
+        ForEach(model.sortedProjects.filter { !model.isChats($0) && $0 != origin }, id: \.path) { url in
+            Button(model.projectLabel(url)) { move(to: url) }.help(url.path)
         }
         Divider()
-        Button("Open Project…") { model.pickProject(move: true) }
-        Button("New Project…") { model.pickProject(create: true, move: true) }
+        Button("Open Project…") { model.pickProject(move: true, source: source) }
+        Button("New Project…") { model.pickProject(create: true, move: true, source: source) }
     }
 }

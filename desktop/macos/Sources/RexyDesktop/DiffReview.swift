@@ -31,8 +31,8 @@ struct DiffReview: View {
                           systemImage: "bubble.left")
                     Spacer()
                     Button("View in chat") {
-                        guard let session = model.sessionID else { return }
-                        model.messageLocation = .init(session: session, sequence: response.sequence)
+                        guard let session = model.sessionID, let root = model.root else { return }
+                        model.messageLocation = .init(session: session, sequence: response.sequence, project: root.path)
                         model.revealConversation()
                     }
                 }

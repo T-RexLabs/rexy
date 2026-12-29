@@ -48,7 +48,7 @@ extension DesktopModel {
         }
     }
 
-    func pickProject(create: Bool = false, move: Bool = false, showFiles: Bool = false) {
+    func pickProject(create: Bool = false, move: Bool = false, showFiles: Bool = false, source: SidebarChat? = nil) {
         guard !busy else { return }
         let url: URL
         if create {
@@ -74,7 +74,8 @@ extension DesktopModel {
             guard panel.runModal() == .OK, let destination = panel.url else { return }
             url = destination
         }
-        useProject(url, movingChat: move, showFiles: showFiles)
+        if let source { moveBackground(source, to: url) }
+        else { useProject(url, movingChat: move, showFiles: showFiles) }
     }
 
     /// Opening a project from File or the sidebar leaves an unrelated chat in place.
