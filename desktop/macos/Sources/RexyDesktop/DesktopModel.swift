@@ -121,7 +121,7 @@ final class DesktopModel: ObservableObject {
     func toggleWorkspaceFocus() {
         layout = layout == .workspace ? .split : .workspace
     }
-    @Published var searchRequest = UUID()
+    @Published var showingSearch = false
     @Published var messageLocation: MessageLocation?
     @Published var composerRequest = UUID()
     @Published var recent: [URL] = [] {

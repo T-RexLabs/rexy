@@ -303,9 +303,9 @@ final class WorkspaceTabsTests: XCTestCase {
         XCTAssertTrue(model.message.isEmpty)
         XCTAssertFalse(model.tabs.items.contains { $0.id == tab })
         XCTAssertEqual(model.draftStatus(first).count, 2)
-        let scope = SidebarScope(model, query: "COMPARE", archive: false)
-        XCTAssertEqual(SidebarResults().matches(for: scope, in: model)[first]?.excerpt, "Compare these")
-        XCTAssertNil(SidebarResults().matches(for: scope, in: model)[second])
+        let scope = ConversationSearchScope(model, query: "COMPARE", filters: .init(field: .drafts))
+        XCTAssertEqual(scope.results().map { $0.id.id }, [first])
+        XCTAssertEqual(scope.results().first?.match?.excerpt, "Compare these")
 
         model.select(first)
         try await waitFor { !model.connecting }

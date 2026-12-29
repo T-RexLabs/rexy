@@ -245,36 +245,6 @@ struct PreviousConversation: View {
 }
 
 extension DesktopModel {
-    func searchMessages(_ group: SearchGroup, id: String, term: String) async throws -> ConversationMatch? {
-        guard let item = projects[group.url.path], item.connectionKey == group.connection else { return nil }
-        let offline = group.connection == "offline"
-        if !item.isIncoming(id) {
-            if group.url == root, connectionKey == group.connection, let workspace, !disconnected {
-                if let hit = try await workspace.messageMatch(in: id, term: term, offline: offline) { return hit }
-            } else {
-                var cursor: Int64 = 0
-                var latest: ConversationMatch?
-                while true {
-                    try Task.checkCancellation()
-                    let page = try await StoredMessages.read(binary: serverURL(), sessions: sessionsDirectory(),
-                                                             project: group.url, connection: group.connection, id: id, after: cursor)
-                    if let hit = ConversationMatch.find(in: page.events, term: term, offline: offline) { latest = hit }
-                    if !page.more { break }
-                    cursor = page.through
-                }
-                if let latest { return latest }
-            }
-        }
-        let earlier = try earlierChats(id, connection: group.connection)
-        let lines = earlier.flatMap(\.lines)
-        for index in lines.indices.reversed() {
-            if let hit = ConversationMatch(text: lines[index].text, term: term, sequence: -Int64(index + 1)) { return hit }
-        }
-        return nil
-    }
-}
-
-extension DesktopModel {
     func moveBackground(_ source: SidebarChat, to folder: URL) {
         let target = Workspace.projectRoot(folder)
         guard !busy, source.url != target, let item = projects[source.url.path],

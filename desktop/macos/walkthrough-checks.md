@@ -15,7 +15,7 @@ Use disposable folders, synthetic content and a local page with a stylesheet, a 
 | 7 | In Ask before editing, explicitly request another option from a line comment. Keep the two decisions independent and the unrelated draft private. |
 | 8 | Comment on an applied line and send a follow-up in chat. Check that the edit uses the current file. Switch between proposals for one file and verify that each comment returns to its own line. |
 | 9 | Switch chats, then quit normally and reopen. Recover the text, notes and next-message options. Identify saved selections and explicitly select a new target if needed. |
-| 10 | Search titles, messages and unsent notes across projects. Open the match with the keyboard. Clear the query without losing the draft or current location. |
+| 10 | Hide the sidebar and open search with ⌘ K. Check focus and recent conversations. Search titles, messages and unsent notes across projects. Combine project, last activity and pinned filters. Reset the filters without clearing the query. Open a message-only match in another project with the arrow keys and Return. Reopen search, clear the query and press Escape. Verify the draft, current location and sidebar visibility. |
 | 11 | Discover inspection without capture before choosing a window. Cancel either route. With permission, stop sharing, close the source and verify what remains attached. |
 | 12 | Compare the current file and preview after an edit. In Ask before editing, approve a proposal, reject another and block stale approval. |
 | 13 | With no connection, project or tabs, write a multiline request. Find the one next action to send it. Cancel setup and continue typing where I left off. Start a second draft, connect once, and find both drafts before sending either. |

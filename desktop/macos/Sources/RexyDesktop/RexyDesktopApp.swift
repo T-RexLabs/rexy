@@ -70,7 +70,7 @@ struct RexyDesktopApp: App {
                     .disabled(model.layout == .chat)
             }
             CommandMenu("Workspace") {
-                Button("Search Conversations") { model.searchRequest = UUID() }.keyboardShortcut("k")
+                Button("Search Conversations") { model.showingSearch = true }.keyboardShortcut("k")
                 Button("Toggle Sidebar") { model.toggleSidebar() }.keyboardShortcut("s", modifiers: [.control, .command])
                 Button("Toggle Workspace") { model.toggleWorkspace() }
                     .keyboardShortcut("b", modifiers: [.command, .option])
@@ -114,10 +114,8 @@ struct WorkspaceWindow: View {
     @EnvironmentObject private var model: DesktopModel
     @State private var sidebarWidth: CGFloat?
     @State private var chatWidth: CGFloat?
-    @State private var query = ""
-    @State private var results = SidebarResults()
     @State private var archive = false
-    @FocusState private var searching: Bool
+    @State private var searchDestination: ConversationResult?
 
     var body: some View {
         GeometryReader { proxy in
@@ -166,14 +164,18 @@ struct WorkspaceWindow: View {
             model.saveTabs()
         }
         .onChange(of: model.layout) { model.saveTabs() }
-        .onChange(of: model.root) {
-            if model.messageLocation == nil { query = "" }
-        }
-        .onChange(of: query) { model.messageLocation = nil }
-        .onChange(of: model.searchRequest) {
-            if model.layout == .workspace { model.layout = .split }
-            model.sidebarVisible = true
-            searching = true
+        .sheet(isPresented: $model.showingSearch, onDismiss: {
+            if let result = searchDestination {
+                searchDestination = nil
+                model.openSearchResult(result)
+            } else if model.layout == .chat && !model.editingWebNote {
+                model.composerRequest = UUID()
+            }
+        }) {
+            ConversationSearch(archive: archive) { result in
+                searchDestination = result
+                model.showingSearch = false
+            }
         }
         .sheet(isPresented: $model.showingProviders, onDismiss: model.finishSetup) {
             ProviderSetup().environmentObject(model)
@@ -204,8 +206,7 @@ struct WorkspaceWindow: View {
     }
 
     private var sidebar: some View {
-        let scope = SidebarScope(model, query: query, archive: archive)
-        return VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
                 Spacer()
                 PanelButton(icon: "sidebar.left", title: "Hide sidebar", action: model.toggleSidebar)
@@ -228,39 +229,18 @@ struct WorkspaceWindow: View {
             .padding(.top, 5)
             .disabled(model.busy)
             .padding(.horizontal, 9)
-            HStack {
-                Image(systemName: "magnifyingglass").font(FlightDeck.TypeScale.icon).frame(width: 20)
-                TextField("Search", text: $query, prompt: Text(""))
-                    .accessibilityLabel("Search conversations")
-                    .help("Search titles, messages and drafts across chats and projects.")
-                    .overlay(alignment: .leading) {
-                        if query.isEmpty && !searching {
-                            Text("Search").foregroundStyle(FlightDeck.muted)
-                                .allowsHitTesting(false).accessibilityHidden(true)
-                        }
-                    }
-                    .focused($searching).textFieldStyle(.plain)
-                    .onExitCommand {
-                        query = ""
-                        searching = false
-                    }
-                    .onSubmit {
-                        if model.openFirstMatch(query, archived: archive, results: results) {
-                            searching = false
-                        }
-                    }
-                if query.isEmpty {
-                    Text("⌘ K").font(FlightDeck.TypeScale.caption)
-                } else {
-                    Button { query = "" } label: { Image(systemName: "xmark.circle") }
-                        .help("Clear search")
-                        .accessibilityLabel("Clear conversation search")
+            Button { model.showingSearch = true } label: {
+                HStack {
+                    Image(systemName: "magnifyingglass").font(FlightDeck.TypeScale.icon).frame(width: 20)
+                    Text("Search")
+                    Spacer()
+                    Text("⌘ K").font(FlightDeck.TypeScale.caption).foregroundStyle(FlightDeck.muted)
                 }
+                .frame(height: 34)
+                .contentShape(Rectangle())
             }
-            .foregroundStyle(FlightDeck.muted)
+            .accessibilityLabel("Search conversations")
             .padding(.horizontal, 9)
-            .frame(height: 34)
-            .background(searching ? FlightDeck.field : .clear, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
             HStack {
                 Text("Conversations").font(FlightDeck.TypeScale.secondary.weight(.semibold))
                 Spacer()
@@ -270,7 +250,7 @@ struct WorkspaceWindow: View {
             .padding(.horizontal, 9)
             .frame(height: 31)
             .padding(.top, 10)
-            ProjectSidebar(query: query, scope: scope, results: $results, archive: $archive)
+            ProjectSidebar(archive: $archive)
             Hairline().padding(.horizontal, -10)
             SettingsLink {
                 HStack {
