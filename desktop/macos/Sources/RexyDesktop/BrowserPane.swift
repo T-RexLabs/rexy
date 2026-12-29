@@ -44,15 +44,20 @@ struct BrowserPane: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .background(FlightDeck.field)
                     } else {
+                        let hasAddress = !browser.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        let heading = hasAddress ? "Page not loaded" : "Open a website"
                         ContentUnavailableView {
-                            Label(browser.issue == nil ? "Open a website" : "Couldn’t open this page",
+                            Label(browser.issue == nil ? heading : "Couldn’t open this page",
                                   systemImage: browser.issue == nil ? "globe" : "exclamationmark.triangle")
                         } description: {
-                            Text(browser.issue == nil ? "Enter a URL above or start a local server and open its address."
-                                 : "Check the address and that the server is running.")
+                            if browser.issue != nil {
+                                Text("Check the address and that the server is running.")
+                            } else if !hasAddress {
+                                Text("Enter a web address above.")
+                            }
                         } actions: {
-                            Button(browser.issue == nil ? "Open Address" : "Try Again") {
-                                browser.navigate()
+                            if hasAddress {
+                                Button(browser.issue == nil ? "Open Address" : "Try Again") { browser.navigate() }
                             }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -53,9 +53,9 @@ extension DesktopModel {
         let url: URL
         if create {
             let panel = NSSavePanel()
-            panel.title = "New Project"
+            panel.title = move ? "Create Project and Move Chat" : "New Project"
             panel.nameFieldLabel = "Project name:"
-            panel.prompt = "Create"
+            panel.prompt = move ? "Create and Move" : "Create"
             panel.canCreateDirectories = true
             guard panel.runModal() == .OK, let destination = panel.url else { return }
             do {
@@ -70,7 +70,8 @@ extension DesktopModel {
             panel.canChooseFiles = false
             panel.canChooseDirectories = true
             panel.canCreateDirectories = true
-            panel.prompt = move ? "Use Project" : "Open Project"
+            panel.prompt = move ? "Move Chat" : "Open Project"
+            if move { panel.message = "Move this chat to the selected folder. Rexy will use it for project files." }
             guard panel.runModal() == .OK, let destination = panel.url else { return }
             url = destination
         }
@@ -81,9 +82,8 @@ extension DesktopModel {
     /// Opening a project from File or the sidebar leaves an unrelated chat in place.
     func useProject(_ url: URL, movingChat: Bool, showFiles: Bool = false) {
         let target = Workspace.projectRoot(url)
-        if showFiles { filesTarget = target }
-        if movingChat && sessionID != nil && (!pristine || hasProject) {
-            moveConversation(to: target)
+        if movingChat {
+            moveConversation(to: target, showFiles: showFiles)
         } else {
             openUsingConnection(target)
         }
@@ -99,7 +99,7 @@ extension DesktopModel {
         openProject(target, offline: offline, setup: setup, requested: chat.id, showReview: true)
     }
 
-    func moveConversation(to folder: URL) {
+    func moveConversation(to folder: URL, showFiles: Bool = false) {
         let target = Workspace.projectRoot(folder)
         guard !busy, target != root, sessionID != nil else { return }
         // Keep the connection of this conversation even if the destination
@@ -108,7 +108,7 @@ extension DesktopModel {
             Setup(profile: $0, selected: catalog?.choices.current ?? "", models: providerModels)
         }
         openProject(target, offline: offline, setup: setup, requested: UUID().uuidString,
-                    moving: true, local: localDraft)
+                    moving: true, local: localDraft, showFiles: showFiles)
     }
 
     func openUsingConnection(_ folder: URL, requested: String? = nil, showReview: Bool = false, appDefault: Bool = false) {

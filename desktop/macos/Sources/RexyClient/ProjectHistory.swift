@@ -79,10 +79,13 @@ public struct ProjectHistory: Codable, Equatable, Sendable {
         let copy = Row(id: id, name: row.name, activity: row.activity)
         pending?[key, default: Pending()].incoming.insert(copy, at: 0)
         rows.insert(copy, at: 0)
-        if row.name.utf8.count <= 160 { setTitle(row.name, for: id) }
-        else {
-            if movedTitles == nil { movedTitles = [:] }
-            movedTitles?[id] = row.name
+        // An untitled draft should still get its first message as a title after sending.
+        if row.name != "New conversation" || row.activity != nil {
+            if row.name.utf8.count <= 160 { setTitle(row.name, for: id) }
+            else {
+                if movedTitles == nil { movedTitles = [:] }
+                movedTitles?[id] = row.name
+            }
         }
         removedFromSidebar = nil
         collapsed = false

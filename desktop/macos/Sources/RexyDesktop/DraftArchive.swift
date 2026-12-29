@@ -10,6 +10,16 @@ struct ComposerDraft: Codable {
     let suggestActions: Bool
     let includePrevious: Bool
 
+    // A transient label. Never write draft text into the project index or server title.
+    var sidebarTitle: String? {
+        let line = text.split(whereSeparator: \.isNewline).lazy
+            .map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }
+        if let label = line ?? annotations.first?.targetTitle {
+            return label.count > 56 ? String(label.prefix(55)) + "…" : label
+        }
+        return options.plan ? "Plan" : nil
+    }
+
     var unsent: Bool { options.plan || !text.isEmpty || !annotations.isEmpty }
 }
 

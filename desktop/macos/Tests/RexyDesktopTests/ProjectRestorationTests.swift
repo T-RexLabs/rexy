@@ -289,6 +289,67 @@ final class ProjectRestorationTests: XCTestCase {
 
 extension ProjectRestorationTests {
     @MainActor
+    func testExplicitMoveKeepsTitleAndDoesNotResumeDestinationDraft() async throws {
+        guard let path = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else {
+            throw XCTSkip("Set REXY_TEST_SERVER to the matching executable.")
+        }
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = DesktopModel(server: URL(fileURLWithPath: path), sessionsDirectory: root.appendingPathComponent("state"),
+                                 historyDefaults: defaults)
+        model.useProject(project, movingChat: false)
+        try await waitForProject(model)
+        let other = try XCTUnwrap(model.sessionID)
+        model.draft = "Existing project draft"
+        model.newChat()
+        try await waitForProject(model)
+        XCTAssertTrue(model.pristine)
+        model.useProject(project, movingChat: true, showFiles: true)
+        try await waitForProject(model)
+        XCTAssertNotEqual(model.sessionID, other)
+        XCTAssertTrue(model.draft.isEmpty)
+        XCTAssertEqual(model.tabs.items.count, 1)
+        XCTAssertEqual(model.layout, .split)
+        XCTAssertEqual(model.draftStatus(other).text, "Existing project draft")
+
+        let id = try XCTUnwrap(model.sessionID)
+        model.draft = "Compare two trail maps"
+        let server = try XCTUnwrap(model.workspace)
+        try await server.rename(id, title: "Map comparison")
+        model.sessions = try await server.sessions()
+        XCTAssertEqual(model.title, "Map comparison")
+        model.moveToChats()
+        try await waitForProject(model)
+        XCTAssertFalse(model.hasProject)
+        XCTAssertTrue(model.tabs.items.isEmpty)
+        XCTAssertEqual(model.title, "Map comparison")
+        XCTAssertEqual(model.draft, "Compare two trail maps")
+        model.moveConversation(to: project)
+        try await waitForProject(model)
+        XCTAssertEqual(model.title, "Map comparison")
+        XCTAssertEqual(model.draftStatus(other).text, "Existing project draft")
+        XCTAssertFalse(model.review.enabled)
+        await model.workspace?.close()
+        model.tabs.shutDown()
+    }
+
+    @MainActor
+    func testDraftLabelsAndMovedRequestDetails() {
+        var draft = ComposerDraft(text: " \n  First line   \nSecond line", annotations: [], options: ComposerOptions(),
+                                  suggestActions: false, includePrevious: true)
+        XCTAssertEqual(draft.sidebarTitle, "First line")
+        let file = Annotation(tabID: UUID(), file: project.appendingPathComponent("site.css"), path: "site.css")
+        draft = ComposerDraft(text: "", annotations: [file], options: ComposerOptions(),
+                              suggestActions: false, includePrevious: true)
+        XCTAssertEqual(draft.sidebarTitle, "site.css")
+        let text = "Check the page\n\nhttp://localhost · Web <main> in 727 × 737 · CSS px.\nNote: Check spacing."
+        XCTAssertEqual(UserMessage.summary(text, offline: false), "Check the page\n\nCheck spacing.")
+        XCTAssertNil(UserMessage.summary("Plain question", offline: false))
+    }
+
+    @MainActor
     func testStandaloneDraftMovesToProjectsAndBackWithoutLosingBrowser() async throws {
         guard let path = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else {
             throw XCTSkip("Set REXY_TEST_SERVER to the matching executable.")

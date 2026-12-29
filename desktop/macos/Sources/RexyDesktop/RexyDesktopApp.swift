@@ -64,6 +64,7 @@ struct RexyDesktopApp: App {
                     .disabled(!model.tabs.canReopen)
                 Button("New Browser Tab") { model.newBrowser() }.keyboardShortcut("t")
                 Button("Open File…") { model.chooseFile() }.keyboardShortcut("o", modifiers: [.command, .shift])
+                    .disabled(!model.hasProject || model.busy)
                 Button("Close Workspace Tab") { model.tabs.close(model.tabs.active) }
                     .keyboardShortcut("w", modifiers: [.shift, .command])
                     .disabled(model.layout == .chat)
@@ -93,12 +94,7 @@ struct RexyDesktopApp: App {
                 Button("Next Tab") { model.revealWorkspace(); model.tabs.cycle(1) }.keyboardShortcut(.tab, modifiers: .control)
                 Button("Previous Tab") { model.revealWorkspace(); model.tabs.cycle(-1) }
                     .keyboardShortcut(.tab, modifiers: [.control, .shift])
-                Button("Show Files") {
-                    if model.hasProject {
-                        model.revealWorkspace()
-                        model.tabs.show(.files(nil))
-                    } else { model.pickProject(move: true, showFiles: true) }
-                }
+                ProjectFilesCommand().environmentObject(model)
                 Button("Show Changes") { model.showEdits() }
                 Button("Open App Window") {
                     model.revealWorkspace()
@@ -295,9 +291,6 @@ struct WorkspaceWindow: View {
         Menu {
             Button("Open Project…") { model.pickProject() }
             Button("New Project…") { model.pickProject(create: true) }
-            Divider()
-            Button("Open Test Project Offline…") { model.chooseProject(offline: true) }
-            Button("Use Rexy Configuration…") { model.chooseProject(offline: false) }
         } label: {
             Image(systemName: "folder.badge.plus")
         }

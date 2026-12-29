@@ -115,13 +115,7 @@ struct PreviousConversation: View {
                     let position = -Int64(offset + index + 1)
                     Group {
                         if line.user {
-                            Text(verbatim: line.text)
-                                .padding(.vertical, 10).padding(.horizontal, 14)
-                                .background(FlightDeck.panel, in: UnevenRoundedRectangle(
-                                    topLeadingRadius: 17, bottomLeadingRadius: 17,
-                                    bottomTrailingRadius: 5, topTrailingRadius: 17))
-                                .padding(.leading, 48)
-                                .frame(maxWidth: .infinity, alignment: .trailing)
+                            UserMessage(text: line.text, offline: model.offline, fonts: fonts)
                         } else {
                             VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
                                 RexyWordmark().foregroundStyle(FlightDeck.text)

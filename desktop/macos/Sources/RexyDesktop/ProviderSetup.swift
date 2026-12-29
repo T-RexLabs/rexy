@@ -67,6 +67,7 @@ struct ProviderSetup: View {
     @State private var forgetting = false
     @State private var saved = false
     @State private var useSaved = false
+    @State private var advanced = false
     @State private var verified: ProviderProfile?
 
     var body: some View {
@@ -89,6 +90,7 @@ struct ProviderSetup: View {
             .onChange(of: provider, initial: true) {
                 names = UserDefaults.standard.stringArray(forKey: namesKey) ?? []
                 name = model.connectionName(for: provider)
+                advanced = !name.isEmpty
                 reset()
             }
             .task(id: provider) { await updateIdentity() }
@@ -103,23 +105,18 @@ struct ProviderSetup: View {
                             Spacer()
                             Button("Sign out…") { signOut = true }
                         }
-                    } else { Text("Use your ChatGPT subscription").font(FlightDeck.TypeScale.label) }
-                    Text("Continue in your browser or reuse Rexy’s default ChatGPT sign-in. Your account determines which models are available.")
-                        .foregroundStyle(FlightDeck.muted)
-                    HStack {
+                        if models.isEmpty {
+                            HStack {
+                                Button("Use existing sign-in") { discover(login: false) }
+                                if issue != nil { Button("Sign in again…") { discover(login: true) } }
+                            }
+                        }
+                    } else {
                         Button("Sign in with ChatGPT") { discover(login: true) }
-                        Button("Use existing sign-in") { discover(login: false) }
+                        Text("Continue in your browser with your ChatGPT account.")
+                            .foregroundStyle(FlightDeck.muted)
                     }
                 } else {
-                    HStack {
-                        TextField("Connection name (optional)", text: $name)
-                            .onChange(of: name) { reset() }
-                        Menu("Saved") {
-                            Button("Default") { name = "" }
-                            ForEach(names, id: \.self) { savedName in Button(savedName) { name = savedName } }
-                        }.fixedSize()
-                    }
-                    .disabled(model.reviewTarget != nil)
                     if saved {
                         HStack {
                             Toggle("Use saved key", isOn: $useSaved)
@@ -129,18 +126,35 @@ struct ProviderSetup: View {
                         }
                     }
                     if !useSaved {
-                        HStack {
-                            SecureField("Paste API key", text: Binding(get: { key }, set: {
-                                invalidate()
-                                key = $0
-                            }))
-                                .onSubmit { discover(login: false) }
-                            Button("Load from .env…") { loadKey() }
-                        }
+                        SecureField("Paste API key", text: Binding(get: { key }, set: {
+                            invalidate()
+                            key = $0
+                        }))
+                        .onSubmit { discover(login: false) }
                     }
-                    Text("API usage is billed separately. Rexy checks the key with \(provider.name) and saves it to this Mac’s Keychain when you continue.")
+                    DisclosureGroup(name.isEmpty ? "Connection options" : "Connection · " + name, isExpanded: $advanced) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                TextField("Connection name (optional)", text: $name)
+                                    .onChange(of: name) {
+                                        invalidate()
+                                        saved = UserDefaults.standard.string(forKey: preference) != nil
+                                        useSaved = saved
+                                        if saved { key = "" }
+                                    }
+                                if !names.isEmpty || !name.isEmpty {
+                                    Menu("Saved") {
+                                        Button("Default") { name = "" }
+                                        ForEach(names, id: \.self) { savedName in Button(savedName) { name = savedName } }
+                                    }.fixedSize()
+                                }
+                            }.disabled(model.reviewTarget != nil)
+                            if !useSaved { Button("Load from .env…") { loadKey() } }
+                        }.padding(.top, 6)
+                    }
+                    Text("API usage is billed separately. Rexy saves your key in Keychain when you continue.")
                         .foregroundStyle(FlightDeck.muted)
-                    Button(models.isEmpty ? "Test connection & load models" : "Refresh models") { discover(login: false) }
+                    Button(models.isEmpty ? "Test connection" : "Refresh models") { discover(login: false) }
                         .disabled(!useSaved && key.isEmpty)
                 }
                 if !models.isEmpty {
@@ -170,7 +184,9 @@ struct ProviderSetup: View {
             if model.settingUpProject && model.reviewTarget == nil {
                 Toggle("Use for new chats and projects", isOn: $useAsDefault)
             }
-            Text("Messages and project context may be sent to \(provider.name). Desktop keeps separate history for each provider.")
+            Text(model.settingUpProject
+                 ? "When you send a message, Rexy can share project context with \(provider.name)."
+                 : "Sending shares this conversation and its attachments with \(provider.name).")
                 .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
             HStack {
                 Button(operation == nil ? "Cancel" : "Stop") {

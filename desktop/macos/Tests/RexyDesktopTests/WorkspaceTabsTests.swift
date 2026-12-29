@@ -1359,6 +1359,56 @@ extension WorkspaceTabsTests {
     }
 
     @MainActor
+    func testConnectingFirstDraftKeepsOtherUnsentChatsWithoutSubmittingThem() async throws {
+        guard let path = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else {
+            throw XCTSkip("Set REXY_TEST_SERVER to the matching executable.")
+        }
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let binary = URL(fileURLWithPath: path)
+        let setup = try await namedSetup(binary, root: root)
+        let model = DesktopModel(server: binary, sessionsDirectory: root.appendingPathComponent("Sessions"),
+                                 historyDefaults: defaults)
+        model.newChat()
+        try await waitFor { !model.connecting }
+        let chats = try XCTUnwrap(model.root)
+        model.draft = "Green trail map"
+        model.newBrowser()
+        let tab = model.tabs.active.id
+        model.newChat()
+        try await waitFor { !model.connecting }
+        model.draft = "Route summary"
+        model.setupProvider(for: chats)
+        model.pendingProfile = setup
+        model.showingProviders = false
+        model.finishSetup()
+        try await waitFor { !model.connecting }
+        XCTAssertEqual(model.activeConnection, "openai-team")
+        XCTAssertEqual(model.draft, "Route summary")
+        XCTAssertTrue(model.transcript.messages.isEmpty)
+        let rows = try XCTUnwrap(model.projects[chats.path]?.visible(search: "", archive: false))
+        XCTAssertEqual(rows.count, 2)
+        let other = try XCTUnwrap(rows.first { $0.id != model.sessionID })
+        XCTAssertNotNil(model.draftMatch(other.id, term: "trail map"))
+        XCTAssertFalse(model.sessions.contains { $0.id == other.id })
+        model.openHistory(chats, id: other.id)
+        try await waitFor { !model.connecting }
+        XCTAssertEqual(model.draft, "Green trail map")
+        XCTAssertEqual(model.tabs.active.id, tab)
+        XCTAssertTrue(model.transcript.messages.isEmpty)
+        XCTAssertFalse(model.review.enabled)
+        await model.workspace?.close()
+        model.tabs.shutDown()
+    }
+
+    @MainActor
     func testSwitchingConnectionsKeepsDraftAndTabWithTheirOriginalProvider() async throws {
         guard let path = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else {
             throw XCTSkip("Set REXY_TEST_SERVER to the matching rexy-server executable.")
