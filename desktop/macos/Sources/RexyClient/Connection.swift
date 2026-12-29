@@ -17,7 +17,7 @@ final class Connection: @unchecked Sendable {
     private var requestID = 0
     private static let limit = 4 * 1024 * 1024
 
-    init(binary: URL, workspace: URL, state: URL, offline: Bool, profile: ProviderProfile? = nil) throws {
+    init(binary: URL, workspace: URL, state: URL, offline: Bool, profile: ProviderProfile? = nil, chatOnly: Bool = false) throws {
         let stdin = Pipe()
         let stdout = Pipe()
         input = stdin.fileHandleForWriting
@@ -33,6 +33,7 @@ final class Connection: @unchecked Sendable {
             env = profile.environment(env)
         }
         if !offline { env["REXY_EMBEDDED_SETUP"] = "1" }
+        env["REXY_CHAT_ONLY"] = chatOnly ? "1" : nil
         child.environment = env
         child.standardError = FileHandle.nullDevice
         // macOS waitUntilExit can remain in the launching thread's run loop when close

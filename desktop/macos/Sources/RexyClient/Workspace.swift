@@ -54,11 +54,11 @@ public actor Workspace {
     }
 
     public static func connect(
-        binary: URL, root: URL, state: URL, offline: Bool, profile: ProviderProfile? = nil
+        binary: URL, root: URL, state: URL, offline: Bool, profile: ProviderProfile? = nil, chatOnly: Bool = false
     ) async throws -> Workspace {
         let root = projectRoot(root)
         let selected = try DirectoryID(root)
-        let channel = try Connection(binary: binary, workspace: root, state: state, offline: offline, profile: profile)
+        let channel = try Connection(binary: binary, workspace: root, state: state, offline: offline, profile: profile, chatOnly: chatOnly)
         do {
             let server: ServerInfo = try await channel.call("initialize", ["version": 7])
             guard server.version == 7, try DirectoryID(URL(fileURLWithPath: server.workspace)) == selected else {

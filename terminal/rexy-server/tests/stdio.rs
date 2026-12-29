@@ -807,6 +807,28 @@ fn history_reports_current_work_and_replays_memory_activity() -> Result<()> {
 }
 
 #[test]
+fn standalone_chat_refuses_workspace_reads_even_with_a_real_file() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start_configured(root.path(), "chat", 0, &[], |command| {
+        command.env("REXY_CHAT_ONLY", "1");
+    })?;
+    server.open("main")?;
+    std::fs::write(root.path().join("chat/sample.txt"), "private fixture")?;
+    server.send("main", "read", ":read sample.txt")?;
+    server.until("main", 0, |_, events| ended(events))?;
+    let page = server.history("main", 0)?;
+    assert!(!page
+        .events
+        .iter()
+        .any(|event| matches!(event.item, EventItem::Tool { .. })));
+    assert!(page.events.iter().any(|event| matches!(
+        &event.item,
+        EventItem::Assistant { text } if text == "Workspace tools are unavailable."
+    )));
+    Ok(())
+}
+
+#[test]
 fn tool_history_links_dispatches_and_returns_owned_outputs() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut server = Server::start(root.path(), 1000)?;

@@ -342,7 +342,13 @@ fn serve_workspace(
                 .map_err(|error| error.to_string())?;
             knowledge::register(&mut gateway, &workspace, &worker_knowledge)
                 .map_err(|error| error.to_string())?;
-            gateway.set_session_tool_filter(crate::mode::tool_allowed);
+            // Standalone desktop chats have a private history but no project authority.
+            // Apply this at dispatch too, including retries of saved tool requests.
+            if std::env::var_os("REXY_CHAT_ONLY").is_some_and(|value| value == "1") {
+                gateway.set_session_tool_filter(|_, _, _| false);
+            } else {
+                gateway.set_session_tool_filter(crate::mode::tool_allowed);
+            }
             gateway.set_session_host_status_source(move |store, session| {
                 let mut status = worker_readiness.host_status(host_commands);
                 let mode = crate::mode::get(store, session).ok();
