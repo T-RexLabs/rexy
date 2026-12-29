@@ -1,0 +1,156 @@
+import RexyClient
+import SwiftUI
+
+struct UndoEditButton: View {
+    @EnvironmentObject private var model: DesktopModel
+    let edit: EditSummary
+
+    var body: some View {
+        if model.review.access != .readOnly {
+            let reversal = model.review.reversal(of: edit)
+            let action = model.review.access == .review
+                ? (reversal.undone ? "Propose redo" : "Propose undo")
+                : (reversal.undone ? "Redo" : "Undo")
+            Button { model.undoEdit(UndoTarget(edit: reversal.target)) } label: {
+                Label(action, systemImage: reversal.undone ? "arrow.uturn.forward" : "arrow.uturn.backward")
+            }
+            .disabled(!model.canUndoEdit || model.review.changedOutside.contains(edit.path))
+            .help(model.review.changedOutside.contains(edit.path)
+                  ? "The file changed. Refresh the comparison in Summary."
+                  : "\(action) #\(edit.id) · \(edit.path)")
+            .accessibilityLabel("\(action) edit #\(edit.id)")
+        }
+    }
+}
+
+struct ConversationChanges: View {
+    @EnvironmentObject private var model: DesktopModel
+    let review: ReviewModel
+    @State private var files: [FileChange]?
+    @State private var error: String?
+    @State private var collapsed = Set<String>()
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Changes in this chat").font(FlightDeck.TypeScale.heading)
+                Spacer()
+                Button { review.update = UUID() } label: {
+                    Label("Refresh comparison", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
+                }
+                .buttonStyle(.plain)
+                .help("Check the current files")
+            }.padding(12)
+            if let error {
+                ContentUnavailableView("Comparison unavailable", systemImage: "exclamationmark.triangle",
+                                       description: Text(error))
+            } else if let files {
+                if files.isEmpty {
+                    ContentUnavailableView("No net changes", systemImage: "doc.on.doc",
+                                           description: Text("Applied edits appear here. Pending proposals are in Edits."))
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 12) {
+                            ForEach(files) { file in
+                                VStack(spacing: 0) {
+                                    header(file)
+                                    if !collapsed.contains(file.path) {
+                                        if let reason = file.blocked {
+                                            Text(reason).foregroundStyle(FlightDeck.warning)
+                                                .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                                        }
+                                        if let blocks = file.blocks {
+                                            ForEach(blocks.indices, id: \.self) { index in
+                                                block(blocks[index], file: file, index: index)
+                                            }
+                                        }
+                                    }
+                                }
+                                .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
+                                .clipShape(RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
+                            }
+                        }.padding(.horizontal, 12).padding(.bottom, 12)
+                    }
+                }
+            } else {
+                Spacer()
+                ProgressView("Comparing files…")
+                Spacer()
+            }
+        }
+        .font(FlightDeck.TypeScale.secondary)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: review.update) {
+            guard let workspace = model.workspace, let session = model.sessionID else {
+                error = "Reconnect to the project to compare files."
+                return
+            }
+            do {
+                let result = try await workspace.changes(session)
+                guard !Task.isCancelled, review === model.review else { return }
+                error = nil
+                review.changedOutside = Set(result.filter { $0.blocked != nil && $0.digest != nil }.map(\.path))
+                files = result
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
+            }
+        }
+    }
+
+    private func header(_ file: FileChange) -> some View {
+        HStack {
+            Button {
+                if !collapsed.insert(file.path).inserted { collapsed.remove(file.path) }
+            } label: {
+                Image(systemName: collapsed.contains(file.path) ? "chevron.right" : "chevron.down")
+                Text(verbatim: file.path).lineLimit(1).truncationMode(.middle)
+            }
+            .buttonStyle(.plain).help(file.path)
+            if file.status == "created" { Text("Added").foregroundStyle(FlightDeck.success) }
+            if file.status == "deleted" { Text("Deleted").foregroundStyle(FlightDeck.error) }
+            Spacer()
+            if let target = UndoTarget(file: file), review.access != .readOnly {
+                let proposal = review.access == .review || file.status == "created"
+                Button(proposal ? "Propose revert" : "Revert file") { model.undoEdit(target) }
+                    .disabled(!model.canUndoEdit)
+                    .help(file.status == "created" ? "Review deletion of this file" : "Restore the file from before this chat’s edits")
+            }
+        }
+        .padding(10).background(FlightDeck.panel)
+    }
+
+    private func block(_ text: String, file: FileChange, index: Int) -> some View {
+        let diff = UnifiedDiff(text)
+        return VStack(spacing: 0) {
+            HStack {
+                if let line = diff.lines.compactMap({ $0.new ?? $0.old }).first {
+                    Text("Line \(line)").foregroundStyle(FlightDeck.muted)
+                }
+                Text("+\(diff.additions)").foregroundStyle(FlightDeck.success)
+                Text("−\(diff.deletions)").foregroundStyle(FlightDeck.error)
+                Spacer()
+                if file.status == "modified", (file.blocks?.count ?? 0) > 1, review.access != .readOnly,
+                   let target = UndoTarget(file: file, section: index) {
+                    let action = review.access == .review ? "Propose revert" : "Revert change"
+                    Button(action) { model.undoEdit(target) }
+                        .disabled(!model.canUndoEdit)
+                        .accessibilityLabel("\(action) \(index + 1) in \(file.path)")
+                }
+            }.padding(.horizontal, 10).frame(minHeight: 34)
+            ForEach(diff.lines.dropFirst()) { line in
+                if !line.text.isEmpty {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text((line.new ?? line.old).map(String.init) ?? "")
+                            .foregroundStyle(FlightDeck.muted).frame(minWidth: 32, alignment: .trailing)
+                        Text(verbatim: line.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }
+                    .font(FlightDeck.TypeScale.code)
+                    .padding(.vertical, 3).padding(.trailing, 8)
+                    .background(line.style == .removed ? FlightDeck.removedBackground :
+                                line.style == .added ? FlightDeck.addedBackground : FlightDeck.field)
+                }
+            }
+        }
+    }
+}

@@ -98,6 +98,17 @@ To inspect without screen sharing, expand **Inspect without sharing a window**. 
 
 With **Edit files**, ask for a change and follow up in the same conversation. For example, ask Rexy to increase a heading margin, then send “Try 32px instead.” Select **Applied** beside a reply to inspect the recorded diff. Ask for a preview if you want to compare options before applying. File deletions always require approval, including a deletion in a larger patch.
 
+## Review and undo chat edits
+
+Choose **Tools → Changes → Summary** to compare each file’s first recorded contents with the result of the applied edits in this chat. A file disappears from the summary when its edits cancel out. **Edits** keeps individual diffs, decisions and reversals. Select a numbered change in the conversation to open its diff.
+
+- Choose **Undo** next to the latest applied edit or on an individual diff. Choose **Redo** on the undone edit to restore it. Each action creates a new entry in Edits.
+- In Summary, use **Revert change** to restore one of several separate blocks in a file. **Revert file** restores the whole file to its state before the first edit in this conversation.
+- **Ask before editing** stages the reversal for review. A reversal that removes a file always needs approval. **Read only** allows inspection.
+- If the file or Git checkout has changed, Rexy can refuse the action. Refresh the comparison and inspect the current file. When another edit interrupts a file’s recorded history, review the individual diffs.
+
+A loaded local project preview refreshes after an applied edit, including undo and redo. Set the project preview from the browser address menu or send a page annotation. Rexy preserves the active tab and attempts to restore the page scroll position. Automatic refresh is limited to loopback GET pages. Pages with input changes, frames, an unfinished address or active annotations can require manual reload.
+
 ## Review an annotation
 
 To discuss a selection first, send a question with **Read only** access. **Prepare changes** under the latest answer reuses the submitted request, including the note and its original coordinates. Check that the target still matches. Add any extra instructions and review the outgoing text. The current draft stays separate. This action does not resend image data. Cancel keeps the chat in its current mode. Submitting enables **Ask before editing** and requests a diff.

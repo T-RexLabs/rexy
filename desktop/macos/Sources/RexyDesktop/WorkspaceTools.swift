@@ -19,8 +19,7 @@ struct WorkspaceTools: View {
             model.tabs.show(.app)
         }
         Button("Changes", systemImage: "arrow.triangle.branch") {
-            if model.review.pending > 0 { model.showEdits() }
-            else { model.showNotes() }
+            model.showChanges()
         }
     }
 }

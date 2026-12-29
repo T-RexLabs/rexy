@@ -490,20 +490,26 @@ private struct DecisionCard: View {
 
     var body: some View {
         if let edit = model.review.linkedEdits(for: request).first(where: { $0.id == editID }) {
-            Button { model.showEdits(edit) } label: {
-                HStack {
-                    Image(systemName: "doc.text")
-                    Text("#\(edit.id)").monospacedDigit().foregroundStyle(FlightDeck.muted)
-                    Text(edit.path).lineLimit(1).truncationMode(.middle)
-                    Spacer()
-                    Text(model.review.status(edit)).foregroundStyle(edit.state.color)
-                    Image(systemName: "chevron.right")
+            HStack(spacing: 8) {
+                Button { model.showEdits(edit) } label: {
+                    HStack {
+                        Image(systemName: "doc.text")
+                        Text("#\(edit.id)").monospacedDigit().foregroundStyle(FlightDeck.muted)
+                        Text(edit.path).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Text(model.review.status(edit)).foregroundStyle(edit.state.color)
+                        Image(systemName: "chevron.right")
+                    }
+                    .font(FlightDeck.TypeScale.interface)
+                    .padding(10)
+                    .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
                 }
-                .font(FlightDeck.TypeScale.interface)
-                .padding(10)
-                .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
+                .buttonStyle(.plain)
+                if edit.state == .applied,
+                   model.review.reversal(of: edit).target.id == model.review.items.first(where: { $0.state == .applied })?.id {
+                    UndoEditButton(edit: edit)
+                }
             }
-            .buttonStyle(.plain)
         }
     }
 }

@@ -22,6 +22,7 @@ public struct EditSummary: Decodable, Identifiable, Equatable, Sendable {
     public let path: String
     public let digest: String
     public let state: EditState
+    public private(set) var undoOf: Int64? = nil
     public let detail: String?
 }
 

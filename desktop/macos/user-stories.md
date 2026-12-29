@@ -39,12 +39,12 @@ These are evaluation goals. The [desktop guide](README.md) describes the current
 | 24 | Find the source when I do not know the filename. | Given a phrase on a page, find a matching line in a nested project folder. Distinguish conversation, folder, file and project search. Inspect a match locally before sharing it. |
 | 25 | Read earlier messages as Rexy works. | Scroll up during a long answer. Keep my place while more text arrives and when the reply finishes. Return to the latest message and open the file pane. Keep the end of the reply in view. |
 | 26 | Iterate without approving ordinary edits. | In Edit files, request three refinements in chat. Check disk and the recorded diffs after each. No modal, forced tab switch or unrelated change. |
-| 27 | Review the combined result. | Compare the net changes across the conversation with the individual turns. |
-| 28 | Undo the last iteration. | Restore the previous result without losing earlier work. |
-| 29 | Revert part of a change. | Keep other changes and protect edits made outside Rexy. |
+| 27 | Review the combined result. | Edit a heading and a link, then refine only the heading. Compare the original with the latest result in Summary. Check the intermediate version in Edits. Exclude rejected and pending proposals. |
+| 28 | Undo the last iteration. | Undo a follow-up from the conversation. Check the previous result, the Undone label and the saved reverse diff. Redo it, then reopen the chat. Repeat in Ask before editing and verify that the reversal waits for approval. |
+| 29 | Revert part of a change. | Revert only the link and keep the heading. Change the file outside Rexy while Summary is open. Attempt a revert and verify that the external edit survives. Check that reverting a newly created file requires approval. |
 | 30 | Switch permissions without starting over. | Keep the transcript and draft. A switch cannot apply a pending proposal, upgrade an interrupted turn or carry write access into another project. Verify restored and new chats separately. |
 | 31 | Ask for alternatives deliberately. | Compare two options without treating an ordinary refinement as a second competing proposal. |
-| 32 | Watch the page change. | Verify preview updates against disk without losing the viewport. |
+| 32 | Watch the page change. | Scroll a local project preview. Apply, undo and redo an edit. Check the visible page against disk without pressing Reload. Keep the active tab, viewport and unsent annotations. Leave unrelated pages alone. |
 | 33 | Redirect work. | Interrupt after a partial change, inspect what was applied and continue without duplicate edits. |
 | 34 | Resume work. | Reopen the conversation, identify the active permission and distinguish applied changes from pending proposals. |
 
@@ -55,7 +55,7 @@ Use two disposable folders, one with a local page and one empty. Include a secon
 - **First visit** — 13, 14, 2, 3, 4, 15, 16. Start without a project. Repeat from an existing project.
 - **Edit and review** — 24, 6, 17, 18, 19, 5, 7, 8, 12. Include a cancellation and a source change outside Rexy.
 - **Conversational edits** — 4, 5, 18, 26, 30, 31, 34. Start in Read only. Switch access with a follow-up already typed. Send it with Return. Check the file after each refinement. Keep one proposal pending while switching access. Verify a new chat in the same project and one moved to a different project.
-- **Review and recovery goals** — 27, 28, 29, 32, 33. Compare the file, the recorded edits and the visible page after each step.
+- **Review and recovery** — 27, 28, 29, 32, 33. Compare the file, the recorded edits and the visible page after each step.
 - **Interrupt and resume** — 20, 9, 1, 10, 21, 22, 25. Check a normal quit separately from a lost connection.
 - **Native interaction** — 11, 23. Check the private path first. Repeat key transitions at narrow width.
 

@@ -162,6 +162,9 @@ struct DiffReview: View {
                     Text("−\(diff.deletions)").foregroundStyle(FlightDeck.error)
                 }
             }
+            if let original = edit.undoOf {
+                Text("Reverses edit #\(original)").foregroundStyle(FlightDeck.muted)
+            }
             if let source = review.sources[edit.id],
                let event = model.transcript.messages.first(where: { $0.sequence == source }) {
                 let original = event.text ?? ""
@@ -245,8 +248,11 @@ struct DiffReview: View {
             } else if review.issue != nil {
                 Button("Reload diff") { model.showEdits(edit) }
             } else {
-                if edit.state == .applied { previewAction(edit) }
-                if review.access == .editFiles && edit.state != .pending {
+                if edit.state == .applied {
+                    previewAction(edit)
+                    UndoEditButton(edit: edit)
+                }
+                if review.access == .editFiles && edit.state != .pending && model.layout == .workspace {
                     Button("Continue in chat") {
                         model.revealConversation()
                         model.composerRequest = UUID()

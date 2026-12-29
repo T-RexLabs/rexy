@@ -32,6 +32,10 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     var progress: Double = 0
     let recentSites: RecentSites
     private var navigationGeneration: UUID?
+    private var getPage = false
+    private var refresh: (navigation: WKNavigation, url: URL, x: Double, y: Double)?
+    private var refreshID = UUID()
+    private var refreshAgain = false
     private var progressObservation: NSKeyValueObservation?
 
     var displayAddress: String {
@@ -127,6 +131,12 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
         self.recentSites = recentSites ?? .shared
         let config = WKWebViewConfiguration()
         config.websiteDataStore = store
+        // Track unsaved input in the isolated world without collecting form values.
+        config.userContentController.addUserScript(WKUserScript(source: """
+            for (const event of ["input", "change"]) {
+                addEventListener(event, () => { globalThis.rexyHasInput = true }, true)
+            }
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
         webView = WKWebView(frame: .zero, configuration: config)
         super.init()
         webView.navigationDelegate = self
@@ -157,6 +167,8 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
 
     func close() {
         closed = true
+        refreshID = UUID()
+        refresh = nil
         picking = false
         progressObservation?.invalidate()
         urlObservation?.invalidate()
@@ -181,7 +193,32 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
         webView.reloadFromOrigin()
     }
 
+    private var safeToRefresh: Bool {
+        guard let host = webView.url?.host?.lowercased() else { return false }
+        return ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host) &&
+            getPage && !closed && canReloadPreview && !webView.isLoading && !picking && noteEditor == nil
+    }
+
+    func refreshAfterEdit() {
+        if refresh != nil { refreshAgain = true; return }
+        guard safeToRefresh, let url = webView.url else { return }
+        let token = UUID()
+        refreshID = token
+        webView.callAsyncJavaScript("""
+            if (globalThis.rexyHasInput || document.querySelector("iframe") ||
+                document.activeElement?.matches("input,textarea,select,[contenteditable]")) return null
+            return [scrollX, scrollY]
+            """, arguments: [:], in: nil, in: .defaultClient) { [weak self] result in
+            guard let self, self.refreshID == token, self.safeToRefresh, self.webView.url == url,
+                  case .success(let value) = result, let offset = value as? [Double], offset.count == 2,
+                  let navigation = self.webView.reloadFromOrigin() else { return }
+            self.refresh = (navigation, url, offset[0], offset[1])
+        }
+    }
+
     func stopLoading() {
+        refresh = nil
+        refreshAgain = false
         webView.stopLoading()
         loading = false
         issue = nil
@@ -213,12 +250,18 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
                 openLink?(url)
             }
         } else {
+            if action.targetFrame?.isMainFrame == true { getPage = action.request.httpMethod == "GET" }
             decisionHandler(.allow)
         }
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        forgetPage()
+        refreshID = UUID()
+        if navigation == nil || refresh?.navigation !== navigation {
+            refresh = nil
+            refreshAgain = false
+            forgetPage()
+        }
         navigationGeneration = recentSites.generation
         picking = false
         pageLoaded = false
@@ -228,6 +271,16 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if let prior = refresh, prior.navigation === navigation {
+            refresh = nil
+            if webView.url == prior.url {
+                webView.callAsyncJavaScript("scrollTo({left: x, top: y, behavior: 'instant'})",
+                    arguments: ["x": prior.x, "y": prior.y], in: nil, in: .defaultClient, completionHandler: nil)
+            } else {
+                forgetPage()
+                refreshAgain = false
+            }
+        }
         address = webView.url?.absoluteString ?? address
         if let url = webView.url, Self.allowed(url) {
             if let navigationGeneration { recentSites.record(url, startedIn: navigationGeneration) }
@@ -238,6 +291,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
         loading = false
         canGoBack = webView.canGoBack
         canGoForward = webView.canGoForward
+        if refreshAgain { refreshAgain = false; refreshAfterEdit() }
     }
 
     private func loadIcon(_ url: URL) {
@@ -280,6 +334,8 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
             if !webView.isLoading { loading = false }
             return
         }
+        refresh = nil
+        refreshAgain = false
         loading = false
         issue = error.localizedDescription
     }
@@ -293,6 +349,9 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     }
 
     private func forgetPage() {
+        refreshID = UUID()
+        refresh = nil
+        refreshAgain = false
         pageID = UUID()
         previewRequests.removeAll()
     }

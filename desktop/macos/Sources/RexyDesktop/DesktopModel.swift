@@ -397,7 +397,7 @@ final class DesktopModel: ObservableObject {
             .appendingPathComponent("RexyDesktop", isDirectory: true)
     }
 
-    var busy: Bool { connecting || organizing || sending || changingAccess || changingModel || review.deciding }
+    var busy: Bool { connecting || organizing || sending || changingAccess || changingModel || review.deciding || review.reversing }
 
     var providerFailure: Event? {
         guard !disconnected, !paused, !generating else { return nil }
@@ -905,12 +905,10 @@ final class DesktopModel: ObservableObject {
                     if let self {
                         let previous = self.review.items
                         self.review.receive(page, messages: self.transcript.messages, session: id, on: server)
+                        self.observeApplications()
                         if previous != self.review.items {
                             if previous.isEmpty && self.annotations.isEmpty && !self.review.items.isEmpty {
                                 self.review.section = .edits
-                            }
-                            if self.review.items.contains(where: { $0.state == .applied && !previous.contains($0) }) {
-                                self.diskRevision = UUID()
                             }
                             self.refreshGit()
                         }
@@ -1000,8 +998,57 @@ final class DesktopModel: ObservableObject {
         guard !disconnected, let workspace, snapshot.session == sessionID, !connecting, !sending,
               review.canDecide(snapshot, approve: approve) else { return }
         await review.decide(snapshot, approve: approve, on: workspace)
-        if approve { diskRevision = UUID() }
+        observeApplications()
         refreshGit()
+    }
+
+    func showChanges() {
+        if review.pending > 0 { showEdits() }
+        else if !hasProject || localDraft || !annotations.isEmpty { showNotes() }
+        else {
+            revealProposals()
+            review.section = .summary
+        }
+    }
+
+    private func observeApplications() {
+        guard review.newApplications() else { return }
+        review.changedOutside.removeAll()
+        diskRevision = UUID()
+        review.update = UUID()
+        tabs.refreshProjectPreview(origin: previewURL, notes: annotations)
+    }
+
+    var canUndoEdit: Bool {
+        hasProject && !busy && !generating && !paused && !disconnected && review.access != .readOnly
+    }
+
+    func undoEdit(_ target: UndoTarget) {
+        guard canUndoEdit, let sessionID, let workspace else { return }
+        let review = review
+        review.reversing = true
+        error = nil
+        Task {
+            defer { review.reversing = false }
+            do {
+                let id = try await workspace.undo(target, in: sessionID)
+                let page = try await workspace.events(sessionID, after: transcript.cursor)
+                guard self.review === review else { return }
+                review.receive(page, messages: transcript.messages, session: sessionID, on: workspace)
+                observeApplications()
+                refreshGit()
+                guard let edit = review.items.first(where: { $0.id == id }) else {
+                    throw ClientError("Check Changes before retrying. The result is unavailable.")
+                }
+                if edit.state == .pending { showEdits(edit) }
+                else if edit.state != .applied { throw ClientError("Check the current file before undoing this edit.") }
+                else if review.section == .edits { review.select(edit, session: sessionID, on: workspace) }
+            } catch {
+                guard self.review === review else { return }
+                review.update = UUID()
+                self.error = error.localizedDescription
+            }
+        }
     }
 
     func resumeGeneration() {

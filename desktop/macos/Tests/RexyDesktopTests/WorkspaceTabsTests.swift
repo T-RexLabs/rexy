@@ -1672,8 +1672,27 @@ extension WorkspaceTabsTests {
             try await waitFor { model.sessionID == session && model.review.diff != nil }
             XCTAssertEqual(model.review.access, .editFiles)
             XCTAssertEqual(model.review.section, .edits)
+            let applied = try XCTUnwrap(model.review.current)
+            model.showChanges()
+            XCTAssertEqual(model.review.section, .summary)
+            let changes = try await server.changes(session)
+            XCTAssertEqual(changes.first?.status, "created")
+            model.undoEdit(UndoTarget(edit: applied))
+            try await waitFor { !model.busy && model.review.pending == 1 && model.review.displayed?.edit.state == .pending }
+            XCTAssertEqual(model.review.section, .edits)
+            XCTAssertEqual(model.review.status(applied), "Applied")
+            let deletion = try XCTUnwrap(model.review.displayed)
+            XCTAssertEqual(deletion.edit.undoOf, applied.id)
+            await model.decide(deletion, approve: true)
+            XCTAssertEqual(model.review.status(applied), "Undone")
+            XCTAssertFalse(files.fileExists(atPath: project.appendingPathComponent("title.txt").path))
+            model.undoEdit(UndoTarget(edit: model.review.reversal(of: applied).target))
+            try await waitFor { !model.busy && model.review.items.count == 3 }
+            XCTAssertEqual(model.review.status(applied), "Applied")
+            XCTAssertEqual(try String(contentsOf: project.appendingPathComponent("title.txt"), encoding: .utf8), "One")
             model.changeAccess(.readOnly)
             try await waitFor { model.review.access == .readOnly && !model.busy }
+            XCTAssertFalse(model.canUndoEdit)
             XCTAssertEqual(model.review.current?.state, .applied)
         } catch {
             await server.close()

@@ -112,6 +112,17 @@ final class WorkspaceTabs {
         }
     }
 
+    func refreshProjectPreview(origin: URL?, notes: [Annotation]) {
+        for tab in browserTabs {
+            guard case .browser(let browser) = tab.content,
+                  !notes.contains(where: { $0.tabID == tab.id }),
+                  let url = browser.webView.url,
+                  !browser.previewRequests.isEmpty || (origin != nil && RecentSites.origin(url) == origin?.absoluteString)
+            else { continue }
+            browser.refreshAfterEdit()
+        }
+    }
+
     func reloadPreview(_ id: UUID) {
         guard let tab = items.first(where: { $0.id == id }), case .browser(let browser) = tab.content else { return }
         select(tab)

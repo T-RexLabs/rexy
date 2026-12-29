@@ -245,3 +245,57 @@ extension Workspace {
         return usage.inputTokens
     }
 }
+
+public struct FileChange: Decodable, Identifiable, Sendable {
+    public var id: String { path }
+    public let path: String
+    public let blocked: String?
+    public let digest: String?
+    public let blocks: [String]?
+    public let status: String?
+}
+
+public struct UndoTarget: Encodable, Sendable {
+    let kind: String
+    let id: Int64?
+    let path: String?
+    let digest: String
+    let section: Int?
+
+    public init(edit: EditSummary) {
+        kind = "edit"
+        id = edit.id
+        path = nil
+        digest = edit.digest
+        section = nil
+    }
+
+    public init?(file: FileChange, section: Int? = nil) {
+        guard let digest = file.digest, file.blocked == nil else { return nil }
+        kind = "file"
+        id = nil
+        path = file.path
+        self.digest = digest
+        self.section = section
+    }
+}
+
+extension Workspace {
+    public func changes(_ session: String) async throws -> [FileChange] {
+        guard ready.contains(session) else { throw ClientError("Open the conversation first.") }
+        return try await connection.call("edit.changes", ["session": session])
+    }
+
+    public func undo(_ target: UndoTarget, in session: String, request: UUID = UUID()) async throws -> Int64 {
+        struct Undo: Encodable {
+            let session: String
+            let target: UndoTarget
+            let request: String
+        }
+        struct Response: Decodable { let id: Int64 }
+        guard ready.contains(session) else { throw ClientError("Open the conversation first.") }
+        let input = Undo(session: session, target: target, request: request.uuidString.replacingOccurrences(of: "-", with: ""))
+        let response: Response = try await connection.call("edit.undo", input)
+        return response.id
+    }
+}

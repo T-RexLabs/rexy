@@ -6,7 +6,7 @@ import RexyClient
 @MainActor
 @Observable
 final class ReviewModel {
-    enum Section { case notes, edits }
+    enum Section { case notes, edits, summary }
 
     var split = false
     var showingDraft = false
@@ -33,6 +33,12 @@ final class ReviewModel {
     private(set) var displayed: ReviewedEdit?
     private(set) var diff: UnifiedDiff?
     private(set) var deciding = false
+    var reversing = false
+    var update = UUID()
+    private var receivedHistory = false
+    private var applied = Set<Int64>()
+
+    var changedOutside = Set<String>()
     private(set) var loading = false
     private(set) var issue: String?
     private(set) var waiting: String?
@@ -44,8 +50,30 @@ final class ReviewModel {
     var pending: Int { items.filter { $0.state == .pending }.count }
     var current: EditSummary? { items.first { $0.id == selected } }
 
+    // Comparing against all seen IDs avoids replaying old edits when the 32-row window shifts.
+    func newApplications() -> Bool {
+        let ids = Set(items.filter { $0.state == .applied }.map(\.id))
+        let changed = receivedHistory && !ids.isSubset(of: applied)
+        receivedHistory = true
+        applied.formUnion(ids)
+        return changed
+    }
+
+    // Each undo is itself reversible. Walk the recorded chain to find the
+    // current action, including after relaunch or an approved reversal.
+    func reversal(of edit: EditSummary) -> (target: EditSummary, undone: Bool) {
+        var target = edit
+        var undone = false
+        while let next = items.first(where: { $0.undoOf == target.id && $0.id > target.id && $0.state == .applied }) {
+            target = next
+            undone.toggle()
+        }
+        return (target, undone)
+    }
+
     // Keep the observed mismatch separate from the server's pending decision.
     func status(_ edit: EditSummary) -> String {
+        if edit.state == .applied && reversal(of: edit).undone { return "Undone" }
         guard edit.state == .pending, let base = blocked[edit.id] else { return edit.state.label }
         return base == .unavailable ? "Check required" : "Out of date"
     }

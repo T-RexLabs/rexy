@@ -22,12 +22,13 @@ struct ChangesPane: View {
                     Text(patch.lastPathComponent).font(FlightDeck.TypeScale.label).lineLimit(1)
                 } else {
                     Picker("Changes", selection: $review.section) {
+                        Text("Summary").tag(ReviewModel.Section.summary)
                         Text("Notes · \(model.annotations.count)").tag(ReviewModel.Section.notes)
                         Text("Edits · \(review.items.count)").tag(ReviewModel.Section.edits)
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
-                    .frame(maxWidth: 288)
+                    .frame(maxWidth: 340)
                 }
                 Spacer()
                 if tabs.patch != nil {
@@ -46,6 +47,8 @@ struct ChangesPane: View {
             Divider()
             if let patch = tabs.patch {
                 TextPreview(file: patch, diff: true)
+            } else if review.section == .summary {
+                ConversationChanges(review: review).id(model.sessionID)
             } else if review.section == .edits {
                 DiffReview(review: review)
             } else {

@@ -95,7 +95,7 @@ struct RexyDesktopApp: App {
                 Button("Previous Tab") { model.revealWorkspace(); model.tabs.cycle(-1) }
                     .keyboardShortcut(.tab, modifiers: [.control, .shift])
                 ProjectFilesCommand().environmentObject(model)
-                Button("Show Changes") { model.showEdits() }
+                Button("Show Changes") { model.showChanges() }
                 Button("Open App Window") {
                     model.revealWorkspace()
                     model.tabs.show(.app)
