@@ -61,7 +61,7 @@ struct BrowserPane: View {
                     }
                 } else if browser.picking {
                     if browser.guides, let info = browser.layout, let target = browser.history.current, !target.isRegion {
-                        LayoutGuides(info: info, target: target)
+                        LayoutGuides(info: info, target: target, previewing: browser.previewing)
                     }
                     SelectionCanvas(tabID: tabID, surface: browser)
                 }
@@ -118,7 +118,7 @@ struct BrowserPane: View {
                     .onSubmit { addressFocused = false; browser.navigate() }
                     .onKeyPress(.tab) {
                         guard !browser.address.isEmpty,
-                              let match = browser.suggestions.first(where: { $0.localizedCaseInsensitiveContains(browser.address) })
+                              let match = browser.recentSites.origins.first(where: { $0.localizedCaseInsensitiveContains(browser.address) })
                         else { return .ignored }
                         browser.address = match
                         return .handled
@@ -137,12 +137,11 @@ struct BrowserPane: View {
                         Button("Open in Default Browser") { NSWorkspace.shared.open(url) }
                     }
                     Divider()
-                    ForEach(browser.suggestions, id: \.self) { origin in
+                    ForEach(browser.recentSites.origins, id: \.self) { origin in
                         Button(origin) { browser.address = origin; browser.navigate() }
                     }
                     Button("Clear Recent Sites") {
-                        browser.suggestions = []
-                        UserDefaults.standard.removeObject(forKey: "desktop.origins")
+                        browser.recentSites.clear()
                     }
                 } label: { Image(systemName: "ellipsis") }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().tint(FlightDeck.muted)

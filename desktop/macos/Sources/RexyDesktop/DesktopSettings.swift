@@ -86,12 +86,7 @@ struct DesktopSettings: View {
         case "Browser":
             TextField("New tab address", text: $homepage)
             Toggle("Remember recent site origins", isOn: $origins)
-            Button("Clear Recent Sites") {
-                UserDefaults.standard.removeObject(forKey: "desktop.origins")
-                for tab in model.tabs.items {
-                    if case .browser(let browser) = tab.content { browser.suggestions = [] }
-                }
-            }
+            Button("Clear Recent Sites") { RecentSites.shared.clear() }
         case "Annotations":
             Toggle("Show layout guides on selection", isOn: $guides)
             Toggle("Read titles of buttons, checkboxes and radio buttons", isOn: $controlTitles)

@@ -9,6 +9,11 @@ struct SavedTab: Codable, Equatable {
 
     @MainActor
     init(_ tab: WorkspaceTab, root: URL) {
+        self.init(tab, base: Workspace.projectRoot(root).pathComponents)
+    }
+
+    @MainActor
+    fileprivate init(_ tab: WorkspaceTab, base: [String]) {
         switch tab.content {
         case .browser(let browser):
             kind = "browser"
@@ -20,8 +25,9 @@ struct SavedTab: Codable, Equatable {
             }
         case .files(let url):
             kind = "file"
-            if let url, url.pathComponents.starts(with: root.pathComponents) {
-                value = url.pathComponents.dropFirst(root.pathComponents.count).joined(separator: "/")
+            if let file = url?.resolvingSymlinksInPath().standardizedFileURL,
+               file.pathComponents.starts(with: base), file.pathComponents.count > base.count {
+                value = file.pathComponents.dropFirst(base.count).joined(separator: "/")
             }
         case .app: kind = "app"
         case .changes: kind = "changes"
@@ -30,14 +36,32 @@ struct SavedTab: Codable, Equatable {
 }
 
 extension WorkspaceTabs {
-    func save(key: String, root: URL) {
-        guard UserDefaults.standard.object(forKey: "desktop.saveTabs") as? Bool != false else { return }
-        let entries = items.prefix(32).map { tab in
-            var saved = SavedTab(tab, root: root)
+    static let restorationLimit = 32
+
+    func savedTabs(root: URL) -> [SavedTab] {
+        let base = Workspace.projectRoot(root).pathComponents
+        func snapshot(_ tab: WorkspaceTab) -> SavedTab? {
+            var saved = SavedTab(tab, base: base)
+            // A file outside the project must not become an empty Files pane.
+            if case .files(.some) = tab.content, saved.value == nil { return nil }
             saved.selected = tab.id == active.id
             return saved
         }
-        UserDefaults.standard.set(try? JSONEncoder().encode(entries), forKey: key)
+        var retained: [SavedTab] = []
+        for tab in items {
+            if let entry = snapshot(tab) { retained.append(entry) }
+            if retained.count == Self.restorationLimit { break }
+        }
+        if retained.count == Self.restorationLimit, !retained.contains(where: \.selected),
+           let selected = snapshot(active) {
+            retained[Self.restorationLimit - 1] = selected
+        }
+        return retained
+    }
+
+    func save(key: String, root: URL) {
+        guard UserDefaults.standard.object(forKey: "desktop.saveTabs") as? Bool != false else { return }
+        UserDefaults.standard.set(try? JSONEncoder().encode(savedTabs(root: root)), forKey: key)
     }
 
     func restore(key: String, root: URL) {

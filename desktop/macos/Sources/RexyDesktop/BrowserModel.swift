@@ -30,7 +30,8 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     var title = "Browser"
     var favicon: NSImage?
     var progress: Double = 0
-    var suggestions: [String] = UserDefaults.standard.stringArray(forKey: "desktop.origins") ?? []
+    let recentSites: RecentSites
+    private var navigationGeneration: UUID?
     private var progressObservation: NSKeyValueObservation?
 
     var displayAddress: String {
@@ -46,6 +47,9 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     var loading = false
     var canGoBack = false
     var canGoForward = false
+    var canReloadPreview: Bool {
+        pageLoaded && !loading && webView.url?.absoluteString == address
+    }
     var openLink: ((URL) -> Void)?
     var width = PreviewWidth.desktop {
         didSet { invalidateSurface() }
@@ -66,14 +70,48 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
         didSet { cancelLookup() }
     }
     private(set) var surfaceID = UUID()
+    // Leaving annotation mode invalidates the overlay but still refers to the same page.
+    private(set) var pageID = UUID()
+    private(set) var previewRequests = Set<String>()
     private(set) var hover: SurfaceSelection?
-    var layout: ElementLayout?
+    private(set) var hoverAppearance: WebAppearance?
+    var noteEditor: WebNoteDraft?
+    // Only change-only attachments may disappear on undo and return on redo.
+    @ObservationIgnored var stagedTargets = Set<Int>()
+    var inspecting = false
+    // The isolated inspector owns the corresponding page-local handles.
+    var layouts: [ElementLayout] = []
+    var layout: ElementLayout? {
+        guard let id = history.current?.webTargetID else { return nil }
+        return layouts.last { $0.id == id && $0.matches(history.current) }
+    }
+    @ObservationIgnored var dragRestore: Bool?
     var previewing = false
+    // Normalized WebKit bounds include wrapping and intrinsic width after editing text.
+    var previewFrames: [Int: CGRect] = [:]
+    var renderedFrames: [Int: CGRect] {
+        let size = webView.bounds.size
+        return previewFrames.mapValues { $0.applying(CGAffineTransform(scaleX: size.width, y: size.height)) }
+    }
     var guides = false
+    @ObservationIgnored var placementChanged: ((SurfaceSelection) -> Void)?
     var history = SelectionHistory() {
         didSet {
-            if previewing && history.current != oldValue.current { preview(nil) }
-            if let layout, !layout.matches(history.current) { self.layout = nil }
+            guard history.current != oldValue.current || history.placements != oldValue.placements else { return }
+            dragRestore = nil
+            if !layouts.isEmpty {
+                // One drag can both select and move. Undo restores the previous
+                // focus, which may differ from the element whose position changed.
+                for (id, value) in history.placements where oldValue.placements[id] != value {
+                    placementChanged?(value)
+                }
+                for (id, old) in oldValue.placements where history.placements[id] == nil {
+                    placementChanged?(old.original)
+                }
+            }
+            if !history.placements.isEmpty || !oldValue.placements.isEmpty || previewing {
+                preview(history.current)
+            }
         }
     }
     @ObservationIgnored private(set) var lookup = UUID()
@@ -85,7 +123,8 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     private var titleObservation: NSKeyValueObservation?
     private var urlObservation: NSKeyValueObservation?
 
-    init(store: WKWebsiteDataStore) {
+    init(store: WKWebsiteDataStore, recentSites: RecentSites? = nil) {
+        self.recentSites = recentSites ?? .shared
         let config = WKWebViewConfiguration()
         config.websiteDataStore = store
         webView = WKWebView(frame: .zero, configuration: config)
@@ -101,6 +140,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
             Task { @MainActor [weak self] in
                 guard let self, !self.closed, self.pageLoaded, let url = self.webView.url,
                       self.address != url.absoluteString else { return }
+                self.forgetPage()
                 self.address = url.absoluteString
                 self.picking = false
                 self.canGoBack = self.webView.canGoBack
@@ -133,6 +173,12 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
         guard let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
               let host = url.host, !host.isEmpty else { return false }
         return url.user == nil && url.password == nil
+    }
+
+    /// A successful edit can change just a subresource. A normal WebKit reload
+    /// can reuse the previous stylesheet even after it fetches fresh HTML.
+    func reload() {
+        webView.reloadFromOrigin()
     }
 
     func stopLoading() {
@@ -172,6 +218,8 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        forgetPage()
+        navigationGeneration = recentSites.generation
         picking = false
         pageLoaded = false
         favicon = nil
@@ -181,15 +229,8 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         address = webView.url?.absoluteString ?? address
-        if let url = webView.url, Self.allowed(url),
-           var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) {
-            parts.query = nil
-            parts.fragment = nil
-            parts.path = ""
-            if let origin = parts.string, UserDefaults.standard.object(forKey: "desktop.originsEnabled") as? Bool != false {
-                suggestions = Array(([origin] + suggestions.filter { $0 != origin }).prefix(12))
-                UserDefaults.standard.set(suggestions, forKey: "desktop.origins")
-            }
+        if let url = webView.url, Self.allowed(url) {
+            if let navigationGeneration { recentSites.record(url, startedIn: navigationGeneration) }
             loadIcon(url)
         }
         updateTitle()
@@ -244,29 +285,55 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        forgetPage()
         picking = false
         loading = false
         pageLoaded = false
         issue = "Web content stopped. Press Return in the address bar to reopen the page."
     }
 
+    private func forgetPage() {
+        pageID = UUID()
+        previewRequests.removeAll()
+    }
+
+    func rememberPreview(_ request: String, notes: [Annotation]) {
+        guard notes.allSatisfy({ note in
+            if let page = note.pageID { return page == pageID }
+            return note.surfaceID == surfaceID
+        }) else { return }
+        previewRequests.insert(request)
+    }
+
     func invalidateSurface() {
+        noteEditor = nil
+        inspecting = false
         cancelLookup()
-        layout = nil
+        if !layouts.isEmpty {
+            webView.callAsyncJavaScript("globalThis.rexyTargets?.clear()", arguments: [:],
+                                        in: nil, in: .defaultClient, completionHandler: nil)
+            layouts.removeAll()
+        }
+        dragRestore = nil
+        previewFrames = [:]
         guides = UserDefaults.standard.bool(forKey: "desktop.showGuides")
-        if previewing { preview(nil); previewing = false }
+        placementChanged = nil
+        stagedTargets.removeAll()
         history = SelectionHistory()
         surfaceID = UUID()
     }
 
     func cancelLookup() {
         lookup = UUID()
+        hoverID = UUID()
+        hoverAppearance = nil
         hoverBusy = false
         queuedHover = nil
         hover = nil
     }
 
     func endHover() {
+        hoverAppearance = nil
         // Leaving the canvas invalidates hover only. A click may still be resolving.
         if hoverBusy { hoverID = UUID() }
         hoverBusy = false
@@ -275,7 +342,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     }
 
     func highlight(_ point: CGPoint, in viewport: CGSize) {
-        guard picking, tool != .region else { return }
+        guard picking, tool != .region, noteEditor == nil else { return }
         guard !hoverBusy else {
             queuedHover = point
             return
@@ -295,13 +362,21 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
 
     var missedTarget: String { "Select a visible element." }
 
-    func sizeChanged(_ size: CGSize) { invalidateSurface() }
-
-    func annotation(tabID: UUID, selection: SurfaceSelection) -> Annotation {
-        Annotation(tabID: tabID, surfaceID: surfaceID, selection: selection, origin: webView.url)
+    func sizeChanged(_ size: CGSize) {
+        guard size.width > 0, size.height > 0 else { return }
+        cancelLookup()
+        guard picking, !layouts.isEmpty, history.current?.isRegion != true else {
+            invalidateSurface()
+            return
+        }
+        remeasureTargets(in: size)
     }
 
-    /// Hover returns only geometry. A deliberate selection also enables local layout inspection.
+    func annotation(tabID: UUID, selection: SurfaceSelection) -> Annotation {
+        Annotation(tabID: tabID, surfaceID: surfaceID, selection: selection, origin: webView.url, pageID: pageID)
+    }
+
+    /// Only a deliberate selection may read text and allocate a DOM handle.
     func inspect(at point: CGPoint, in size: CGSize, region: CGRect?,
                          completion: @escaping (SurfaceSelection?) -> Void) {
         inspectPoint(point, in: size, region: region, details: region == nil, completion: completion)
@@ -314,12 +389,13 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
             return
         }
         let token = lookup
-        let script = details ? "const node = document.elementFromPoint(x * innerWidth, y * innerHeight);\n" + Self.describeElement : """
+        let hoverToken = hoverID
+        let script = details ? "const node = document.elementFromPoint(x * innerWidth, y * innerHeight);\n" + Self.describeElement : WebAppearance.script + "\n" + """
         if (area) return ["region", 0, 0, 0, 0, innerWidth, innerHeight]
         const node = document.elementFromPoint(x * innerWidth, y * innerHeight)
         if (!node) return null
         const rect = node.getBoundingClientRect()
-        return [node.localName, rect.left, rect.top, rect.width, rect.height, innerWidth, innerHeight]
+        return [node.localName, rect.left, rect.top, rect.width, rect.height, innerWidth, innerHeight, JSON.stringify(appearance(node))]
         """
         let arguments: [String: Any] = ["x": point.x / size.width, "y": point.y / size.height, "area": region != nil]
         webView.callAsyncJavaScript(script, arguments: arguments, in: nil, in: .defaultClient) { [weak self] result in
@@ -329,8 +405,8 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
                 return
             }
             guard case .success(let value) = result, let fields = value as? [Any],
-                  fields.count == 7, let tag = fields.first as? String,
-                  let values = Array(fields.dropFirst()) as? [NSNumber] else {
+                  fields.count == (region == nil ? 8 : 7), let tag = fields.first as? String,
+                  let values = Array(fields[1...6]) as? [NSNumber] else {
                 completion(nil)
                 return
             }
@@ -339,6 +415,8 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
                 let css = CGSize(width: numbers[4], height: numbers[5])
                 completion(SurfaceSelection(region: region, viewport: size, sourceSize: css))
             } else {
+                guard self.hoverID == hoverToken, let json = fields.last as? String else { return }
+                self.hoverAppearance = try? JSONDecoder().decode(WebAppearance.self, from: Data(json.utf8))
                 completion(SurfaceSelection(tag: tag, geometry: numbers, viewport: size, offset: .zero))
             }
         }

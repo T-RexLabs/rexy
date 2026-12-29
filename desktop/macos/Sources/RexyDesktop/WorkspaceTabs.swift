@@ -62,9 +62,65 @@ final class WorkspaceTabs {
     private let store = WKWebsiteDataStore.nonPersistent()
     var focusAddress = UUID()
     var patch: URL?
-    private enum Closed { case browser(String), file(URL?), app, changes }
+    struct LineRequest {
+        let id = UUID()
+        let tabID: UUID
+        let lines: ClosedRange<Int>
+    }
+    private(set) var lineRequest: LineRequest?
+    private enum Closed { case page(URL), addressDraft(String), file(URL?), app, changes }
     private var closed: [Closed] = []
+    var hasUnfinishedNote: Bool {
+        items.contains { tab in
+            guard case .browser(let browser) = tab.content, let editor = browser.noteEditor else { return false }
+            return editor.value != editor.initial
+        }
+    }
+
     var canReopen: Bool { !closed.isEmpty }
+
+    var browserTabs: [WorkspaceTab] {
+        items.filter { tab in
+            if case .browser = tab.content { return true }
+            return false
+        }
+    }
+
+    /// An explicit shortcut only. A lone tab is not evidence that a proposal came from that page.
+    var onlyBrowserTab: WorkspaceTab? {
+        let pages = browserTabs
+        return pages.count == 1 ? pages.first : nil
+    }
+
+    func rememberPreview(_ request: String, annotations: [Annotation], revising original: String? = nil) {
+        let notes = annotations.filter { $0.selection?.unit == .css }
+        // A text-only revision can reuse a confirmed page until navigation invalidates the link.
+        if notes.isEmpty, let original, let tab = previewTab(for: original),
+           case .browser(let browser) = tab.content {
+            browser.rememberPreview(request, notes: [])
+            return
+        }
+        guard let id = notes.first?.tabID, notes.allSatisfy({ $0.tabID == id }),
+              let tab = items.first(where: { $0.id == id }), case .browser(let browser) = tab.content else { return }
+        browser.rememberPreview(request, notes: notes)
+    }
+
+    func previewTab(for request: String) -> WorkspaceTab? {
+        items.first { tab in
+            guard case .browser(let browser) = tab.content else { return false }
+            return browser.previewRequests.contains(request)
+        }
+    }
+
+    func reloadPreview(_ id: UUID) {
+        guard let tab = items.first(where: { $0.id == id }), case .browser(let browser) = tab.content else { return }
+        select(tab)
+        if browser.canReloadPreview {
+            browser.reload()
+        } else {
+            focusAddress = UUID()
+        }
+    }
 
     func reorder(_ source: UUID, to target: UUID) {
         guard source != target, let from = items.firstIndex(where: { $0.id == source }),
@@ -73,21 +129,30 @@ final class WorkspaceTabs {
         items.insert(moved, at: to)
     }
 
-    func reopen() {
-        guard let content = closed.popLast() else { return }
+    @discardableResult
+    func reopen() -> String? {
+        guard let content = closed.popLast() else { return nil }
         switch content {
-        case .browser(let address):
-            newBrowser(URL(string: address).flatMap { BrowserModel.allowed($0) ? $0 : nil })
-        case .file(let url): show(.files(url))
+        case .page(let url): newBrowser(url)
+        case .addressDraft(let text): newBrowser().address = text
+        case .file(let url):
+            if let url, !WorkspaceReference.isAvailable(url) {
+                return "Cannot reopen \(url.lastPathComponent). The file is unavailable or its path has changed."
+            }
+            show(.files(url))
         case .app: show(.app)
         case .changes: show(.changes)
         }
+        return nil
     }
 
     func restore(_ entries: [SavedTab], root: URL) {
         var next: [WorkspaceTab] = []
-        var selection: WorkspaceTab?
-        for entry in entries.prefix(32) {
+        var files: [URL?: Int] = [:]
+        var selection = 0
+        for entry in entries.prefix(Self.restorationLimit) {
+            // If the selected file is gone, prefer the next tab, then the previous one.
+            if entry.selected { selection = next.count }
             let tab: WorkspaceTab
             switch entry.kind {
             case "browser":
@@ -96,18 +161,30 @@ final class WorkspaceTabs {
                 tab = WorkspaceTab(content: .browser(browser))
                 routeLinks(browser, from: tab.id)
             case "file":
-                tab = WorkspaceTab(content: .files(entry.value.flatMap { WorkspaceReference.file($0, root: root) }))
+                let file: URL?
+                if let path = entry.value {
+                    guard let resolved = WorkspaceReference.file(path, root: root),
+                          FileManager.default.isReadableFile(atPath: resolved.path) else { continue }
+                    file = resolved
+                } else {
+                    file = nil // The Files pane has no path.
+                }
+                if let existing = files[file] {
+                    if entry.selected { selection = existing }
+                    continue
+                }
+                files[file] = next.count
+                tab = WorkspaceTab(content: .files(file))
             case "app": tab = WorkspaceTab(content: .app)
             case "changes": tab = WorkspaceTab(content: .changes)
             default: continue
             }
             next.append(tab)
-            if entry.selected { selection = tab }
         }
-        guard let selected = selection ?? next.first else { return }
+        guard !next.isEmpty else { return }
         shutDown()
         items = next
-        active = selected
+        active = next[min(selection, next.count - 1)]
     }
 
     init() {
@@ -125,7 +202,45 @@ final class WorkspaceTabs {
         }
     }
 
-    func newBrowser(_ url: URL? = nil) {
+    func showsPage(_ url: URL, in tab: WorkspaceTab) -> Bool {
+        guard case .browser(let browser) = tab.content, browser.canReloadPreview,
+              browser.issue == nil, !browser.webView.isLoading,
+              let page = browser.webView.url else { return false }
+        return Self.pageAddress(page) == Self.pageAddress(url)
+    }
+
+    func openPage(_ url: URL) {
+        guard BrowserModel.allowed(url) else { return }
+        // A request and its reply can both offer Open. Preserve the live
+        // selection, scroll position and preview link when they agree.
+        let destination = Self.pageAddress(url)
+        if showsPage(url, in: active) { return }
+        if let existing = items.first(where: { showsPage(url, in: $0) }) {
+            select(existing)
+            return
+        }
+        if case .browser(let browser) = active.content, browser.webView.url == nil,
+           !browser.loading, !browser.webView.isLoading, browser.issue == nil,
+           browser.address.isEmpty || URL(string: browser.address).map(Self.pageAddress) == destination ||
+           browser.address == (UserDefaults.standard.string(forKey: "desktop.home") ?? "http://localhost:3000") {
+            browser.address = url.absoluteString
+            browser.navigate()
+        } else {
+            newBrowser(url)
+        }
+    }
+
+    // WebKit supplies "/" for an empty HTTP path. Keep the query, fragment
+    // and trailing slash on non-root paths significant.
+    static func pageAddress(_ url: URL) -> URL {
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.percentEncodedPath.isEmpty else { return url }
+        parts.percentEncodedPath = "/"
+        return parts.url ?? url
+    }
+
+    @discardableResult
+    func newBrowser(_ url: URL? = nil) -> BrowserModel {
         let browser = BrowserModel(store: store)
         let tab = WorkspaceTab(content: .browser(browser))
         routeLinks(browser, from: tab.id)
@@ -138,6 +253,20 @@ final class WorkspaceTabs {
         } else {
             focusAddress = UUID()
         }
+        return browser
+    }
+
+    func showFile(_ file: URL, lines: ClosedRange<Int>?) {
+        show(.files(file))
+        lineRequest = lines.map { LineRequest(tabID: active.id, lines: $0) }
+    }
+
+    // A previous preview can finish loading after the same file has opened in another tab.
+    func takeLines(for tabID: UUID, file: URL) -> ClosedRange<Int>? {
+        guard let request = lineRequest, request.tabID == tabID, active.id == tabID,
+              case .files(let current) = active.content, current == file else { return nil }
+        lineRequest = nil
+        return request.lines
     }
 
     func show(_ content: WorkspaceTab.Content) {
@@ -173,6 +302,7 @@ final class WorkspaceTabs {
     }
 
     func cancelLookup() {
+        lineRequest = nil
         if case .browser(let browser) = active.content { browser.cancelLookup() }
         if case .app = active.content { appWindow.cancelLookup() }
     }
@@ -181,7 +311,12 @@ final class WorkspaceTabs {
         guard let index = items.firstIndex(where: { $0.id == tab.id }) else { return }
         switch tab.content {
         case .browser(let browser):
-            closed.append(.browser(browser.webView.url?.absoluteString ?? browser.address))
+            if browser.pageLoaded, let url = browser.webView.url,
+               BrowserModel.allowed(url), browser.address == url.absoluteString {
+                closed.append(.page(url))
+            } else {
+                closed.append(.addressDraft(browser.address))
+            }
             browser.close()
         case .files(let url): closed.append(.file(url))
         case .changes: closed.append(.changes)
@@ -199,6 +334,7 @@ final class WorkspaceTabs {
     }
 
     func shutDown() {
+        lineRequest = nil
         appWindow.stop()
         for tab in items {
             if case .browser(let browser) = tab.content { browser.close() }
