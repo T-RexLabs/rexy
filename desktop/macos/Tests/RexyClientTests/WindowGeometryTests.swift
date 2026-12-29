@@ -69,6 +69,29 @@ final class WindowGeometryTests: XCTestCase {
         XCTAssertNoThrow(try ReviewRequest.proposal(message: note.text, path: "Views/Editor.swift"))
     }
 
+    func testAccessibilityOnlyNoteHasNoStaleSurfaceOrProposedMove() throws {
+        let geometry = try XCTUnwrap(WindowGeometry(screen))
+        var control = try XCTUnwrap(geometry.control(role: "AXProgressIndicator",
+            screenFrame: CGRect(x: -1480, y: 148, width: 380, height: 20), depth: 2))
+        control.localLabel = "Local label"
+        let selection = try XCTUnwrap(SurfaceSelection(control: control, windowSize: screen.size, viewport: screen.size))
+        let note = Annotation(tabID: UUID(), surfaceID: nil, selection: selection, bundleID: "com.example.Test")
+        XCTAssertNil(note.surfaceID)
+        XCTAssertNil(note.image)
+        XCTAssertEqual(note.label, "Progress Indicator · Local label")
+        XCTAssertEqual(note.text, "com.example.Test · Mac window AXProgressIndicator in 1200 × 800 pt · window x, y, width, height (100, 238, 380, 20) pt.")
+    }
+
+    func testScaledRegionLabelMatchesAttachedGeometry() throws {
+        let selection = try XCTUnwrap(SurfaceSelection(
+            region: CGRect(x: 96.5, y: 88.5, width: 100.4, height: 35.9),
+            viewport: viewport, sourceSize: screen.size, unit: .window))
+        let note = Annotation(tabID: UUID(), surfaceID: UUID(), selection: selection, bundleID: nil)
+        XCTAssertEqual(note.label, "Region · 201 × 72")
+        XCTAssertTrue(note.text.hasSuffix("(193, 177, 201, 72) pt."))
+        XCTAssertNil(note.image)
+    }
+
     func testRegionNeedsNoControlAndDoesNotIncludeUntrustedAppMetadata() throws {
         let region = try XCTUnwrap(SurfaceSelection(region: CGRect(x: 100, y: 80, width: -140, height: -30),
             viewport: viewport, sourceSize: screen.size, unit: .window))

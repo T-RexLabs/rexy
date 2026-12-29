@@ -12,14 +12,44 @@ public struct SurfaceSelection: Sendable, Equatable {
 
     public let unit: Unit
     public let tag: String
+    public var webRole: String { Self.webRole(for: tag) }
+
+    static func webRole(for tag: String) -> String {
+        switch tag {
+        case "h1", "h2", "h3", "h4", "h5", "h6": "Heading"
+        case "a": "Link"
+        case "p": "Paragraph"
+        case "img": "Image"
+        case "div": "Container"
+        case "nav": "Navigation"
+        case "li": "List item"
+        case "ul", "ol": "List"
+        case "span", "strong", "em": "Text"
+        default: tag.capitalized
+        }
+    }
     public private(set) var bounds: CGRect
     public let isRegion: Bool
     public private(set) var offset: CGSize
     public let sourceFrame: CGRect
     public var localLabel: String?
+    /// Opaque identity in the inspector's isolated world. Never included in the annotation text.
+    public var webTargetID: Int?
+    /// The full source stays local. Only a deliberate replacement is added to the request.
+    public var editableText: String?
+    public private(set) var replacementText: String?
+    public var hasChanges: Bool { offset != .zero || proposedSize != nil || replacementText != nil }
+
+    public func replacingText(with text: String?) -> Self {
+        guard let editableText, webTargetID != nil, unit == .css, !isRegion else { return self }
+        var copy = self
+        copy.replacementText = text == editableText ? nil : text
+        return copy
+    }
+
     public private(set) var proposedSize: CGSize?
     private let sourceSize: CGSize
-    private var viewport: CGSize
+    public private(set) var viewport: CGSize
 
     public init?(tag: String, geometry: [CGFloat], viewport: CGSize, offset: CGSize) {
         // DOM local names accepted by the inspector follow [a-z][a-z0-9-]{0,40}.
@@ -94,6 +124,26 @@ public struct SurfaceSelection: Sendable, Equatable {
         return copy
     }
 
+    // A responsive layout can move the same DOM node to a different baseline.
+    // Preserve the requested CSS delta, never the old screen coordinates.
+    fileprivate func remeasured(using targets: [Int: Self]) -> Self? {
+        guard let id = webTargetID, var fresh = targets[id], fresh.tag == tag,
+              fresh.localLabel == localLabel, fresh.editableText == editableText else { return nil }
+        fresh.proposedSize = proposedSize
+        fresh.replacementText = replacementText
+        fresh.offset = CGSize(width: sourceOffset.width * fresh.viewport.width / fresh.sourceSize.width,
+                              height: sourceOffset.height * fresh.viewport.height / fresh.sourceSize.height)
+        return fresh
+    }
+
+    public var original: Self {
+        var value = self
+        value.offset = .zero
+        value.proposedSize = nil
+        value.replacementText = nil
+        return value
+    }
+
     public func nudged(by units: CGSize) -> Self {
         moved(by: CGSize(width: units.width * viewport.width / sourceSize.width,
                          height: units.height * viewport.height / sourceSize.height))
@@ -156,8 +206,8 @@ public struct SurfaceSelection: Sendable, Equatable {
     }
 
     public func prefersTopPalette(in size: CGSize) -> Bool {
-        let footprint = CGRect(x: (size.width - 240) / 2, y: size.height - 70, width: 240, height: 70)
-        return destination.intersects(footprint) && destination.minY > 70
+        let footprint = CGRect(x: (size.width - 264) / 2, y: size.height - 74, width: 264, height: 74)
+        return destination.intersects(footprint) && destination.minY > 74
     }
 
     public var sourceOffset: CGSize {
@@ -169,12 +219,25 @@ public struct SurfaceSelection: Sendable, Equatable {
         String(format: "(%.0f, %.0f)", sourceOffset.width, sourceOffset.height)
     }
 
-    public var summary: String {
-        let frame = [sourceFrame.minX, sourceFrame.minY, sourceFrame.width, sourceFrame.height]
-            .map { String(format: "%.0f", $0) }.joined(separator: ", ")
+    // A scaled preview can produce fractional source coordinates. Keep the label
+    // and attached description in sync without rounding the stored rectangle.
+    func sourceDimensions(separator: String) -> String {
+        [sourceFrame.width, sourceFrame.height]
+            .map { String(format: "%.0f", $0) }.joined(separator: separator)
+    }
+
+    public var summary: String { summary(includeProposal: true) }
+
+    func summary(includeProposal: Bool) -> String {
+        let frame = String(format: "%.0f, %.0f, ", sourceFrame.minX, sourceFrame.minY)
+            + sourceDimensions(separator: ", ")
         let size = "\(Int(sourceSize.width)) × \(Int(sourceSize.height))"
         let target = isRegion ? "region" : "<\(tag)>"
-        let move = isRegion ? "" : ". Proposed offset \(delta)" + (proposedSize == nil ? "" : ". Proposed size" + sizeDescription)
+        var move = ""
+        if includeProposal && !isRegion {
+            if sourceOffset != .zero { move = ". Proposed offset \(delta)" }
+            if proposedSize != nil { move += ". Proposed size" + sizeDescription }
+        }
         if unit == .window {
             return "Mac window \(tag) in \(size) pt · window x, y, width, height (\(frame))\(move) pt."
         }
@@ -184,37 +247,71 @@ public struct SurfaceSelection: Sendable, Equatable {
 
 /// One history per frozen viewport. A new gesture discards the old redo branch.
 public struct SelectionHistory {
-    public private(set) var current: SurfaceSelection?
-    private var previous: [SurfaceSelection?] = []
-    private var next: [SurfaceSelection?] = []
+    // A selection change is also undoable. Each step retains the complete
+    // set of proposed web placements so changing focus cannot undo a move.
+    private struct Step {
+        var selection: SurfaceSelection?
+        var placements: [Int: SurfaceSelection] = [:]
+
+        mutating func resize(to size: CGSize) {
+            selection = selection?.resized(to: size)
+            placements = placements.compactMapValues { $0.resized(to: size) }
+        }
+    }
+
+    private var step = Step()
+    private var previous: [Step] = []
+    private var next: [Step] = []
+    public var current: SurfaceSelection? { step.selection }
+    public var placements: [Int: SurfaceSelection] { step.placements }
     public var canUndo: Bool { !previous.isEmpty }
     public var canRedo: Bool { !next.isEmpty }
 
     public init() {}
 
     public mutating func resize(to size: CGSize) {
-        current = current?.resized(to: size)
-        previous = previous.map { $0?.resized(to: size) }
-        next = next.map { $0?.resized(to: size) }
+        step.resize(to: size)
+        for index in previous.indices { previous[index].resize(to: size) }
+        for index in next.indices { next[index].resize(to: size) }
+    }
+
+    /// Reflow is not an edit. Undo and redo must use the same new geometry.
+    public func remeasured(using targets: [Int: SurfaceSelection]) -> Self? {
+        func refresh(_ step: Step) -> Step? {
+            let selection = step.selection?.remeasured(using: targets)
+            let placements = step.placements.compactMapValues { $0.remeasured(using: targets) }
+            guard placements.count == step.placements.count,
+                  step.selection == nil || selection != nil else { return nil }
+            return Step(selection: selection, placements: placements)
+        }
+        guard let current = refresh(step) else { return nil }
+        var result = Self()
+        result.step = current
+        result.previous = previous.compactMap(refresh)
+        result.next = next.compactMap(refresh)
+        return result
     }
 
     public mutating func record(_ selection: SurfaceSelection) {
         guard selection != current else { return }
-        previous.append(current)
+        previous.append(step)
         if previous.count > 100 { previous.removeFirst() }
         next.removeAll()
-        current = selection
+        step.selection = selection
+        if let id = selection.webTargetID {
+            step.placements[id] = selection.hasChanges ? selection : nil
+        }
     }
 
     public mutating func undo() {
         guard let value = previous.popLast() else { return }
-        next.append(current)
-        current = value
+        next.append(step)
+        step = value
     }
 
     public mutating func redo() {
         guard let value = next.popLast() else { return }
-        previous.append(current)
-        current = value
+        previous.append(step)
+        step = value
     }
 }

@@ -11,6 +11,52 @@ public enum DesktopAction: Equatable, Sendable {
     Choose just one command per block. Never claim it ran. The operator must click it. Review only opens a proposal dialog.
     """
 
+    public static func userText(_ text: String) -> String {
+        let suffix = "\n" + instructions
+        return text.hasSuffix(suffix) ? String(text.dropLast(suffix.count)) : text
+    }
+
+    /// Do not turn a captured origin, a file excerpt or our examples into a navigation suggestion.
+    public static func requestedPage(in text: String) -> URL? {
+        pageRequest(in: text)?.url
+    }
+
+    public static func pageRequest(in text: String) -> (url: URL, selector: String?)? {
+        let prose = userText(text).components(separatedBy: "\n\n").first ?? ""
+        guard !prose.contains(" · Web "), !prose.hasPrefix("Project file: "),
+              !prose.hasPrefix("Review #"), !prose.contains("```") else { return nil }
+        let punctuation = CharacterSet(charactersIn: ".,!?;()<>\"‘’“”`")
+        var page: URL?
+        for word in prose.split(whereSeparator: \.isWhitespace) {
+            let value = String(word).trimmingCharacters(in: punctuation)
+            if let url = WorkspaceReference.link(value), url.scheme == "http" || url.scheme == "https" {
+                if let page { return (page, nil) }
+                page = url
+            }
+        }
+        guard let page else { return nil }
+        return (page, explicitSelector(in: prose))
+    }
+
+    // Only offer a local shortcut for a single explicit selector. Never
+    // guess a selector from a description like "select the main link".
+    private static func explicitSelector(in prose: String) -> String? {
+        let words = prose.split(whereSeparator: \.isWhitespace)
+        let lower = words.map { $0.lowercased() }
+        guard let verb = lower.firstIndex(of: "select"), lower.lastIndex(of: "select") == verb,
+              !lower[..<verb].contains(where: { ["no", "not", "never", "don't", "don’t"].contains($0) }),
+              verb == 0 || lower[verb - 1] == "and" || lower[verb - 1] == "please" ||
+                lower[verb - 1].hasSuffix(".") else { return nil }
+        var tail = words.dropFirst(verb + 1)
+        if tail.first?.lowercased() == "the" { tail = tail.dropFirst() }
+        guard let word = tail.first else { return nil }
+        let value = word.hasSuffix(".") ? String(word.dropLast()) : String(word)
+        let selector = value.trimmingCharacters(in: CharacterSet(charactersIn: "“”\"'\u{60}"))
+        guard selector.range(of: #"^(?:[.#][A-Za-z_-][\w-]*|h[1-6])$"#, options: .regularExpression) != nil,
+              case .select(let valid) = DesktopAction("select " + selector) else { return nil }
+        return valid
+    }
+
     public init?(_ command: String) {
         let line = command.trimmingCharacters(in: .whitespacesAndNewlines)
         guard line.utf8.count <= 512, line.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }

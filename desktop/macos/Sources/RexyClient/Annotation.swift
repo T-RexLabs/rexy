@@ -2,11 +2,25 @@ import Foundation
 
 /// Only explicitly attached snapshots enter the prompt. Tab identity stays local.
 public struct Annotation: Identifiable, Sendable {
+    public struct ReviewLine: Equatable, Sendable {
+        public let proposal: Int64
+        public let digest: String
+        public let lineID: Int
+        public let before: Bool
+
+        public func belongs(to edit: EditSummary) -> Bool {
+            proposal == edit.id && digest == edit.digest
+        }
+    }
+
+    public private(set) var reviewLine: ReviewLine?
     public let id = UUID()
     public let tabID: UUID
     public let surfaceID: UUID?
-    public let selection: SurfaceSelection?
-    public let context: String
+    public private(set) var pageID: UUID?
+    public private(set) var selection: SurfaceSelection?
+    private var webOrigin: String?
+    public private(set) var context: String
     public var note = ""
     public var localLabel: String?
     public private(set) var image: String?
@@ -20,7 +34,7 @@ public struct Annotation: Identifiable, Sendable {
         self.lines = lines
         selection = nil
         surfaceID = nil
-        let range = lines.map { " · L\($0.lowerBound)–\($0.upperBound)" } ?? ""
+        let range = lines.map { $0.lowerBound == $0.upperBound ? " · L\($0.lowerBound)" : " · L\($0.lowerBound)–\($0.upperBound)" } ?? ""
         localLabel = file.lastPathComponent + range
         context = "Project file: " + path + range + (excerpt.map { "\n" + $0 } ?? "")
     }
@@ -34,31 +48,45 @@ public struct Annotation: Identifiable, Sendable {
         context = "Attached image"
     }
 
-    public init(tabID: UUID, surfaceID: UUID, selection: SurfaceSelection, origin: URL?) {
+    public init(tabID: UUID, surfaceID: UUID, selection: SurfaceSelection, origin: URL?, pageID: UUID? = nil) {
         self.tabID = tabID
         self.surfaceID = surfaceID
+        self.pageID = pageID
         self.selection = selection
         localLabel = selection.localLabel
         // Never include routes, credentials, query parameters, titles, or page text.
         if let origin, let host = origin.host, let scheme = origin.scheme,
            ["http", "https"].contains(scheme) {
             let port = origin.port.map { ":\($0)" } ?? ""
-            context = "\(scheme)://\(host)\(port) · \(selection.summary)"
+            let prefix = "\(scheme)://\(host)\(port) · "
+            webOrigin = prefix
+            context = prefix + selection.summary
         } else {
             context = selection.summary
         }
     }
 
-    public init(tabID: UUID, surfaceID: UUID, selection: SurfaceSelection, bundleID: String?) {
+    /// Keep the note, identity and label consent when the same element moves again.
+    public mutating func updatePlacement(_ value: SurfaceSelection) {
+        guard let selection, let id = selection.webTargetID, value.webTargetID == id,
+              selection.tag == value.tag, selection.localLabel == value.localLabel,
+              selection.editableText == value.editableText else { return }
+        context = (webOrigin ?? "") + value.summary
+        self.selection = value
+    }
+
+    /// An Accessibility-only observation has no captured surface or proposed move.
+    public init(tabID: UUID, surfaceID: UUID?, selection: SurfaceSelection, bundleID: String?) {
         self.tabID = tabID
         self.surfaceID = surfaceID
         self.selection = selection
         localLabel = selection.localLabel
+        let description = selection.summary(includeProposal: surfaceID != nil)
         // Never attach a window title, screen origin, image, accessible name or value.
         if let bundleID, bundleID.range(of: "^[a-zA-Z0-9._-]{1,160}\\z", options: .regularExpression) != nil {
-            context = "\(bundleID) · \(selection.summary)"
+            context = "\(bundleID) · \(description)"
         } else {
-            context = selection.summary
+            context = description
         }
     }
 
@@ -69,14 +97,33 @@ public struct Annotation: Identifiable, Sendable {
         context = control
     }
 
+    public init(tabID: UUID, edit: EditSummary, line: DiffLine, location: String, excerpt: String) {
+        let label = "#\(edit.id) · \(edit.path)"
+        self.init(tabID: tabID, control: "Review \(label) · \(edit.digest) · \(location)\n\(excerpt)")
+        reviewLine = ReviewLine(proposal: edit.id, digest: edit.digest, lineID: line.id,
+                                before: location.hasPrefix("Before "))
+        localLabel = "\(label) · \(location)"
+    }
+
+    /// Local display only. Sending the original label still requires opt-in.
+    public var targetTitle: String {
+        guard let selection, selection.unit == .css, !selection.isRegion else { return label }
+        return selection.webRole + (localLabel.map { " · " + $0 } ?? "")
+    }
+
     public var label: String {
         guard let selection else { return localLabel ?? "Mac control" }
-        if selection.isRegion { return "Region · \(Int(selection.sourceFrame.width)) × \(Int(selection.sourceFrame.height))" }
-        let role = selection.tag.hasPrefix("AX") ? String(selection.tag.dropFirst(2)) : selection.tag
+        if selection.isRegion { return "Region · " + selection.sourceDimensions(separator: " × ") }
+        let role = selection.tag.hasPrefix("AX") ? String(selection.tag.dropFirst(2))
+            .replacingOccurrences(of: "([a-z])([A-Z])", with: "$1 $2", options: .regularExpression) : selection.tag
         return role + (localLabel.map { " · " + $0 } ?? "")
     }
     public var text: String {
-        let target = includeLabel && selection != nil ? context + "\nLabel: " + label : context
+        var target = includeLabel && selection != nil ? context + "\nLabel: " + label : context
+        if let text = selection?.replacementText,
+           let quoted = try? JSONEncoder().encode(text) {
+            target += "\nReplacement text: " + String(decoding: quoted, as: UTF8.self)
+        }
         return note.isEmpty ? target : "\(target)\nNote: \(note)"
     }
 

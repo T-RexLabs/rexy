@@ -29,11 +29,36 @@ public struct ProjectHistory: Codable, Equatable, Sendable {
 
     public init() {}
 
-    public mutating func record(_ sessions: [Session], active: String?, provider: String) {
+    public var connectionKey: String {
+        connection ?? (provider == "offline" ? "offline" : "configured")
+    }
+
+    /// Only the live catalog can confirm that a saved conversation still exists.
+    public func preferredSession(in sessions: [Session], connection: String) -> String? {
+        var fallback: String?
+        for session in sessions where !hidden.contains(session.id) && !archived.contains(session.id) {
+            if connectionKey == connection, session.id == lastSession { return session.id }
+            if fallback == nil { fallback = session.id }
+        }
+        return fallback
+    }
+
+    public mutating func record(_ sessions: [Session], active: String?, provider: String, firstMessage: String? = nil) {
+        let previous = self.provider == provider ? Dictionary(rows.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first }) : [:]
         self.provider = provider
         lastSession = active
         rows = sessions.map {
-            let concise = String($0.name.split(whereSeparator: { $0.isNewline }).first ?? "")
+            var name = $0.name
+            if $0.title == nil, name == ReviewRequest.proposalTitle {
+                // A manual title always wins. The server fallback otherwise describes
+                // the shared prompt wrapper for every annotation-first conversation.
+                if $0.id == active, let firstMessage, let caption = ReviewRequest.caption(firstMessage, offline: false) {
+                    name = caption.components(separatedBy: ". ").first ?? caption
+                } else if let saved = previous[$0.id] {
+                    name = saved
+                }
+            }
+            let concise = String(name.split(whereSeparator: { $0.isNewline }).first ?? "")
                 .split(whereSeparator: { $0.isWhitespace }).prefix(8).joined(separator: " ")
             let title = $0.title ?? String(concise.prefix(56))
             return Row(id: $0.id, name: title.isEmpty ? "New chat" : title,
@@ -41,10 +66,10 @@ public struct ProjectHistory: Codable, Equatable, Sendable {
         }
     }
 
-    public func visible(search: String, archive: Bool) -> [Row] {
+    public func visible(search: String, archive: Bool, matching: Set<String> = []) -> [Row] {
         let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let matches = rows.filter { !hidden.contains($0.id) && archived.contains($0.id) == archive &&
-            (term.isEmpty || $0.name.localizedStandardContains(term)) }
+            (term.isEmpty || matching.contains($0.id) || $0.name.localizedStandardContains(term)) }
         return matches.filter { pinned.contains($0.id) } + matches.filter { !pinned.contains($0.id) }
     }
 }

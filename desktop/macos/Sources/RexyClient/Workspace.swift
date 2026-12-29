@@ -48,10 +48,15 @@ public actor Workspace {
         self.connection = connection
     }
 
+    /// Use the same directory for the server, desktop history and project-relative files.
+    public static func projectRoot(_ url: URL) -> URL {
+        URL(fileURLWithPath: url.resolvingSymlinksInPath().standardizedFileURL.path, isDirectory: true)
+    }
+
     public static func connect(
         binary: URL, root: URL, state: URL, offline: Bool, profile: ProviderProfile? = nil
     ) async throws -> Workspace {
-        let root = root.resolvingSymlinksInPath()
+        let root = projectRoot(root)
         let selected = try DirectoryID(root)
         let channel = try Connection(binary: binary, workspace: root, state: state, offline: offline, profile: profile)
         do {
@@ -154,6 +159,7 @@ public actor Workspace {
     private struct EditKey: Encodable {
         let session: String
         let id: Int64
+        let digest: String?
     }
 
     private struct Decision: Encodable {
@@ -179,13 +185,22 @@ public actor Workspace {
         guard reviewing.contains(session), !edit.digest.isEmpty else {
             throw ClientError("Open the Review conversation before inspecting an edit.")
         }
-        let key = EditKey(session: session, id: edit.id)
+        let key = EditKey(session: session, id: edit.id, digest: nil)
         let diff: String = try await connection.call("edit.diff", key)
         guard !diff.isEmpty else { throw ClientError("The diff is unavailable.") }
-        return ReviewedEdit(session: session, edit: edit, diff: diff, connection: identity)
+        // A failed check must still allow inspection and rejection of the saved diff.
+        var base = ReviewedEdit.Base.unavailable
+        if edit.state == .pending {
+            let check = EditKey(session: session, id: edit.id, digest: edit.digest)
+            base = (try? await connection.call("edit.check_base", check)) ?? .unavailable
+        }
+        return ReviewedEdit(session: session, edit: edit, diff: diff, connection: identity, base: base)
     }
 
     public func decide(_ review: ReviewedEdit, approve: Bool) async throws {
+        guard !approve || review.base == .current else {
+            throw ClientError("Recheck this proposal against the current files before applying.")
+        }
         guard reviewing.contains(review.session), review.connection == identity, review.edit.state == .pending else {
             throw ClientError("Reopen the current pending diff before deciding.")
         }
