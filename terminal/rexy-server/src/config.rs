@@ -8,7 +8,9 @@ use harness_runtime::model::{self, triage::Classifier, Provider};
 use rexy_protocol::{ServerInfo, VERSION};
 pub(crate) use settings::{MemoryPolicy, ModelProfile, OpenAiProtocol, WorkerSettings};
 use setup::Issue;
-pub(crate) use setup::{configure, report_failure, setup_models, startup_failure};
+pub(crate) use setup::{
+    configure, initialization_error, report_failure, setup_models, startup_failure,
+};
 use sha2::{Digest, Sha256};
 use std::{env, fs, io, path::PathBuf, sync::Arc, time::Duration};
 

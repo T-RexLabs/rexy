@@ -20,6 +20,26 @@ mod support;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+#[test]
+fn desktop_reports_occupied_history_without_displacing_the_owner() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut owner = Server::start(root.path(), 0)?;
+    for chat in ["0", "1"] {
+        let duplicate = Server::start_configured(root.path(), "project", 0, &[], |command| {
+            command.env("REXY_DESKTOP", "1").env("REXY_CHAT_ONLY", chat);
+        });
+        let error = duplicate.err().ok_or("duplicate took the lock")?;
+        let subject = if chat == "1" {
+            "standalone chats"
+        } else {
+            "project"
+        };
+        assert!(error.to_string().contains(subject), "{error}");
+    }
+    owner.open("still-in-use")?;
+    Ok(())
+}
+
 struct Server {
     child: Child,
     input: ChildStdin,

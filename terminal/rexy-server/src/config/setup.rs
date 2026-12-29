@@ -69,6 +69,10 @@ pub(crate) fn startup_failure(error: Failure, setup_client: bool) -> Result<(), 
     let Some(issue) = error.downcast_ref::<Issue>().filter(|_| setup_client) else {
         return Err(error);
     };
+    initialization_error(issue.code, &issue.message)
+}
+
+pub(crate) fn initialization_error(code: i32, message: &str) -> Result<(), Failure> {
     let Some(line) = read_frame(&mut io::stdin().lock())? else {
         return Ok(());
     };
@@ -78,8 +82,8 @@ pub(crate) fn startup_failure(error: Failure, setup_client: bool) -> Result<(), 
         && request.params["version"] == VERSION
     {
         RemoteError {
-            code: issue.code,
-            message: issue.message.clone(),
+            code,
+            message: message.to_owned(),
         }
     } else {
         RemoteError {

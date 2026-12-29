@@ -126,7 +126,21 @@ fn run(args: config::Args) -> Result<(), Failure> {
     let Some(config) = resolve_startup(args)? else {
         return Ok(());
     };
-    let _workspace_lock = broker::lock_workspace(&config.database)?;
+    let _workspace_lock = match broker::lock_workspace(&config.database) {
+        Err(error)
+            if error.kind() == std::io::ErrorKind::AddrInUse
+                && config.listen.is_none()
+                && std::env::var_os("REXY_DESKTOP").is_some_and(|value| value == "1") =>
+        {
+            let message = if std::env::var_os("REXY_CHAT_ONLY").is_some_and(|value| value == "1") {
+                "Another Rexy window is using your standalone chats. Continue there or close it and try again."
+            } else {
+                "Another Rexy session is using this project. Close that session and try again."
+            };
+            return config::initialization_error(-32002, message);
+        }
+        result => result?,
+    };
     let transport = broker::Transport::prepare(config.listen.as_deref())?;
     serve_workspace(config, transport)
 }
