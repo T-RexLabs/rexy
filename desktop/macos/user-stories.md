@@ -11,9 +11,9 @@ These are evaluation goals. The [desktop guide](README.md) describes the current
 | 1 | Resume yesterday’s work. | On relaunch, identify the chat, project, connection, page and pending decisions. Distinguish a saved address from a loaded page. |
 | 2 | Open a page by asking in my own words. | Give a local URL in chat. Open it without configuring an extra mode. Repeat the action and keep the existing selection. Preserve unrelated tabs and typed addresses. |
 | 3 | Point at the exact thing I mean. | Select a heading, check its identity, add a note and locate it from chat. Verify what text, geometry and images would leave the Mac. Remove the note without sending it. |
-| 4 | Ask why something looks wrong. | Ask about the heading without requesting an edit. Identify what Rexy inspected. Check that the answer leaves the files and proposal count unchanged. |
+| 4 | Ask why something looks wrong. | Ask about the heading without requesting an edit. Identify which files and lines Rexy inspected. Include a failed read and distinguish it from a successful read. Check that the answer leaves the files and proposal count unchanged. |
 | 5 | Turn a useful answer into an edit for review. | Reuse the question, target and constraints. Add a project if needed. Cancel with an unrelated draft intact. Submit separately and see what still needs approval. |
-| 6 | Check source before sharing it. | Follow a source reference to one line, inspect the excerpt and ask a question or attach it without a comment. Cancel without changing the draft. |
+| 6 | Check source before sharing it. | Follow a source reference in a numbered step to one line. Verify that a missing file and a CSS selector stay plain code. Inspect the excerpt and ask a question or attach it without a comment. Cancel without changing the draft. |
 | 7 | Ask for an alternative before deciding. | Comment on a proposed line. Request a revision and compare it with the original. Both decisions must remain independent. |
 | 8 | Know which change my comment belongs to. | Open two proposals for the same file. Comment on one, switch to the other and return from the attachment. Prevent submission against the wrong proposal. |
 | 9 | Resume an interrupted draft. | Switch chats, then quit normally and reopen. Recover the text, notes and next-message options. Identify saved selections and explicitly select a new target if needed. |
@@ -34,9 +34,10 @@ These are evaluation goals. The [desktop guide](README.md) describes the current
 | 19 | Preview several changes together. | Move two elements, edit a label and add a comment. Switch focus, undo one edit and resize the preview. Match each remaining change to its note. Exit annotation mode and check the page, draft and disk separately. |
 | 20 | Choose how much space each task needs. | Start with zero tabs. Open tools on demand, expand the page, review notes and return to chat. Hide and restore each pane. Close the last tab and reopen it without losing work. |
 | 21 | Organize work without opening every chat. | Distinguish several unsent drafts and find pending decisions across projects. Rename, pin, archive, move or trash an inactive chat. Restore it without disturbing the current draft. |
-| 22 | Recover when a request stops. | Distinguish waiting, stopped, disconnected and failed. Resume or retry the intended request once. Keep a newer draft separate. Check for duplicate replies or proposals after reconnecting. |
+| 22 | Recover when a request stops. | Distinguish waiting, stopped, disconnected and failed. Resume or retry the intended request once. Pause mid-reply, quit, reopen and resume. Continue typing in the newer draft without replacing it. Check for duplicate replies or proposals after reconnecting. |
 | 23 | Use the desktop with a keyboard and larger text. | At the minimum supported width and largest conversation text size, navigate search, composer, tabs, note editor and decision controls. Verify accessible names, focus return and Escape at each layer. |
 | 24 | Find the source when I do not know the filename. | Given a phrase on a page, find a matching line in a nested project folder. Distinguish conversation, folder, file and project search. Inspect a match locally before sharing it. |
+| 25 | Read earlier messages as Rexy works. | Scroll up during a long answer. Keep my place while more text arrives and when the reply finishes. Return to the latest message and open the file pane. Keep the end of the reply in view. |
 
 ## Run a walkthrough
 
@@ -44,7 +45,7 @@ Use two disposable folders, one with a local page and one empty. Include a secon
 
 - **First visit** — 13, 14, 2, 3, 4, 15, 16. Start without a project. Repeat from an existing project.
 - **Edit and review** — 24, 6, 17, 18, 19, 5, 7, 8, 12. Include a cancellation and a source change outside Rexy.
-- **Interrupt and resume** — 20, 9, 1, 10, 21, 22. Check a normal quit separately from a lost connection.
+- **Interrupt and resume** — 20, 9, 1, 10, 21, 22, 25. Check a normal quit separately from a lost connection.
 - **Native interaction** — 11, 23. Check the private path first. Repeat key transitions at narrow width.
 
 Record the build, account type, starting state, action, observed result and remaining uncertainty. Separate native observations, live requests, fixture tests and source inspection. Record which decisions actually changed files. Never infer that a live provider executed a tool from its description of that tool.
