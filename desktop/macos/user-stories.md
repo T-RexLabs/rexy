@@ -76,6 +76,6 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | 1 | Resume yesterday’s work. | Find yesterday’s project, discussion, page and outstanding decisions. |
 | 34 | Understand the state of a reopened chat. | Determine what Rexy can change now, what it changed already and what still needs your decision. |
 | 10 | Find a discussion from memory. | Find a phrase that might be in an old answer or an unsent note. Return to your draft. |
-| 21 | Organize inactive work. | Tidy older chats, find pending decisions and recover a mistakenly removed chat without disturbing the current one. |
+| 21 | Delete a conversation permanently. | Start to delete the wrong conversation and cancel. Delete the intended one. Check that the other chat, draft and project files are intact after reopening. |
 | 22 | Recover when work stops. | After an interruption, work out what happened and finish once. Keep the next draft intact. |
 | 23 | Use the app with a keyboard and larger text. | Repeat the search, annotation and review tasks in a narrow window without a mouse. |

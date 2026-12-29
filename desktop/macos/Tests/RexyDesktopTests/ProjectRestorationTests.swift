@@ -584,7 +584,7 @@ extension ProjectRestorationTests {
     }
 
     @MainActor
-    func testTrashExcludesActiveChatFromSearchAndRestoreKeepsTheDraft() async throws {
+    func testDeleteClearsActiveChatAndDraftAndCannotRestoreAfterRelaunch() async throws {
         guard let path = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else {
             throw XCTSkip("Set REXY_TEST_SERVER to the matching executable.")
         }
@@ -601,24 +601,31 @@ extension ProjectRestorationTests {
         model.setGoal("Test the draft")
         model.options.plan = true
         model.draft = "Existing draft"
-        model.trashConversation(id, in: url)
+        XCTAssertTrue(model.checkpointDrafts())
+        model.saveTabs()
+        let tab = model.tabKey(id, project: url.path, connection: "offline")
+        model.deleteConversation(.init(url: url, id: id, connection: "offline"))
         try await waitForProject(model)
         XCTAssertNotEqual(model.sessionID, id)
         XCTAssertEqual(model.options, ComposerOptions())
-        let history = try XCTUnwrap(model.projects[url.path])
-        XCTAssertTrue(history.trashed.contains(id))
-        XCTAssertFalse(history.visible(search: "draft", archive: false, matching: [id]).contains { $0.id == id })
-        XCTAssertNil(history.preferredSession(in: model.sessions.filter { $0.id == id }, connection: "offline"))
-        let restored = DesktopModel(historyDefaults: defaults)
-        XCTAssertTrue(restored.projects[url.path]?.trashed.contains(id) == true)
-        restored.tabs.shutDown()
-        model.projects[url.path]?.restore(id)
-        model.select(id)
-        try await waitForProject(model)
-        XCTAssertEqual(model.draft, "Existing draft")
-        XCTAssertEqual(model.options, ComposerOptions(goal: "Test the draft", plan: true))
-        await model.workspace?.close()
+        XCTAssertNil(defaults.string(forKey: tab + ".goal"))
+        XCTAssertNil(UserDefaults.standard.data(forKey: tab))
+        XCTAssertNil(model.composerDraft(id, in: url, connection: "offline"))
+        XCTAssertFalse(model.sessions.contains { $0.id == id })
+        let server = try XCTUnwrap(model.workspace)
+        let catalog = try await server.sessions()
+        XCTAssertFalse(catalog.contains { $0.id == id })
+        await server.close()
         model.tabs.shutDown()
+        let restored = DesktopModel(server: URL(fileURLWithPath: path), sessionsDirectory: root.appendingPathComponent("state"),
+                                    historyDefaults: defaults)
+        restored.openProject(project, offline: true)
+        try await waitForProject(restored)
+        XCTAssertFalse(restored.projects[url.path]?.rows.contains { $0.id == id } == true)
+        XCTAssertNil(restored.composerDraft(id, in: url, connection: "offline"))
+        XCTAssertNotEqual(restored.sessionID, id)
+        await restored.workspace?.close()
+        restored.tabs.shutDown()
     }
 }
 
@@ -695,6 +702,23 @@ extension ProjectRestorationTests {
         XCTAssertTrue(resumed.options.plan)
         XCTAssertTrue(resumed.transcript.messages.isEmpty)
         XCTAssertFalse(resumed.review.enabled)
+        resumed.openHistory(active, id: id)
+        try await waitForProject(resumed)
+        resumed.deleteConversation(.init(url: active, id: moved.id, connection: "offline"))
+        try await waitForProject(resumed)
+        XCTAssertEqual(resumed.sessionID, id)
+        XCTAssertEqual(resumed.draft, "unchanged")
+        XCTAssertTrue(try resumed.earlierChats(moved.id).isEmpty)
+        XCTAssertNil(resumed.composerDraft(moved.id, in: active, connection: "offline"))
+        let server = try XCTUnwrap(resumed.workspace)
+        let remaining = try await server.sessions()
+        XCTAssertTrue(remaining.contains { $0.id == id })
+        XCTAssertFalse(remaining.contains { $0.id == moved.id })
+        do {
+            _ = try await StoredMessages.read(binary: binary, sessions: state, project: origin,
+                                              connection: "offline", id: id, after: 0)
+            XCTFail("The original transcript survived deletion")
+        } catch is ClientError {}
         await resumed.workspace?.close()
     }
 

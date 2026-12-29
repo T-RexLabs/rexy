@@ -68,6 +68,17 @@ public struct StoredMessages: Decodable, Sendable {
     public static func read(binary: URL, sessions: URL, project: URL, connection: String,
                             id: String, after: Int64) async throws -> Self {
         let failure = "Couldn’t read this conversation from local history."
+        let state = try directory(sessions, connection: connection, failure: failure)
+        let args = ["desktop-messages", "--project", project.path, "--state", state.path,
+                    "--session", id, "--after", String(after)] + (connection == "offline" ? ["--offline"] : [])
+        let data = try await Helper.run(binary, arguments: args, environment: ["PATH": "/usr/bin:/bin"],
+                                        timeout: 10, failure: failure)
+        let page = try JSONDecoder().decode(Self.self, from: data)
+        guard !page.more || page.through > after else { throw ClientError(failure) }
+        return page
+    }
+
+    private static func directory(_ sessions: URL, connection: String, failure: String) throws -> URL {
         var state = sessions
         if connection != "offline", connection != "configured" {
             guard !connection.isEmpty, connection.allSatisfy({ $0.isLetter || $0.isNumber || "-_".contains($0) }) else {
@@ -78,12 +89,18 @@ public struct StoredMessages: Decodable, Sendable {
                 throw ClientError(failure)
             }
         }
-        let args = ["desktop-messages", "--project", project.path, "--state", state.path,
-                    "--session", id, "--after", String(after)] + (connection == "offline" ? ["--offline"] : [])
+        return state
+    }
+
+    public static func delete(binary: URL, sessions: URL, connection: String,
+                              visits: [(project: String, session: String)]) async throws {
+        guard !visits.isEmpty else { return }
+        let failure = "Couldn’t delete this conversation. Check that its projects are available and no work is running."
+        let state = try directory(sessions, connection: connection, failure: failure)
+        let args = ["desktop-delete", "--state", state.path] + (connection == "offline" ? ["--offline"] : [])
+        let input = try JSONEncoder().encode(visits.map { ["project": $0.project, "session": $0.session] })
         let data = try await Helper.run(binary, arguments: args, environment: ["PATH": "/usr/bin:/bin"],
-                                        timeout: 10, failure: failure)
-        let page = try JSONDecoder().decode(Self.self, from: data)
-        guard !page.more || page.through > after else { throw ClientError(failure) }
-        return page
+                                        input: input, timeout: 30, failure: failure)
+        guard try JSONDecoder().decode(Bool.self, from: data) else { throw ClientError(failure) }
     }
 }

@@ -34,22 +34,29 @@ public struct ProjectHistory: Codable, Equatable, Sendable {
     public var archived: Set<String> = []
     public var hidden: Set<String> = []
     public var removedFromSidebar: Bool?
-    public var trash: [String: Set<String>]?
-    public var trashed: Set<String> { trash?[connectionKey] ?? [] }
+    // Read old preferences without restoring or destroying previously hidden
+    // conversations on upgrade. Delete never adds an ID to this collection.
+    private var trash: [String: Set<String>]?
+    public var legacyExclusions: Set<String> { trash?[connectionKey] ?? [] }
 
-    public mutating func moveToTrash(_ id: String) {
-        let key = connectionKey
-        if trash == nil { trash = [:] }
-        trash?[key, default: []].insert(id)
-        archived.remove(id)
-        pinned.remove(id)
-        if lastSession == id { lastSession = nil }
+    public mutating func mergeLegacyExclusions(from previous: Self) {
+        for (connection, ids) in previous.trash ?? [:] {
+            if trash == nil { trash = [:] }
+            trash?[connection, default: []].formUnion(ids)
+        }
     }
 
-    public mutating func restore(_ id: String) {
-        let key = connectionKey
-        trash?[key]?.remove(id)
-        collapsed = false
+    public mutating func forget(_ id: String, connection: String) {
+        pending?[connection]?.incoming.removeAll { $0.id == id }
+        pending?[connection]?.titles[id] = nil
+        relocated?.remove(id)
+        movedTitles?[id] = nil
+        archived.remove(id)
+        pinned.remove(id)
+        hidden.remove(id)
+        guard connectionKey == connection else { return }
+        rows.removeAll { $0.id == id }
+        if lastSession == id { lastSession = nil }
     }
 
     public var previewOrigin: String?
@@ -160,7 +167,7 @@ public struct ProjectHistory: Codable, Equatable, Sendable {
 
     public func visible(search: String, archive: Bool, matching: Set<String> = []) -> [Row] {
         let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matches = rows.filter { !trashed.contains($0.id) && relocated?.contains($0.id) != true && !hidden.contains($0.id) && archived.contains($0.id) == archive &&
+        let matches = rows.filter { !legacyExclusions.contains($0.id) && relocated?.contains($0.id) != true && !hidden.contains($0.id) && archived.contains($0.id) == archive &&
             (term.isEmpty || matching.contains($0.id) || $0.name.localizedStandardContains(term)) }
         return matches.filter { pinned.contains($0.id) } + matches.filter { !pinned.contains($0.id) }
     }

@@ -225,7 +225,7 @@ final class DesktopModel: ObservableObject {
     // Different connections can have the same session ID. Never transfer their
     // pending requests, attachments or WebKit tabs across the connection boundary.
     private struct SavedDrafts {
-        let lastSession: String?
+        var lastSession: String?
         var conversations: [String: Draft]
     }
 
@@ -490,7 +490,7 @@ final class DesktopModel: ObservableObject {
             if let requested {
                 select(requested, showReview: showReview)
             } else if let history = projects[url.path], let sessionID,
-                      history.trashed.contains(sessionID) || history.hidden.contains(sessionID) || history.archived.contains(sessionID) || history.relocated?.contains(sessionID) == true {
+                      history.legacyExclusions.contains(sessionID) || history.hidden.contains(sessionID) || history.archived.contains(sessionID) || history.relocated?.contains(sessionID) == true {
                 let connection = activeConnection ?? (offline ? "offline" : "configured")
                 select(history.preferredSession(in: sessions, connection: connection) ?? UUID().uuidString)
             }
@@ -787,7 +787,7 @@ final class DesktopModel: ObservableObject {
         let source = draftKey(url, connectionKey)
         let target = draftKey(url, connection)
         let candidates = history.rows.filter { row in
-            row.id != sessionID && row.activity == nil && !history.trashed.contains(row.id) &&
+            row.id != sessionID && row.activity == nil && !history.legacyExclusions.contains(row.id) &&
             !history.hidden.contains(row.id) && history.relocated?.contains(row.id) != true &&
             !history.isIncoming(row.id) && history.movedTitles?[row.id] == nil
         }
@@ -821,7 +821,7 @@ final class DesktopModel: ObservableObject {
                                   suggestActions: suggestActions, pending: pending, includePrevious: includePrevious)
     }
 
-    func select(_ id: String, showReview: Bool = false, trashing: String? = nil) {
+    func select(_ id: String, showReview: Bool = false) {
         if disconnected {
             reconnect(to: id)
             return
@@ -841,9 +841,6 @@ final class DesktopModel: ObservableObject {
                 editor = nil
                 saveTabs()
                 keepDraft()
-                if let trashing, let root, sessionID == trashing {
-                    projects[root.path]?.moveToTrash(trashing)
-                }
                 activate(initial, on: workspace)
                 if showReview { showEdits() }
             } catch { self.error = error.localizedDescription }
@@ -1427,6 +1424,86 @@ extension DesktopModel {
         } else {
             restored.conversations[new, default: [:]][id] = ComposerDraft(text: value.text, annotations: notes,
                 options: value.options, suggestActions: value.suggestActions, includePrevious: value.includePrevious)
+        }
+    }
+}
+
+extension DesktopModel {
+    func deleteConversation(_ source: SidebarChat) {
+        guard !busy, let item = projects[source.url.path], item.connectionKey == source.connection,
+              item.rows.contains(where: { $0.id == source.id }), item.relocated?.contains(source.id) != true else { return }
+        let current = source.url == root && source.id == sessionID && source.connection == connectionKey
+        guard !current || (!disconnected && !generating && !stopping) else {
+            error = "Stop the request or reconnect before deleting this conversation."
+            return
+        }
+        guard !archiveUnreadable, checkpointDrafts() else {
+            error = "Rexy couldn’t access saved drafts. The conversation was kept."
+            return
+        }
+        organizing = true
+        Task {
+            defer { organizing = false }
+            do {
+                let prior = try earlierChats(source.id, connection: source.connection)
+                var visits = [SidebarChat]()
+                for earlier in prior {
+                    if earlier.path == root?.path && earlier.id == sessionID && source.connection == connectionKey {
+                        throw ClientError("Close the original review before deleting this conversation.")
+                    }
+                    guard projects[earlier.path]?.relocated?.contains(earlier.id) == true else {
+                        throw ClientError("Rexy couldn’t verify the original conversation. Nothing was deleted.")
+                    }
+                    visits.append(SidebarChat(url: URL(fileURLWithPath: earlier.path, isDirectory: true),
+                                              id: earlier.id, connection: source.connection))
+                }
+                if !item.isIncoming(source.id) { visits.append(source) }
+                let replacement = try await deletionReplacement(current: current, item: item)
+                try await StoredMessages.delete(binary: serverURL(), sessions: sessionsDirectory(),
+                    connection: source.connection, visits: visits.map { ($0.url.path, $0.id) })
+                if let replacement, let workspace {
+                    stream?.cancel()
+                    editor = nil
+                    tabs.shutDown()
+                    activate(replacement, on: workspace)
+                }
+                if item.isIncoming(source.id) { visits.append(source) }
+                for visit in visits { forgetVisit(visit) }
+                checkpointDrafts()
+                refreshGit()
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func deletionReplacement(current: Bool, item: ProjectHistory) async throws -> Initial? {
+        guard current else { return nil }
+        guard let workspace else { throw ClientError("Reconnect before deleting the open conversation.") }
+        let next = item.visible(search: "", archive: false).first { $0.id != sessionID && !item.isIncoming($0.id) }
+        return try await prepare(workspace, offline: offline, session: next?.id ?? UUID().uuidString,
+                                 history: item, connection: activeConnection, project: root)
+    }
+
+    private func forgetVisit(_ visit: SidebarChat) {
+        let id = visit.id
+        let key = draftKey(visit.url, visit.connection)
+        if visit.url == root && visit.connection == connectionKey {
+            drafts.removeValue(forKey: id)?.tabs.shutDown()
+            sessions.removeAll { $0.id == id }
+        }
+        if savedDrafts[key]?.lastSession == id { savedDrafts[key]?.lastSession = nil }
+        savedDrafts[key]?.conversations.removeValue(forKey: id)?.tabs.shutDown()
+        restored.conversations[key]?[id] = nil
+        projects[visit.url.path]?.forget(id, connection: visit.connection)
+        let tab = tabKey(id, project: visit.url.path, connection: visit.connection)
+        UserDefaults.standard.removeObject(forKey: tab)
+        for suffix in [".goal", ".include", ".hidden"] {
+            historyDefaults.removeObject(forKey: tab + suffix)
+        }
+        if UUID(uuidString: id) != nil {
+            do {
+                let copy = try archiveURL(id, connection: visit.connection)
+                if FileManager.default.fileExists(atPath: copy.path) { try FileManager.default.removeItem(at: copy) }
+            } catch { self.error = "Deleted the conversation, but couldn’t remove an earlier local copy." }
         }
     }
 }

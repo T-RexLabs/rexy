@@ -40,20 +40,6 @@ extension DesktopModel {
         openHistory(url, id: id)
     }
 
-    func trashConversation(_ id: String, in url: URL) {
-        guard !busy, let item = projects[url.path], item.rows.contains(where: { $0.id == id }) else { return }
-        if url == root && id == sessionID {
-            guard !disconnected, !generating, !paused else {
-                error = "Reconnect or finish the current request before moving this chat to Trash."
-                return
-            }
-            let next = item.visible(search: "", archive: false).first { $0.id != id }
-            select(next?.id ?? UUID().uuidString, trashing: id)
-        } else {
-            projects[url.path]?.moveToTrash(id)
-        }
-    }
-
     func recordHistory() {
         guard let root, let sessionID else { return }
         let key = root.path
@@ -67,7 +53,7 @@ extension DesktopModel {
         let visibleSessions = sessions.filter { session in
             session.id == sessionID || session.title != nil || session.preview != nil ||
                 session.fallbackTitle != nil || item.pinned.contains(session.id) ||
-                item.archived.contains(session.id) || item.trashed.contains(session.id) || hasWork(session.id) ||
+                item.archived.contains(session.id) || hasWork(session.id) ||
                 historyDefaults.string(forKey: tabKey(session.id, project: key, connection: connectionKey) + ".goal") != nil ||
                 item.pendingTitle(session.id, connection: connectionKey) != nil || item.movedTitles?[session.id] != nil
         }
@@ -93,10 +79,7 @@ extension DesktopModel {
         merged.pinned.formUnion(previous.pinned)
         merged.archived.formUnion(previous.archived)
         merged.hidden.formUnion(previous.hidden)
-        for (connection, ids) in previous.trash ?? [:] {
-            if merged.trash == nil { merged.trash = [:] }
-            merged.trash?[connection, default: []].formUnion(ids)
-        }
+        merged.mergeLegacyExclusions(from: previous)
         merged.favorite = merged.favorite || previous.favorite
         merged.projectName = merged.projectName ?? previous.projectName
         return merged
@@ -220,6 +203,7 @@ struct ProjectSidebar: View {
     @State private var countedServer: ObjectIdentifier?
     @Binding var archive: Bool
     @State private var renameProject: URL?
+    @State private var deletion: (chat: SidebarChat, title: String)?
     @State private var renameID: SidebarChat?
     @State private var name = ""
 
@@ -248,24 +232,7 @@ struct ProjectSidebar: View {
                         group(url, model.projects[url.path] ?? ProjectHistory())
                     }.padding(.bottom, 13)
                 }
-                if urls.contains(where: { model.projects[$0.path]?.trashed.isEmpty == false }) {
-                    Menu("Trash", systemImage: "trash") {
-                        ForEach(urls, id: \.path) { url in
-                            if let item = model.projects[url.path], !item.trashed.isEmpty {
-                                Section(model.projectLabel(url)) {
-                                    ForEach(item.rows.filter { item.trashed.contains($0.id) }) { row in
-                                        Button("Restore " + row.name) {
-                                            model.projects[url.path]?.restore(row.id)
-                                            archive = false
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .menuStyle(.borderlessButton).padding(10).disabled(model.busy)
-                }
-                if urls.contains(where: { model.projects[$0.path]?.archived.isEmpty == false }) {
+                if archive || urls.contains(where: { model.projects[$0.path]?.archived.isEmpty == false }) {
                     Button(archive ? "Back to conversations" : "Archived conversations") { archive.toggle() }
                         .font(FlightDeck.TypeScale.secondary).padding(10).foregroundStyle(FlightDeck.muted)
                 }
@@ -273,6 +240,13 @@ struct ProjectSidebar: View {
         }
         .task(id: scope) { await search(scope) }
         .task(id: pendingScope) { await refreshCounts(pendingScope) }
+        .alert("Delete conversation?", isPresented: Binding(get: { deletion != nil },
+            set: { if !$0 { deletion = nil } }), presenting: deletion) { target in
+            Button("Cancel", role: .cancel) {}
+            Button("Delete", role: .destructive) { model.deleteConversation(target.chat) }
+        } message: { target in
+            Text("“\(target.title)” and its drafts and change history will be permanently deleted from this Mac. Project files will stay unchanged.")
+        }
         .alert("Rename project in sidebar", isPresented: Binding(get: { renameProject != nil },
             set: { if !$0 { renameProject = nil } }), presenting: renameProject) { url in
             TextField("Project name", text: $name)
@@ -407,10 +381,12 @@ struct ProjectSidebar: View {
                     Button(item.pinned.contains(row.id) ? "Unpin" : "Pin") {
                         toggle(row.id, in: \.pinned, url: url)
                     }
-                    Button(archive ? "Unarchive" : "Archive") { toggle(row.id, in: \.archived, url: url) }
+                    if archive {
+                        Button("Unarchive") { toggle(row.id, in: \.archived, url: url) }
+                    }
                     Divider()
-                    Button("Move to Trash", systemImage: "trash", role: .destructive) {
-                        model.trashConversation(row.id, in: url)
+                    Button("Delete…", role: .destructive) {
+                        deletion = (source, title)
                     }.disabled(model.busy)
                 }
             }

@@ -55,7 +55,7 @@ struct EarlierChat: Codable, Identifiable {
 }
 
 extension DesktopModel {
-    private func archiveURL(_ id: String, connection: String) throws -> URL {
+    func archiveURL(_ id: String, connection: String) throws -> URL {
         guard UUID(uuidString: id) != nil, !connection.isEmpty,
               connection.allSatisfy({ $0.isLetter || $0.isNumber || "-_".contains($0) }) else {
             throw ClientError("Invalid conversation reference.")
@@ -280,7 +280,7 @@ extension DesktopModel {
         guard !busy, source.url != target, let item = projects[source.url.path],
               item.connectionKey == source.connection,
               let row = item.rows.first(where: { $0.id == source.id }),
-              item.relocated?.contains(source.id) != true, !item.trashed.contains(source.id) else { return }
+              item.relocated?.contains(source.id) != true, !item.legacyExclusions.contains(source.id) else { return }
         if source.url == root && source.id == sessionID { moveConversation(to: target); return }
         if let existing = projects[target.path], existing.connectionKey != source.connection {
             error = "This project uses a different connection. Open the chat to move it with its original connection."
