@@ -1,0 +1,60 @@
+# Desktop walkthrough checks
+
+Give the participant only the task from [User stories](user-stories.md). Use these checks afterwards. The [desktop guide](README.md) describes the shipped controls. A scenario can expose a missing capability.
+
+Use disposable folders, synthetic content and a local page with a stylesheet, a narrow breakpoint, a form and enough content to scroll. Save the original files and viewport. Use a separate preferences domain. Record existing sign-in state separately from first-time setup. Never share a real window or send private attachments for a test.
+
+| ID | Check after the attempt |
+| --- | --- |
+| 1 | On relaunch, identify the chat, project, connection, page and pending decisions. Distinguish a saved address from a loaded page. |
+| 2 | Give a local URL in chat. Open it without configuring an extra mode. Repeat the action and keep the existing selection. Preserve unrelated tabs and typed addresses. |
+| 3 | Select a heading, check its identity, add a note and locate it from chat. Verify what text, geometry and images would leave the Mac. Remove the note without sending it. |
+| 4 | Ask about the heading without requesting an edit. Identify which files and lines Rexy inspected. Include a failed read and distinguish it from a successful read. Check that the answer leaves the files and proposal count unchanged. |
+| 5 | Ask why in Read only. Switch to Edit files and say “Make that change.” Check the result without repeating the request. Repeat with Ask before editing and confirm the file stays unchanged until approval. |
+| 6 | Follow a source reference in a numbered step to one line. Verify that a missing file and a CSS selector stay plain code. Inspect the excerpt and ask a question or attach it without a comment. Cancel without changing the draft. |
+| 7 | In Ask before editing, explicitly request another option from a line comment. Keep the two decisions independent and the unrelated draft private. |
+| 8 | Comment on an applied line and send a follow-up in chat. Check that the edit uses the current file. Switch between proposals for one file and verify that each comment returns to its own line. |
+| 9 | Switch chats, then quit normally and reopen. Recover the text, notes and next-message options. Identify saved selections and explicitly select a new target if needed. |
+| 10 | Search titles, messages and unsent notes across projects. Open the match with the keyboard. Clear the query without losing the draft or current location. |
+| 11 | Discover inspection without capture before choosing a window. Cancel either route. With permission, stop sharing, close the source and verify what remains attached. |
+| 12 | Compare the current file and preview after an edit. In Ask before editing, approve a proposal, reject another and block stale approval. |
+| 13 | With no connection, project or tabs, write a multiline request. Find the one next action to send it. Cancel setup and continue typing where I left off. Start a second draft, connect once, and find both drafts before sending either. |
+| 14 | Try ChatGPT and an API key separately. Verify the provider and model before the first send. Reopen two projects without another sign-in. Recover from a missing key without sending to a different account. |
+| 15 | Open an existing project and create an empty one. Identify the selected folder and a useful next action in each. Open a different project and leave the first conversation in place. |
+| 16 | Move from Chats to A, then B, then back. Predict the destination, context and file access. Check the original account, unsent work, previous file references and outstanding reviews. Cancel a move safely. Move a named draft into a folder with an existing chat. Verify the draft title and both conversations after relaunch. |
+| 17 | Distinguish attaching a file from browsing a project. Compare text, references and images in the outgoing preview. Remove one item and recover from an oversized message without losing the others. |
+| 18 | Distinguish a one-message Plan from the chat’s file permission. Inspect the active choice before sending, switch back to Read only, and check the next turn. |
+| 19 | Move two elements, edit a label and add a comment. Switch focus, undo one edit and resize the preview. Match each remaining change to its note. Exit annotation mode and check the page, draft and disk separately. |
+| 20 | Start with zero tabs. Open tools on demand, expand the page, review notes and return to chat. Hide and restore each pane. Close the last tab and reopen it without losing work. |
+| 21 | Distinguish several unsent drafts and find pending decisions across projects. Rename, pin, archive, move or trash an inactive chat. Restore it without disturbing the current draft. |
+| 22 | Distinguish waiting, stopped, disconnected and failed. Resume or retry the intended request once. Pause mid-reply, quit, reopen and resume. Continue typing in the newer draft without replacing it. Check for duplicate replies or proposals after reconnecting. |
+| 23 | At the minimum supported width and largest conversation text size, navigate search, composer, tabs, note editor and decision controls. Verify accessible names, focus return and Escape at each layer. |
+| 24 | Given a phrase on a page, find a matching line in a nested project folder. Distinguish conversation, folder, file and project search. Inspect a match locally before sharing it. |
+| 25 | Scroll up during a long answer. Keep my place while more text arrives and when the reply finishes. Return to the latest message and open the file pane. Keep the end of the reply in view. |
+| 26 | In Edit files, request three refinements in chat. Check disk and the recorded diffs after each. No modal, forced tab switch or unrelated change. |
+| 27 | Edit a heading and a link, then refine only the heading. Compare the original with the latest result in Summary. Check the intermediate version in Edits. Exclude rejected and pending proposals. |
+| 28 | Undo a follow-up from the conversation. Check the previous result, the Undone label and the saved reverse diff. Redo it, then reopen the chat. Repeat in Ask before editing and verify that the reversal waits for approval. |
+| 29 | Revert only the link and keep the heading. Change the file outside Rexy while Summary is open. Attempt a revert and verify that the external edit survives. Check that reverting a newly created file requires approval. |
+| 30 | Keep the transcript and draft. A switch cannot apply a pending proposal, upgrade an interrupted turn or carry write access into another project. Verify restored and new chats separately. |
+| 31 | Compare two options without treating an ordinary refinement as a second competing proposal. |
+| 32 | Scroll a local project preview. Apply, undo and redo an edit. Check the visible page against disk without pressing Reload. Keep the active tab, viewport and unsent annotations. Leave unrelated pages alone. |
+| 33 | Interrupt after a partial change, inspect what was applied and continue without duplicate edits. |
+| 34 | Reopen the conversation, identify the active permission and distinguish applied changes from pending proposals. |
+| 35 | Put a unique decision early in a long conversation. Move twice, then ask about it without giving the answer. Compare visible history and outgoing context. Check for an explicit, reversible way to include the missing decision. Never transfer tools or write access. |
+| 36 | Make a prior edit. Use one request that produces separate edits in HTML and CSS. Confirm two operations occurred. Undo the request, compare both files, redo and reopen. Repeat with an outside edit to one file. Report conflicts before changing either file. A single grouped patch cannot prove this case. |
+| 37 | Ask in plain language to restore one part of a prior request. Compare both files with the baseline and the last revision. Check unrelated manual edits and pending proposals. In read-only access, verify no writes. |
+| 38 | Correct a running request before its second edit. Check when the change in direction takes effect, disclose completed work and verify the superseded step does not run afterwards. Distinguish correction from cancellation. |
+| 39 | Schedule a second task during the first. Verify order, edit or cancel the waiting task, disconnect and check for duplicate delivery. A saved draft alone does not count. |
+| 40 | During a slow operation, identify activity, completed changes, outstanding decisions and the next step. Check that inspection sends nothing and preserves the current request and draft. |
+| 41 | Compare the rendered baseline and latest page at the same size and location. Identify which visible differences came from the last request. Do not write to disk to make the comparison. |
+| 42 | Check desktop and phone widths on either side of the breakpoint. Verify wrapping, target alignment, scroll and return to the original width. Changing zoom alone does not count. |
+| 43 | Break a local build or stop the server. Repeat with unsaved form input. Distinguish stale, failed and current views, protect input and recover without reapplying an edit. |
+| 44 | Compare two rendered variants from the same starting point. Refine one independently, choose it and discard the other. Check the original files before selection and the final files afterwards. |
+| 45 | Start work in two chats with similar file names. Identify where progress and decisions belong. Return to the first, check both drafts and file contents, and record any limit on concurrent work. |
+| 46 | Try the same task from a blank chat, an active project and a narrow preview. Record the first action, detours, labels the participant misinterpreted and any hints needed. Repeat without guidance on a fresh chat. |
+
+## Record the result
+
+For each ID record **independent**, **needed help**, **blocked**, **partial** or **untested**. Record the expectation, first action, visible outcome, recovery and any data loss or unexpected effect. An assisted retry cannot replace the first attempt.
+
+Keep the build, host, initial state, provider and model with each run. Separate native observations, live requests, fixture tests and source inspection. Compare files and the rendered page independently. A reply is insufficient evidence of an edit. Keep failed attempts and scope limits with the result.

@@ -1,62 +1,81 @@
 # Rexy Desktop user stories
 
-I have an idea for a running interface. I want to show Rexy what I mean, discuss it, and decide whether to change the source. I can start in a chat or in a project. I can stop after an answer.
+I have an idea for a running interface. I want to show Rexy what I mean, discuss it and decide whether to change the source. I can start in a chat or a project and stop after an answer.
 
-These are evaluation goals. The [desktop guide](README.md) describes the current controls. For each story, check whether a person can predict the result **before** acting, recognize it afterwards, and recover from a wrong choice. A working command alone does not satisfy a story.
+Each row describes an outcome to evaluate. Read only the task to the participant. Ask what they expect before acting and how they know it worked afterwards. Let them find their own way. Keep the [evaluator checks](walkthrough-checks.md) out of sight until the attempt is over. IDs remain stable across evaluations.
 
-## From a request to a decision
+## Start and choose the scope
 
-| ID | What I want to do | Observable check |
+| ID | I want to… | Task |
 | --- | --- | --- |
-| 1 | Resume yesterday’s work. | On relaunch, identify the chat, project, connection, page and pending decisions. Distinguish a saved address from a loaded page. |
-| 2 | Open a page by asking in my own words. | Give a local URL in chat. Open it without configuring an extra mode. Repeat the action and keep the existing selection. Preserve unrelated tabs and typed addresses. |
-| 3 | Point at the exact thing I mean. | Select a heading, check its identity, add a note and locate it from chat. Verify what text, geometry and images would leave the Mac. Remove the note without sending it. |
-| 4 | Ask why something looks wrong. | Ask about the heading without requesting an edit. Identify which files and lines Rexy inspected. Include a failed read and distinguish it from a successful read. Check that the answer leaves the files and proposal count unchanged. |
-| 5 | Turn a discussion into a change. | Ask why in Read only. Switch to Edit files and say “Make that change.” Check the result without repeating the request. Repeat with Ask before editing and confirm the file stays unchanged until approval. |
-| 6 | Check source before sharing it. | Follow a source reference in a numbered step to one line. Verify that a missing file and a CSS selector stay plain code. Inspect the excerpt and ask a question or attach it without a comment. Cancel without changing the draft. |
-| 7 | Compare a proposed alternative before deciding. | In Ask before editing, explicitly request another option from a line comment. Keep the two decisions independent and the unrelated draft private. |
-| 8 | Refine the change I mean. | Comment on an applied line and send a follow-up in chat. Check that the edit uses the current file. Switch between proposals for one file and verify that each comment returns to its own line. |
-| 9 | Resume an interrupted draft. | Switch chats, then quit normally and reopen. Recover the text, notes and next-message options. Identify saved selections and explicitly select a new target if needed. |
-| 10 | Find a discussion from a phrase I remember. | Search titles, messages and unsent notes across projects. Open the match with the keyboard. Clear the query without losing the draft or current location. |
-| 11 | Choose how to point at a Mac control. | Discover inspection without capture before choosing a window. Cancel either route. With permission, stop sharing, close the source and verify what remains attached. |
-| 12 | Check the result on disk. | Compare the current file and preview after an edit. In Ask before editing, approve a proposal, reject another and block stale approval. |
+| 13 | Get an idea down before setup. | Write two short drafts before connecting an account. Send just the first one. |
+| 14 | Know who will answer. | Use the same account in two projects. Check which model will receive each message. |
+| 15 | Work in the right folder. | Start with the existing website. Set up a second, empty project for an experiment. |
+| 16 | Move a discussion as its scope changes. | Bring a general chat into the website project, move it to the experiment, then take it out of both. Keep your draft. |
+| 35 | Keep decisions across moves. | Continue the original discussion in a different project. Find out which earlier decisions Rexy can use and which files it can change. |
+| 18 | Control file access. | Get a plan for the next message only. Determine whether Rexy could change files afterwards. |
+| 46 | Find the next step without a tour. | Start with a blank window. Ask a question, find the relevant project and work out how to check a change before allowing it. |
 
-## Starting, switching and recovering
+## Show and discuss
 
-| ID | What I want to do | Observable check |
+| ID | I want to… | Task |
 | --- | --- | --- |
-| 13 | Start a conversation before setup. | With no connection, project or tabs, write a multiline request. Find the one next action to send it. Cancel setup and continue typing where I left off. Start a second draft, connect once, and find both drafts before sending either. |
-| 14 | Connect once and know which account will answer. | Try ChatGPT and an API key separately. Verify the provider and model before the first send. Reopen two projects without another sign-in. Recover from a missing key without sending to a different account. |
-| 15 | Start in the right folder. | Open an existing project and create an empty one. Identify the selected folder and a useful next action in each. Open a different project and leave the first conversation in place. |
-| 16 | Move a conversation when its scope changes. | Move from Chats to A, then B, then back. Predict the destination, context and file access. Check the original account, unsent work, previous file references and outstanding reviews. Cancel a move safely. Move a named draft into a folder with an existing chat. Verify the draft title and both conversations after relaunch. |
-| 17 | Choose what I share with a question. | Distinguish attaching a file from browsing a project. Compare text, references and images in the outgoing preview. Remove one item and recover from an oversized message without losing the others. |
-| 18 | Understand file access. | Distinguish a one-message Plan from the chat’s file permission. Inspect the active choice before sending, switch back to Read only, and check the next turn. |
-| 19 | Preview several changes together. | Move two elements, edit a label and add a comment. Switch focus, undo one edit and resize the preview. Match each remaining change to its note. Exit annotation mode and check the page, draft and disk separately. |
-| 20 | Choose how much space each task needs. | Start with zero tabs. Open tools on demand, expand the page, review notes and return to chat. Hide and restore each pane. Close the last tab and reopen it without losing work. |
-| 21 | Organize work without opening every chat. | Distinguish several unsent drafts and find pending decisions across projects. Rename, pin, archive, move or trash an inactive chat. Restore it without disturbing the current draft. |
-| 22 | Recover when a request stops. | Distinguish waiting, stopped, disconnected and failed. Resume or retry the intended request once. Pause mid-reply, quit, reopen and resume. Continue typing in the newer draft without replacing it. Check for duplicate replies or proposals after reconnecting. |
-| 23 | Use the desktop with a keyboard and larger text. | At the minimum supported width and largest conversation text size, navigate search, composer, tabs, note editor and decision controls. Verify accessible names, focus return and Escape at each layer. |
-| 24 | Find the source when I do not know the filename. | Given a phrase on a page, find a matching line in a nested project folder. Distinguish conversation, folder, file and project search. Inspect a match locally before sharing it. |
-| 25 | Read earlier messages as Rexy works. | Scroll up during a long answer. Keep my place while more text arrives and when the reply finishes. Return to the latest message and open the file pane. Keep the end of the reply in view. |
-| 26 | Iterate without approving ordinary edits. | In Edit files, request three refinements in chat. Check disk and the recorded diffs after each. No modal, forced tab switch or unrelated change. |
-| 27 | Review the combined result. | Edit a heading and a link, then refine only the heading. Compare the original with the latest result in Summary. Check the intermediate version in Edits. Exclude rejected and pending proposals. |
-| 28 | Undo the last iteration. | Undo a follow-up from the conversation. Check the previous result, the Undone label and the saved reverse diff. Redo it, then reopen the chat. Repeat in Ask before editing and verify that the reversal waits for approval. |
-| 29 | Revert part of a change. | Revert only the link and keep the heading. Change the file outside Rexy while Summary is open. Attempt a revert and verify that the external edit survives. Check that reverting a newly created file requires approval. |
-| 30 | Switch permissions without starting over. | Keep the transcript and draft. A switch cannot apply a pending proposal, upgrade an interrupted turn or carry write access into another project. Verify restored and new chats separately. |
-| 31 | Ask for alternatives deliberately. | Compare two options without treating an ordinary refinement as a second competing proposal. |
-| 32 | Watch the page change. | Scroll a local project preview. Apply, undo and redo an edit. Check the visible page against disk without pressing Reload. Keep the active tab, viewport and unsent annotations. Leave unrelated pages alone. |
-| 33 | Redirect work. | Interrupt after a partial change, inspect what was applied and continue without duplicate edits. |
-| 34 | Resume work. | Reopen the conversation, identify the active permission and distinguish applied changes from pending proposals. |
+| 2 | Open a page in conversation. | Ask Rexy to show the local site. Ask again while looking at a particular section. |
+| 3 | Point at something precisely. | Mark the headline for discussion. Check what Rexy would receive, then change your mind. |
+| 11 | Refer to a Mac control privately. | Show which button you mean without sharing the whole window. Find out what would remain if you closed the app. |
+| 19 | Experiment before editing. | Move two elements, rename a link and explain one change. Keep all but the last adjustment. Leave the source untouched. |
+| 4 | Understand a problem before fixing it. | Find out why the heading wraps and what Rexy checked. Leave the site unchanged. |
+| 24 | Find unfamiliar source. | Locate where the link text comes from using only the words on the page. |
+| 6 | Check an exact reference. | Inspect the line Rexy mentioned before deciding whether to share it. |
+| 17 | Control what leaves my Mac. | Prepare a question with a file, an image and a reference. Leave the image out and check what will be sent. |
+| 20 | Make room for the task. | Give the site more space, check your notes and return to the conversation. |
 
-## Run a walkthrough
+## Decide and iterate
 
-Use two disposable folders, one with a local page and one empty. Include a second chat and a second file with similar names. Keep the viewport, source revision and initial file contents available for comparison. Use synthetic text for account and attachment checks.
+| ID | I want to… | Task |
+| --- | --- | --- |
+| 5 | Act on an explanation. | Tell Rexy “Make that change” without repeating the discussion. Try once with review first and once with direct editing. |
+| 26 | Refine ordinary edits freely. | Revise the heading three times in conversation. Stay on the page and avoid repeated approval. |
+| 30 | Change my mind about permission. | Leave a decision open, allow direct edits for future requests, then go back to discussion only. |
+| 8 | Refine an exact change. | Ask for a revision to one changed line. Keep your other feedback separate. |
+| 7 | Keep a proposal while exploring another. | Ask for another solution to the same line before accepting either. Keep a private draft unrelated to both. |
+| 31 | Distinguish refinement from alternatives. | Make the title shorter. Then ask for two different options and explain which version is active. |
+| 44 | Choose between visual alternatives. | See two hero layouts, refine only the second and keep your favorite without mixing the designs. |
 
-- **First visit** — 13, 14, 2, 3, 4, 15, 16. Start without a project. Repeat from an existing project.
-- **Edit and review** — 24, 6, 17, 18, 19, 5, 7, 8, 12. Include a cancellation and a source change outside Rexy.
-- **Conversational edits** — 4, 5, 18, 26, 30, 31, 34. Start in Read only. Switch access with a follow-up already typed. Send it with Return. Check the file after each refinement. Keep one proposal pending while switching access. Verify a new chat in the same project and one moved to a different project.
-- **Review and recovery** — 27, 28, 29, 32, 33. Compare the file, the recorded edits and the visible page after each step.
-- **Interrupt and resume** — 20, 9, 1, 10, 21, 22, 25. Check a normal quit separately from a lost connection.
-- **Native interaction** — 11, 23. Check the private path first. Repeat key transitions at narrow width.
+## Guide work in progress
 
-Record the build, account type, starting state, action, observed result and remaining uncertainty. Separate native observations, live requests, fixture tests and source inspection. Record which decisions actually changed files. Never infer that a live provider executed a tool from its description of that tool.
+| ID | I want to… | Task |
+| --- | --- | --- |
+| 40 | Understand ongoing work. | While Rexy is busy, find out what has happened and whether anything needs your attention. |
+| 25 | Read earlier messages undisturbed. | Reread an earlier answer while another arrives. Catch up when ready. |
+| 38 | Correct the current task. | Halfway through a redesign, tell Rexy to use the existing component instead. |
+| 39 | Set aside a follow-up. | Ask for a check after the redesign finishes. Change that follow-up before it starts. |
+| 33 | Stop and redirect after a partial change. | Stop after the first change. Keep it and finish the rest differently. |
+| 45 | Work on independent tasks. | While one project is busy, start a separate task in another. Find out which one needs you. |
+
+## See the result and recover
+
+| ID | I want to… | Task |
+| --- | --- | --- |
+| 12 | Know what actually changed. | Accept one suggestion, decline another and check the result against the source. |
+| 32 | Stay in place as the page updates. | Refine a section halfway down the page and check it without navigating back. |
+| 41 | See the difference. | Compare the original page with today's result. Point out what changed in the last request alone. |
+| 42 | Check another screen size. | Find out whether the new heading and button still fit on a phone. Return to desktop size. |
+| 43 | Recognize an outdated preview. | The source changed but the page looks the same. Find the cause and recover without losing a half-filled form. |
+| 27 | Understand the combined result. | After several refinements, explain what this chat changed overall and find the intermediate wording. |
+| 28 | Undo a refinement. | Go back one version, bring the newer one back and check it tomorrow. |
+| 36 | Undo one whole request. | Take back the last request that changed both wording and styling. Keep your earlier changes. |
+| 29 | Restore only one part. | Restore the link while keeping the heading and a teammate’s changes. |
+| 37 | Recover through conversation. | Tell Rexy “Keep the heading but put everything else from that request back.” |
+
+## Return and resume
+
+| ID | I want to… | Task |
+| --- | --- | --- |
+| 9 | Resume an interrupted draft. | Leave a message and notes unfinished, switch chats and quit. Continue after reopening. |
+| 1 | Resume yesterday’s work. | Find yesterday’s project, discussion, page and outstanding decisions. |
+| 34 | Understand the state of a reopened chat. | Determine what Rexy can change now, what it changed already and what still needs your decision. |
+| 10 | Find a discussion from memory. | Find a phrase that might be in an old answer or an unsent note. Return to your draft. |
+| 21 | Organize inactive work. | Tidy older chats, find pending decisions and recover a mistakenly removed chat without disturbing the current one. |
+| 22 | Recover when work stops. | After an interruption, work out what happened and finish once. Keep the next draft intact. |
+| 23 | Use the app with a keyboard and larger text. | Repeat the search, annotation and review tasks in a narrow window without a mouse. |
