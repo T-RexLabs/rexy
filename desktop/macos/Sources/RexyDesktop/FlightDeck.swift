@@ -28,25 +28,48 @@ enum FlightDeck {
 
 extension FlightDeck {
     enum TypeScale {
-        static let body = Font.system(size: 16, weight: .regular)
-        static let sidebar = Font.system(size: 14)
-        static let icon = Font.system(size: 16)
-        static let secondary = Font.system(size: 13)
+        // Keep controls independent of the conversation size, including those
+        // embedded in a transcript (review cards, actions and disclosures).
+        static let title = Font.system(size: 15, weight: .semibold)
+        static let heading = Font.system(size: 14, weight: .semibold)
+        static let interface = Font.body
+        static let label = Font.headline
+        static let secondary = Font.callout
+        static let caption = Font.system(size: 11)
+        static let code = Font.system(size: 12, design: .monospaced)
+        static let icon = Font.system(size: 14)
+        static let brand = Font.system(size: 22, weight: .semibold)
+
+        struct Conversation {
+            static let defaultSize = 14.0
+            static let range = 12.0...22.0
+            let size: Double
+
+            var body: Font { .system(size: size) }
+            var input: Font { .system(size: max(Self.range.lowerBound, size - 1)) }
+            var code: Font { .system(size: max(12, size - 2), design: .monospaced) }
+            var lineSpacing: CGFloat { (size / 5).rounded() }
+
+            func heading(level: Int) -> Font {
+                .system(size: size + (level == 1 ? 2 : 0), weight: .semibold)
+            }
+        }
     }
 
     enum Radius {
         static let compact: CGFloat = 5
         static let row: CGFloat = 7
-        static let palette: CGFloat = 10
-        static let composer: CGFloat = 16
+        static let palette: CGFloat = 13
+        static let composer: CGFloat = 17
     }
 
     enum Spacing {
         static let compact: CGFloat = 6
         static let row: CGFloat = 12
         static let panel: CGFloat = 16
-        static let transcript: CGFloat = 24
-        static let header: CGFloat = 50
+        static let transcript: CGFloat = 20
+        static let header: CGFloat = 52
+        static let footer: CGFloat = 41
     }
 
     static let rule = line.opacity(0.24)

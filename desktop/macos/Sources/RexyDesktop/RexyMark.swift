@@ -33,7 +33,7 @@ struct RexyWordmark: View {
         HStack(spacing: large ? 12 : 8) {
             RexyAvatar(scale: large ? 1.5 : 1)
             Text(large ? "Rexy Desktop" : "Rexy")
-                .font(.system(size: large ? 26 : 15, weight: .semibold))
+                .font(large ? FlightDeck.TypeScale.brand : FlightDeck.TypeScale.heading)
                 .tracking(large ? -0.65 : -0.2)
         }
         .accessibilityElement(children: .combine)

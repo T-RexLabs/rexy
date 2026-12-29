@@ -99,7 +99,7 @@ private struct WorkspaceWindow: View {
                                            chatWidth: chatWidth)
             HStack(spacing: 0) {
                 if showsSidebar {
-                    sidebar.font(FlightDeck.TypeScale.sidebar).frame(width: columns.sidebar)
+                    sidebar.frame(width: columns.sidebar)
                     WorkspaceDivider(name: "Sidebar width", width: columns.sidebar, preference: $sidebarWidth)
                 }
                 if model.layout != .workspace {
