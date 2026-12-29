@@ -42,6 +42,16 @@ struct FilePane: View {
                     .accessibilityLabel("Reveal file in Finder")
                 }
                 Spacer()
+                if model.hasProject, file != nil {
+                    let attached = model.currentFileAttached
+                    Button { model.runCommand(.attachReference) } label: {
+                        Image(systemName: attached ? "checkmark.circle" : "paperclip")
+                    }
+                    .buttonStyle(.plain)
+                    .help(attached ? "File reference attached" : "Attach the project path to this message")
+                    .accessibilityLabel(attached ? "File reference attached" : "Attach file reference")
+                    .disabled(!DesktopCommand.attachReference.info(model).enabled)
+                }
                 if model.hasProject {
                     Button { model.runCommand(.findInProject) } label: {
                         Image(systemName: "text.magnifyingglass")
@@ -400,15 +410,23 @@ struct TextPreview: View {
     private func attachSelection() {
         guard let root = model.root, let selection, file.pathComponents.starts(with: root.pathComponents),
               model.sessionID != nil else { model.error = "Select lines inside an open project."; return }
+        if let saved = attachedSelection {
+            model.editNote(saved)
+            return
+        }
         let path = file.pathComponents.dropFirst(root.pathComponents.count).joined(separator: "/")
         guard let resolved = WorkspaceReference.file(path, root: root),
-              resolved == file.standardizedFileURL.resolvingSymlinksInPath() else {
+              resolved.path == file.path, WorkspaceReference.isAvailable(file) else {
             model.error = "Select a file inside this project."
             return
         }
         let pin = Annotation(tabID: model.tabs.active.id, file: resolved, path: path, lines: selection, excerpt: selectedText())
-        guard pin.text.utf8.count <= 3900 else { model.error = "Select a shorter excerpt."; return }
         model.editor = pin
+    }
+
+    private var attachedSelection: Annotation? {
+        guard let selection else { return nil }
+        return model.annotations.first { $0.file == file && $0.lines == selection }
     }
 
     private func actions(_ reader: ScrollViewProxy) -> some View {
@@ -431,7 +449,8 @@ struct TextPreview: View {
                      "L\(selection.lowerBound)–\(selection.upperBound)").lineLimit(1)
                 Button { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(selectedText(), forType: .string) }
                     label: { Image(systemName: "doc.on.doc") }.help("Copy selected lines")
-                Button("Attach to chat…") { attachSelection() }.disabled(model.busy)
+                Button(attachedSelection == nil ? "Attach lines…" : "Edit excerpt…") { attachSelection() }
+                    .disabled(model.busy)
             }
         }
         .padding(.horizontal, 12).frame(height: 34).controlSize(.small)

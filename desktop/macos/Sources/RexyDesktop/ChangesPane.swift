@@ -2,10 +2,14 @@ import RexyClient
 import SwiftUI
 
 extension Annotation {
-    // The title already identifies the proposal and line. Keep the digest
-    // in the actual request and show only the code in the comment editor.
+    var contextTitle: String {
+        guard file != nil else { return targetTitle }
+        return String(context.prefix { $0 != "\n" }).replacingOccurrences(of: "Project file: ", with: "", options: .anchored)
+    }
+
+    // The heading identifies the source. Keep request metadata out of the code preview.
     var displayContext: String {
-        guard reviewLine != nil, let end = context.firstIndex(of: "\n") else { return context }
+        guard reviewLine != nil || lines != nil, let end = context.firstIndex(of: "\n") else { return context }
         return String(context[context.index(after: end)...])
     }
 }
@@ -68,24 +72,27 @@ struct DraftReview: View {
         VStack(spacing: 0) {
             if inline {
                 HStack {
-                    Text("Review draft").font(FlightDeck.TypeScale.label)
+                    Text("Message context").font(FlightDeck.TypeScale.label)
                     Spacer()
-                    Button("Done") { model.review.showingDraft = false }
-                        .keyboardShortcut(.cancelAction)
+                    Button("Done", action: finishReview).keyboardShortcut(.cancelAction)
                 }.padding(16)
                 Hairline()
             }
-            if model.annotations.isEmpty {
+            if model.annotations.isEmpty && !inline {
                 ContentUnavailableView("No notes yet", systemImage: "bubble.left",
                     description: Text("Attach a file, select lines of code or comment on a page or app window. You can ask a question before proposing changes."))
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
+                        let text = model.outgoingText
+                        if model.annotations.isEmpty {
+                            messageText(text)
+                        } else {
+                            DisclosureGroup("Message text") { messageText(text) }
+                                .foregroundStyle(FlightDeck.muted)
+                        }
                         ForEach(Array(model.annotations.enumerated()), id: \.element.id) { index, pin in
                             row(pin, number: index + 1)
-                        }
-                        if !model.draft.isEmpty {
-                            Text(verbatim: model.draft).textSelection(.enabled)
                         }
                         let images = model.annotations.filter { $0.image != nil }.count
                         if model.annotations.contains(where: { $0.selection?.unit == .css }) {
@@ -99,18 +106,13 @@ struct DraftReview: View {
                             }
                             .help("Preview the visible page before adding it")
                         }
-                        DisclosureGroup("Preview message") {
-                            Text(verbatim: model.message).textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
-                        }
-                        .foregroundStyle(FlightDeck.muted)
                     }
                     .padding(16)
                 }
-                if model.hasProject || (!inline && model.layout == .workspace) {
+                if !inline && (model.hasProject || model.layout == .workspace) {
                     Hairline()
                     HStack {
-                        if !inline && model.layout == .workspace {
+                        if model.layout == .workspace {
                             Button("Continue in chat") { model.revealConversation() }
                         }
                         if model.hasProject { proposalControls }
@@ -122,6 +124,27 @@ struct DraftReview: View {
         .font(FlightDeck.TypeScale.secondary)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(FlightDeck.background)
+        .onChange(of: model.hasMessageContext) {
+            if inline && !model.hasMessageContext && model.review.showingDraft { finishReview() }
+        }
+    }
+
+    private func finishReview() {
+        model.review.showingDraft = false
+        if model.layout != .workspace { model.composerRequest = UUID() }
+    }
+
+    private func messageText(_ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(verbatim: text.isEmpty ? "Write a message to preview it." : text)
+                .textSelection(.enabled)
+                .foregroundStyle(FlightDeck.text)
+            Text("\(text.utf8.count) / \(4096) bytes · Current message only")
+                .font(FlightDeck.TypeScale.caption)
+                .foregroundStyle(text.utf8.count > 4096 ? FlightDeck.warning : FlightDeck.muted)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 6)
     }
 
     @ViewBuilder
@@ -158,7 +181,8 @@ struct DraftReview: View {
     private func row(_ pin: Annotation, number: Int) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("\(number) · \(pin.targetTitle)").font(FlightDeck.TypeScale.label).foregroundStyle(FlightDeck.accent)
+                Label(pin.contextType, systemImage: pin.contextIcon)
+                    .font(FlightDeck.TypeScale.label).foregroundStyle(FlightDeck.accent)
                 Spacer()
                 if hasSource(pin), pin.surfaceID != nil || pin.file != nil || pin.reviewLine != nil {
                     Button {
@@ -169,8 +193,27 @@ struct DraftReview: View {
                 }
                 Button { model.editNote(pin) } label: { Image(systemName: "pencil") }
                     .accessibilityLabel("Edit attachment \(number)").help("Edit note")
-                Button { model.remove(pin) } label: { Image(systemName: "trash") }
+                Button { model.remove(pin) } label: { Image(systemName: "xmark") }
+                    .accessibilityLabel("Remove attachment \(number)")
                     .help("Remove from draft")
+            }
+            if pin.file != nil {
+                Text(verbatim: pin.contextTitle).textSelection(.enabled)
+                if pin.lines != nil {
+                    Text(verbatim: pin.displayContext).font(FlightDeck.TypeScale.code).textSelection(.enabled)
+                } else {
+                    Text("Path only. Rexy can read the file using project tools.")
+                        .foregroundStyle(FlightDeck.muted)
+                }
+            } else if pin.image != nil {
+                let position = model.annotations.prefix(number).filter { $0.image != nil }.count
+                Text("Image #\(position) · \(pin.targetTitle)")
+                if let image = pin.previewImage {
+                    Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 140)
+                        .accessibilityLabel(pin.label)
+                }
+            } else if pin.selection != nil || pin.reviewLine != nil {
+                Text(verbatim: pin.targetTitle)
             }
             if !hasSource(pin) {
                 Label("Saved snapshot · original view changed or closed", systemImage: "clock")
@@ -203,7 +246,7 @@ struct DraftReview: View {
                         }
                     })).foregroundStyle(FlightDeck.muted)
                 }
-            } else {
+            } else if pin.file == nil && pin.image == nil {
                 Text(verbatim: pin.displayContext).foregroundStyle(FlightDeck.muted).textSelection(.enabled)
             }
         }
@@ -222,6 +265,7 @@ struct AnnotationEditor: View {
     @State private var editingText: Bool
     @State private var replacement: String
     @State private var details = false
+    @State private var referenceOnly = false
     private enum Field { case text, comment }
     @FocusState private var focus: Field?
 
@@ -232,7 +276,8 @@ struct AnnotationEditor: View {
         _replacement = State(initialValue: selection?.replacementText ?? selection?.editableText ?? "")
     }
 
-    private var draft: Annotation {
+    private var draft: Annotation? {
+        if referenceOnly { return model.reference(for: annotation) }
         var result = annotation
         if let selection = annotation.selection, selection.editableText != nil {
             result.updatePlacement(selection.replacingText(with: editingText ? replacement : nil))
@@ -247,13 +292,24 @@ struct AnnotationEditor: View {
     }
 
     var body: some View {
+        if let proposed = draft {
+            editor(proposed)
+        } else {
+            VStack {
+                Text("This file reference is no longer available.")
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+            }.padding()
+        }
+    }
+
+    private func editor(_ proposed: Annotation) -> some View {
         let saved = model.annotations.contains { $0.id == annotation.id }
-        let target = annotation.targetTitle
-        let proposed = draft
+        let tooLarge = proposed.lines != nil && proposed.context.utf8.count > 4096
+        let target = proposed.contextTitle
         let textChange = proposed.selection?.replacementText != nil
-        VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Image(systemName: editingText ? "character.cursor.ibeam" : "bubble.left")
+                Image(systemName: annotation.file != nil ? "doc.text" : editingText ? "character.cursor.ibeam" : "bubble.left")
                     .foregroundStyle(FlightDeck.accent)
                 Text(verbatim: target).font(FlightDeck.TypeScale.heading)
                     .lineLimit(2).fixedSize(horizontal: false, vertical: true).help(target)
@@ -267,15 +323,28 @@ struct AnnotationEditor: View {
                     .font(FlightDeck.TypeScale.secondary).fixedSize()
                 }
             }
-            if let encoded = annotation.image, let comma = encoded.firstIndex(of: ","),
-               let bytes = Data(base64Encoded: String(encoded[encoded.index(after: comma)...])),
-               let image = NSImage(data: bytes) {
+            if annotation.lines != nil {
+                if model.reference(for: annotation) != nil {
+                    Picker("Include", selection: $referenceOnly) {
+                        Text("Selected lines").tag(false)
+                        Text("File reference").tag(true)
+                    }
+                    .pickerStyle(.segmented).labelsHidden()
+                } else {
+                    Text("Selected lines · File reference already attached")
+                        .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
+                }
+            }
+            if let image = annotation.previewImage {
                 Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 140)
                     .accessibilityLabel(annotation.label)
                 Text("The provider will see everything in this image when you send it. Check for private details before attaching.")
                     .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
+            } else if proposed.file != nil && proposed.lines == nil {
+                Text("Path only. Rexy can read the file using project tools.")
+                    .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
             } else if annotation.selection == nil {
-                context
+                context(proposed)
             }
             if editingText {
                 ConversationField(prompt: "Replacement text", text: $replacement)
@@ -287,7 +356,7 @@ struct AnnotationEditor: View {
                                 : "This selection is from an earlier view. The replacement will be attached without a preview.")
                     .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
             }
-            ConversationField(prompt: editingText || annotation.file != nil ? "Add a comment (optional)" : "What should change?", text: $annotation.note)
+            ConversationField(prompt: editingText || annotation.selection == nil ? "Add a comment (optional)" : "What should change?", text: $annotation.note)
                 .lineLimit(2...5)
                 .focused($focus, equals: .comment)
                 .fixedSize(horizontal: false, vertical: true)
@@ -304,11 +373,11 @@ struct AnnotationEditor: View {
             } else if annotation.selection != nil {
                 DisclosureGroup(isExpanded: $details) {
                     VStack(alignment: .leading, spacing: 8) {
-                        context
+                        context(proposed)
                         if annotation.localLabel != nil {
                             Toggle("Include original label in message", isOn: $annotation.includeLabel)
                         }
-                        Text("No screenshot attached. Use + in chat to add one.")
+                        Text("No screenshot attached.")
                             .foregroundStyle(FlightDeck.muted)
                     }.padding(.top, 6)
                 } label: {
@@ -318,7 +387,13 @@ struct AnnotationEditor: View {
                 .font(FlightDeck.TypeScale.secondary)
             }
             let draftBytes = model.projectedBytes(for: proposed)
-            if draftBytes > 4096 {
+            if tooLarge {
+                Text(model.reference(for: annotation) == nil
+                     ? "This excerpt is too large. Select fewer lines or use the attached reference."
+                     : "This excerpt is too large. Choose File reference or select fewer lines.")
+                    .foregroundStyle(FlightDeck.warning)
+                    .font(FlightDeck.TypeScale.secondary)
+            } else if draftBytes > 4096 {
                 Text("This draft is \(draftBytes - 4096) bytes over the send limit. You can save the note and shorten it later.")
                     .foregroundStyle(FlightDeck.warning)
                     .font(FlightDeck.TypeScale.secondary)
@@ -344,7 +419,7 @@ struct AnnotationEditor: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.return, modifiers: .command)
-                .disabled(model.sessionID == nil || model.sending || model.connecting ||
+                .disabled(tooLarge || model.sessionID == nil || model.sending || model.connecting ||
                           (editingText && replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
             }
         }
@@ -354,9 +429,12 @@ struct AnnotationEditor: View {
         .onAppear { focus = editingText ? .text : .comment }
     }
 
-    private var context: some View {
+    private func context(_ draft: Annotation) -> some View {
         ScrollView {
-            Text(verbatim: annotation.displayContext).font(FlightDeck.TypeScale.code).textSelection(.enabled)
+            // Limit layout work for a selection that cannot be sent.
+            let text = draft.displayContext
+            let preview = draft.lines != nil && text.utf8.count > 4096 ? String(text.prefix(4096)) + "…" : text
+            Text(verbatim: preview).font(FlightDeck.TypeScale.code).textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .foregroundStyle(FlightDeck.muted)
         }

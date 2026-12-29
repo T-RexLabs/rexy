@@ -23,44 +23,52 @@ struct ConversationView: View {
                 ProgressView("Opening workspace…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.sessionID == nil {
                 welcome
-            } else if model.review.showingDraft {
-                DraftReview(tabs: model.tabs, inline: true)
             } else {
-                if starting {
-                    Spacer(minLength: 0)
-                    if model.draft.isEmpty && model.annotations.isEmpty && model.options == ComposerOptions() {
-                        ChatStart()
-                            .frame(height: 76)
-                    } else {
-                        Color.clear.frame(height: 76)
-                    }
+                if model.review.showingDraft {
+                    DraftReview(tabs: model.tabs, inline: true)
                 } else {
-                    transcript
+                    conversation
                 }
-                RequestRecovery()
-                if !model.disconnected && model.review.pending > 0 && !showingPendingEdit {
-                    Button { model.showEdits() } label: {
-                        HStack {
-                            Image(systemName: "arrow.triangle.branch")
-                            Text("Review changes · \(model.review.pending) pending")
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                        }
-                        .padding(12)
-                        .foregroundStyle(FlightDeck.accent)
-                        .background(FlightDeck.panel, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.horizontal, 16)
-                }
+                // Keep the text field and its selection alive while reviewing context.
                 composer.frame(maxWidth: starting ? 680 : 820)
-                if starting { Spacer(minLength: 0) }
+                if starting && !model.review.showingDraft { Spacer(minLength: 0) }
             }
         }
         .background(FlightDeck.background)
         .task(id: model.review.competingIDs) {
             guard let session = model.sessionID, let server = model.workspace else { return }
             await model.review.describeAlternatives(session: session, on: server)
+        }
+    }
+
+    @ViewBuilder
+    private var conversation: some View {
+        if starting {
+            Spacer(minLength: 0)
+            if model.draft.isEmpty && model.annotations.isEmpty && model.options == ComposerOptions() {
+                ChatStart()
+                    .frame(height: 76)
+            } else {
+                Color.clear.frame(height: 76)
+            }
+        } else {
+            transcript
+        }
+        RequestRecovery()
+        if !model.disconnected && model.review.pending > 0 && !showingPendingEdit {
+            Button { model.showEdits() } label: {
+                HStack {
+                    Image(systemName: "arrow.triangle.branch")
+                    Text("Review changes · \(model.review.pending) pending")
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                }
+                .padding(12)
+                .foregroundStyle(FlightDeck.accent)
+                .background(FlightDeck.panel, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 16)
         }
     }
 
@@ -344,7 +352,7 @@ struct ConversationView: View {
     }
 
     private var composer: some View {
-        let bytes = model.message.trimmingCharacters(in: .whitespacesAndNewlines).utf8.count
+        let bytes = model.outgoingText.utf8.count
         let canSend = !model.editingWebNote && !model.disconnected &&
             !model.stopping && (1...4096).contains(bytes)
         return VStack(spacing: 0) {
@@ -356,13 +364,20 @@ struct ConversationView: View {
                 ComposerChips(editingGoal: $model.editingGoal)
                 let pending = model.editingWebNote ? nil : model.pendingWebSelection
                 let others = model.otherWebMoves
-                if !model.annotations.isEmpty || pending != nil || !others.isEmpty {
+                if !model.review.showingDraft && (model.hasMessageContext || pending != nil || !others.isEmpty) {
                     HStack {
-                        AttachmentStrip(pending: pending, otherMoves: others)
-                        if !model.annotations.isEmpty {
-                            Button("Review draft") { model.review.showingDraft = true }
-                                .buttonStyle(.plain).foregroundStyle(FlightDeck.accent)
-                                .font(FlightDeck.TypeScale.secondary).fixedSize()
+                        if !model.annotations.isEmpty || pending != nil || !others.isEmpty {
+                            AttachmentStrip(pending: pending, otherMoves: others)
+                        }
+                        if model.hasMessageContext {
+                            let count = model.annotations.count
+                            Button(count == 0 ? "Preview message" : "Context · \(count)") {
+                                model.runCommand(.reviewContext)
+                            }
+                            .buttonStyle(.plain).foregroundStyle(FlightDeck.accent)
+                            .font(FlightDeck.TypeScale.secondary).fixedSize()
+                            .help("Review message text and attachments")
+                            .disabled(!DesktopCommand.reviewContext.info(model).enabled)
                         }
                     }.disabled(model.editingWebNote)
                 }
@@ -473,7 +488,7 @@ struct ConversationView: View {
                 .foregroundStyle(FlightDeck.muted)
             }
             .buttonStyle(.plain)
-            .dropDestination(for: URL.self) { urls, _ in model.attachFiles(urls) }
+            .dropDestination(for: URL.self) { urls, _ in model.attachFiles(urls, openTabs: false) }
             .disabled(model.busy)
             .padding(.horizontal, 10).padding(.top, 11).padding(.bottom, 9)
             .background(LinearGradient(colors: [FlightDeck.composer.opacity(0.8), FlightDeck.composer.opacity(0.64)],
@@ -490,7 +505,8 @@ struct ConversationView: View {
                 .menuStyle(.borderlessButton).tint(FlightDeck.muted)
                 .help(model.hasProject ? "Move conversation to or from a project" : "This chat has no project file access. Choose a project to move it.")
                 if model.hasProject && !model.localDraft { WorkspaceStatus() }
-                if model.hasProject && !model.localDraft && !model.disconnected && model.review.access != .editFiles && !model.annotations.isEmpty {
+                if model.hasProject && !model.localDraft && !model.disconnected && model.review.access != .editFiles &&
+                    !model.annotations.isEmpty && !model.review.showingDraft && (!model.offline || model.proposalIssue == nil) {
                     if let issue = model.proposalIssue {
                         Text(issue).lineLimit(1)
                             .help(issue).accessibilityLabel(issue)

@@ -259,6 +259,7 @@ final class DesktopModel: ObservableObject {
     }
 
     var message: String { message(with: annotations) }
+    var outgoingText: String { message.trimmingCharacters(in: .whitespacesAndNewlines) }
     // Explicit review requests already have a purpose. Action examples belong to chat only.
     var reviewMessage: String { Annotation.message(draft, with: annotations) }
 
@@ -1221,7 +1222,7 @@ final class DesktopModel: ObservableObject {
         let prompt: Prompt
         do {
             let images = submitted.compactMap(\.image)
-            let input = try Prompt(proposal?.text ?? message, images: images)
+            let input = try Prompt(proposal?.text ?? outgoingText, images: images)
             if let pending, pending.text == input.text, pending.images == images {
                 prompt = pending
             } else {
@@ -1256,6 +1257,7 @@ final class DesktopModel: ObservableObject {
                     annotations.removeAll { ids.contains($0.id) }
                     checkpointDrafts()
                 } else if previous == nil {
+                    review.showingDraft = false
                     draft = ""
                     if proposal == nil { options.plan = false }
                     annotations = []

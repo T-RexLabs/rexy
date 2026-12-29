@@ -4,7 +4,58 @@ import SwiftUI
 import UniformTypeIdentifiers
 import WebKit
 
+extension Annotation {
+    var contextType: String {
+        if image != nil { return "Image" }
+        if file != nil { return lines == nil ? "File reference" : "Code excerpt" }
+        if reviewLine != nil { return "Review comment" }
+        if selection != nil { return selection?.unit == .css ? "Page selection" : "App selection" }
+        if context.hasPrefix("Attached file: ") { return "File contents" }
+        if context.hasPrefix("From previous project: ") { return "Saved text" }
+        return "Note"
+    }
+
+    var contextIcon: String {
+        if image != nil { return "photo" }
+        if file != nil { return lines == nil ? "link" : "chevron.left.forwardslash.chevron.right" }
+        if selection != nil { return "viewfinder" }
+        return "doc.text"
+    }
+
+    var previewImage: NSImage? {
+        guard let image, let comma = image.firstIndex(of: ","),
+              let data = Data(base64Encoded: String(image[image.index(after: comma)...])) else { return nil }
+        return NSImage(data: data)
+    }
+}
+
 extension DesktopModel {
+    func attachmentTitle(_ pin: Annotation) -> String {
+        if let text = pin.selection?.replacementText { return "Text · " + text }
+        guard let file = pin.file, let root, file.pathComponents.starts(with: root.pathComponents),
+              annotations.contains(where: {
+                  $0.file != file && $0.file?.lastPathComponent == file.lastPathComponent
+              }) else { return pin.targetTitle }
+        let folders = file.deletingLastPathComponent().pathComponents.dropFirst(root.pathComponents.count)
+        return (Array(folders) + [pin.targetTitle]).joined(separator: "/")
+    }
+
+    var hasMessageContext: Bool {
+        !annotations.isEmpty || !options.goal.isEmpty || options.plan || (suggestActions && !offline)
+            || (includePrevious && !continuation.isEmpty)
+    }
+
+    var currentFileAttached: Bool {
+        guard let file = commandFile else { return false }
+        return annotations.contains { $0.file == file && $0.lines == nil }
+    }
+
+    func reference(for excerpt: Annotation) -> Annotation? {
+        guard hasProject, let root, let reference = excerpt.fileReference(in: root),
+              !annotations.contains(where: { $0.file == reference.file && $0.lines == nil }) else { return nil }
+        return reference
+    }
+
     func attachedNote(on surface: UUID, for selection: SurfaceSelection) -> Annotation? {
         annotations.first { $0.surfaceID == surface && $0.selection == selection }
     }
@@ -78,6 +129,7 @@ extension DesktopModel {
 
         // Opening a tab changes the active selection. Validate the entire drop first.
         for file in files {
+            if annotations.contains(where: { $0.file == file.url && $0.lines == nil }) { continue }
             if openTabs { tabs.show(.files(file.url)) }
             attach(Annotation(tabID: openTabs ? tabs.active.id : UUID(), file: file.url, path: file.path))
         }
@@ -245,18 +297,15 @@ struct AttachmentStrip: View {
                 .help(otherMoves.map(\.text).joined(separator: "\n"))
             }
             ForEach(Array(model.annotations.enumerated()), id: \.element.id) { index, pin in
-                let target = pin.selection?.replacementText.map { "Text · " + $0 } ?? pin.targetTitle
+                let target = model.attachmentTitle(pin)
                 let label = model.annotations.count > 1 ? "\(index + 1) · \(target)" : target
                 HStack {
                     Button { model.reveal(pin) } label: {
-                        if model.annotations.count > 1 {
-                            Text(verbatim: label).lineLimit(1).truncationMode(.middle).frame(maxWidth: 180)
-                        } else {
-                            Label(label, systemImage: pin.image != nil ? "photo" : pin.file != nil ? "doc" : "viewfinder")
-                                .lineLimit(1).truncationMode(.middle).frame(maxWidth: 200)
-                        }
+                        Label(label, systemImage: pin.contextIcon)
+                            .lineLimit(1).truncationMode(.middle).frame(maxWidth: 200)
                     }
-                    .help(pin.note.isEmpty ? pin.targetTitle : pin.note)
+                    .accessibilityLabel("\(pin.contextType) · \(label)")
+                    .help("\(pin.contextType) · \(target)" + (pin.note.isEmpty ? "" : "\n" + pin.note))
                     Button { model.editNote(pin) } label: { Image(systemName: "pencil") }
                         .accessibilityLabel("Edit annotation \(label)")
                     Button { model.remove(pin) } label: { Image(systemName: "xmark") }

@@ -11,13 +11,14 @@ extension DesktopModel {
     }
 
     func editNote(_ pin: Annotation, text: Bool = false) {
-        review.showingDraft = false
         guard let tab = tabs.items.first(where: { $0.id == pin.tabID }),
               case .browser(let browser) = tab.content, browser.picking,
               browser.surfaceID == pin.surfaceID, let value = pin.selection else {
             editor = pin
             return
         }
+        // Sheet edits return to context review. Only inline page editing needs the canvas.
+        review.showingDraft = false
         revealWorkspace()
         if tabs.active.id != tab.id { tabs.select(tab) }
         browser.cancelLookup()

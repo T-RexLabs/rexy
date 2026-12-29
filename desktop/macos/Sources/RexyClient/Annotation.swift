@@ -39,6 +39,19 @@ public struct Annotation: Identifiable, Codable, Sendable {
         context = "Project file: " + path + range + (excerpt.map { "\n" + $0 } ?? "")
     }
 
+    /// Keep the attachment in place, including its comment, when the user
+    /// chooses to send just the project path instead of a captured excerpt.
+    public func fileReference(in root: URL) -> Self? {
+        guard let file, lines != nil, file.pathComponents.starts(with: root.pathComponents) else { return nil }
+        let path = file.pathComponents.dropFirst(root.pathComponents.count).joined(separator: "/")
+        guard !path.isEmpty else { return nil }
+        var copy = self
+        copy.lines = nil
+        copy.localLabel = file.lastPathComponent
+        copy.context = "Project file: " + path
+        return copy
+    }
+
     public init(tabID: UUID, image: String, label: String) {
         self.tabID = tabID
         self.image = image

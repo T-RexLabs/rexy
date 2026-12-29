@@ -1,3 +1,4 @@
+import RexyClient
 import SwiftUI
 
 enum SearchMode: String, Identifiable {
@@ -11,6 +12,7 @@ enum DesktopCommand: String, CaseIterable, Identifiable {
     case palette, search, newChat, rename, move, attach, goal, plan, compose
     case reconnect, resume, retry, pause
     case openProject, newProject, provider, offline, configuration, files, quickOpen, findInProject, openFile, find, revealFile
+    case attachReference, reviewContext
     case changes, annotations, preview, browser, address, annotate, reload, phone, desktop
     case appWindow, sidebar, workspace, expand, reopen, close, next, previous
 
@@ -70,6 +72,12 @@ enum DesktopCommand: String, CaseIterable, Identifiable {
             return Info(.chat, "Move Conversation to Folder…", "folder", "move chat to project",
                         enabled: chat && !model.generating && !model.paused && !model.disconnected)
         case .attach: return Info(.chat, "Attach Files to Message…", "paperclip", "add upload", enabled: chat)
+        case .attachReference:
+            return Info(.project, "Attach File Reference", "paperclip", "add path current file context",
+                        enabled: chat && project && model.commandFile != nil && !model.currentFileAttached)
+        case .reviewContext:
+            return Info(.chat, "Review Message Context", "list.bullet.rectangle", "preview draft attachments",
+                        enabled: chat && model.hasMessageContext && !model.review.showingDraft)
         case .goal:
             return Info(.chat, model.options.goal.isEmpty ? "Set Chat Goal…" : "Edit Chat Goal…",
                         "target", "conversation objective", enabled: chat)
@@ -167,6 +175,15 @@ extension DesktopModel {
         case .rename: renameTitle = title; renameChat = activeChat
         case .move: pickProject(move: true)
         case .attach: pickAttachments()
+        case .attachReference:
+            guard let file = commandFile, WorkspaceReference.isAvailable(file) else {
+                error = "The open file is no longer available."
+                return
+            }
+            _ = attachFiles([file], openTabs: false)
+        case .reviewContext:
+            revealConversation()
+            review.showingDraft = true
         case .goal: editingGoal = true
         case .plan: revealConversation(); options.plan.toggle()
         case .compose:

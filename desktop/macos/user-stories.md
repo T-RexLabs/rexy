@@ -40,8 +40,10 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | 24 | Find unfamiliar source. | The homepage says “Explore trails”. Locate the line that supplies those words without knowing the filename. Check that you found the live link and leave the chat untouched. |
 | 54 | Compare uses of the same words. | The same wording also appears in an older version. Inspect both places, return to the first and continue a half-written message. Share only the line you choose. |
 | 55 | Trust a search after a change. | A teammate moved the matching line while you were looking. Find it again, check the current wording and switch projects. Check where the next search will look. |
-| 6 | Check an exact reference. | Inspect the line Rexy mentioned before deciding whether to share it. |
-| 17 | Control what leaves my Mac. | Prepare a question with a file, an image and a reference. Leave the image out and check what will be sent. |
+| 6 | Check an exact reference. | Inspect the line Rexy mentioned. Include the two relevant lines in a question and point Rexy to another project file without copying its contents. |
+| 17 | Control what leaves my Mac. | Prepare a question with code, an image and a file reference. Leave the image out and check what the message contains. Compare with attaching a text file outside a project. |
+| 56 | Know which copy I shared. | Two folders contain Menu.tsx. Refer to one file and quote the other. Revisit the selection, add a comment and check the draft after someone edits the source. |
+| 57 | Fit the context to my question. | Your selection makes the message too large. Keep your question and comment, send a file reference instead of the code, and check the message before sending. |
 | 20 | Make room for the task. | Give the site more space, check your notes and return to the conversation. |
 
 ## Decide and iterate
