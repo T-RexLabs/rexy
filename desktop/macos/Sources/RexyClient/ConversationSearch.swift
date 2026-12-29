@@ -57,3 +57,33 @@ extension Workspace {
         }
     }
 }
+
+/// Pages of local chat text. Does not connect a workspace or load a provider.
+public struct StoredMessages: Decodable, Sendable {
+    public let events: [Event]
+    public let pending: Bool
+    public let through: Int64
+    public let more: Bool
+
+    public static func read(binary: URL, sessions: URL, project: URL, connection: String,
+                            id: String, after: Int64) async throws -> Self {
+        let failure = "Couldn’t read this conversation from local history."
+        var state = sessions
+        if connection != "offline", connection != "configured" {
+            guard !connection.isEmpty, connection.allSatisfy({ $0.isLetter || $0.isNumber || "-_".contains($0) }) else {
+                throw ClientError(failure)
+            }
+            state.appendPathComponent(connection, isDirectory: true)
+            guard try state.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
+                throw ClientError(failure)
+            }
+        }
+        let args = ["desktop-messages", "--project", project.path, "--state", state.path,
+                    "--session", id, "--after", String(after)] + (connection == "offline" ? ["--offline"] : [])
+        let data = try await Helper.run(binary, arguments: args, environment: ["PATH": "/usr/bin:/bin"],
+                                        timeout: 10, failure: failure)
+        let page = try JSONDecoder().decode(Self.self, from: data)
+        guard !page.more || page.through > after else { throw ClientError(failure) }
+        return page
+    }
+}

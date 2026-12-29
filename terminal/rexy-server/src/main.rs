@@ -75,6 +75,14 @@ fn main() -> ExitCode {
             config::Command::Configure(options) => config::configure(&options),
             config::Command::SetupModels(options) => config::setup_models(&options),
             config::Command::Supervise(options) => supervise::run(&options),
+            config::Command::DesktopMessages {
+                project,
+                state,
+                session,
+                after,
+                offline,
+            } => workspace_history::desktop_messages(&project, &state, &session, after, offline)
+                .map(|messages| println!("{messages}")),
             config::Command::DesktopPending { worktree, sessions } => {
                 workspace_history::desktop_pending(&worktree, &sessions)
                     .map(|pending| println!("{pending}"))

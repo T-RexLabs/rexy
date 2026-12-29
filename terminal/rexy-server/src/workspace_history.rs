@@ -50,6 +50,73 @@ struct Source {
     database: PathBuf,
 }
 
+/// Restrict the desktop reader to the same owner, modes and visible replies as
+/// the chat UI. The caller supplies one indexed session, never a search term.
+pub(crate) fn desktop_messages(
+    project: &Path,
+    state: &Path,
+    session: &str,
+    after: i64,
+    offline: bool,
+) -> Result<Value, Failure> {
+    use harness_runtime::model::{Content, Response};
+    let root = project.canonicalize()?;
+    let history = History {
+        root: root.clone(),
+        state: state.into(),
+        mode: if offline { "offline" } else { "workspace" },
+    };
+    let source = history
+        .sources(Some(&workspace_identity(&root)))?
+        .into_iter()
+        .find(|source| source.root == root)
+        .ok_or("Unknown project")?;
+    let db = Connection::open_with_flags(&source.database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.busy_timeout(Duration::from_millis(250))?;
+    let access: String = db.query_row(
+        "SELECT p.value FROM sessions s JOIN session_preferences p ON p.session_id = s.id
+         WHERE s.id = ?1 AND s.owner = ?2 AND p.name = 'rexy.workspace_mode'
+           AND p.value IN ('plan','review')",
+        params![session, crate::app::ACTOR],
+        |row| row.get(0),
+    )?;
+    let mut statement = db.prepare(
+        "SELECT e.sequence, e.kind, p.bytes FROM events e
+         JOIN payloads p ON p.digest = e.payload_digest
+         WHERE e.session_id = ?1 AND e.sequence > ?2 AND e.kind IN ('message','model_output')
+           AND NOT EXISTS (SELECT 1 FROM model_turns t WHERE t.session_id = e.session_id
+                           AND t.output_sequence = e.sequence AND t.suppressed = 1)
+         ORDER BY e.sequence",
+    )?;
+    let mut rows = statement.query(params![session, after])?;
+    let mut events = Vec::new();
+    let mut through = after;
+    let mut more = false;
+    let mut bytes = 0;
+    while let Some(row) = rows.next()? {
+        if events.len() >= 128 || bytes >= 512 * 1024 {
+            more = true;
+            break;
+        }
+        through = row.get(0)?;
+        let payload: Vec<u8> = row.get(2)?;
+        let (kind, text) = if row.get::<_, String>(1)? == "message" {
+            ("user", String::from_utf8(payload)?)
+        } else {
+            match serde_json::from_slice::<Response>(&payload)?.content {
+                Content::Reply { text } | Content::Waiting { text, .. } => ("assistant", text),
+                _ => continue,
+            }
+        };
+        bytes += text.len();
+        events.push(json!({"sequence":through,"kind":kind,"text":text}));
+    }
+    let pending = crate::edits::pending_sessions(&source.database)?
+        .iter()
+        .any(|id| id == session);
+    Ok(json!({"mode":access,"through":through,"more":more,"events":events,"pending":pending}))
+}
+
 /// Return only routing information to the local desktop. Never load a provider,
 /// follow a provider directory link or expose titles, prompts or edit contents.
 pub(crate) fn desktop_pending(worktree: &Path, sessions: &Path) -> Result<Value, Failure> {
@@ -591,6 +658,29 @@ impl ConcurrentRead for ReadHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_reader_requires_the_registered_owner_mode_and_connection() -> Result<(), Failure> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let database = root.join(format!("offline-{}.sqlite3", workspace_identity(&root)));
+        History::register(&root, &database, true)?;
+        let mut store = Store::open(&database)?;
+        let actor = crate::app::ACTOR;
+        store.open_session("chat", actor)?;
+        store.open_session("other", "someone")?;
+        store.set_session_preference("other", "someone", "rexy.workspace_mode", "plan")?;
+        let read = |id, offline| desktop_messages(&root, &root, id, 0, offline);
+        assert!(read("chat", true).is_err());
+        assert!(read("other", true).is_err());
+        store.set_session_preference("chat", actor, "rexy.workspace_mode", "plan")?;
+        assert!(read("chat", false).is_err());
+        assert_eq!(read("chat", true)?["events"], json!([]));
+        assert!(!root
+            .join(format!("workspace-{}.sqlite3", workspace_identity(&root)))
+            .exists());
+        Ok(())
+    }
 
     #[test]
     fn history_tool_accepts_source_kinds_and_explains_unknown_filters() -> Result<(), Failure> {

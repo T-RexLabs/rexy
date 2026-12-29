@@ -94,6 +94,20 @@ pub(crate) enum Command {
     SetupModels(setup::ModelOptions),
     #[command(hide = true)]
     Supervise(crate::supervise::Options),
+    /// Read one page of desktop chat text without starting a workspace.
+    #[command(hide = true)]
+    DesktopMessages {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        state: PathBuf,
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        after: i64,
+        #[arg(long)]
+        offline: bool,
+    },
     /// Check the desktop session directories without loading any provider.
     #[command(hide = true)]
     DesktopPending {
