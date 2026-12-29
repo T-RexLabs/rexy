@@ -13,7 +13,6 @@ struct BrowserPane: View {
     let tabID: UUID
     @Bindable var browser: BrowserModel
     @FocusState private var addressFocused: Bool
-    @State private var reference: NSImage?
     @State private var compare = false
 
     var body: some View {
@@ -105,7 +104,7 @@ struct BrowserPane: View {
         .sheet(isPresented: $compare) {
             VStack {
                 HStack {
-                    if let reference {
+                    if let reference = browser.comparison {
                         VStack {
                             Text("Captured")
                             Image(nsImage: reference).resizable().scaledToFit()
@@ -233,11 +232,12 @@ struct BrowserPane: View {
         HStack {
             Menu {
                 Button("Capture viewport for comparison") {
-                    browser.webView.takeSnapshot(with: nil) { image, _ in reference = image }
+                    browser.captureComparison()
                 }
-                if reference != nil {
+                .disabled(!browser.pageLoaded || browser.loading)
+                if browser.comparison != nil {
                     Button("Compare with captured viewport") { compare = true }
-                    Button("Clear capture") { reference = nil }
+                    Button("Clear capture") { browser.clearComparison() }
                 }
                 Picker("Viewport", selection: $browser.width) {
                     ForEach(PreviewWidth.allCases, id: \.self) { Text($0.rawValue).tag($0) }

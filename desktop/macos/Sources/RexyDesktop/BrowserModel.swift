@@ -48,6 +48,28 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     }
     var issue: String?
     var refreshNotice: String?
+    private(set) var comparison: NSImage?
+    private var captureID = UUID()
+
+    func captureComparison() {
+        guard pageLoaded, !loading, !closed else { return }
+        let token = UUID()
+        captureID = token
+        webView.takeSnapshot(with: nil) { [weak self] image, _ in
+            guard let self, captureID == token else { return }
+            guard let image else {
+                refreshNotice = "Couldn’t capture this viewport. Try again after the page loads."
+                return
+            }
+            comparison = image
+        }
+    }
+
+    func clearComparison() {
+        captureID = UUID()
+        comparison = nil
+    }
+
     // Navigation invalidates selection and request IDs. Only the exact local
     // address may keep its refresh association when the user reopens it.
     private(set) var localPreview: URL?
@@ -59,6 +81,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     }
 
     func unlinkPreview() {
+        clearComparison()
         localPreview = nil
         refreshNotice = nil
         previewRequests.removeAll()
@@ -183,6 +206,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     }
 
     func close() {
+        clearComparison()
         closed = true
         refreshID = UUID()
         refresh = nil
@@ -380,6 +404,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     }
 
     private func forgetPage() {
+        clearComparison()
         refreshID = UUID()
         refresh = nil
         refreshAgain = false

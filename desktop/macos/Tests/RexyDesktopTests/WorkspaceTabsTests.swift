@@ -700,6 +700,25 @@ extension WorkspaceTabsTests {
     }
 
     @MainActor
+    func testComparisonSurvivesReviewButDoesNotFollowAnotherPage() async throws {
+        _ = NSApplication.shared
+        let tabs = WorkspaceTabs()
+        defer { tabs.shutDown() }
+        let browser = tabs.newBrowser()
+        let tab = tabs.active
+        browser.webView.frame = CGRect(x: 0, y: 0, width: 400, height: 300)
+        browser.webView.loadHTMLString("<h1>First</h1>", baseURL: nil)
+        try await waitFor { browser.pageLoaded }
+        browser.captureComparison()
+        try await waitFor { browser.comparison != nil }
+        tabs.show(.changes)
+        tabs.select(tab)
+        XCTAssertNotNil(browser.comparison)
+        browser.webView(browser.webView, didStartProvisionalNavigation: nil)
+        XCTAssertNil(browser.comparison)
+    }
+
+    @MainActor
     func testReopenedPreviewIsBoundToOneLocalPageAndProject() async throws {
         _ = NSApplication.shared
         let tabs = WorkspaceTabs()

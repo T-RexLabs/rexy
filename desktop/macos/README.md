@@ -109,6 +109,8 @@ Choose **Tools → Changes → Summary** to compare each file’s first recorded
 
 A loaded local project preview refreshes after an applied edit, including undo and redo. Set the project preview from the browser address menu or send a page annotation. Rexy preserves the active tab and attempts to restore the page scroll position. Automatic refresh is limited to loopback GET pages. Rexy remembers the exact annotated local page when saving tabs without a query or fragment. Reopen the address to resume automatic refresh. Navigation to another page or moving projects clears this link. If page input, a frame, a draft address or an active annotation prevents automatic refresh, a notice appears. Save any input before reloading manually.
 
+To compare the rendered page, open the viewport menu at the bottom of the browser and choose **Capture viewport for comparison** before the edit. After the page updates, choose **Compare with captured viewport**. The tab keeps one image in memory while you review changes. Rexy does not send this image to the model. Choose **Clear capture** to discard it. Leaving the page or closing the tab also clears it.
+
 ## Review an annotation
 
 To discuss a selection first, send a question with **Read only** access. **Prepare changes** under the latest answer reuses the submitted request, including the note and its original coordinates. Check that the target still matches. Add any extra instructions and review the outgoing text. The current draft stays separate. This action does not resend image data. Cancel keeps the chat in its current mode. Submitting enables **Ask before editing** and requests a diff.
