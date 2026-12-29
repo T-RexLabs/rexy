@@ -9,6 +9,7 @@ final class DesktopModel: ObservableObject {
     @Published private(set) var sessionID: String?
     @Published private(set) var transcript = Transcript()
     @Published var connecting = false
+    @Published var organizing = false
     @Published private(set) var sending = false
     @Published private(set) var offline = true
     @Published private(set) var provider: Provider?
@@ -139,6 +140,13 @@ final class DesktopModel: ObservableObject {
             projects = stored
             recent = Self.restoreOrder(order, projects: stored)
         }
+        if historyDefaults.string(forKey: "desktop.draftArchive.v1") != nil {
+            do { restored = try DraftArchive.read(archiveLocation()) }
+            catch {
+                archiveUnreadable = true
+                self.error = "Couldn’t restore local drafts. The saved copy is unchanged."
+            }
+        }
     }
 
     @Published private(set) var connectionIssue: String?
@@ -153,26 +161,40 @@ final class DesktopModel: ObservableObject {
     }
 
     func hasWork(_ id: String) -> Bool {
+        if let root, restored.conversations[draftKey(root, connectionKey)]?[id] != nil { return true }
         guard let saved = drafts[id] else { return false }
         return saved.unsent || !saved.options.goal.isEmpty || !saved.tabs.items.isEmpty || saved.reviewCount > 0
     }
 
     func parkedDraft(_ id: String, in url: URL, connection: String) -> (String, Int) {
-        guard let value = savedDrafts[draftKey(url, connection)]?.conversations[id] else { return ("", 0) }
+        guard let value = composerDraft(id, in: url, connection: connection) else { return ("", 0) }
         return (value.text, value.annotations.count)
+    }
+
+    func hasPlan(_ id: String, in url: URL) -> Bool {
+        guard let connection = projects[url.path]?.connectionKey else { return false }
+        return composerDraft(id, in: url, connection: connection)?.options.plan == true
     }
 
     func draftStatus(_ id: String) -> (text: String, count: Int) {
         if id == sessionID { return (draft, annotations.count) }
-        guard let saved = drafts[id] else { return ("", 0) }
-        return (saved.text, saved.annotations.count)
+        guard let root else { return ("", 0) }
+        return parkedDraft(id, in: root, connection: connectionKey)
     }
 
-    func draftMatch(_ id: String, term: String) -> ConversationMatch? {
-        let (text, count) = draftStatus(id)
-        if let hit = ConversationMatch(text: text, term: term) { return hit }
-        guard count > 0 else { return nil }
-        let notes = id == sessionID ? annotations : drafts[id]?.annotations ?? []
+    private func composerDraft(_ id: String, in url: URL, connection: String) -> ComposerDraft? {
+        let key = draftKey(url, connection)
+        if url == root && connection == connectionKey {
+            if id == sessionID { return currentComposer }
+            return drafts[id]?.content ?? restored.conversations[key]?[id]
+        }
+        return savedDrafts[key]?.conversations[id]?.content ?? restored.conversations[key]?[id]
+    }
+
+    func draftMatch(_ id: String, term: String, project: URL? = nil, connection: String? = nil) -> ConversationMatch? {
+        guard let url = project ?? root, let value = composerDraft(id, in: url, connection: connection ?? connectionKey) else { return nil }
+        if let hit = ConversationMatch(text: value.text, term: term) { return hit }
+        let notes = value.annotations
         for annotation in notes {
             if let hit = ConversationMatch(text: annotation.note, term: term) { return hit }
             if let text = annotation.selection?.replacementText,
@@ -194,6 +216,10 @@ final class DesktopModel: ObservableObject {
         let suggestActions: Bool
         let pending: Prompt?
         let includePrevious: Bool
+        var content: ComposerDraft {
+            ComposerDraft(text: text, annotations: annotations, options: options, suggestActions: suggestActions,
+                          includePrevious: includePrevious)
+        }
         @MainActor var unsent: Bool { options.plan || !text.isEmpty || !annotations.isEmpty || tabs.hasUnfinishedNote }
     }
 
@@ -201,12 +227,14 @@ final class DesktopModel: ObservableObject {
     // pending requests, attachments or WebKit tabs across the connection boundary.
     private struct SavedDrafts {
         let lastSession: String?
-        let conversations: [String: Draft]
+        var conversations: [String: Draft]
     }
 
     private var savedDrafts: [String: SavedDrafts] = [:]
     private var drafts: [String: Draft] = [:]
     private var pending: Prompt?
+    private var restored = DraftArchive()
+    private var archiveUnreadable = false
 
     var title: String {
         root.flatMap { projects[$0.path]?.rows.first { $0.id == sessionID }?.name } ?? "New conversation"
@@ -244,7 +272,7 @@ final class DesktopModel: ObservableObject {
 
     var hasUnsentWork: Bool {
         options.plan || !draft.isEmpty || !annotations.isEmpty || editor != nil || tabs.hasUnfinishedNote ||
-            drafts.values.contains(where: \.unsent) || !savedDrafts.isEmpty
+            drafts.values.contains(where: \.unsent) || savedDrafts.values.contains { $0.conversations.values.contains(where: \.unsent) } || restored.conversations.values.contains { !$0.isEmpty }
     }
 
     func confirmDiscard(quitting: Bool = false,
@@ -253,7 +281,7 @@ final class DesktopModel: ObservableObject {
         let alert = NSAlert()
         alert.messageText = "Discard unsent drafts and annotations?"
         alert.informativeText = quitting
-            ? "Quitting clears unsent messages and attachments in all conversations. Sent messages stay in history."
+            ? "Rexy couldn’t save drafts on this Mac. If you quit, you may lose unsent messages and attachments."
             : "Unsent messages and annotations will be discarded."
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: quitting ? "Discard and Quit" : "Discard and Open")
@@ -377,7 +405,7 @@ final class DesktopModel: ObservableObject {
             .appendingPathComponent("RexyDesktop", isDirectory: true)
     }
 
-    var busy: Bool { connecting || sending || changingModel || review.deciding }
+    var busy: Bool { connecting || organizing || sending || changingModel || review.deciding }
 
     var providerFailure: Event? {
         guard !disconnected, !paused, !generating else { return nil }
@@ -547,6 +575,7 @@ final class DesktopModel: ObservableObject {
                 if !retry { providerModels = setup?.models ?? [] }
                 adoptLinkedHistory(folder, project: url)
                 install(server, root: url, initial: initial)
+                if moving { checkpointDrafts() }
                 if showReview { showEdits() }
                 await previous?.close()
             } catch {
@@ -770,19 +799,21 @@ final class DesktopModel: ObservableObject {
         sessions = initial.sessions
         catalog = initial.catalog
         connectionIssue = nil
-        error = nil
+        error = archiveUnreadable ? "Couldn’t restore local drafts. The saved copy is unchanged." : nil
         generating = false
         paused = false
         transcript = Transcript()
         review = ReviewModel()
         proposing = false
         let saved = drafts.removeValue(forKey: id)
-        options = saved?.options ?? ComposerOptions(goal: historyDefaults.string(forKey: tabKey(id) + ".goal") ?? "")
+        let disk = root.flatMap { restored.conversations[draftKey($0, connectionKey)]?.removeValue(forKey: id) }
+        let content = saved?.content ?? disk
+        options = content?.options ?? ComposerOptions(goal: historyDefaults.string(forKey: tabKey(id) + ".goal") ?? "")
         if !options.goal.isEmpty { historyDefaults.set(options.goal, forKey: tabKey(id) + ".goal") }
-        suggestActions = saved?.suggestActions ?? false
+        suggestActions = content?.suggestActions ?? false
         pending = saved?.pending
-        draft = saved?.text ?? ""
-        annotations = saved?.annotations ?? []
+        draft = content?.text ?? ""
+        annotations = content?.annotations ?? []
         tabs.appWindow.stop()
         tabs = saved?.tabs ?? WorkspaceTabs()
         if saved == nil, let root { tabs.restore(key: tabKey(id), root: root) }
@@ -790,7 +821,7 @@ final class DesktopModel: ObservableObject {
         previous = []
         do { previous = try earlierChats(id) }
         catch { self.error = "Unable to load previous messages. " + error.localizedDescription }
-        includePrevious = saved?.includePrevious ?? historyDefaults.object(forKey: tabKey(id) + ".include") as? Bool ?? true
+        includePrevious = content?.includePrevious ?? historyDefaults.object(forKey: tabKey(id) + ".include") as? Bool ?? true
         sessionID = id
         inputTokens = nil
         tokenLimit = nil
@@ -1011,6 +1042,7 @@ final class DesktopModel: ObservableObject {
                     draft = ""
                     if proposal == nil { options.plan = false }
                     annotations = []
+                    checkpointDrafts()
                     for item in tabs.items {
                         if case .browser(let browser) = item.content, browser.picking {
                             browser.picking = false
@@ -1094,6 +1126,79 @@ extension DesktopModel {
             defer { connecting = false }
             do { try await workspace.enterReview(sessionID) }
             catch { self.error = error.localizedDescription }
+        }
+    }
+}
+
+extension DesktopModel {
+    private var currentComposer: ComposerDraft {
+        ComposerDraft(text: draft, annotations: annotations, options: options,
+                      suggestActions: suggestActions, includePrevious: includePrevious)
+    }
+
+    private func archiveLocation() throws -> URL {
+        DraftArchive.location(sessions: try sessionsDirectory(), defaults: historyDefaults)
+    }
+
+    @discardableResult
+    func checkpointDrafts() -> Bool {
+        guard !archiveUnreadable else { return false }
+        var snapshot = restored
+        for (key, saved) in savedDrafts {
+            for (id, value) in saved.conversations where value.content.unsent {
+                snapshot.conversations[key, default: [:]][id] = value.content
+            }
+        }
+        if let root, let sessionID {
+            let key = draftKey(root, connectionKey)
+            for (id, value) in drafts where value.content.unsent {
+                snapshot.conversations[key, default: [:]][id] = value.content
+            }
+            if currentComposer.unsent { snapshot.conversations[key, default: [:]][sessionID] = currentComposer }
+        }
+        do {
+            try snapshot.write(archiveLocation())
+            return true
+        } catch {
+            self.error = "Rexy couldn’t save drafts on this Mac. Check the available disk space."
+            return false
+        }
+    }
+
+    func prepareToQuit(present: @MainActor (NSAlert) -> NSApplication.ModalResponse) -> Bool {
+        if sending || organizing {
+            error = "Wait for the message or conversation move to finish before quitting."
+            return false
+        }
+        saveTabs()
+        let saved = checkpointDrafts()
+        if !saved && hasUnsentWork {
+            guard confirmDiscard(quitting: true, present: present) else { return false }
+        } else if editor != nil || tabs.hasUnfinishedNote || drafts.values.contains(where: { $0.tabs.hasUnfinishedNote })
+                    || savedDrafts.values.contains(where: { $0.conversations.values.contains { $0.tabs.hasUnfinishedNote } }) {
+            let alert = NSAlert()
+            alert.messageText = "Discard unfinished notes?"
+            alert.informativeText = "Attached notes and message drafts are saved on this Mac."
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Discard and Quit")
+            guard present(alert) == .alertSecondButtonReturn else { return false }
+        }
+        if let root { historyDefaults.set(root.path, forKey: "desktop.resumeProject") }
+        return true
+    }
+
+    func resumeLastConversation() {
+        guard let path = historyDefaults.string(forKey: "desktop.resumeProject"),
+              let url = recent.first(where: { $0.path == path }), let item = projects[path],
+              let id = item.lastSession, item.visible(search: "", archive: false).contains(where: { $0.id == id }),
+              FileManager.default.fileExists(atPath: path), Workspace.projectRoot(url) == url else {
+            newChat()
+            return
+        }
+        if item.localOnly == true {
+            openProject(url, offline: true, requested: id, local: true)
+        } else {
+            openHistory(url, id: id)
         }
     }
 }

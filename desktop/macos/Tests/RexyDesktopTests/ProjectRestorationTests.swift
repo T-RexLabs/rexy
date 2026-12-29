@@ -540,3 +540,44 @@ extension ProjectRestorationTests {
         model.tabs.shutDown()
     }
 }
+
+extension ProjectRestorationTests {
+    @MainActor
+    func testRelaunchRestoresStandaloneAttachmentWithoutSubmittingIt() async throws {
+        guard let path = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else { throw XCTSkip("No server") }
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = root.appendingPathComponent("state")
+        let binary = URL(fileURLWithPath: path)
+        let model = DesktopModel(server: binary, sessionsDirectory: state, historyDefaults: defaults)
+        model.newChat()
+        try await waitForProject(model)
+        model.draft = "Unsent"
+        model.setGoal("Finish this")
+        model.options.plan = true
+        let attachment = Annotation(tabID: UUID(), image: "sample", label: "Local image")
+        model.attach(attachment)
+        XCTAssertTrue(model.prepareToQuit { _ in .alertFirstButtonReturn })
+        let file = DraftArchive.location(sessions: state, defaults: defaults)
+        let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+        XCTAssertEqual(attributes[.posixPermissions] as? Int, 0o600)
+        await model.workspace?.close()
+        let resumed = DesktopModel(server: binary, sessionsDirectory: state, historyDefaults: defaults)
+        resumed.resumeLastConversation()
+        try await waitForProject(resumed)
+        XCTAssertEqual(resumed.sessionID, model.sessionID)
+        XCTAssertTrue(resumed.localDraft)
+        XCTAssertEqual(resumed.options, model.options)
+        XCTAssertEqual(resumed.annotations.first?.id, attachment.id)
+        XCTAssertEqual(resumed.annotations.first?.image, "sample")
+        XCTAssertEqual(resumed.message, model.message)
+        XCTAssertTrue(resumed.transcript.messages.isEmpty)
+        resumed.options.plan = false
+        resumed.annotations = []
+        resumed.draft = ""
+        XCTAssertTrue(resumed.prepareToQuit { _ in .alertFirstButtonReturn })
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        await resumed.workspace?.close()
+    }
+}

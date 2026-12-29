@@ -8,6 +8,7 @@ struct ConversationView: View {
     @EnvironmentObject private var model: DesktopModel
 
     @FocusState private var composing: Bool
+    @State private var positionedSession: String?
     @State private var editingGoal = false
     @State private var preparing: Event?
     @AppStorage("desktop.bodySize") private var bodySize = FlightDeck.TypeScale.Conversation.defaultSize
@@ -376,7 +377,21 @@ struct ConversationView: View {
                     .help("Return to send · Shift Return for a new line")
                     .task(id: model.sessionID) {
                         await Task.yield()
-                        if !Task.isCancelled, !model.editingWebNote, model.transcript.messages.isEmpty { composing = true }
+                        guard !Task.isCancelled, !model.editingWebNote, model.transcript.messages.isEmpty else { return }
+                        composing = true
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: NSTextView.didChangeSelectionNotification)) { event in
+                        // Only the first automatic selection on a restored draft belongs to us.
+                        // Leave later user selections and marked text alone.
+                        guard let session = model.sessionID, positionedSession != session,
+                              let editor = event.object as? NSTextView, editor.isEditable,
+                              editor.window?.firstResponder === editor, editor.string == model.draft,
+                              !editor.hasMarkedText() else { return }
+                        positionedSession = session
+                        let length = editor.string.utf16.count
+                        if length > 0, editor.selectedRange().length == length {
+                            editor.setSelectedRange(NSRange(location: length, length: 0))
+                        }
                     }
                     .onChange(of: model.composerRequest) { composing = true }
                     .lineLimit(2...8)

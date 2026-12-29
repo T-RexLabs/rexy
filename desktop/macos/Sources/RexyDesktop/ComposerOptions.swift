@@ -1,7 +1,7 @@
 import RexyClient
 import SwiftUI
 
-struct ComposerOptions: Equatable {
+struct ComposerOptions: Equatable, Codable {
     var goal = ""
     var plan = false
 

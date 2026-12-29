@@ -9,7 +9,7 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let model else { return .terminateNow }
-        return model.confirmDiscard(quitting: true, present: presentAlert) ? .terminateNow : .terminateCancel
+        return model.prepareToQuit(present: presentAlert) ? .terminateNow : .terminateCancel
     }
 }
 
@@ -36,7 +36,7 @@ struct RexyDesktopApp: App {
                 #if REXY_SCREENSHOTS
                 .task { await DesktopScreenshots.run(model) }
                 #else
-                .task { if model.sessionID == nil { model.newChat() } }
+                .task { if model.sessionID == nil { model.resumeLastConversation() } }
                 #endif
         }
         .defaultSize(width: 1458, height: 880)

@@ -1251,11 +1251,18 @@ extension WorkspaceTabsTests {
         XCTAssertTrue(model.hasUnsentWork, "A background annotation must protect quit")
         let delegate = DesktopDelegate()
         delegate.model = model
+        delegate.presentAlert = { _ in
+            XCTFail("Attached notes are saved automatically")
+            return .alertFirstButtonReturn
+        }
+        XCTAssertEqual(delegate.applicationShouldTerminate(NSApp), .terminateNow)
+        model.editor = Annotation(tabID: model.tabs.active.id, control: "Unfinished")
         delegate.presentAlert = { alert in
             XCTAssertEqual(alert.buttons.map(\.title), ["Cancel", "Discard and Quit"])
             return .alertFirstButtonReturn
         }
         XCTAssertEqual(delegate.applicationShouldTerminate(NSApp), .terminateCancel)
+        model.editor = nil
         XCTAssertTrue(model.annotations.isEmpty)
         model.newBrowser()
         let tab = model.tabs.active.id

@@ -4,8 +4,8 @@ import CoreGraphics
 import Foundation
 
 /// A selection remembers both its source coordinates and the preview it was drawn on.
-public struct SurfaceSelection: Sendable, Equatable {
-    public enum Unit: String, Sendable {
+public struct SurfaceSelection: Sendable, Equatable, Codable {
+    public enum Unit: String, Sendable, Codable {
         case css = "CSS px"
         case window = "pt"
     }

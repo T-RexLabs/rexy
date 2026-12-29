@@ -377,7 +377,7 @@ struct ProjectSidebar: View {
                               pinned: Bool, match: ConversationMatch?) -> some View {
         let (text, attachmentCount) = current ? model.draftStatus(row.id)
             : model.parkedDraft(row.id, in: url, connection: model.projects[url.path]?.connectionKey ?? "")
-        let unsent = !text.isEmpty || attachmentCount > 0
+        let unsent = !text.isEmpty || attachmentCount > 0 || model.hasPlan(row.id, in: url)
         let count = countedServer == scope.server && !selected ? counts[row.id] : nil
         let pending = current ? count ?? model.lastPendingCount(row.id) ?? 0 : 0
         return HStack(alignment: .firstTextBaseline, spacing: 6) {

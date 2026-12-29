@@ -114,6 +114,10 @@ extension DesktopModel {
         guard !busy else { return }
         let url = Workspace.projectRoot(folder)
         let history = appDefault ? nil : projects[url.path]
+        if history?.localOnly == true, let requested, history?.rows.contains(where: { $0.id == requested }) == true {
+            openProject(folder, offline: true, requested: requested, local: true)
+            return
+        }
         if history?.provider == "configured" {
             openProject(folder, offline: false, requested: requested, showReview: showReview)
             return

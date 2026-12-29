@@ -1,8 +1,8 @@
 import Foundation
 
 /// Only explicitly attached snapshots enter the prompt. Tab identity stays local.
-public struct Annotation: Identifiable, Sendable {
-    public struct ReviewLine: Equatable, Sendable {
+public struct Annotation: Identifiable, Codable, Sendable {
+    public struct ReviewLine: Equatable, Codable, Sendable {
         public let proposal: Int64
         public let digest: String
         public let lineID: Int
@@ -14,7 +14,7 @@ public struct Annotation: Identifiable, Sendable {
     }
 
     public private(set) var reviewLine: ReviewLine?
-    public let id = UUID()
+    public private(set) var id = UUID()
     public let tabID: UUID
     public let surfaceID: UUID?
     public private(set) var pageID: UUID?
