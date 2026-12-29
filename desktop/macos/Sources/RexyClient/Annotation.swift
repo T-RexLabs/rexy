@@ -16,7 +16,7 @@ public struct Annotation: Identifiable, Codable, Sendable {
     public private(set) var reviewLine: ReviewLine?
     public private(set) var id = UUID()
     public let tabID: UUID
-    public let surfaceID: UUID?
+    public private(set) var surfaceID: UUID?
     public private(set) var pageID: UUID?
     public private(set) var selection: SurfaceSelection?
     private var webOrigin: String?
@@ -67,16 +67,37 @@ public struct Annotation: Identifiable, Codable, Sendable {
         self.pageID = pageID
         self.selection = selection
         localLabel = selection.localLabel
-        // Never include routes, credentials, query parameters, titles, or page text.
-        if let origin, let host = origin.host, let scheme = origin.scheme,
-           ["http", "https"].contains(scheme) {
-            let port = origin.port.map { ":\($0)" } ?? ""
-            let prefix = "\(scheme)://\(host)\(port) · "
-            webOrigin = prefix
-            context = prefix + selection.summary
-        } else {
-            context = selection.summary
-        }
+        webOrigin = origin.flatMap(Self.originPrefix)
+        context = (webOrigin ?? "") + selection.summary
+    }
+
+    // Never include routes, credentials, query parameters, titles, or page text.
+    private static func originPrefix(_ url: URL) -> String? {
+        guard let scheme = url.scheme, ["http", "https"].contains(scheme),
+              let host = url.host, !host.isEmpty else { return nil }
+        let port = url.port.map { ":\($0)" } ?? ""
+        return "\(scheme)://\(host)\(port) · "
+    }
+
+    /// Losing a live handle leaves the entire outgoing snapshot intact.
+    public mutating func detachWebTarget() {
+        if selection?.unit == .css { surfaceID = nil }
+    }
+
+    public func matchesSite(_ url: URL) -> Bool {
+        guard let webOrigin, selection?.unit == .css else { return false }
+        return webOrigin == Self.originPrefix(url)
+    }
+
+    /// Keep the draft slot and comment, but take geometry and page identity from the confirmed pick.
+    public func reselected(on page: URL, tabID: UUID, surfaceID: UUID, pageID: UUID,
+                           target: SurfaceSelection) -> Self? {
+        guard matchesSite(page), let value = selection?.applyingChanges(to: target) else { return nil }
+        var next = Annotation(tabID: tabID, surfaceID: surfaceID, selection: value, origin: page, pageID: pageID)
+        next.id = id
+        next.note = note
+        next.includeLabel = includeLabel && next.localLabel == localLabel
+        return next
     }
 
     /// Keep the note, identity and label consent when the same element moves again.
@@ -133,8 +154,8 @@ public struct Annotation: Identifiable, Codable, Sendable {
 
     /// Local display only. Sending the original label still requires opt-in.
     public var targetTitle: String {
-        guard let selection, selection.unit == .css, !selection.isRegion else { return label }
-        return selection.webRole + (localLabel.map { " · " + $0 } ?? "")
+        guard let selection, selection.unit == .css else { return label }
+        return selection.webTitle
     }
 
     public var label: String {

@@ -94,8 +94,9 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
         pageLoaded && !loading && webView.url?.absoluteString == address
     }
     var openLink: ((URL) -> Void)?
+    // The canvas remeasures live nodes once WebKit adopts the new width.
     var width = PreviewWidth.desktop {
-        didSet { invalidateSurface() }
+        didSet { cancelLookup() }
     }
     var zoom = 100 {
         didSet {
@@ -119,6 +120,8 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     private(set) var hover: SurfaceSelection?
     private(set) var hoverAppearance: WebAppearance?
     var noteEditor: WebNoteDraft?
+    var reselecting: UUID?
+    @ObservationIgnored var targetsChanged: ((Set<Int>, CGSize) -> Void)?
     // Only change-only attachments may disappear on undo and return on redo.
     @ObservationIgnored var stagedTargets = Set<Int>()
     var inspecting = false
@@ -149,7 +152,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
                     placementChanged?(value)
                 }
                 for (id, old) in oldValue.placements where history.placements[id] == nil {
-                    placementChanged?(old.original)
+                    if layouts.contains(where: { $0.id == id }) { placementChanged?(old.original) }
                 }
             }
             if !history.placements.isEmpty || !oldValue.placements.isEmpty || previewing {
@@ -434,6 +437,8 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
         previewFrames = [:]
         guides = UserDefaults.standard.bool(forKey: "desktop.showGuides")
         placementChanged = nil
+        targetsChanged = nil
+        reselecting = nil
         stagedTargets.removeAll()
         history = SelectionHistory()
         surfaceID = UUID()
@@ -481,7 +486,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     func sizeChanged(_ size: CGSize) {
         guard size.width > 0, size.height > 0 else { return }
         cancelLookup()
-        guard picking, !layouts.isEmpty, history.current?.isRegion != true else {
+        guard picking, !layouts.isEmpty else {
             invalidateSurface()
             return
         }

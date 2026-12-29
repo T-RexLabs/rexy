@@ -14,6 +14,11 @@ public struct SurfaceSelection: Sendable, Equatable, Codable {
     public let tag: String
     public var webRole: String { Self.webRole(for: tag) }
 
+    public var webTitle: String {
+        if isRegion { return "Region · " + sourceDimensions(separator: " × ") }
+        return webRole + (localLabel.map { " · " + $0 } ?? "")
+    }
+
     static func webRole(for tag: String) -> String {
         switch tag {
         case "h1", "h2", "h3", "h4", "h5", "h6": "Heading"
@@ -127,8 +132,17 @@ public struct SurfaceSelection: Sendable, Equatable, Codable {
     // A responsive layout can move the same DOM node to a different baseline.
     // Preserve the requested CSS delta, never the old screen coordinates.
     fileprivate func remeasured(using targets: [Int: Self]) -> Self? {
-        guard let id = webTargetID, var fresh = targets[id], fresh.tag == tag,
+        guard let id = webTargetID, let fresh = targets[id], fresh.tag == tag,
               fresh.localLabel == localLabel, fresh.editableText == editableText else { return nil }
+        return applyingChanges(to: fresh)
+    }
+
+    /// The caller has either verified the retained node or asked the user to confirm a new one.
+    func applyingChanges(to target: Self) -> Self? {
+        guard unit == .css, target.unit == .css, isRegion == target.isRegion,
+              isRegion || target.webTargetID != nil,
+              replacementText == nil || target.editableText != nil else { return nil }
+        var fresh = target.original
         fresh.proposedSize = proposedSize
         fresh.replacementText = replacementText
         fresh.offset = CGSize(width: sourceOffset.width * fresh.viewport.width / fresh.sourceSize.width,
@@ -277,18 +291,16 @@ public struct SelectionHistory {
 
     /// Reflow is not an edit. Undo and redo must use the same new geometry.
     public func remeasured(using targets: [Int: SurfaceSelection]) -> Self? {
-        func refresh(_ step: Step) -> Step? {
-            let selection = step.selection?.remeasured(using: targets)
-            let placements = step.placements.compactMapValues { $0.remeasured(using: targets) }
-            guard placements.count == step.placements.count,
-                  step.selection == nil || selection != nil else { return nil }
-            return Step(selection: selection, placements: placements)
+        // A missing node must not discard other placements or come back through undo.
+        func refresh(_ step: Step) -> Step {
+            Step(selection: step.selection?.remeasured(using: targets),
+                 placements: step.placements.compactMapValues { $0.remeasured(using: targets) })
         }
-        guard let current = refresh(step) else { return nil }
+        guard !targets.isEmpty else { return nil }
         var result = Self()
-        result.step = current
-        result.previous = previous.compactMap(refresh)
-        result.next = next.compactMap(refresh)
+        result.step = refresh(step)
+        result.previous = previous.map(refresh)
+        result.next = next.map(refresh)
         return result
     }
 

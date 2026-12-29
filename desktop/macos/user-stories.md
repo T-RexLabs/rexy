@@ -36,6 +36,9 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | 3 | Point at something precisely. | Mark the headline for discussion. Check what Rexy would receive, then change your mind. |
 | 11 | Refer to a Mac control privately. | Show which button you mean without sharing the whole window. Find out what would remain if you closed the app. |
 | 19 | Experiment before editing. | Move two elements, rename a link and explain one change. Keep all but the last adjustment. Leave the source untouched. |
+| 58 | Resume a visual draft. | Move the headline and subtitle, rename the link and add a comment. Quit and reopen Rexy. Continue the same draft on the page without retyping the changes. |
+| 59 | Recover just one selection. | Someone replaced the link while you were away. Find the saved note, try a different target and cancel. Choose the correct link and keep the other two changes. |
+| 60 | Trust the preview as it changes. | Check the draft at phone and desktop widths. One element disappears. Find out which changes are still on the page and what a message would include. |
 | 4 | Understand a problem before fixing it. | Find out why the heading wraps and what Rexy checked. Leave the site unchanged. |
 | 24 | Find unfamiliar source. | The homepage says “Explore trails”. Locate the line that supplies those words without knowing the filename. Check that you found the live link and leave the chat untouched. |
 | 54 | Compare uses of the same words. | The same wording also appears in an older version. Inspect both places, return to the first and continue a half-written message. Share only the line you choose. |

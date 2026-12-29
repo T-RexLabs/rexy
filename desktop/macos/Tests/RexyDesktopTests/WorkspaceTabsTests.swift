@@ -1158,9 +1158,12 @@ extension WorkspaceTabsTests {
         _ = try await web.evaluateJavaScript("const a = document.querySelector('a'); a.replaceWith(a.cloneNode(true))")
         web.frame.size.width = 800
         browser.sizeChanged(web.bounds.size)
-        try await waitFor { browser.surfaceID != surface }
+        try await waitFor { browser.surfaceID != surface || browser.history.current == nil }
         XCTAssertNil(browser.history.current)
         XCTAssertEqual(pin.selection, updated)
+        XCTAssertEqual(browser.history.placements.count, 1)
+        XCTAssertEqual(browser.history.placements.values.first?.sourceOffset.height, 10)
+        XCTAssertFalse(browser.layouts.contains { $0.id == link.webTargetID })
     }
 
     @MainActor

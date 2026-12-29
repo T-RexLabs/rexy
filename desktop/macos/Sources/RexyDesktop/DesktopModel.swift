@@ -343,16 +343,26 @@ final class DesktopModel: ObservableObject {
     func attach(_ annotation: Annotation, focusComposer: Bool = true) {
         guard sessionID != nil, !connecting, !sending else { return }
         annotations = including(annotation)
-        if let surface = annotation.surfaceID, let selection = annotation.selection, let target = selection.webTargetID,
+        if let surface = annotation.surfaceID, let selection = annotation.selection,
            let tab = tabs.items.first(where: { $0.id == annotation.tabID }),
            case .browser(let browser) = tab.content, browser.surfaceID == surface {
             let tabID = tab.id
+            browser.targetsChanged = { [weak self] surviving, size in
+                guard let self, self.tabs.items.contains(where: { $0.id == tabID }) else { return }
+                for index in self.annotations.indices {
+                    let pin = self.annotations[index]
+                    guard pin.surfaceID == surface, let value = pin.selection else { continue }
+                    let retained = value.webTargetID.map(surviving.contains) ?? (value.viewport == size)
+                    if !retained { self.annotations[index].detachWebTarget() }
+                }
+            }
             browser.placementChanged = { [weak self, weak browser] value in
                 guard let self, let browser, !self.sending, let id = value.webTargetID,
                       self.tabs.items.contains(where: { $0.id == tabID }) else { return }
                 self.syncPlacement(value, in: browser, surface: surface, tabID: tabID, target: id)
             }
-            if selection.replacementText != browser.history.placements[target]?.replacementText {
+            if let target = selection.webTargetID,
+               selection.replacementText != browser.history.placements[target]?.replacementText {
                 browser.history.record(selection)
             }
         }

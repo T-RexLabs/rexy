@@ -14,6 +14,11 @@ struct BrowserPane: View {
     @Bindable var browser: BrowserModel
     @FocusState private var addressFocused: Bool
     @State private var compare = false
+    @State private var resumeSelection: UUID?
+
+    private var savedNote: Annotation? {
+        model.annotations.first { $0.id == browser.reselecting }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -67,13 +72,22 @@ struct BrowserPane: View {
                                 Text("Enter a web address above.")
                             }
                         } actions: {
-                            if hasAddress {
+                            if let savedNote, hasAddress {
+                                Text(verbatim: savedNote.targetTitle).lineLimit(1)
+                                Button("Open & Reselect") {
+                                    resumeSelection = savedNote.id
+                                    browser.navigate()
+                                }
+                                Button("Cancel") { browser.endReselection() }
+                            } else if hasAddress {
                                 Button(browser.issue == nil ? "Open Address" : "Try Again") { browser.navigate() }
                             }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(FlightDeck.field)
                     }
+                } else if browser.picking, let savedNote {
+                    ReselectionCanvas(browser: browser, pin: savedNote).id(savedNote.id)
                 } else if browser.picking {
                     if browser.guides, let info = browser.layout, let target = browser.history.current, !target.isRegion {
                         LayoutGuides(info: info, target: target, previewing: browser.previewing)
@@ -91,14 +105,22 @@ struct BrowserPane: View {
             .frame(maxWidth: .infinity)
             .background(FlightDeck.background)
             Hairline()
-            footer.disabled(browser.noteEditor != nil)
+            footer.disabled(browser.noteEditor != nil || savedNote != nil)
         }
         .onAppear { addressFocused = !browser.pageLoaded && !browser.loading }
+        .onChange(of: browser.pageLoaded) {
+            guard browser.pageLoaded, let id = resumeSelection else { return }
+            resumeSelection = nil
+            if let pin = model.annotations.first(where: { $0.id == id }) {
+                browser.beginReselection(pin)
+            }
+        }
         .onChange(of: model.tabs.focusAddress) { addressFocused = true }
         .onDisappear {
             // The tab owns the paused preview. Replaying it while WebKit is between
             // windows measures a transient viewport and can invalidate a valid pin.
-            browser.cancelLookup()
+            resumeSelection = nil
+            browser.endReselection()
             browser.previewDrag(nil)
         }
         .sheet(isPresented: $compare) {

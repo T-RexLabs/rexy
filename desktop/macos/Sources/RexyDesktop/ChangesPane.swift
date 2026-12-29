@@ -168,23 +168,13 @@ struct DraftReview: View {
         }
     }
 
-    private func hasSource(_ pin: Annotation) -> Bool {
-        guard let id = pin.surfaceID else { return true }
-        guard let tab = tabs.items.first(where: { $0.id == pin.tabID }) else { return false }
-        switch tab.content {
-        case .browser(let browser): return browser.surfaceID == id
-        case .app: return tabs.appWindow.surfaceID == id
-        default: return false
-        }
-    }
-
     private func row(_ pin: Annotation, number: Int) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Label(pin.contextType, systemImage: pin.contextIcon)
                     .font(FlightDeck.TypeScale.label).foregroundStyle(FlightDeck.accent)
                 Spacer()
-                if hasSource(pin), pin.surfaceID != nil || pin.file != nil || pin.reviewLine != nil {
+                if !model.isSavedSelection(pin), pin.surfaceID != nil || pin.file != nil || pin.reviewLine != nil {
                     Button {
                         model.review.showingDraft = false
                         model.reveal(pin)
@@ -215,9 +205,14 @@ struct DraftReview: View {
             } else if pin.selection != nil || pin.reviewLine != nil {
                 Text(verbatim: pin.targetTitle)
             }
-            if !hasSource(pin) {
-                Label("Saved snapshot · original view changed or closed", systemImage: "clock")
-                    .font(FlightDeck.TypeScale.caption).foregroundStyle(FlightDeck.muted)
+            if model.isSavedSelection(pin) {
+                HStack {
+                    Label("Saved snapshot", systemImage: "clock").foregroundStyle(FlightDeck.muted)
+                    Spacer()
+                    if pin.selection?.unit == .css {
+                        Button("Reselect") { model.reselect(pin) }
+                    }
+                }
             }
             if let replacement = pin.selection?.replacementText {
                 Label { Text(verbatim: replacement).textSelection(.enabled) } icon: {

@@ -198,20 +198,18 @@ extension BrowserModel {
         webView.callAsyncJavaScript(script, arguments: arguments,
                                     in: nil, in: .defaultClient) { [weak self] result in
             guard let self, self.picking, self.lookup == token else { return }
-            guard case .success(let raw) = result, let descriptions = raw as? [String],
+            guard case .success(let raw) = result, let descriptions = raw as? [Any],
                   descriptions.count == retained.count else {
                 self.invalidateSurface()
                 return
             }
             var measured = [ElementLayout]()
             var targets = [Int: SurfaceSelection]()
-            for (old, json) in zip(retained, descriptions) {
-                guard let info = try? JSONDecoder().decode(ElementLayout.self, from: Data(json.utf8)),
+            for (old, description) in zip(retained, descriptions) {
+                guard let json = description as? String,
+                      let info = try? JSONDecoder().decode(ElementLayout.self, from: Data(json.utf8)),
                       info.id == old.id, info.tag == old.tag, info.label == old.label,
-                      info.editableText == old.editableText, let target = info.selection(in: size) else {
-                    self.invalidateSurface()
-                    return
-                }
+                      info.editableText == old.editableText, let target = info.selection(in: size) else { continue }
                 measured.append(info)
                 targets[info.id] = target
             }
@@ -220,6 +218,12 @@ extension BrowserModel {
                 return
             }
             self.layouts = measured
+            let surviving = Set(targets.keys)
+            self.stagedTargets.formIntersection(surviving)
+            self.targetsChanged?(surviving, size)
+            if let editor = self.noteEditor, updated.current == nil || editor.pin.selection?.webTargetID != updated.current?.webTargetID {
+                self.noteEditor = nil
+            }
             self.history = updated
             for (id, value) in targets where updated.placements[id] == nil {
                 self.placementChanged?(value)

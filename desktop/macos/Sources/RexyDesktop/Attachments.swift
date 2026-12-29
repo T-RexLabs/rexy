@@ -173,7 +173,7 @@ extension DesktopModel {
 
     var editingWebNote: Bool {
         guard layout != .chat, case .browser(let browser) = tabs.active.content else { return false }
-        return browser.picking && browser.noteEditor != nil
+        return browser.noteEditor != nil || browser.reselecting != nil
     }
 
     var canAttachPreview: Bool {
@@ -222,6 +222,11 @@ extension DesktopModel {
             showEdits(edit, line: target.lineID)
             return
         }
+        if isSavedSelection(pin) {
+            if pin.selection?.unit == .css { reselect(pin) }
+            else { editor = pin }
+            return
+        }
         if pin.file == nil && pin.surfaceID == nil { editor = pin; return }
         if let file = pin.file {
             guard let root, file.pathComponents.starts(with: root.pathComponents),
@@ -239,7 +244,11 @@ extension DesktopModel {
         guard let selection = pin.selection else { editor = pin; return }
         switch tab.content {
         case .browser(let browser) where browser.surfaceID == pin.surfaceID && browser.picking:
+            browser.cancelLookup()
             browser.history.record(selection)
+            if selection.webTargetID != nil {
+                browser.remeasureTargets(in: browser.webView.bounds.size)
+            }
         case .app where tabs.appWindow.surfaceID == pin.surfaceID && tabs.appWindow.frozen:
             tabs.appWindow.annotate()
             tabs.appWindow.history.record(selection)
@@ -298,14 +307,18 @@ struct AttachmentStrip: View {
             }
             ForEach(Array(model.annotations.enumerated()), id: \.element.id) { index, pin in
                 let target = model.attachmentTitle(pin)
-                let label = model.annotations.count > 1 ? "\(index + 1) · \(target)" : target
+                let saved = model.isSavedSelection(pin)
+                let title = saved ? "Saved · " + target : target
+                let label = model.annotations.count > 1 ? "\(index + 1) · \(title)" : title
+                let reselect = saved && pin.selection?.unit == .css
                 HStack {
                     Button { model.reveal(pin) } label: {
-                        Label(label, systemImage: pin.contextIcon)
+                        Label(label, systemImage: saved ? "clock" : pin.contextIcon)
                             .lineLimit(1).truncationMode(.middle).frame(maxWidth: 200)
                     }
-                    .accessibilityLabel("\(pin.contextType) · \(label)")
-                    .help("\(pin.contextType) · \(target)" + (pin.note.isEmpty ? "" : "\n" + pin.note))
+                    .accessibilityLabel("\(reselect ? "Reselect" : pin.contextType) · \(label)")
+                    .help((reselect ? "Reselect on page" : pin.contextType) + " · " + target +
+                          (pin.note.isEmpty ? "" : "\n" + pin.note))
                     Button { model.editNote(pin) } label: { Image(systemName: "pencil") }
                         .accessibilityLabel("Edit annotation \(label)")
                     Button { model.remove(pin) } label: { Image(systemName: "xmark") }
