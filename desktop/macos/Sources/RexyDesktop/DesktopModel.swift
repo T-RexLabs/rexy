@@ -259,8 +259,8 @@ final class DesktopModel: ObservableObject {
     // Explicit review requests already have a purpose. Action examples belong to chat only.
     var reviewMessage: String { Annotation.message(draft, with: annotations) }
 
-    func message(with annotations: [Annotation]) -> String {
-        var text = options.applying(to: Annotation.message(draft, with: annotations))
+    func message(with annotations: [Annotation], draft proposed: String? = nil) -> String {
+        var text = options.applying(to: Annotation.message(proposed ?? draft, with: annotations))
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "" }
         if includePrevious, !continuation.isEmpty {
             text += EarlierChat.marker + continuation

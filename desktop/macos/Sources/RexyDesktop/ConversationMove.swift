@@ -37,9 +37,19 @@ struct EarlierChat: Codable, Identifiable {
         return String(prompt[..<markerRange.lowerBound])
     }
 
+    private static let maxMessages = 8
+    private static let maxBytes = 1800
+
+    static func hasOmissions(_ prior: [EarlierChat]) -> Bool {
+        let lines = prior.lazy.flatMap(\.lines).prefix(maxMessages + 1)
+        guard lines.count <= maxMessages else { return true }
+        return lines.map { ($0.user ? "User: " : "Rexy: ") + $0.text }
+            .joined(separator: "\n").utf8.count > maxBytes
+    }
+
     static func excerpt(_ prior: [EarlierChat]) -> String {
-        let lines = prior.lazy.flatMap(\.lines).suffix(8).map { ($0.user ? "User: " : "Rexy: ") + $0.text }
-        let bytes = lines.joined(separator: "\n").utf8.suffix(1800)
+        let lines = prior.lazy.flatMap(\.lines).suffix(maxMessages).map { ($0.user ? "User: " : "Rexy: ") + $0.text }
+        let bytes = lines.joined(separator: "\n").utf8.suffix(maxBytes)
         return String(decoding: bytes.drop(while: { $0 & 0xC0 == 0x80 }), as: UTF8.self)
     }
 }
@@ -97,6 +107,20 @@ extension DesktopModel {
         try JSONEncoder().encode(entries).write(to: file, options: [.atomic])
     }
 
+    // Quoting is an explicit text edit. The user can inspect and remove
+    // every line in the composer before anything leaves the Mac.
+    func quoteEarlier(_ line: EarlierChat.Line) {
+        let text = line.user ? (UserMessage.summary(line.text, offline: offline) ?? line.text) : line.text
+        let quote = text.components(separatedBy: "\n").map { "> " + $0 }.joined(separator: "\n")
+        let proposed = (draft.isEmpty ? "" : draft + "\n\n") + quote + "\n\n"
+        guard message(with: annotations, draft: proposed).utf8.count <= 4096 else {
+            error = "This message is too long to quote. Select and copy the part you need."
+            return
+        }
+        draft = proposed
+        composerRequest = UUID()
+    }
+
     // Display the exact excerpt before the first send. Never truncate the new request.
     var continuation: String {
         guard !offline, transcript.messages.isEmpty, !previous.isEmpty else { return "" }
@@ -108,6 +132,9 @@ struct PreviousConversation: View {
     @EnvironmentObject private var model: DesktopModel
 
     let fonts: FlightDeck.TypeScale.Conversation
+    @FocusState private var searchingQuotes: Bool
+    @State private var choosingQuote = false
+    @State private var query = ""
 
     var body: some View {
         ForEach(Array(model.previous.enumerated()), id: \.element.id) { segment, chat in
@@ -142,13 +169,18 @@ struct PreviousConversation: View {
                                 .fill(FlightDeck.accent.opacity(0.10)).padding(-5)
                         }
                     }
+                    .contextMenu {
+                        Button("Quote in reply") { model.quoteEarlier(line) }.disabled(model.busy)
+                    }
                     .id(position)
                 }
             }
             .font(fonts.body).textSelection(.enabled)
         }
         if !model.continuation.isEmpty {
-            Toggle("Include recent messages with next reply", isOn: $model.includePrevious)
+            let limited = EarlierChat.hasOmissions(model.previous)
+            Toggle(limited ? "Include recent excerpt only" : "Include previous messages",
+                   isOn: $model.includePrevious)
                 .font(FlightDeck.TypeScale.secondary)
             if let request = model.latestDiscussion {
                 Button { model.review.preparing = request } label: {
@@ -158,11 +190,57 @@ struct PreviousConversation: View {
                 .font(FlightDeck.TypeScale.secondary)
                 .disabled(model.busy || model.disconnected || model.generating || model.paused)
             }
+            if limited {
+                Button("Quote earlier message…") {
+                    query = ""
+                    choosingQuote = true
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(FlightDeck.accent)
+                .disabled(model.busy)
+                .popover(isPresented: $choosingQuote) { quotes }
+            }
             DisclosureGroup("Preview context") {
                 Text(verbatim: model.continuation).textSelection(.enabled)
             }
             .font(FlightDeck.TypeScale.secondary)
         }
+    }
+
+    private var quotes: some View {
+        let lines = model.previous.flatMap(\.lines).filter {
+            query.isEmpty || $0.text.localizedCaseInsensitiveContains(query)
+        }
+        return VStack(alignment: .leading) {
+            TextField("Search earlier messages", text: $query)
+                .focused($searchingQuotes)
+                .onAppear { searchingQuotes = true }
+                .onExitCommand { choosingQuote = false }
+            if lines.isEmpty { Text("No matching messages").foregroundStyle(FlightDeck.muted) }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    ForEach(lines.indices, id: \.self) { index in
+                        let line = lines[index]
+                        Button {
+                            choosingQuote = false
+                            model.quoteEarlier(line)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(line.user ? "You" : "Rexy").foregroundStyle(FlightDeck.muted)
+                                Text(verbatim: line.text).lineLimit(3).multilineTextAlignment(.leading)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        Hairline()
+                    }
+                }
+            }
+        }
+        .font(FlightDeck.TypeScale.secondary)
+        .padding(12)
+        .frame(width: 340, height: 300)
     }
 }
 

@@ -442,10 +442,30 @@ extension ProjectRestorationTests {
 }
 
 extension ProjectRestorationTests {
+    @MainActor
+    func testEarlierQuotesAreLocalEditableAndDoNotReplaceAnOversizedDraft() {
+        let model = DesktopModel()
+        let line = EarlierChat.Line(user: true, text: "First choice\nKeep this")
+        func history(_ count: Int) -> [EarlierChat] {
+            [EarlierChat(id: "one", path: "A", name: "One", title: "Test", pending: 0,
+                         lines: Array(repeating: line, count: count))]
+        }
+        XCTAssertFalse(EarlierChat.hasOmissions(history(8)))
+        XCTAssertTrue(EarlierChat.hasOmissions(history(9)))
+        model.draft = "Continue"
+        model.quoteEarlier(line)
+        XCTAssertEqual(model.draft, "Continue\n\n> First choice\n> Keep this\n\n")
+        model.draft = String(repeating: "a", count: 4095)
+        model.quoteEarlier(line)
+        XCTAssertEqual(model.draft.utf8.count, 4095)
+        XCTAssertNotNil(model.error)
+    }
+
     func testEarlierContextIsBoundedAndOnlyItsExactEchoIsCollapsed() {
         let line = EarlierChat.Line(user: true, text: String(repeating: "åb", count: 900))
         let chat = EarlierChat(id: "one", path: "A", name: "One", title: "Test", pending: 0, lines: [line])
         let earlier = [chat]
+        XCTAssertTrue(EarlierChat.hasOmissions(earlier))
         let excerpt = EarlierChat.excerpt(earlier)
         XCTAssertLessThanOrEqual(excerpt.utf8.count, 1800)
         XCTAssertFalse(excerpt.contains("\u{FFFD}"))
