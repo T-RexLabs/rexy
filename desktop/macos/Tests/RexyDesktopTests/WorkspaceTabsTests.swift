@@ -700,6 +700,40 @@ extension WorkspaceTabsTests {
     }
 
     @MainActor
+    func testReopenedPreviewIsBoundToOneLocalPageAndProject() async throws {
+        _ = NSApplication.shared
+        let tabs = WorkspaceTabs()
+        defer { tabs.shutDown() }
+        let root = URL(fileURLWithPath: "/tmp")
+        let browser = tabs.newBrowser()
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:38007/page"))
+        browser.webView.loadHTMLString("<p>Test</p>", baseURL: url)
+        try await waitFor { browser.pageLoaded }
+        browser.rememberPreview("request", notes: [])
+        let saved = tabs.savedTabs(root: root)
+        XCTAssertEqual(saved.first?.linkedPreview, true)
+        tabs.restore(saved, root: root)
+        guard case .browser(let reopened) = tabs.active.content else { return XCTFail() }
+        XCTAssertNil(reopened.webView.url)
+        XCTAssertTrue(reopened.previewRequests.isEmpty)
+        XCTAssertEqual(reopened.localPreview, url)
+        reopened.webView.loadHTMLString("<p>Test</p>", baseURL: url)
+        try await waitFor { reopened.pageLoaded }
+        tabs.refreshProjectPreview(origin: nil, notes: [Annotation(tabID: tabs.active.id, control: "Draft")])
+        XCTAssertNotNil(reopened.refreshNotice)
+        reopened.webView.loadHTMLString("<p>Other</p>", baseURL: url.appendingPathComponent("other"))
+        try await waitFor { reopened.pageLoaded && reopened.localPreview == nil }
+        XCTAssertNil(reopened.refreshNotice)
+        reopened.restorePreview("https://example.org")
+        XCTAssertNil(reopened.localPreview)
+        reopened.restorePreview(url.absoluteString + "?key=private")
+        XCTAssertNil(reopened.localPreview)
+        reopened.restorePreview(url.absoluteString)
+        tabs.leaveProject()
+        XCTAssertNil(reopened.localPreview)
+    }
+
+    @MainActor
     func testReorderReopenAndRestoreWithoutNavigation() async throws {
         _ = NSApplication.shared
         let tabs = WorkspaceTabs()

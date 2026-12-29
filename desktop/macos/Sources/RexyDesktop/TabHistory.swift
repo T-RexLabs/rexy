@@ -6,6 +6,7 @@ struct SavedTab: Codable, Equatable {
     let kind: String
     var value: String?
     var selected = false
+    var linkedPreview: Bool?
 
     @MainActor
     init(_ tab: WorkspaceTab, root: URL) {
@@ -22,6 +23,7 @@ struct SavedTab: Codable, Equatable {
                 parts.query = nil
                 parts.fragment = nil
                 value = parts.string
+                if browser.localPreview == url, url.absoluteString == value { linkedPreview = true }
             }
         case .files(let url):
             kind = "file"

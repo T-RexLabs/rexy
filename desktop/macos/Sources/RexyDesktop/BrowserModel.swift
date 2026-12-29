@@ -47,6 +47,22 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
         return address
     }
     var issue: String?
+    var refreshNotice: String?
+    // Navigation invalidates selection and request IDs. Only the exact local
+    // address may keep its refresh association when the user reopens it.
+    private(set) var localPreview: URL?
+
+    func restorePreview(_ address: String) {
+        guard let url = URL(string: address), Self.allowed(url), Self.isLoopback(url),
+              url.query == nil, url.fragment == nil else { return }
+        localPreview = url
+    }
+
+    func unlinkPreview() {
+        localPreview = nil
+        refreshNotice = nil
+        previewRequests.removeAll()
+    }
     var pageLoaded = false
     var loading = false
     var canGoBack = false
@@ -151,6 +167,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
                 guard let self, !self.closed, self.pageLoaded, let url = self.webView.url,
                       self.address != url.absoluteString else { return }
                 self.forgetPage()
+                if url != self.localPreview { self.unlinkPreview() }
                 self.address = url.absoluteString
                 self.picking = false
                 self.canGoBack = self.webView.canGoBack
@@ -193,15 +210,23 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
         webView.reloadFromOrigin()
     }
 
-    private var safeToRefresh: Bool {
-        guard let host = webView.url?.host?.lowercased() else { return false }
-        return ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host) &&
-            getPage && !closed && canReloadPreview && !webView.isLoading && !picking && noteEditor == nil
+    private static func isLoopback(_ url: URL) -> Bool {
+        ["localhost", "127.0.0.1", "::1", "[::1]"].contains(url.host?.lowercased() ?? "")
     }
 
-    func refreshAfterEdit() {
+    private var safeToRefresh: Bool {
+        guard let url = webView.url, Self.isLoopback(url) else { return false }
+        return getPage && !closed && canReloadPreview && !webView.isLoading && !picking && noteEditor == nil
+    }
+
+    func refreshAfterEdit(hasNotes: Bool = false) {
         if refresh != nil { refreshAgain = true; return }
-        guard safeToRefresh, let url = webView.url else { return }
+        guard let url = webView.url, Self.isLoopback(url), pageLoaded, !closed else { return }
+        guard safeToRefresh, !hasNotes else {
+            refreshID = UUID()
+            refreshNotice = "Files changed. Reload when you’re ready to update the preview."
+            return
+        }
         let token = UUID()
         refreshID = token
         webView.callAsyncJavaScript("""
@@ -209,9 +234,13 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
                 document.activeElement?.matches("input,textarea,select,[contenteditable]")) return null
             return [scrollX, scrollY]
             """, arguments: [:], in: nil, in: .defaultClient) { [weak self] result in
-            guard let self, self.refreshID == token, self.safeToRefresh, self.webView.url == url,
-                  case .success(let value) = result, let offset = value as? [Double], offset.count == 2,
-                  let navigation = self.webView.reloadFromOrigin() else { return }
+            guard let self, self.refreshID == token, self.webView.url == url else { return }
+            guard self.safeToRefresh, case .success(let value) = result,
+                  let offset = value as? [Double], offset.count == 2,
+                  let navigation = self.webView.reloadFromOrigin() else {
+                self.refreshNotice = "Files changed. Preview kept open to protect page content."
+                return
+            }
             self.refresh = (navigation, url, offset[0], offset[1])
         }
     }
@@ -262,6 +291,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
             refreshAgain = false
             forgetPage()
         }
+        refreshNotice = nil
         navigationGeneration = recentSites.generation
         picking = false
         pageLoaded = false
@@ -281,6 +311,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
                 refreshAgain = false
             }
         }
+        if webView.url != localPreview { localPreview = nil }
         address = webView.url?.absoluteString ?? address
         if let url = webView.url, Self.allowed(url) {
             if let navigationGeneration { recentSites.record(url, startedIn: navigationGeneration) }
@@ -361,6 +392,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
             if let page = note.pageID { return page == pageID }
             return note.surfaceID == surfaceID
         }) else { return }
+        if let url = webView.url, Self.isLoopback(url) { localPreview = url }
         previewRequests.insert(request)
     }
 

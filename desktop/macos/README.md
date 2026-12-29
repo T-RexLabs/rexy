@@ -107,7 +107,7 @@ Choose **Tools → Changes → Summary** to compare each file’s first recorded
 - **Ask before editing** stages the reversal for review. A reversal that removes a file always needs approval. **Read only** allows inspection.
 - If the file or Git checkout has changed, Rexy can refuse the action. Refresh the comparison and inspect the current file. When another edit interrupts a file’s recorded history, review the individual diffs.
 
-A loaded local project preview refreshes after an applied edit, including undo and redo. Set the project preview from the browser address menu or send a page annotation. Rexy preserves the active tab and attempts to restore the page scroll position. Automatic refresh is limited to loopback GET pages. Pages with input changes, frames, an unfinished address or active annotations can require manual reload.
+A loaded local project preview refreshes after an applied edit, including undo and redo. Set the project preview from the browser address menu or send a page annotation. Rexy preserves the active tab and attempts to restore the page scroll position. Automatic refresh is limited to loopback GET pages. Rexy remembers the exact annotated local page when saving tabs without a query or fragment. Reopen the address to resume automatic refresh. Navigation to another page or moving projects clears this link. If page input, a frame, a draft address or an active annotation prevents automatic refresh, a notice appears. Save any input before reloading manually.
 
 ## Review an annotation
 

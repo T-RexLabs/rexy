@@ -22,6 +22,18 @@ struct BrowserPane: View {
                 .overlay(alignment: .bottomLeading) {
                     if browser.loading { ProgressView(value: browser.progress).progressViewStyle(.linear) }
                 }
+            if let notice = browser.refreshNotice, browser.issue == nil {
+                HStack {
+                    Label(notice, systemImage: "arrow.clockwise")
+                    Spacer()
+                    Button { browser.refreshNotice = nil } label: { Image(systemName: "xmark") }
+                        .accessibilityLabel("Dismiss preview notice")
+                }
+                .font(FlightDeck.TypeScale.secondary)
+                .foregroundStyle(FlightDeck.warning)
+                .buttonStyle(.plain)
+                .padding(8)
+            }
             if let issue = browser.issue {
                 HStack {
                     Text(issue).lineLimit(2)
@@ -93,8 +105,16 @@ struct BrowserPane: View {
         .sheet(isPresented: $compare) {
             VStack {
                 HStack {
-                    if let reference { Image(nsImage: reference).resizable().scaledToFit() }
-                    ComparisonSnapshot(browser: browser)
+                    if let reference {
+                        VStack {
+                            Text("Captured")
+                            Image(nsImage: reference).resizable().scaledToFit()
+                        }.frame(maxWidth: .infinity)
+                    }
+                    VStack {
+                        Text("Current")
+                        ComparisonSnapshot(browser: browser)
+                    }.frame(maxWidth: .infinity)
                 }
                 Button("Done") { compare = false }.keyboardShortcut(.cancelAction)
             }.padding().frame(width: 840, height: 500)

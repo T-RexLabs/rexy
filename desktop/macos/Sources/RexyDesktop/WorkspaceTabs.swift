@@ -115,11 +115,10 @@ final class WorkspaceTabs {
     func refreshProjectPreview(origin: URL?, notes: [Annotation]) {
         for tab in browserTabs {
             guard case .browser(let browser) = tab.content,
-                  !notes.contains(where: { $0.tabID == tab.id }),
                   let url = browser.webView.url,
-                  !browser.previewRequests.isEmpty || (origin != nil && RecentSites.origin(url) == origin?.absoluteString)
+                  browser.localPreview == url || !browser.previewRequests.isEmpty || (origin != nil && RecentSites.origin(url) == origin?.absoluteString)
             else { continue }
-            browser.refreshAfterEdit()
+            browser.refreshAfterEdit(hasNotes: notes.contains { $0.tabID == tab.id })
         }
     }
 
@@ -168,7 +167,10 @@ final class WorkspaceTabs {
             switch entry.kind {
             case "browser":
                 let browser = BrowserModel(store: store)
-                if let address = entry.value { browser.address = address }
+                if let address = entry.value {
+                    browser.address = address
+                    if entry.linkedPreview == true { browser.restorePreview(address) }
+                }
                 tab = WorkspaceTab(content: .browser(browser))
                 routeLinks(browser, from: tab.id)
             case "file":
@@ -209,6 +211,7 @@ final class WorkspaceTabs {
         lineRequest = nil
         for tab in items {
             if case .files = tab.content { close(tab) }
+            if case .browser(let browser) = tab.content { browser.unlinkPreview() }
         }
         closed.removeAll()
     }
