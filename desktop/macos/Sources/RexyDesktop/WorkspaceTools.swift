@@ -41,7 +41,7 @@ struct ProjectFilesCommand: View {
     }
 }
 
-struct SidebarChat {
+struct SidebarChat: Hashable {
     let url: URL
     let id: String
     let connection: String

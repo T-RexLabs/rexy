@@ -27,7 +27,7 @@ Use disposable folders, synthetic content and a local page with a stylesheet, a 
 | 19 | Move two elements, edit a label and add a comment. Switch focus, undo one edit and resize the preview. Match each remaining change to its note. Exit annotation mode and check the page, draft and disk separately. |
 | 20 | Start with zero tabs. Open tools on demand, expand the page, review notes and return to chat. Hide and restore each pane. Close the last tab and reopen it without losing work. |
 | 21 | Cancel deletion and check that nothing changed. Confirm deletion of a disposable chat, then check search, the project catalog, drafts, earlier visits and change history after relaunch. Check both active and inactive chats. Verify that applied files, unrelated drafts and conversations with the same ID in another project survive. |
-| 22 | Distinguish waiting, stopped, disconnected and failed. Resume or retry the intended request once. Pause mid-reply, quit, reopen and resume. Continue typing in the newer draft without replacing it. Check for duplicate replies or proposals after reconnecting. |
+| 22 | Distinguish waiting, paused, disconnected and failed. Pause mid-reply, type a new draft, quit and reopen. Resume without sending the draft. After a disconnect, reconnect and check for duplicate replies or proposals. Retry a failed request once. |
 | 23 | At the minimum supported width and largest conversation text size, navigate search, composer, tabs, note editor and decision controls. Verify accessible names, focus return and Escape at each layer. |
 | 24 | Given a phrase on a page, find a matching line in a nested project folder. Distinguish conversation, folder, file and project search. Inspect a match locally before sharing it. |
 | 25 | Scroll up during a long answer. Keep my place while more text arrives and when the reply finishes. Return to the latest message and open the file pane. Keep the end of the reply in view. |
@@ -38,19 +38,19 @@ Use disposable folders, synthetic content and a local page with a stylesheet, a 
 | 30 | Keep the transcript and draft. A switch cannot apply a pending proposal, upgrade an interrupted turn or carry write access into another project. Verify restored and new chats separately. |
 | 31 | Compare two options without treating an ordinary refinement as a second competing proposal. |
 | 32 | Scroll a local project preview. Apply, undo and redo an edit. Check the visible page against disk without pressing Reload. Keep the active tab, viewport and unsent annotations. Leave unrelated pages alone. |
-| 33 | Interrupt after a partial change, inspect what was applied and continue without duplicate edits. |
+| 33 | Pause after a partial change. Inspect the applied edit, reopen the chat and redirect the request. Check the original file, the revised result and the absence of the abandoned edit on disk. Check for duplicate edits. |
 | 34 | Reopen the conversation, identify the active permission and distinguish applied changes from pending proposals. |
 | 35 | Put a unique decision early in a long conversation. Move twice, then ask about it without giving the answer. Compare visible history and outgoing context. Check for an explicit, reversible way to include the missing decision. Never transfer tools or write access. |
 | 36 | Make a prior edit. Use one request that produces separate edits in HTML and CSS. Confirm two operations occurred. Undo the request, compare both files, redo and reopen. Repeat with an outside edit to one file. Report conflicts before changing either file. A single grouped patch cannot prove this case. |
 | 37 | Ask in plain language to restore one part of a prior request. Compare both files with the baseline and the last revision. Check unrelated manual edits and pending proposals. In read-only access, verify no writes. |
-| 38 | Correct a running request before its second edit. Check when the change in direction takes effect, disclose completed work and verify the superseded step does not run afterwards. Distinguish correction from cancellation. |
-| 39 | Schedule a second task during the first. Verify order, edit or cancel the waiting task, disconnect and check for duplicate delivery. A saved draft alone does not count. |
-| 40 | During a slow operation, identify activity, completed changes, outstanding decisions and the next step. Check that inspection sends nothing and preserves the current request and draft. |
+| 38 | Correct a running request before its second edit. Deliver a late response containing a read and a write. Verify that both appear as skipped, the first edit remains visible and the second file is absent. Distinguish correction from cancellation. |
+| 39 | Queue a check during the first task. Edit one waiting message and cancel another. Reconnect and verify that only the revised check runs, once, after the first task finishes. Keep a separate draft unsent. |
+| 40 | During a slow operation, identify activity, completed changes, outstanding decisions and the next step. Collapse a project while a proposal is in progress. Follow its review indicator to the correct chat. Check that inspection sends nothing and preserves the request, files and draft. |
 | 41 | Compare the rendered baseline and latest page at the same size and location. Identify which visible differences came from the last request. Do not write to disk to make the comparison. |
 | 42 | Check desktop and phone widths on either side of the breakpoint. Verify wrapping, target alignment, scroll and return to the original width. Changing zoom alone does not count. |
 | 43 | Break a local build or stop the server. Repeat with unsaved form input. Distinguish stale, failed and current views, protect input and recover without reapplying an edit. |
 | 44 | Compare two rendered variants from the same starting point. Refine one independently, choose it and discard the other. Check the original files before selection and the final files afterwards. |
-| 45 | Start work in two chats with similar file names. Identify where progress and decisions belong. Return to the first, check both drafts and file contents, and record any limit on concurrent work. |
+| 45 | Start work in two projects with identical file names. Confirm that execution overlaps. Check progress, editing permissions and decisions for each project. Return to the first and check both drafts and file contents. Repeat with matching chat IDs and record any limit on concurrent work. |
 | 46 | Try the same task from a blank chat, an active project and a narrow preview. Record the first action, detours, labels the participant misinterpreted and any hints needed. Repeat without guidance on a fresh chat. |
 
 ## Record the result

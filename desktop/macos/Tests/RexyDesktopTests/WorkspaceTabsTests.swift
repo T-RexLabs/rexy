@@ -1768,3 +1768,117 @@ extension WorkspaceTabsTests {
         await server.close()
     }
 }
+
+extension WorkspaceTabsTests {
+    @MainActor
+    private func delayedServer(in root: URL) throws -> URL {
+        guard ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] != nil else {
+            throw XCTSkip("Set REXY_TEST_SERVER to the matching executable.")
+        }
+        _ = NSApplication.shared
+        let delayed = root.appendingPathComponent("delayed")
+        try """
+        #!/bin/sh
+        exec "$REXY_TEST_SERVER" "$@" --offline-delay-ms 2500
+        """.write(to: delayed, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: delayed.path)
+        return delayed
+    }
+
+    @MainActor
+    func testQueueSurvivesDisconnectAndPauseWithoutSendingTheDraft() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let project = root.appendingPathComponent("Test")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = DesktopModel(server: try delayedServer(in: root), sessionsDirectory: root.appendingPathComponent("state"),
+                                 historyDefaults: defaults)
+        model.openProject(project, offline: true)
+        try await waitFor { !model.connecting }
+        model.draft = "Start"
+        model.send()
+        try await waitFor { !model.busy && model.generating }
+        model.draft = "Cancel this"
+        model.send(delivery: .later)
+        try await waitFor { !model.busy && model.waiting.contains { $0.deferred == true } }
+        let cancelled = try XCTUnwrap(model.waiting.first)
+        try await model.reviseWaiting(cancelled, text: nil)
+        model.draft = "Follow up once"
+        model.send(delivery: .later)
+        try await waitFor { !model.busy && model.waiting.contains { $0.text == "Follow up once" } }
+        model.draft = "Keep this private"
+        model.stopGeneration()
+        try await waitFor { model.paused }
+        await model.workspace?.close()
+        try await waitFor { model.disconnected }
+        model.reconnect()
+        try await waitFor { !model.connecting && model.paused && !model.waiting.isEmpty }
+        XCTAssertEqual(model.waiting.map(\.text), ["Follow up once"])
+        model.resumeGeneration()
+        try await waitFor { !model.busy && !model.paused && !model.generating && model.waiting.isEmpty }
+        XCTAssertEqual(model.draft, "Keep this private")
+        XCTAssertEqual(model.transcript.messages.filter { $0.kind == "user" }.compactMap(\.text),
+                       ["Start", "Follow up once"])
+        XCTAssertEqual(model.transcript.messages.filter { $0.kind == "assistant" }.count, 2)
+        await model.workspace?.close()
+    }
+
+    @MainActor
+    func testBackgroundServersQueueAndIsolationAcrossMatchingSessionIDs() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let first = root.appendingPathComponent("Birch", isDirectory: true)
+        let second = root.appendingPathComponent("Cedar", isDirectory: true)
+        try files.createDirectory(at: first, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        try files.createDirectory(at: second, withIntermediateDirectories: true)
+        let delayed = try delayedServer(in: root)
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = DesktopModel(server: delayed, sessionsDirectory: root.appendingPathComponent("state"),
+                                 historyDefaults: defaults)
+        model.openProject(first, offline: true, requested: "shared")
+        try await waitFor { !model.connecting }
+        let server = try XCTUnwrap(model.workspace)
+        let birch = try XCTUnwrap(model.activeChat)
+        model.draft = "First question"
+        model.send()
+        try await waitFor { !model.busy && model.generating }
+        model.draft = "Original check"
+        model.send(delivery: .later)
+        try await waitFor { !model.busy && model.waiting.contains { $0.deferred == true } }
+        let original = try XCTUnwrap(model.waiting.first)
+        try await model.reviseWaiting(original, text: "Revised check")
+        XCTAssertEqual(model.waiting.first?.text, "Revised check")
+        model.draft = "Birch draft"
+        model.openProject(second, offline: true, requested: "shared")
+        try await waitFor { !model.connecting }
+        let cedar = try XCTUnwrap(model.activeChat)
+        XCTAssertNotEqual(birch, cedar)
+        XCTAssertEqual(model.status(birch), .running)
+        XCTAssertTrue(model.draft.isEmpty)
+        model.draft = "Other question"
+        model.send()
+        try await waitFor { !model.busy && model.generating }
+        model.draft = "Cedar draft"
+        model.openProject(first, offline: true, requested: "shared")
+        try await waitFor { !model.connecting }
+        XCTAssertTrue(model.workspace === server)
+        XCTAssertEqual(model.draft, "Birch draft")
+        XCTAssertEqual(model.status(cedar), .running)
+        try await waitFor { model.status(cedar) == .finished && !model.generating && model.waiting.isEmpty }
+        XCTAssertEqual(model.transcript.messages.filter { $0.kind == "user" }.compactMap(\.text),
+                       ["First question", "Revised check"])
+        XCTAssertTrue(model.backgroundServers.isEmpty)
+        XCTAssertTrue(model.monitors.isEmpty)
+        model.openProject(second, offline: true, requested: "shared")
+        try await waitFor { !model.connecting && !model.transcript.messages.isEmpty }
+        XCTAssertEqual(model.draft, "Cedar draft")
+        XCTAssertEqual(model.transcript.messages.filter { $0.kind == "user" }.compactMap(\.text), ["Other question"])
+        await model.workspace?.close()
+    }
+}

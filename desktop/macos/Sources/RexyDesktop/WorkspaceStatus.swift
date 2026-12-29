@@ -37,7 +37,7 @@ struct WorkspaceStatus: View {
                         ForEach(repo.branches, id: \.self) { name in
                             Button(name) { branch = name }.disabled(name == repo.branch)
                         }
-                    }.disabled(!repo.changed.isEmpty || model.review.pending > 0 || model.pendingInWorktree != false)
+                    }.disabled(model.hasWorkRunning(in: model.root) || !repo.changed.isEmpty || model.review.pending > 0 || model.pendingInWorktree != false)
                     Menu("Open Worktree Offline") {
                         ForEach(repo.worktrees, id: \.path) { url in
                             Button(url.path) { model.openProject(url, offline: true) }

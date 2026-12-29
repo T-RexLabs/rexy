@@ -22,32 +22,35 @@ final class ConversationExperienceTests: XCTestCase {
         XCTAssertTrue(AssistantText.sourceLinks(in: standalone).isEmpty)
     }
 
-    func testQueueIsBoundToOneReplyAndUnchangedOutgoingContext() throws {
+    @MainActor
+    func testSteeredOperationsUseTheLedgerIDAndDistinguishSkippedActionsFromFailures() throws {
         var transcript = Transcript()
-        let followUp = QueuedFollowUp(source: 1, text: "Next", images: ["one"], access: .readOnly,
-                                      model: "test", connection: "account")
-        func ready(_ text: String = "Next", images: [String] = ["one"], access: FileAccess = .readOnly,
-                   model: String = "test", connection: String = "account") -> Bool {
-            followUp.canDeliver(after: transcript, text: text, images: images, access: access,
-                                model: model, connection: connection)
-        }
         transcript.receive(try page("""
-        {"events":[{"kind":"user","sequence":1},{"kind":"suspended","sequence":2}],"through":2,"more":false}
+        {"through":5,"more":false,"events":[
+          {"sequence":3,"kind":"tool","name":"workspace.read","outcome":"failed"},
+          {"sequence":4,"kind":"tool","name":"workspace.edit","outcome":"succeeded","edit_diff_id":8},
+          {"sequence":5,"kind":"tool","name":"workspace.read","outcome":"failed"}],
+         "activity":{"records":[
+          {"sequence":3,"kind":"tool","name":"workspace.read","outcome":"failed","summary":"Skipped after your correction"}]}}
         """))
-        XCTAssertFalse(ready())
-        transcript.receive(try page("""
-        {"events":[{"kind":"assistant","sequence":3}],"through":3,"more":false}
-        """))
-        XCTAssertTrue(ready())
-        XCTAssertFalse(ready("Changed"))
-        XCTAssertFalse(ready(images: []))
-        XCTAssertFalse(ready(access: .editFiles))
-        XCTAssertFalse(ready(model: "other"))
-        XCTAssertFalse(ready(connection: "other"))
-        transcript.receive(try page("""
-        {"events":[{"kind":"user","sequence":4},{"kind":"assistant","sequence":5}],"through":5,"more":false}
-        """))
-        XCTAssertFalse(ready())
+        let operations = try XCTUnwrap(transcript.rows.first?.operations)
+        XCTAssertEqual(operations.compactMap(\.editDiffId), [8])
+        XCTAssertEqual(ActivityRow.summary([operations[0]]), "Skipped after your correction")
+        XCTAssertEqual(ActivityRow.summary(operations), "3 actions · 1 skipped · 1 failed")
+    }
+
+    func testBackgroundActivityDistinguishesWaitingPausedFailedReviewAndFinished() throws {
+        let waiting = try page(#"{"through":2,"more":false,"events":[],"conversation":{"waiting":1}}"#)
+        XCTAssertEqual(ChatWork.status(waiting, failure: false), .running)
+        XCTAssertEqual(ChatWork.status(waiting, failure: true), .failed)
+        let paused = try page(#"{"through":4,"more":false,"events":[],"paused":true}"#)
+        XCTAssertEqual(ChatWork.status(paused, failure: true), .paused)
+        let pending = try page("""
+        {"through":6,"more":false,"events":[],"edits":[{"id":1,"path":"index.html","digest":"sample","state":"pending"}]}
+        """)
+        XCTAssertEqual(ChatWork.status(pending, failure: false), .review)
+        let done = try page(#"{"through":9,"more":false,"events":[]}"#)
+        XCTAssertEqual(ChatWork.status(done, failure: false), .finished)
     }
 
     func testHistoryReflowKeepsFollowingUnlessTheReaderScrolledUp() {

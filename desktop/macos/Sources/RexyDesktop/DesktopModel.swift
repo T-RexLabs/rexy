@@ -66,19 +66,20 @@ final class DesktopModel: ObservableObject {
         return catalog.choices.models.filter { !$0.id.isEmpty }
     }
     @Published var error: String?
-    @Published private(set) var followUp: QueuedFollowUp?
-    @Published var draft = "" {
-        didSet { if draft != oldValue { cancelFollowUp() } }
-    }
+    @Published var draft = ""
+    @Published private(set) var waiting: [Workspace.WaitingMessage] = []
+    @Published var work = [SidebarChat: ChatWork]()
+    var monitors = [SidebarChat: Task<Void, Never>]()
+    var backgroundServers = [SidebarChat: Workspace]()
+    var openingServer: Workspace?
+    private var queueVersion = UUID()
     @Published private(set) var paused = false
     @Published private(set) var progress: String?
     @Published private(set) var stopping = false
     var generating: Bool { progress != nil }
     @Published var sourceQuery: SourceQuery?
     @Published var suggestActions = false
-    @Published var options = ComposerOptions() {
-        didSet { if options != oldValue { cancelFollowUp() } }
-    }
+    @Published var options = ComposerOptions()
     @Published private(set) var repository: GitProject?
     @Published private(set) var inputTokens: Int?
     @Published private(set) var tokenLimit: Int?
@@ -86,9 +87,7 @@ final class DesktopModel: ObservableObject {
     @Published private(set) var pendingReviews: [PendingReview]?
     var pendingInWorktree: Bool? { pendingReviews.map { !$0.isEmpty } }
     private var gitTask: Task<Void, Never>?
-    @Published var annotations: [Annotation] = [] {
-        didSet { cancelFollowUp() }
-    }
+    @Published var annotations: [Annotation] = []
     @Published var editor: Annotation?
     @Published var review = ReviewModel()
     @Published var proposing = false
@@ -484,6 +483,16 @@ final class DesktopModel: ObservableObject {
         let sameFolder = url.path == root?.path
         let sameProject = sameFolder && self.offline == offline && activeConnection == profile?.connection
         let nextConnection = profile?.connection ?? (offline ? "offline" : "configured")
+        if moving && (generating || paused || stopping) {
+            error = "Finish this request before moving the conversation."
+            return
+        }
+        let projectConnection = sameFolder ? connectionKey : projects[url.path]?.connectionKey
+        let replacingServer = retry || (sameProject && setup?.selected.isEmpty == false)
+        if hasWorkRunning(in: url) && (replacingServer || projectConnection != nextConnection) {
+            error = "Finish work in this project before changing its connection."
+            return
+        }
         if sameProject && (setup == nil || setup?.selected == "") && !disconnected && !retry {
             localDraft = local
             adoptLinkedHistory(folder, project: url)
@@ -506,6 +515,9 @@ final class DesktopModel: ObservableObject {
         Task {
             defer { connecting = false }
             var candidate: Workspace?
+            let running = serverInUse(at: url, connection: nextConnection)
+            openingServer = running
+            defer { openingServer = nil }
             do {
                 let binary = try serverURL()
                 if isChats(url) {
@@ -524,10 +536,14 @@ final class DesktopModel: ObservableObject {
                 var initial: Initial
                 let server: Workspace
                 do {
-                    server = try await Workspace.connect(
-                        binary: binary, root: url, state: state, offline: offline, profile: profile, chatOnly: isChats(url)
-                    )
-                    candidate = server
+                    if let running, !sameProject {
+                        server = running
+                    } else {
+                        server = try await Workspace.connect(
+                            binary: binary, root: url, state: state, offline: offline, profile: profile, chatOnly: isChats(url)
+                        )
+                        candidate = server
+                    }
                     var history = projectHistory(folder, project: url)
                     if let saved = savedDrafts[draftKey(url, nextConnection)] {
                         history.connection = nextConnection
@@ -566,6 +582,7 @@ final class DesktopModel: ObservableObject {
                 }
                 let previous = workspace
                 stream?.cancel()
+                if !sameProject && !moving { leaveChat() }
                 if sameProject {
                     keepDraft()
                 } else {
@@ -581,7 +598,7 @@ final class DesktopModel: ObservableObject {
                 if showFiles { browseProjectFiles() }
                 if moving { checkpointDrafts() }
                 if showReview { showEdits() }
-                await previous?.close()
+                if let previous { await releaseIfIdle(previous) }
                 if local && !moving && !retry {
                     // Finish installing the saved draft before transferring it.
                     // openProject's defer releases the connection lock first.
@@ -589,6 +606,8 @@ final class DesktopModel: ObservableObject {
                 }
             } catch {
                 await candidate?.close()
+                openingServer = nil
+                if let running { await releaseIfIdle(running) }
                 if workspace == nil, sessionID != nil { connectionIssue = error.localizedDescription }
                 self.error = error.localizedDescription
             }
@@ -697,6 +716,7 @@ final class DesktopModel: ObservableObject {
 
     func chooseModel(_ entry: ModelCatalog.Entry, effort: String? = nil) {
         guard !disconnected, let workspace, let sessionID, !offline, !busy, !refreshing,
+              !generating, !paused, waiting.isEmpty,
               catalog?.choices.selectable == true, modelOptions.contains(entry) else { return }
         changingModel = true
         Task {
@@ -760,13 +780,17 @@ final class DesktopModel: ObservableObject {
                 projects[url.path, default: ProjectHistory()].pinned.insert(destination)
             }
         }
-        let unsent = drafts.filter { $0.value.unsent }
-        for draft in drafts.values where !draft.unsent { draft.tabs.shutDown() }
+        let retained = drafts.filter { id, draft in
+            if draft.unsent { return true }
+            guard let root else { return false }
+            return monitors[SidebarChat(url: root, id: id, connection: connectionKey)] != nil
+        }
+        for (id, draft) in drafts where retained[id] == nil { draft.tabs.shutDown() }
         if let root, pristine, let sessionID {
             projects[root.path]?.rows.removeAll { $0.id == sessionID }
         }
-        if let root, !unsent.isEmpty {
-            savedDrafts[draftKey(root, connectionKey)] = SavedDrafts(lastSession: sessionID, conversations: unsent)
+        if let root, !retained.isEmpty {
+            savedDrafts[draftKey(root, connectionKey)] = SavedDrafts(lastSession: sessionID, conversations: retained)
         }
         drafts = savedDrafts.removeValue(forKey: draftKey(url, connection))?.conversations ?? [:]
         if localDraft, root == url, destination != nil, connection != connectionKey {
@@ -841,6 +865,7 @@ final class DesktopModel: ObservableObject {
                 editor = nil
                 saveTabs()
                 keepDraft()
+                leaveChat()
                 activate(initial, on: workspace)
                 if showReview { showEdits() }
             } catch { self.error = error.localizedDescription }
@@ -848,7 +873,8 @@ final class DesktopModel: ObservableObject {
     }
 
     private func activate(_ initial: Initial, on server: Workspace) {
-        cancelFollowUp()
+        waiting = []
+        queueVersion = UUID()
         cancelModelRefresh()
         let id = initial.session
         if messageLocation?.session != id || messageLocation?.project != root?.path { messageLocation = nil }
@@ -882,6 +908,10 @@ final class DesktopModel: ObservableObject {
         catch { self.error = "Unable to load previous messages. " + error.localizedDescription }
         includePrevious = content?.includePrevious ?? historyDefaults.object(forKey: tabKey(id) + ".include") as? Bool ?? true
         sessionID = id
+        if let chat = activeChat {
+            if work[chat] == .running { progress = "Checking progress" }
+            takeOver(chat)
+        }
         inputTokens = nil
         tokenLimit = nil
         recordHistory()
@@ -908,6 +938,9 @@ final class DesktopModel: ObservableObject {
                         }
                     }
                     if let self {
+                        if !page.more, page.activity?.work == nil, self.transcript.providerFailure != nil {
+                            self.progress = nil
+                        }
                         let previous = self.review.items
                         self.review.receive(page, messages: self.transcript.messages, session: id, on: server)
                         self.observeApplications()
@@ -918,7 +951,14 @@ final class DesktopModel: ObservableObject {
                             self.refreshGit()
                         }
                     }
-                    if !page.more, page.progress == nil { self?.deliverFollowUp() }
+                    if !page.more, let self {
+                        let version = self.queueVersion
+                        if (page.conversation?.waiting ?? 0) > 0 || !self.waiting.isEmpty {
+                            let messages = try await server.queue(id)
+                            try Task.checkCancellation()
+                            if version == self.queueVersion && messages != self.waiting { self.waiting = messages }
+                        }
+                    }
                     if page.events.contains(where: { $0.kind == "ended" || $0.kind == "assistant" }) {
                         let refreshed = try? await server.sessions()
                         if !Task.isCancelled, let refreshed { self?.sessions = refreshed }
@@ -933,7 +973,7 @@ final class DesktopModel: ObservableObject {
                 } catch {
                     guard !Task.isCancelled else { return }
                     self?.cancelModelRefresh()
-                    self?.cancelFollowUp()
+                    self?.waiting = []
                     self?.connectionIssue = error.localizedDescription
                     self?.progress = nil
                     self?.stopping = false
@@ -1058,35 +1098,15 @@ final class DesktopModel: ObservableObject {
         }
     }
 
-    func queueFollowUp() {
-        guard generating, !stopping, !paused, !busy, !disconnected, followUp == nil,
-              let source = transcript.messages.last(where: { $0.kind == "user" }) else { return }
-        guard !tabs.hasUnfinishedNote else {
-            error = "Save or cancel the open page note before queuing."
-            return
+    func reviseWaiting(_ item: Workspace.WaitingMessage, text: String?) async throws {
+        guard let workspace, let sessionID, !busy, !disconnected, waiting.contains(item) else {
+            throw ClientError("This message has already started or changed.")
         }
-        let text = message
-        let images = annotations.compactMap(\.image)
-        do {
-            _ = try Prompt(text, images: images)
-            followUp = QueuedFollowUp(source: source.sequence, text: text, images: images,
-                                      access: review.access, model: catalog?.choices.current,
-                                      connection: activeConnection)
-        } catch { self.error = error.localizedDescription }
-    }
-
-    func cancelFollowUp() {
-        if followUp != nil { followUp = nil }
-    }
-
-    private func deliverFollowUp() {
-        guard let followUp else { return }
-        cancelFollowUp()
-        guard !paused, !stopping, !busy, !disconnected, !showingProviders, !tabs.hasUnfinishedNote,
-              followUp.canDeliver(after: transcript, text: message, images: annotations.compactMap(\.image),
-                                  access: review.access, model: catalog?.choices.current,
-                                  connection: activeConnection) else { return }
-        send()
+        sending = true
+        defer { sending = false }
+        let result = try await workspace.revise(item, in: sessionID, text: text)
+        queueVersion = UUID()
+        waiting = result
     }
 
     func resumeGeneration() {
@@ -1103,6 +1123,7 @@ final class DesktopModel: ObservableObject {
                 }
                 if let failure { transcript.didRetry(failure.sequence) }
                 paused = false
+                progress = "Waiting to resume"
                 composerRequest = UUID()
             } catch { self.error = error.localizedDescription }
         }
@@ -1110,7 +1131,6 @@ final class DesktopModel: ObservableObject {
 
     func stopGeneration() {
         guard !disconnected, generating, !stopping, let workspace, let sessionID else { return }
-        cancelFollowUp()
         stopping = true
         Task {
             do {
@@ -1150,9 +1170,17 @@ final class DesktopModel: ObservableObject {
         return try ReviewRequest.prepare(request: discussion.request, feedback: feedback)
     }
 
-    func send(proposal: Prompt? = nil, revising revision: EditSummary? = nil,
+    enum Delivery { case message, steer, later }
+
+    func send(delivery: Delivery = .message, proposal: Prompt? = nil, revising revision: EditSummary? = nil,
               previous: Discussion? = nil, feedback: String = "", includeDraft: Bool = false) {
-        guard !disconnected, let workspace, let sessionID, !busy, !generating, !paused else { return }
+        guard !disconnected, let workspace, let sessionID, !busy, !stopping else { return }
+        switch delivery {
+        case .message: guard !generating, !paused else { return }
+        case .steer: guard (generating || paused), proposal == nil else { return }
+        case .later: guard generating, !paused, proposal == nil else { return }
+        }
+        let redirect = paused
         if localDraft { setupProvider(for: root); return }
         if proposal != nil && !hasProject {
             error = "Move this chat to a project before requesting changes."
@@ -1211,7 +1239,8 @@ final class DesktopModel: ObservableObject {
                 if proposal == nil && self.sessionID == sessionID { composerRequest = UUID() }
             }
             do {
-                try await workspace.send(prompt, to: sessionID, propose: proposal != nil)
+                try await workspace.send(prompt, to: sessionID, propose: proposal != nil, afterCurrent: delivery == .later)
+                if !redirect { progress = progress ?? "Waiting to start" }
                 tabs.rememberPreview(prompt.id, annotations: submitted, revising: original)
                 if proposal != nil {
                     review.requested(prompt.id, revising: revision)
@@ -1232,6 +1261,15 @@ final class DesktopModel: ObservableObject {
                             browser.picking = false
                         }
                     }
+                }
+                if redirect {
+                    // Admission is durable even if the wake-up fails. Never submit the correction twice.
+                    guard try await workspace.resume(sessionID) else {
+                        error = "Correction saved. Choose Resume to continue."
+                        return
+                    }
+                    paused = false
+                    progress = "Waiting to resume"
                 }
                 sessions = try await workspace.sessions()
             } catch {
@@ -1289,7 +1327,7 @@ extension DesktopModel {
     }
 
     func switchBranch(_ name: String) {
-        guard !disconnected, !busy, !generating, review.pending == 0,
+        guard !disconnected, !busy, !hasWorkRunning(in: root), review.pending == 0,
               pendingInWorktree == false, let repository else { return }
         connecting = true
         Task {
@@ -1433,8 +1471,8 @@ extension DesktopModel {
         guard !busy, let item = projects[source.url.path], item.connectionKey == source.connection,
               item.rows.contains(where: { $0.id == source.id }), item.relocated?.contains(source.id) != true else { return }
         let current = source.url == root && source.id == sessionID && source.connection == connectionKey
-        guard !current || (!disconnected && !generating && !stopping) else {
-            error = "Stop the request or reconnect before deleting this conversation."
+        guard monitors[source] == nil, !current || (!disconnected && !generating && !stopping) else {
+            error = "Pause the request or reconnect before deleting this conversation."
             return
         }
         guard !archiveUnreadable, checkpointDrafts() else {
@@ -1468,7 +1506,10 @@ extension DesktopModel {
                     activate(replacement, on: workspace)
                 }
                 if item.isIncoming(source.id) { visits.append(source) }
-                for visit in visits { forgetVisit(visit) }
+                for visit in visits {
+                    takeOver(visit)
+                    forgetVisit(visit)
+                }
                 checkpointDrafts()
                 refreshGit()
             } catch { self.error = error.localizedDescription }

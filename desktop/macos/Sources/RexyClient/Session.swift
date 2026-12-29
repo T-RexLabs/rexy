@@ -21,6 +21,7 @@ public struct Event: Decodable, Identifiable, Sendable {
     public let reason: String?
     public let detail: String?
     public let messageId: String?
+    public let editDiffId: Int64?
     public private(set) var outcome: String?
     public private(set) var toolLabel: String?
     public private(set) var toolSummary: String?

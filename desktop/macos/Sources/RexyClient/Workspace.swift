@@ -129,7 +129,7 @@ public actor Workspace {
         try await changeAccess(access, in: id)
     }
 
-    public func send(_ prompt: Prompt, to id: String, propose: Bool = false) async throws {
+    public func send(_ prompt: Prompt, to id: String, propose: Bool = false, afterCurrent: Bool = false) async throws {
         guard ready.contains(id) else {
             throw ClientError("Open the conversation before sending.")
         }
@@ -141,14 +141,40 @@ public actor Workspace {
             let images: [String]?
             let after_current: Bool?
         }
-        let method = prompt.images.isEmpty ? "session.send" : "session.send_images"
+        let method = prompt.images.isEmpty
+            ? (afterCurrent ? "session.send_after" : "session.send")
+            : "session.send_images"
         let input = Message(session: id, message_id: prompt.id, text: prompt.text,
                             images: prompt.images.isEmpty ? nil : prompt.images,
-                            after_current: prompt.images.isEmpty ? nil : false)
+                            after_current: prompt.images.isEmpty ? nil : afterCurrent)
         let receipt: Admission = try await connection.call(method, input)
         guard receipt.messageId == prompt.id else {
             throw ClientError("Message admission could not be confirmed.")
         }
+    }
+
+    public struct WaitingMessage: Decodable, Identifiable, Equatable, Sendable {
+        public let ordinal: Int64
+        public let revision: Int64
+        public let text: String
+        public let deferred: Bool?
+        public var id: Int64 { ordinal }
+    }
+
+    public func queue(_ session: String) async throws -> [WaitingMessage] {
+        try await connection.call("session.queue", ["session": session])
+    }
+
+    public func revise(_ item: WaitingMessage, in session: String, text: String?) async throws -> [WaitingMessage] {
+        struct Revision: Encodable {
+            let session: String
+            let ordinal: Int64
+            let revision: Int64
+            let change: [String: String]
+        }
+        let change = try text.map { ["action": "edit", "text": try Prompt($0).text] } ?? ["action": "withdraw"]
+        let request = Revision(session: session, ordinal: item.ordinal, revision: item.revision, change: change)
+        return try await connection.call("session.queue_revise", request)
     }
 
     public func resume(_ session: String) async throws -> Bool {

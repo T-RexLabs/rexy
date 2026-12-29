@@ -38,8 +38,15 @@ extension Event {
         }
     }
 
+    var superseded: Bool {
+        outcome == "failed" && toolSummary == "Skipped after your correction"
+    }
+
     var operationTitle: String {
         if name == "workspace.list", toolLabel == "List ." { return "List project files" }
+        if editDiffId != nil, let label = toolLabel, label.hasPrefix("Propose edit to ") {
+            return "Edited " + label.dropFirst("Propose edit to ".count)
+        }
         if let toolLabel, !toolLabel.isEmpty { return toolLabel }
         switch name {
         case "workspace.read": return "Read file"
@@ -56,10 +63,13 @@ struct ActivityRow: View {
     let events: [Event]
 
     static func summary(_ events: [Event]) -> String {
-        let failures = events.filter { $0.outcome == "failed" }.count
+        let skipped = events.filter(\.superseded).count
+        if skipped > 0 && skipped == events.count { return "Skipped after your correction" }
+        let failures = events.filter { $0.outcome == "failed" }.count - skipped
         let uncertain = events.filter { $0.outcome != "succeeded" && $0.outcome != "failed" }.count
-        if failures > 0 || uncertain > 0 {
+        if failures > 0 || uncertain > 0 || skipped > 0 {
             var results = [events.count == 1 ? "1 action" : "\(events.count) actions"]
+            if skipped > 0 { results.append("\(skipped) skipped") }
             if failures > 0 { results.append("\(failures) failed") }
             if uncertain > 0 { results.append("\(uncertain) unconfirmed") }
             return results.joined(separator: " · ")
@@ -78,13 +88,14 @@ struct ActivityRow: View {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(events) { event in
                     let success = event.outcome == "succeeded"
+                    let warning = !success && !event.superseded
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Image(systemName: success ? "checkmark" : "exclamationmark.triangle")
-                            .foregroundStyle(success ? FlightDeck.muted : FlightDeck.warning)
+                        Image(systemName: warning ? "exclamationmark.triangle" : success ? "checkmark" : "arrow.turn.down.right")
+                            .foregroundStyle(warning ? FlightDeck.warning : FlightDeck.muted)
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(verbatim: event.operationTitle)
-                            if !success {
+                            if warning {
                                 Text(event.outcome == "failed" ? "Failed" : "Outcome unconfirmed")
                                     .foregroundStyle(FlightDeck.warning)
                             }
@@ -140,8 +151,12 @@ struct RequestRecovery: View {
                             .help("Resume the paused request without sending the draft")
                     }
                 }
+                if let request = model.transcript.messages.last(where: { $0.kind == "user" }),
+                   let applied = model.review.linkedEdits(for: request.sequence).first(where: { $0.state == .applied }) {
+                    Button("View applied changes") { model.showEdits(applied) }
+                }
                 if !model.draft.isEmpty || !model.annotations.isEmpty {
-                    Text("Your draft stays unsent.").foregroundStyle(FlightDeck.muted)
+                    Text(model.paused ? "Resume keeps your draft. Redirect sends it." : "Your draft stays unsent.").foregroundStyle(FlightDeck.muted)
                 }
             }
             .font(FlightDeck.TypeScale.interface)

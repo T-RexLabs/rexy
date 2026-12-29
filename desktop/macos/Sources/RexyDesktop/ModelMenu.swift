@@ -71,7 +71,7 @@ struct ModelMenu: View {
         .menuIndicator(.visible)
         .frame(maxWidth: 168, alignment: .leading)
         .fixedSize(horizontal: true, vertical: true)
-        .disabled(model.busy)
+        .disabled(model.busy || model.generating || model.paused || !model.waiting.isEmpty)
         .help(title + " · Choose a model or connect a provider")
         .confirmationDialog("Switch provider for this conversation?", isPresented: Binding(
             get: { switchTarget != nil }, set: { if !$0 { switchTarget = nil } }

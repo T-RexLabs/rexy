@@ -1,21 +1,76 @@
 import RexyClient
+import SwiftUI
 
-/// The draft stays editable. Only an unchanged draft in the same live chat
-/// may follow the request the user was watching when they pressed Return.
-struct QueuedFollowUp {
-    let source: Int64
-    let text: String
-    let images: [String]
-    let access: FileAccess
-    let model: String?
-    let connection: String?
+struct WaitingMessages: View {
+    @EnvironmentObject private var model: DesktopModel
+    @State private var editing: Workspace.WaitingMessage?
 
-    func canDeliver(after transcript: Transcript, text: String, images: [String],
-                    access: FileAccess, model: String?, connection: String?) -> Bool {
-        guard self.text == text, self.images == images, self.access == access,
-              self.model == model, self.connection == connection,
-              transcript.messages.last(where: { $0.kind == "user" })?.sequence == source,
-              let reply = transcript.messages.last else { return false }
-        return reply.kind == "assistant" && reply.sequence > source
+    var body: some View {
+        VStack(spacing: 5) {
+            ForEach(model.waiting) { item in
+                HStack(spacing: 8) {
+                    Text(item.deferred == true ? "After this reply" : "Sending")
+                        .foregroundStyle(FlightDeck.accent)
+                    Text(verbatim: item.text).lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if item.deferred == true {
+                        Button { editing = item } label: { Image(systemName: "pencil") }
+                            .accessibilityLabel("Edit queued message")
+                        Button {
+                            Task {
+                                do { try await model.reviseWaiting(item, text: nil) }
+                                catch { model.error = error.localizedDescription }
+                            }
+                        } label: { Image(systemName: "xmark") }
+                        .accessibilityLabel("Cancel queued message")
+                    }
+                }
+            }
+        }
+        .font(FlightDeck.TypeScale.secondary)
+        .foregroundStyle(FlightDeck.muted)
+        .buttonStyle(.plain)
+        .disabled(model.busy || model.disconnected)
+        .sheet(item: $editing) { item in
+            WaitingEditor(item: item, text: item.text)
+        }
+    }
+}
+
+private struct WaitingEditor: View {
+    let item: Workspace.WaitingMessage
+    @State var text: String
+    @State private var issue: String?
+    @EnvironmentObject private var model: DesktopModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Edit queued message").font(FlightDeck.TypeScale.label)
+            TextField("Follow-up", text: $text, axis: .vertical)
+                .lineLimit(3...8)
+            if let issue {
+                Text(issue).foregroundStyle(FlightDeck.warning)
+            } else if !model.waiting.contains(item) {
+                Text("This message has already started or changed. Copy your edits to keep them.")
+                    .foregroundStyle(FlightDeck.warning)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save") {
+                    Task {
+                        do {
+                            try await model.reviseWaiting(item, text: text)
+                            dismiss()
+                        } catch { issue = error.localizedDescription }
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(!model.waiting.contains(item) || model.busy || model.disconnected ||
+                          text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(20).frame(width: 380)
     }
 }

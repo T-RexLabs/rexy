@@ -154,6 +154,13 @@ struct ConversationView: View {
                                 VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
                                     RexyWordmark()
                                     ActivityRow(events: row.operations)
+                                    // A steered turn can span two messages. Use the actual tool
+                                    // result without inventing ownership for request-level undo.
+                                    ForEach(row.operations) { operation in
+                                        if let id = operation.editDiffId, model.review.sources[id] == nil {
+                                            DecisionCard(request: nil, editID: id)
+                                        }
+                                    }
                                 }
                             } else if row.first.kind != "suspended" || index != rows.count - 1 ||
                                         (!model.paused && model.providerFailure == nil && !model.disconnected) {
@@ -340,10 +347,14 @@ struct ConversationView: View {
 
     private var composer: some View {
         let bytes = model.message.trimmingCharacters(in: .whitespacesAndNewlines).utf8.count
-        let canSend = !model.editingWebNote && !model.disconnected && !model.paused &&
+        let canSend = !model.editingWebNote && !model.disconnected &&
             !model.stopping && (1...4096).contains(bytes)
         return VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
+                if !model.waiting.isEmpty {
+                    ScrollView { WaitingMessages().id(model.activeChat) }
+                        .frame(height: min(3, CGFloat(model.waiting.count)) * 24)
+                }
                 ComposerChips(editingGoal: $editingGoal)
                 let pending = model.editingWebNote ? nil : model.pendingWebSelection
                 let others = model.otherWebMoves
@@ -357,7 +368,9 @@ struct ConversationView: View {
                         }
                     }.disabled(model.editingWebNote)
                 }
-                ConversationField(prompt: model.generating || model.paused ? "Draft a follow-up…" : "Ask Rexy or describe a change…",
+                ConversationField(prompt: model.paused ? "Change direction…" :
+                                  model.generating ? "Steer this request or queue a follow-up…" :
+                                  "Ask Rexy or describe a change…",
                                   text: $model.draft)
                     .focused($composing)
                     .onKeyPress(keys: [.return], phases: [.down, .repeat]) { key in
@@ -370,13 +383,14 @@ struct ConversationView: View {
                             return .handled
                         }
                         if key.phase == .down && canSend && !model.busy {
-                            if model.generating { model.queueFollowUp() }
+                            if model.paused { model.send(delivery: .steer) }
+                            else if model.generating { model.send(delivery: .later) }
                             else { model.send() }
                         }
                         return .handled
                     }
-                    .help(model.generating ? "Return to queue after this reply · Editing cancels the queue" :
-                          model.paused ? "Resume the current request before sending a follow-up" :
+                    .help(model.generating ? "Return to queue after this reply · Steer to change the current request" :
+                          model.paused ? "Return to redirect · Resume without sending the draft" :
                           "Return to send · Shift Return for a new line")
                     .task(id: model.sessionID) {
                         await Task.yield()
@@ -410,17 +424,14 @@ struct ConversationView: View {
                     if !model.localDraft { ModelMenu() }
                     Spacer(minLength: 0)
                     if model.generating {
-                        if model.followUp != nil {
-                            Button { model.cancelFollowUp() } label: {
-                                Label("Queued", systemImage: "xmark.circle.fill")
-                                    .foregroundStyle(FlightDeck.accent)
-                            }
-                            .accessibilityLabel("Cancel queued follow-up")
-                            .help("Cancel delivery and keep the draft")
-                        } else if bytes > 0 {
-                            Button("Queue") { model.queueFollowUp() }
+                        if bytes > 0 {
+                            Button("Queue") { model.send(delivery: .later) }
                                 .disabled(!canSend)
                                 .help("Send after this reply (Return)")
+                            Button("Steer") { model.send(delivery: .steer) }
+                                .disabled(!canSend)
+                                .foregroundStyle(FlightDeck.accent)
+                                .help("Change direction at the next safe step. Completed edits stay in place.")
                         }
                         Button { model.stopGeneration() } label: {
                             Image(systemName: "stop.fill").frame(width: 30, height: 30)
@@ -433,7 +444,14 @@ struct ConversationView: View {
                         Button("Connect to send") { model.setupProvider(for: model.root) }
                             .foregroundStyle(FlightDeck.accent)
                             .keyboardShortcut(.return, modifiers: .command)
-                    } else if !model.paused {
+                    } else if model.paused {
+                        if bytes > 0 {
+                            Button("Redirect") { model.send(delivery: .steer) }
+                                .foregroundStyle(FlightDeck.accent)
+                                .help("Send this instruction and resume. Completed edits stay in place.")
+                                .disabled(!canSend)
+                        }
+                    } else {
                         Button { model.send() } label: {
                             if model.sending {
                                 ProgressView().controlSize(.small).frame(width: 28, height: 28)
@@ -507,11 +525,11 @@ struct ConversationView: View {
 // card itself, even when neither the request nor the proposal ID changed.
 private struct DecisionCard: View {
     @EnvironmentObject private var model: DesktopModel
-    let request: Int64
+    let request: Int64?
     let editID: Int64
 
     var body: some View {
-        if let edit = model.review.linkedEdits(for: request).first(where: { $0.id == editID }) {
+        if let edit = model.review.items.first(where: { $0.id == editID }) {
             HStack(spacing: 8) {
                 Button { model.showEdits(edit) } label: {
                     HStack {
@@ -533,7 +551,7 @@ private struct DecisionCard: View {
                     .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
                 }
                 .buttonStyle(.plain)
-                if edit.state == .applied, model.review.requestUndo(request) == nil,
+                if edit.state == .applied, request.flatMap({ model.review.requestUndo($0) }) == nil,
                    model.review.reversal(of: edit).target.id == model.review.items.first(where: { $0.state == .applied })?.id {
                     UndoEditButton(edit: edit)
                 }

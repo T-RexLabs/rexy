@@ -331,6 +331,9 @@ struct ProjectSidebar: View {
                     .lineLimit(1).font(FlightDeck.TypeScale.label)
             }.help(model.isChats(url) ? "Chats without a project" : url.path)
             Spacer()
+            if !expanded, let state = model.projectStatus(url, connection: item.connectionKey) {
+                Text(state.rawValue).font(FlightDeck.TypeScale.caption).foregroundStyle(FlightDeck.accent)
+            }
             if !model.isChats(url) {
                 Button { model.openHistory(url, id: nil) } label: { Image(systemName: "plus") }
                     .help("New chat in " + model.projectLabel(url)).disabled(model.busy)
@@ -357,7 +360,7 @@ struct ProjectSidebar: View {
                 Button("Remove Project from Sidebar") {
                     model.recent.removeAll { $0.path == url.path }
                     model.projects[url.path]?.removedFromSidebar = true
-                }.disabled(current)
+                }.disabled(current || model.hasWorkRunning(in: url))
             }
         }
         if expanded {
@@ -368,14 +371,16 @@ struct ProjectSidebar: View {
                 let match = matches[row.id]
                 let draft = model.composerDraft(row.id, in: url, connection: item.connectionKey)
                 let title = row.name == "New conversation" ? draft?.sidebarTitle ?? "New chat" : row.name
+                let source = SidebarChat(url: url, id: row.id, connection: item.connectionKey)
+                let state = model.status(source)
                 Button { model.openResult(url, id: row.id, match: match) } label: {
-                    conversation(row, name: title, draft: draft, selected: selected, current: current,
+                    conversation(row, name: title, draft: draft, state: state, selected: selected, current: current,
                                  pinned: item.pinned.contains(row.id), match: match)
                 }
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .contextMenu {
-                    let source = SidebarChat(url: url, id: row.id, connection: item.connectionKey)
-                    Menu("Move to Project") { ProjectChoices(source: selected ? nil : source) }.disabled(model.busy)
+                    Menu("Move to Project") { ProjectChoices(source: selected ? nil : source) }
+                        .disabled(model.busy || state == .running || state == .paused)
                     Button("Rename…") { name = title; renameID = source }.disabled(model.busy)
                     Button(item.pinned.contains(row.id) ? "Unpin" : "Pin") {
                         toggle(row.id, in: \.pinned, url: url)
@@ -386,14 +391,14 @@ struct ProjectSidebar: View {
                     Divider()
                     Button("Delete…", role: .destructive) {
                         deletion = (source, title)
-                    }.disabled(model.busy)
+                    }.disabled(model.busy || state == .running)
                 }
             }
         }
     }
 
     private func conversation(_ row: ProjectHistory.Row, name: String, draft: ComposerDraft?,
-                              selected: Bool, current: Bool, pinned: Bool, match: ConversationMatch?) -> some View {
+                              state: ChatWork?, selected: Bool, current: Bool, pinned: Bool, match: ConversationMatch?) -> some View {
         let attachmentCount = draft?.annotations.count ?? 0
         let unsent = draft?.unsent == true
         let count = countedServer == scope.server && !selected ? counts[row.id] : nil
@@ -405,9 +410,14 @@ struct ProjectSidebar: View {
                     Text(verbatim: name).lineLimit(1).foregroundStyle(selected ? FlightDeck.text : FlightDeck.muted)
                     Spacer(minLength: 0)
                     if pinned { Image(systemName: "pin.fill").font(FlightDeck.TypeScale.caption) }
-                    TimelineView(.periodic(from: .now, by: 60)) { context in
-                        Text(row.age(at: context.date)).font(FlightDeck.TypeScale.caption).foregroundStyle(FlightDeck.muted)
-                    }.fixedSize()
+                    if let state, state != .review || pending == 0 {
+                        Text(state.rawValue).font(FlightDeck.TypeScale.caption).fixedSize()
+                            .foregroundStyle(state == .finished ? FlightDeck.muted : FlightDeck.accent)
+                    } else {
+                        TimelineView(.periodic(from: .now, by: 60)) { context in
+                            Text(row.age(at: context.date)).font(FlightDeck.TypeScale.caption).foregroundStyle(FlightDeck.muted)
+                        }.fixedSize()
+                    }
                 }
                 if let match, match.excerpt != name {
                     Text(verbatim: match.excerpt).lineLimit(2).font(FlightDeck.TypeScale.caption)
