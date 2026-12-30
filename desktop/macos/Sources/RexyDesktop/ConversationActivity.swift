@@ -173,3 +173,21 @@ struct RequestRecovery: View {
         }
     }
 }
+
+extension Event {
+    var replyMetrics: [String] {
+        var parts = [String]()
+        if let generation {
+            parts.append(generation.outputTokens.formatted() + " output tokens")
+        }
+        if let ms = turnElapsedMs, ms > 0 {
+            if ms < 1000 { parts.append("\(ms) ms") }
+            else if ms >= 60_000 { parts.append("\(ms / 60_000)m \(ms / 1000 % 60)s") }
+            else { parts.append((Double(ms) / 1000).formatted(.number.precision(.fractionLength(1))) + "s") }
+        }
+        if let speed = generation?.tokensPerSecond {
+            parts.append(speed.formatted(.number.precision(.fractionLength(1))) + " tok/s")
+        }
+        return parts
+    }
+}

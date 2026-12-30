@@ -49,6 +49,8 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | 6 | Check an exact reference. | Inspect the line Rexy mentioned. Include the two relevant lines in a question and point Rexy to another project file without copying its contents. |
 | 71 | Check a current claim. | Ask for recent news without a project. Check the cited pages and ask about one URL. Continue in a read-only project. |
 | 72 | Inspect a rich reply. | Read a flowchart, open the relevant line of code, preview an image and compare the linked sources without leaving the conversation. |
+| 73 | Compare and inspect an answer. | Sort a comparison by cost and return to the original order. Check the titles of two pages from one site, inspect an illustration and switch a flowchart to its source. |
+| 74 | Understand the work behind a reply. | Compare a direct answer, research and a plan. Check the time, output tokens and speed next to Copy. |
 | 17 | Control what leaves my Mac. | Prepare a question with code, an image and a file reference. Leave the image out and check what the message contains. Compare with attaching a text file outside a project. |
 | 61 | Check my attachments at a glance. | Keep four notes beside the page while giving it more room. Identify each note, the current link text and its requested replacement. Edit one comment and remove another without leaving the draft. |
 | 62 | Manage a larger set without losing my place. | Add several files to the notes. Find the last file and an earlier note, check the full set and remove one file. Keep the question, goal and plan intact. |

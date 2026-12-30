@@ -67,52 +67,97 @@ struct ReplyDiagram: View {
     let chart: Flowchart
     let source: String
 
+    @State private var showSource = false
+    @State private var expanded = false
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ViewThatFits(in: .horizontal) {
-                drawing(horizontal: chart.horizontal)
-                if chart.horizontal { drawing(horizontal: false) }
-                ScrollView(.horizontal) { drawing(horizontal: chart.horizontal) }
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Label("Flowchart", systemImage: "point.3.connected.trianglepath.dotted")
+                    .font(FlightDeck.TypeScale.secondary.weight(.medium))
+                Spacer()
+                Button(showSource ? "Diagram" : "Source") { showSource.toggle() }
+                    .help(showSource ? "Show diagram" : "Show Mermaid source")
+                Button { expanded = true } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
+                    .accessibilityLabel("Expand diagram").help("Expand diagram")
             }
-            DisclosureGroup("Diagram source") { FencedCode(language: "mermaid", source: source) }
-                .font(FlightDeck.TypeScale.secondary)
+            .buttonStyle(.plain).font(FlightDeck.TypeScale.secondary)
+            .foregroundStyle(FlightDeck.muted)
+            .padding(.horizontal, 12).padding(.vertical, 9)
+            Hairline()
+            if showSource {
+                FencedCode(language: "mermaid", source: source)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    drawing(horizontal: chart.horizontal)
+                    if chart.horizontal { drawing(horizontal: false) }
+                    ScrollView(.horizontal) { drawing(horizontal: chart.horizontal) }
+                }
+                .padding(18)
+                .frame(maxWidth: .infinity)
+            }
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
+        .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(FlightDeck.rule))
+        .sheet(isPresented: $expanded) {
+            VStack {
+                HStack {
+                    Text("Flowchart").font(FlightDeck.TypeScale.heading)
+                    Spacer()
+                    Button("Done") { expanded = false }.keyboardShortcut(.cancelAction)
+                }
+                ScrollView([.horizontal, .vertical]) {
+                    drawing(horizontal: chart.horizontal).padding(24)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(FlightDeck.field)
+            }
+            .padding(16).frame(width: 780, height: 540)
+        }
     }
 
     private func drawing(horizontal: Bool) -> some View {
         let count = CGFloat(chart.layers.count)
         let breadth = CGFloat(chart.layers.map(\.count).max() ?? 1)
         let labeled = chart.edges.contains { $0.label != nil }
-        let dx: CGFloat = horizontal && labeled ? 252 : 154
-        let dy: CGFloat = labeled ? 110 : 92
-        let width = (horizontal ? count : breadth) * dx - dx + 132
-        let height = (horizontal ? breadth : count) * dy - dy + 60
+        let compact = chart.labels.values.allSatisfy { $0.count <= 14 }
+        let w: CGFloat = compact ? 106 : 140
+        let h: CGFloat = compact ? 38 : 60
+        let longest = CGFloat(chart.edges.compactMap { $0.label?.count }.max() ?? 0)
+        let dx = w + (horizontal ? 32 + longest * 7 : max(22, longest * 14 + 20 - w))
+
+        let dy = h + (labeled ? 58 : 36)
+        let width = (horizontal ? count : breadth) * dx - dx + w
+        let height = (horizontal ? breadth : count) * dy - dy + h
         var centers = [String: CGPoint]()
         for (i, layer) in chart.layers.enumerated() {
             for (j, id) in layer.enumerated() {
                 let position = CGFloat(j) - CGFloat(layer.count - 1) / 2
                 centers[id] = horizontal
-                    ? CGPoint(x: 66 + dx * CGFloat(i), y: height / 2 + position * dy)
-                    : CGPoint(x: width / 2 + position * dx, y: 30 + dy * CGFloat(i))
+                    ? CGPoint(x: w / 2 + dx * CGFloat(i), y: height / 2 + position * dy)
+                    : CGPoint(x: width / 2 + position * dx, y: h / 2 + dy * CGFloat(i))
             }
         }
         return ZStack(alignment: .topLeading) {
             ForEach(chart.edges.indices, id: \.self) { i in
                 let edge = chart.edges[i]
                 if let from = centers[edge.start], let to = centers[edge.end] {
-                    connector(from, to, edge.label, horizontal: horizontal)
+                    connector(from, to, edge.label, horizontal: horizontal, w: w, h: h)
                 }
             }
             ForEach(chart.layers.flatMap { $0 }, id: \.self) { id in
+                let start = !chart.edges.contains { $0.end == id }
+                let end = !chart.edges.contains { $0.start == id }
+                let color = start ? FlightDeck.working : end ? FlightDeck.success : FlightDeck.text
+                let shape = RoundedRectangle(cornerRadius: start || end ? h / 2 : 8, style: .continuous)
                 Text(verbatim: chart.labels[id] ?? id)
-                    .font(FlightDeck.TypeScale.secondary).multilineTextAlignment(.center)
-                    .lineLimit(3).minimumScaleFactor(0.82)
-                    .padding(4).frame(width: 132, height: 60)
-                    .background(FlightDeck.panel, in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(FlightDeck.working.opacity(0.5)))
+                    .font(FlightDeck.TypeScale.secondary.weight(.medium))
+                    .foregroundStyle(color).multilineTextAlignment(.center)
+                    .lineLimit(3).minimumScaleFactor(0.85)
+                    .padding(.horizontal, 8).frame(width: w, height: h)
+                    .background(start || end ? color.opacity(0.09) : FlightDeck.panel, in: shape)
+                    .overlay(shape.strokeBorder(start || end ? color.opacity(0.42) : FlightDeck.line.opacity(0.6)))
+                    .help(chart.labels[id] ?? id)
                     .position(centers[id] ?? .zero)
             }
         }
@@ -124,9 +169,9 @@ struct ReplyDiagram: View {
         }.joined(separator: ". "))
     }
 
-    private func connector(_ from: CGPoint, _ to: CGPoint, _ label: String?, horizontal: Bool) -> some View {
-        let a = CGPoint(x: from.x + (horizontal ? 66 : 0), y: from.y + (horizontal ? 0 : 30))
-        let b = CGPoint(x: to.x - (horizontal ? 66 : 0), y: to.y - (horizontal ? 0 : 30))
+    private func connector(_ from: CGPoint, _ to: CGPoint, _ label: String?, horizontal: Bool, w: CGFloat, h: CGFloat) -> some View {
+        let a = CGPoint(x: from.x + (horizontal ? w / 2 : 0), y: from.y + (horizontal ? 0 : h / 2))
+        let b = CGPoint(x: to.x - (horizontal ? w / 2 : 0), y: to.y - (horizontal ? 0 : h / 2))
         let middle = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
         return Group {
             Path { p in
@@ -134,13 +179,15 @@ struct ReplyDiagram: View {
                 p.addCurve(to: b, control1: horizontal ? CGPoint(x: middle.x, y: a.y) : CGPoint(x: a.x, y: middle.y),
                            control2: horizontal ? CGPoint(x: middle.x, y: b.y) : CGPoint(x: b.x, y: middle.y))
             }
-            .stroke(FlightDeck.working, lineWidth: 1.5)
-            Image(systemName: horizontal ? "arrowtriangle.right.fill" : "arrowtriangle.down.fill")
-                .font(FlightDeck.TypeScale.caption).foregroundStyle(FlightDeck.working)
+            .stroke(FlightDeck.line, lineWidth: 1.5)
+            Image(systemName: horizontal ? "chevron.right" : "chevron.down")
+                .font(FlightDeck.TypeScale.caption.weight(.semibold)).foregroundStyle(FlightDeck.muted)
                 .position(x: b.x - (horizontal ? 5 : 0), y: b.y - (horizontal ? 0 : 5))
             if let label {
                 Text(verbatim: label).font(FlightDeck.TypeScale.caption)
-                    .padding(2).background(FlightDeck.field).position(middle)
+                    .foregroundStyle(FlightDeck.emphasis)
+                    .padding(.horizontal, 5).padding(.vertical, 3)
+                    .background(FlightDeck.field, in: Capsule()).position(middle)
             }
         }
     }

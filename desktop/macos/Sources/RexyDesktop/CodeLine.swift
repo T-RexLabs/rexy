@@ -146,8 +146,24 @@ enum TranscriptProse {
 
     private static func cells(_ line: String) -> [String]? {
         let row = line.trimmingCharacters(in: .whitespaces)
-        guard row.hasPrefix("|"), row.hasSuffix("|"), !row.contains("\\|") else { return nil }
-        let values = row.dropFirst().dropLast().split(separator: "|", omittingEmptySubsequences: false)
+        guard row.contains("|") else { return nil }
+        var body = row[...]
+        if body.first == "|" { body = body.dropFirst() }
+        if body.last == "|", !body.hasSuffix("\\|") { body = body.dropLast() }
+        var values = [""]
+        var escaped = false
+        var code = false
+        for char in body {
+            if char == "|" && !escaped && !code {
+                if values.count == 12 { return nil }
+                values.append("")
+            } else {
+                if char == "`" && !escaped { code.toggle() }
+                if char == "|" && escaped { values[values.count - 1].removeLast() }
+                values[values.count - 1].append(char)
+            }
+            escaped = char == "\\" && !escaped
+        }
         guard (2...12).contains(values.count) else { return nil }
         return values.map { $0.trimmingCharacters(in: .whitespaces) }
     }
@@ -157,6 +173,7 @@ struct AssistantText: View {
     @EnvironmentObject private var model: DesktopModel
     let text: String
     let fonts: FlightDeck.TypeScale.Conversation
+    var operations: [Event] = []
     var hasReview = false
     var streaming = false
 
@@ -168,7 +185,7 @@ struct AssistantText: View {
                 ForEach(blocks.indices, id: \.self) { index in
                     switch blocks[index] {
                     case .text(let value): prose(value)
-                    case .table(let rows): table(rows)
+                    case .table(let rows): ReplyTable(rows: rows, cell: paragraph)
                     case .image(let alt, let url):
                         ReplyImage(url: url, alt: alt).id(url)
                     }
@@ -198,7 +215,7 @@ struct AssistantText: View {
             }
         }
         if !streaming && text.contains("http") {
-            ReplySources(sections: sections)
+            ReplySources(sections: sections, operations: operations)
         }
     }
 
@@ -227,31 +244,6 @@ struct AssistantText: View {
         let project = !streaming && model.hasProject ? model.root : nil
         let rendered = Self.render(value, fonts: fonts, projectLinks: project != nil, root: project)
         return ReplyParagraph(rendered: rendered, project: project)
-    }
-
-    private func table(_ rows: [[String]]) -> some View {
-        ViewThatFits(in: .horizontal) {
-            grid(rows)
-            ScrollView(.horizontal) { grid(rows) }
-        }
-        .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
-    }
-
-    private func grid(_ rows: [[String]]) -> some View {
-        Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
-            ForEach(rows.indices, id: \.self) { row in
-                if row > 0 { Hairline().gridCellUnsizedAxes(.horizontal) }
-                GridRow {
-                    ForEach(rows[row].indices, id: \.self) { column in
-                        paragraph(rows[row][column])
-                            .fontWeight(row == 0 ? .semibold : .regular)
-                            .frame(maxWidth: 245, alignment: .leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, 10).padding(.vertical, 7)
-                    }
-                }
-            }
-        }
     }
 
     static func checkLinks(in paragraph: AttributedString, available: Set<URL>) -> AttributedString {

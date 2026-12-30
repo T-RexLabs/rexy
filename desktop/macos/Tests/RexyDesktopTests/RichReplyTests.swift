@@ -42,3 +42,55 @@ final class RichReplyTests: XCTestCase {
         XCTAssertNil(Flowchart("graph LR;A --> B; click A callback"))
     }
 }
+
+extension RichReplyTests {
+    func testRecordedPageTitleWithRedirectAndSimilarLinks() throws {
+        let reply = ##"{"source":"web","text":"# Learn Rust - Rust Programming Language\nURL: https://rust-lang.org/learn/\n\n# Wrong\nURL: https://rust-lang.org/tools"}"##
+        let titles = Workspace.recordedTitles(reply, fetch: true)
+        XCTAssertEqual(titles.count, 1)
+        let url = try XCTUnwrap(URL(string: "https://www.rust-lang.org/learn#examples"))
+        let source = ReplyLinks.Source(url: url, title: "Source: Rust")
+        XCTAssertEqual(source.displayTitle(titles), "Learn Rust - Rust Programming Language")
+        XCTAssertEqual(source.url, url)
+        let search = #"{"source":"web","text":"Title: Rust tools\nURL: https://rust-lang.org/tools\nHighlights: compiler\n\nTitle: Install Rust\nURL: https://rust-lang.org/install"}"#
+        XCTAssertEqual(Workspace.recordedTitles(search, fetch: false).count, 2)
+        XCTAssertTrue(Workspace.recordedTitles(search, fetch: true).isEmpty)
+        let other = try XCTUnwrap(URL(string: "https://www.rust-lang.org/learn?version=1"))
+        XCTAssertEqual(ReplyLinks.Source(url: other, title: "Source: Rust").displayTitle(titles), "www.rust-lang.org/learn")
+    }
+
+    func testTableSortIsStableNumericAndReversible() {
+        let rows = [["Name", "Price"], ["One", "$12.05"], ["Two", "$2.5"], ["Three", "$2.50"]]
+        var sort = ReplySort()
+        sort.cycle(1)
+        XCTAssertEqual(sort.order(rows), [2, 3, 1])
+        XCTAssertEqual(sort.order([["Item", "Cost"], ["A", "2,1"], ["B", "1,95"]]), [2, 1])
+        sort.cycle(1)
+        XCTAssertEqual(sort.order(rows), [1, 2, 3])
+        sort.cycle(0)
+        XCTAssertEqual(sort.order(rows), [1, 3, 2])
+        sort.cycle(0)
+        XCTAssertEqual(sort.order(rows), [2, 3, 1])
+        XCTAssertEqual(sort.order([["Item", "Cost"], ["A", "2,1"], ["B", "1,95"]]), [2, 1])
+        sort.cycle(0)
+        XCTAssertNil(sort.column)
+        XCTAssertEqual(sort.order(rows), [1, 2, 3])
+        XCTAssertEqual(TranscriptProse.blocks("Name | City\n--- | ---\nA \\| B | Oslo"),
+                       [.table([["Name", "City"], ["A | B", "Oslo"]])])
+    }
+
+    func testReplyMetricsUseProviderDurationAndTurnElapsedSeparately() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let data = Data("""
+        [{"sequence":1,"kind":"assistant","turn_elapsed_ms":8300,"generation":{"duration_ms":2500,"output_tokens":75}},
+         {"sequence":2,"kind":"assistant","generation":{"duration_ms":0,"output_tokens":12}},
+         {"sequence":3,"kind":"assistant"}]
+        """.utf8)
+        let replies = try decoder.decode([Event].self, from: data)
+        XCTAssertEqual(replies[0].generation?.tokensPerSecond, 30)
+        XCTAssertEqual(replies[0].replyMetrics.count, 3)
+        XCTAssertEqual(replies[1].replyMetrics, ["12 output tokens"])
+        XCTAssertTrue(replies[2].replyMetrics.isEmpty)
+    }
+}

@@ -157,8 +157,8 @@ struct ConversationView: View {
                         let request = ConversationRow.reviewRequest(at: index, in: rows)
                         Group {
                             if row.first.kind == "assistant" {
-                                let hadTools = index > 0 && !rows[index - 1].operations.isEmpty
-                                reply(row.first, hadTools: hadTools, request: request, latest: index == rows.count - 1)
+                                let operations = index > 0 ? rows[index - 1].operations : []
+                                reply(row.first, operations: operations, request: request, latest: index == rows.count - 1)
                             } else if !row.operations.isEmpty {
                                 VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
                                     RexyWordmark()
@@ -322,16 +322,25 @@ struct ConversationView: View {
         }
     }
 
-    private func reply(_ event: Event, hadTools: Bool, request: Event?, latest: Bool) -> some View {
+    private func reply(_ event: Event, operations: [Event], request: Event?, latest: Bool) -> some View {
         VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
-            if !hadTools { RexyWordmark().foregroundStyle(FlightDeck.text) }
-            AssistantText(text: event.text ?? "", fonts: fonts,
+            if operations.isEmpty { RexyWordmark().foregroundStyle(FlightDeck.text) }
+            AssistantText(text: event.text ?? "", fonts: fonts, operations: operations,
                           hasReview: request.map { !model.review.linkedEdits(for: $0.sequence).isEmpty } ?? false)
+                .id(model.activeChat)
             HStack(spacing: 12) {
                 Button { copyText(event) } label: { Image(systemName: "square.on.square") }
                     .disabled(event.text?.isEmpty != false)
                     .accessibilityLabel("Copy response")
                     .help("Copy response")
+                if !event.replyMetrics.isEmpty {
+                    ViewThatFits(in: .horizontal) {
+                        Text(verbatim: event.replyMetrics.joined(separator: "  ·  ")).fixedSize()
+                        Text(verbatim: event.replyMetrics.joined(separator: " · ")).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .font(FlightDeck.TypeScale.caption.monospacedDigit())
+                    .help("Output tokens, elapsed time for the turn and output tokens per second during generation. Only available measurements are shown.")
+                }
                 if latest, let request = model.latestDiscussion {
                     Button { model.review.preparing = request } label: {
                         Label("Prepare changes…", systemImage: "arrow.triangle.branch")

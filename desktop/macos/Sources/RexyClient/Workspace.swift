@@ -351,3 +351,47 @@ extension Workspace {
         return response.id
     }
 }
+
+extension Workspace {
+    /// Read saved web tool results on demand. This performs no network lookup.
+    public func pageTitles(session: String, operations: [Event]) async -> [URL: String] {
+        struct Lookup: Encodable { let session: String; let sequence: Int64 }
+        var result = [URL: String]()
+        for event in operations where event.name == "web.search" || event.name == "web.fetch" {
+            if Task.isCancelled { break }
+            let key = Lookup(session: session, sequence: event.sequence)
+            guard let output: String = try? await connection.call("session.tool_output", key) else { continue }
+            let fetch = event.name == "web.fetch"
+            result.merge(Self.recordedTitles(output, fetch: fetch)) { old, new in fetch ? new : old }
+        }
+        return result
+    }
+
+    nonisolated static func recordedTitles(_ output: String, fetch: Bool) -> [URL: String] {
+        struct ResultText: Decodable { let source: String; let text: String }
+        guard let record = try? JSONDecoder().decode(ResultText.self, from: Data(output.utf8)),
+              record.source == "web" else { return [:] }
+        let prefix = fetch ? "# " : "Title: "
+        let lines = record.text.components(separatedBy: "\n")
+        var titles = [URL: String]()
+        // Never interpret strings embedded in a fetched page body as citations.
+        for index in lines.indices.prefix(fetch ? 1 : lines.count) {
+            guard lines[index].hasPrefix(prefix), index + 1 < lines.count,
+                  lines[index + 1].hasPrefix("URL: "),
+                  let url = URL(string: String(lines[index + 1].dropFirst(5))),
+                  let key = pageKey(url) else { continue }
+            let title = lines[index].dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
+            if !title.isEmpty { titles[key] = String(title.prefix(300)) }
+        }
+        return titles
+    }
+
+    public nonisolated static func pageKey(_ url: URL) -> URL? {
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              ["http", "https"].contains(parts.scheme?.lowercased()), parts.host != nil,
+              parts.user == nil, parts.password == nil else { return nil }
+        parts.fragment = nil
+        if parts.path.isEmpty { parts.path = "/" }
+        return parts.url
+    }
+}

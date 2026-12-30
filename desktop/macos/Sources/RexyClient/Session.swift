@@ -22,6 +22,17 @@ public struct Event: Decodable, Identifiable, Sendable {
     public let detail: String?
     public let messageId: String?
     public let editDiffId: Int64?
+    public struct Generation: Decodable, Sendable {
+        public let outputTokens: UInt32
+        public let durationMs: UInt32?
+
+        public var tokensPerSecond: Double? {
+            guard let durationMs, durationMs > 0 else { return nil }
+            return Double(outputTokens) * 1000 / Double(durationMs)
+        }
+    }
+    public let generation: Generation?
+    public let turnElapsedMs: UInt64?
     public private(set) var outcome: String?
     public private(set) var toolLabel: String?
     public private(set) var toolSummary: String?

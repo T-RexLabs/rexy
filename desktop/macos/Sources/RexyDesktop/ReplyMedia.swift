@@ -55,6 +55,32 @@ enum ReplyLinks {
         var id: URL { url }
         let url: URL
         let title: String
+
+        // The provider may cite the pre-redirect address. Preserve the actual
+        // destination and query. Only borrow an unambiguous display title.
+        private func variant(_ address: URL) -> URL? {
+            guard let key = Workspace.pageKey(address), var parts = URLComponents(url: key, resolvingAgainstBaseURL: false) else { return nil }
+            if let host = parts.host, host.hasPrefix("www.") { parts.host = String(host.dropFirst(4)) }
+            if parts.percentEncodedPath.count > 1, parts.percentEncodedPath.hasSuffix("/") {
+                parts.percentEncodedPath.removeLast()
+            }
+            return parts.url
+        }
+
+        func displayTitle(_ saved: [URL: String]) -> String {
+            if let key = Workspace.pageKey(url), let name = saved[key] { return name }
+            if let key = variant(url) {
+                let matches = Set(saved.compactMap { variant($0.key) == key ? $0.value : nil })
+                if matches.count == 1, let title = matches.first { return title }
+            }
+            let label = title.replacingOccurrences(of: #"(?i)^source:\s*"#, with: "", options: .regularExpression)
+            let domain = (url.host ?? "").lowercased().replacingOccurrences(of: "www.", with: "")
+            let generic = label != title || label.lowercased() == domain || domain.hasPrefix(label.lowercased() + ".") ||
+                label == url.absoluteString || label.allSatisfy(\.isNumber)
+            if !generic && !label.isEmpty { return label }
+            // Never fabricate a page title. Show the path when no title was recorded.
+            return url.path.isEmpty || url.path == "/" ? domain : (url.host ?? domain) + url.path
+        }
     }
 
     @MainActor static func sources(_ sections: [String]) -> [Source] {
@@ -74,33 +100,48 @@ enum ReplyLinks {
 struct ReplySources: View {
     @EnvironmentObject private var model: DesktopModel
     let sections: [String]
+    let operations: [Event]
+    @State private var expanded = false
+    @State private var titles = [URL: String]()
 
     var body: some View {
         let sources = ReplyLinks.sources(sections)
-        Group {
-            if !sources.isEmpty {
-                DisclosureGroup("Sources · \(sources.count)") {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(sources) { source in
-                            Button {
-                                model.follow(source.url)
-                            } label: {
-                                HStack {
-                                    Image(systemName: "arrow.up.right")
-                                    Text(verbatim: source.title).lineLimit(1)
-                                    Spacer(minLength: 4)
-                                    Text(verbatim: source.url.host ?? "").foregroundStyle(FlightDeck.muted).lineLimit(1)
+        if !sources.isEmpty {
+            DisclosureGroup("Sources · \(sources.count)", isExpanded: $expanded) {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(sources) { source in
+                        Button {
+                            model.follow(source.url)
+                        } label: {
+                            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(verbatim: source.displayTitle(titles))
+                                        .font(FlightDeck.TypeScale.interface.weight(.medium))
+                                        .foregroundStyle(FlightDeck.text)
+                                        .multilineTextAlignment(.leading).lineLimit(3)
+                                    Text(verbatim: source.url.host ?? "").font(FlightDeck.TypeScale.caption)
+                                        .foregroundStyle(FlightDeck.muted)
                                 }
-                                .contentShape(Rectangle())
+                                Spacer(minLength: 4)
+                                Image(systemName: "arrow.up.right")
                             }
-                            .help(source.url.absoluteString)
+                            .padding(.vertical, 8).padding(.horizontal, 12)
+                            .contentShape(Rectangle())
                         }
+                        .help(source.url.absoluteString)
+                        if source.id != sources.last?.id { Hairline() }
                     }
-                    .buttonStyle(.plain)
-                    .padding(.vertical, 6)
                 }
-                .font(FlightDeck.TypeScale.secondary)
-                .foregroundStyle(FlightDeck.inlineCode)
+                .buttonStyle(.plain)
+                .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
+                .padding(.top, 5)
+            }
+            .font(FlightDeck.TypeScale.secondary)
+            .foregroundStyle(FlightDeck.inlineCode)
+            .task(id: expanded ? model.activeChat : nil) {
+                guard expanded, let chat = model.activeChat, let server = model.workspace else { return }
+                let saved = await server.pageTitles(session: chat.id, operations: operations)
+                if !Task.isCancelled, chat == model.activeChat { titles = saved }
             }
         }
     }
@@ -110,6 +151,7 @@ struct ReplyImage: View {
     @EnvironmentObject private var model: DesktopModel
     let url: URL
     let alt: String
+    @State private var enlarged = false
     @State private var loading = false
     @State private var failed = false
     @State private var image: NSImage?
@@ -118,9 +160,23 @@ struct ReplyImage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             if let image {
-                Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 320)
-                    .clipShape(RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
-                    .accessibilityLabel(alt)
+                Button { enlarged = true } label: {
+                    Image(nsImage: image).resizable().scaledToFit()
+                        .frame(maxWidth: image.size.width, maxHeight: min(320, image.size.height))
+                        .clipShape(RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
+                }
+                .buttonStyle(.plain).accessibilityLabel("Enlarge image").help("Enlarge image")
+                .sheet(isPresented: $enlarged) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Image(nsImage: image).resizable().scaledToFit().accessibilityLabel(alt)
+                        HStack {
+                            Text(verbatim: alt).lineLimit(2)
+                            Spacer()
+                            Button("Done") { enlarged = false }.keyboardShortcut(.cancelAction)
+                        }
+                    }
+                    .padding(16).frame(width: 720, height: 520).background(FlightDeck.background)
+                }
             }
             if !alt.isEmpty { Text(verbatim: alt).lineLimit(3) }
             HStack {
