@@ -128,7 +128,8 @@ struct ProjectSidebar: View {
     @State private var countedServer: ObjectIdentifier?
     @Binding var archive: Bool
     @State private var renameProject: URL?
-    @State private var deletion: (chat: SidebarChat, title: String)?
+    @State private var selection = SidebarSelection()
+    @State private var deletion: (chats: [SidebarChat], title: String)?
     @State private var name = ""
 
     var body: some View {
@@ -151,12 +152,21 @@ struct ProjectSidebar: View {
             }
         }
         .task(id: pendingScope) { await refreshCounts(pendingScope) }
-        .alert("Delete conversation?", isPresented: Binding(get: { deletion != nil },
+        .onChange(of: model.activeChat) { selection = SidebarSelection() }
+        .onChange(of: archive) { selection = SidebarSelection() }
+        .alert((deletion?.chats.count ?? 0) > 1 ? "Delete selected conversations?" : "Delete conversation?", isPresented: Binding(get: { deletion != nil },
             set: { if !$0 { deletion = nil } }), presenting: deletion) { target in
             Button("Cancel", role: .cancel) {}
-            Button("Delete", role: .destructive) { model.deleteConversation(target.chat) }
+            Button("Delete", role: .destructive) {
+                selection = SidebarSelection()
+                model.deleteConversations(target.chats)
+            }
         } message: { target in
-            Text("“\(target.title)” and its drafts and change history will be permanently deleted from this Mac. Project files will stay unchanged.")
+            if target.chats.count == 1 {
+                Text("“\(target.title)” and its drafts and change history will be permanently deleted from this Mac. Project files will stay unchanged.")
+            } else {
+                Text("Permanently delete \(target.chats.count) conversations, their drafts and change history from this Mac? Project files will stay unchanged.")
+            }
         }
         .alert("Rename project in sidebar", isPresented: Binding(get: { renameProject != nil },
             set: { if !$0 { renameProject = nil } }), presenting: renameProject) { url in
@@ -205,8 +215,14 @@ struct ProjectSidebar: View {
     private func group(_ url: URL, _ item: ProjectHistory) -> some View {
         let expanded = !item.collapsed
         let current = url == model.root
+        let rows = item.visible(search: "", archive: archive)
+        let selecting = selection.applies(to: url, connection: item.connectionKey)
+        let chosen = selecting ? rows.filter { selection.ids.contains($0.id) }.map {
+            SidebarChat(url: url, id: $0.id, connection: item.connectionKey)
+        } : []
         HStack {
             Button {
+                selection = SidebarSelection()
                 model.projects[url.path, default: ProjectHistory()].collapsed.toggle()
             } label: {
                 Label(model.projectLabel(url), systemImage: model.isChats(url) ? "bubble.left" : item.favorite ? "pin" : expanded ? "folder" : "folder.fill")
@@ -216,7 +232,14 @@ struct ProjectSidebar: View {
             if !expanded, let state = model.projectStatus(url, connection: item.connectionKey) {
                 Text(state.rawValue).font(FlightDeck.TypeScale.caption).foregroundStyle(FlightDeck.accent)
             }
-            if !model.isChats(url) {
+            if !chosen.isEmpty {
+                Menu("\(chosen.count) selected") { bulkActions(chosen, item: item, url: url) }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                Button { selection = SidebarSelection() } label: { Image(systemName: "xmark") }
+                    .accessibilityLabel("Clear selection")
+                    .keyboardShortcut(.cancelAction)
+            } else if !model.isChats(url) {
                 Button { model.openHistory(url, id: nil) } label: { Image(systemName: "plus") }
                     .help("New chat in " + model.projectLabel(url)).disabled(model.busy)
             }
@@ -246,48 +269,90 @@ struct ProjectSidebar: View {
             }
         }
         if expanded {
-            let rows = item.visible(search: "", archive: archive)
             ForEach(rows) { row in
                 let selected = current && model.sessionID == row.id
                 let draft = model.composerDraft(row.id, in: url, connection: item.connectionKey)
                 let title = row.name == "New conversation" ? draft?.sidebarTitle ?? "New chat" : row.name
                 let source = SidebarChat(url: url, id: row.id, connection: item.connectionKey)
                 let state = model.status(source)
+                let marked = selecting && selection.ids.contains(row.id)
+                let highlighted = selection.ids.isEmpty ? selected : marked
+                let unread = item.isUnread(row.id, connection: source.connection)
                 Button {
+                    let keys = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
+                    if keys.contains(.shift) || keys.contains(.command) {
+                        selection.extend(to: source, active: model.activeChat, order: rows.map(\.id),
+                                         toggle: !keys.contains(.shift))
+                        return
+                    }
+                    selection = SidebarSelection()
                     model.messageLocation = nil
                     model.openHistory(url, id: row.id)
                 } label: {
-                    conversation(row, name: title, draft: draft, state: state, selected: selected, current: current,
-                                 pinned: item.pinned.contains(row.id))
+                    conversation(row, name: title, draft: draft, state: state, selected: highlighted, current: current,
+                                 pinned: item.pinned.contains(row.id), unread: unread)
                 }
-                .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityAddTraits(highlighted ? .isSelected : [])
+                .accessibilityValue(unread ? "Unread" : "")
                 .contextMenu {
-                    Menu("Move to Project") { ProjectChoices(source: selected ? nil : source) }
-                        .disabled(model.busy || state == .running || state == .paused)
-                    Button("Rename…") { model.renameTitle = title; model.renameChat = source }.disabled(model.busy)
-                    Button(item.pinned.contains(row.id) ? "Unpin" : "Pin") {
-                        toggle(row.id, in: \.pinned, url: url)
+                    if marked {
+                        bulkActions(chosen, item: item, url: url)
+                    } else {
+                        Menu("Move to Project") { ProjectChoices(source: selected ? nil : source) }
+                            .disabled(model.busy || state == .running || state == .paused)
+                        Button("Rename…") { model.renameTitle = title; model.renameChat = source }.disabled(model.busy)
+                        Button(item.pinned.contains(row.id) ? "Unpin" : "Pin") {
+                            toggle(row.id, in: \.pinned, url: url)
+                        }
+                        if archive {
+                            Button("Unarchive") { toggle(row.id, in: \.archived, url: url) }
+                        }
+                        Divider()
+                        Button("Delete…", role: .destructive) {
+                            deletion = ([source], title)
+                        }.disabled(model.busy || state == .running)
                     }
-                    if archive {
-                        Button("Unarchive") { toggle(row.id, in: \.archived, url: url) }
-                    }
-                    Divider()
-                    Button("Delete…", role: .destructive) {
-                        deletion = (source, title)
-                    }.disabled(model.busy || state == .running)
                 }
             }
         }
     }
 
+    @ViewBuilder
+    private func bulkActions(_ chats: [SidebarChat], item: ProjectHistory, url: URL) -> some View {
+        let ids = Set(chats.map(\.id))
+        let allPinned = ids.isSubset(of: item.pinned)
+        Button(allPinned ? "Unpin" : "Pin") {
+            if allPinned { model.projects[url.path]?.pinned.subtract(ids) }
+            else { model.projects[url.path]?.pinned.formUnion(ids) }
+            selection = SidebarSelection()
+        }
+        if chats.contains(where: { item.isUnread($0.id, connection: $0.connection) }) {
+            Button("Mark as Read") {
+                var history = item
+                for chat in chats { history.setUnread(false, for: chat.id, connection: chat.connection) }
+                model.projects[url.path] = history
+                selection = SidebarSelection()
+            }
+        }
+        if archive {
+            Button("Unarchive") {
+                model.projects[url.path]?.archived.subtract(ids)
+                selection = SidebarSelection()
+            }
+        }
+        Divider()
+        Button("Delete…", role: .destructive) { deletion = (chats, "") }
+            .disabled(model.busy || chats.contains { model.status($0) == .running })
+    }
+
     private func conversation(_ row: ProjectHistory.Row, name: String, draft: ComposerDraft?,
-                              state: ChatWork?, selected: Bool, current: Bool, pinned: Bool) -> some View {
+                              state: ChatWork?, selected: Bool, current: Bool, pinned: Bool, unread: Bool) -> some View {
         let attachmentCount = draft?.annotations.count ?? 0
         let unsent = draft?.unsent == true
         let count = countedServer == currentServer && !selected ? counts[row.id] : nil
         let pending = current ? count ?? model.lastPendingCount(row.id) ?? 0 : 0
         return HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Circle().fill(selected ? FlightDeck.accent : .clear).frame(width: 6, height: 6).padding(.horizontal, 7)
+            Circle().fill(unread ? FlightDeck.accent : .clear).frame(width: 6, height: 6).padding(.horizontal, 7)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
                     Text(verbatim: name).lineLimit(1).foregroundStyle(selected ? FlightDeck.text : FlightDeck.muted)

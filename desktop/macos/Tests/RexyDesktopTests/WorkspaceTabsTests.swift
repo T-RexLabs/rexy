@@ -1882,6 +1882,7 @@ extension WorkspaceTabsTests {
                        ["First question", "Revised check"])
         XCTAssertTrue(model.backgroundServers.isEmpty)
         XCTAssertTrue(model.monitors.isEmpty)
+        XCTAssertEqual(model.projects[cedar.url.path]?.isUnread(cedar.id, connection: cedar.connection), true)
         model.openProject(second, offline: true, requested: "shared")
         try await waitFor { !model.connecting && !model.transcript.messages.isEmpty }
         XCTAssertEqual(model.draft, "Cedar draft")

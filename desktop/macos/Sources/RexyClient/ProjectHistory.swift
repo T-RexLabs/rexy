@@ -34,8 +34,25 @@ public struct ProjectHistory: Codable, Equatable, Sendable {
     public var archived: Set<String> = []
     public var hidden: Set<String> = []
     public var removedFromSidebar: Bool?
+    private var draftDates: [String: Date]?
+    private var unread: [String: Set<String>]?
+
+    public func isUnread(_ id: String, connection: String) -> Bool {
+        unread?[connection]?.contains(id) == true
+    }
+
+    public mutating func setUnread(_ value: Bool, for id: String, connection: String) {
+        if value {
+            if unread == nil { unread = [:] }
+            unread?[connection, default: []].insert(id)
+        } else {
+            unread?[connection]?.remove(id)
+        }
+    }
 
     public mutating func forget(_ id: String, connection: String) {
+        draftDates?[id] = nil
+        setUnread(false, for: id, connection: connection)
         pending?[connection]?.incoming.removeAll { $0.id == id }
         pending?[connection]?.titles[id] = nil
         relocated?.remove(id)
@@ -131,6 +148,14 @@ public struct ProjectHistory: Codable, Equatable, Sendable {
         lastSession = active
         let key = connectionKey
         let live = Set(sessions.map(\.id))
+        // A new conversation has no server timestamp until the first message.
+        // Remember creation once so revisiting an older draft does not move it.
+        let undated = Set(sessions.filter { $0.activityMs == nil }.map(\.id))
+        draftDates = draftDates?.filter { undated.contains($0.key) }
+        if let active, undated.contains(active), previous[active] == nil, draftDates?[active] == nil {
+            if draftDates == nil { draftDates = [:] }
+            draftDates?[active] = Date()
+        }
         pending?[key]?.incoming.removeAll { live.contains($0.id) }
         let waiting = pending?[key]?.incoming ?? []
         let pendingTitles = pending?[key]?.titles
@@ -158,6 +183,11 @@ public struct ProjectHistory: Codable, Equatable, Sendable {
         let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let matches = rows.filter { relocated?.contains($0.id) != true && !hidden.contains($0.id) && archived.contains($0.id) == archive &&
             (term.isEmpty || matching.contains($0.id) || $0.name.localizedStandardContains(term)) }
-        return matches.filter { pinned.contains($0.id) } + matches.filter { !pinned.contains($0.id) }
+        let sorted = matches.sorted {
+            let left = $0.activity ?? draftDates?[$0.id] ?? .distantPast
+            let right = $1.activity ?? draftDates?[$1.id] ?? .distantPast
+            return left > right
+        }
+        return sorted.filter { pinned.contains($0.id) } + sorted.filter { !pinned.contains($0.id) }
     }
 }

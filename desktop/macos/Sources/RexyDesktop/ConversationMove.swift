@@ -272,12 +272,16 @@ extension DesktopModel {
                 destination.provider = item.provider
                 if destination.localOnly == nil { destination.localOnly = item.localOnly }
                 destination.receive(row, as: id)
+                if item.isUnread(source.id, connection: source.connection) {
+                    destination.setUnread(true, for: id, connection: source.connection)
+                }
                 if item.pinned.contains(source.id) { destination.pinned.insert(id) }
                 if item.archived.contains(source.id) { destination.archived.insert(id) }
                 transferDraft(source, to: target, id: id)
                 var updated = projects
                 if updated[source.url.path]?.relocated == nil { updated[source.url.path]?.relocated = [] }
                 updated[source.url.path]?.relocated?.insert(source.id)
+                updated[source.url.path]?.setUnread(false, for: source.id, connection: source.connection)
                 updated[source.url.path]?.pinned.remove(source.id)
                 updated[source.url.path]?.archived.remove(source.id)
                 updated[target.path] = destination

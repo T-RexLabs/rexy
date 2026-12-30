@@ -10,6 +10,7 @@ struct ConversationView: View {
     @FocusState private var composing: Bool
     @State private var positionedSession: String?
     @State private var restoredSelection: NSRange?
+    @Environment(\.controlActiveState) private var windowState
     @State private var following = true
     @State private var reading = false
     @State private var lastFrame: CGRect?
@@ -230,6 +231,10 @@ struct ConversationView: View {
                 }
             }
             .trackReading($reading)
+            .onChange(of: following && windowState == .key ? model.activeChat : nil, initial: true) {
+                model.readReplies(in: following && windowState == .key ? model.activeChat : nil)
+            }
+            .onDisappear { model.readReplies(in: nil) }
             .onChange(of: model.sending) {
                 if model.sending && !model.paused && model.providerFailure == nil { following = true }
             }

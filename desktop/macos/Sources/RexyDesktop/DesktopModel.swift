@@ -68,6 +68,7 @@ final class DesktopModel: ObservableObject {
     @Published var error: String?
     @Published var draft = ""
     @Published private(set) var waiting: [Workspace.WaitingMessage] = []
+    var readingChat: SidebarChat?
     @Published var work = [SidebarChat: ChatWork]()
     var monitors = [SidebarChat: Task<Void, Never>]()
     var backgroundServers = [SidebarChat: Workspace]()
@@ -943,6 +944,7 @@ final class DesktopModel: ObservableObject {
         recordHistory()
         refreshGit()
         stream = Task { [weak self] in
+            var replaying = true
             while !Task.isCancelled {
                 do {
                     guard let cursor = self?.transcript.cursor else { return }
@@ -951,6 +953,10 @@ final class DesktopModel: ObservableObject {
                     guard FileAccess(rawValue: page.mode ?? "") != nil else {
                         throw ClientError("Unknown file access for this conversation.")
                     }
+                    if !replaying, let chat = self?.activeChat {
+                        self?.receiveReplies(page.events, in: chat)
+                    }
+                    if !page.more { replaying = false }
                     if self?.tokenLimit != page.contextWindowTokens { self?.tokenLimit = page.contextWindowTokens }
                     if !page.more {
                         if self?.paused != (page.paused == true) { self?.paused = page.paused == true }
@@ -1495,11 +1501,21 @@ extension DesktopModel {
 
 extension DesktopModel {
     func deleteConversation(_ source: SidebarChat) {
-        guard !busy, let item = projects[source.url.path], item.connectionKey == source.connection,
-              item.rows.contains(where: { $0.id == source.id }), item.relocated?.contains(source.id) != true else { return }
-        let current = source.url == root && source.id == sessionID && source.connection == connectionKey
-        guard monitors[source] == nil, !current || (!disconnected && !generating && !stopping) else {
-            error = "Pause the request or reconnect before deleting this conversation."
+        deleteConversations([source])
+    }
+
+    func deleteConversations(_ sources: [SidebarChat]) {
+        guard !busy, let source = sources.first, let item = projects[source.url.path],
+              item.connectionKey == source.connection else { return }
+        let ids = Set(sources.map(\.id))
+        guard sources.allSatisfy({ $0.url == source.url && $0.connection == source.connection }),
+              ids.isSubset(of: item.rows.map(\.id)), ids.isDisjoint(with: item.relocated ?? []) else {
+            error = "The selection has changed. Select the conversations again."
+            return
+        }
+        let current = activeChat.map(sources.contains) == true
+        guard sources.allSatisfy({ monitors[$0] == nil }), !current || (!disconnected && !generating && !stopping) else {
+            error = "Pause the request or reconnect before deleting a conversation."
             return
         }
         guard !archiveUnreadable, checkpointDrafts() else {
@@ -1510,20 +1526,22 @@ extension DesktopModel {
         Task {
             defer { organizing = false }
             do {
-                let prior = try earlierChats(source.id, connection: source.connection)
                 var visits = [SidebarChat]()
-                for earlier in prior {
-                    if earlier.path == root?.path && earlier.id == sessionID && source.connection == connectionKey {
-                        throw ClientError("Close the original review before deleting this conversation.")
+                for source in sources {
+                    let prior = try earlierChats(source.id, connection: source.connection)
+                    for earlier in prior {
+                        if earlier.path == root?.path && earlier.id == sessionID && source.connection == connectionKey {
+                            throw ClientError("Close the original review before deleting this conversation.")
+                        }
+                        guard projects[earlier.path]?.relocated?.contains(earlier.id) == true else {
+                            throw ClientError("Rexy couldn’t verify the original conversation. Nothing was deleted.")
+                        }
+                        visits.append(SidebarChat(url: URL(fileURLWithPath: earlier.path, isDirectory: true),
+                                                  id: earlier.id, connection: source.connection))
                     }
-                    guard projects[earlier.path]?.relocated?.contains(earlier.id) == true else {
-                        throw ClientError("Rexy couldn’t verify the original conversation. Nothing was deleted.")
-                    }
-                    visits.append(SidebarChat(url: URL(fileURLWithPath: earlier.path, isDirectory: true),
-                                              id: earlier.id, connection: source.connection))
+                    if !item.isIncoming(source.id) { visits.append(source) }
                 }
-                if !item.isIncoming(source.id) { visits.append(source) }
-                let replacement = try await deletionReplacement(current: current, item: item)
+                let replacement = try await deletionReplacement(current: current, item: item, excluding: ids)
                 try await StoredMessages.delete(binary: serverURL(), sessions: sessionsDirectory(),
                     connection: source.connection, visits: visits.map { ($0.url.path, $0.id) })
                 if let replacement, let workspace {
@@ -1532,7 +1550,7 @@ extension DesktopModel {
                     tabs.shutDown()
                     activate(replacement, on: workspace)
                 }
-                if item.isIncoming(source.id) { visits.append(source) }
+                visits.append(contentsOf: sources.filter { item.isIncoming($0.id) })
                 for visit in visits {
                     takeOver(visit)
                     forgetVisit(visit)
@@ -1543,10 +1561,10 @@ extension DesktopModel {
         }
     }
 
-    private func deletionReplacement(current: Bool, item: ProjectHistory) async throws -> Initial? {
+    private func deletionReplacement(current: Bool, item: ProjectHistory, excluding ids: Set<String>) async throws -> Initial? {
         guard current else { return nil }
         guard let workspace else { throw ClientError("Reconnect before deleting the open conversation.") }
-        let next = item.visible(search: "", archive: false).first { $0.id != sessionID && !item.isIncoming($0.id) }
+        let next = item.visible(search: "", archive: false).first { !ids.contains($0.id) && !item.isIncoming($0.id) }
         return try await prepare(workspace, offline: offline, session: next?.id ?? UUID().uuidString,
                                  history: item, connection: activeConnection, project: root)
     }

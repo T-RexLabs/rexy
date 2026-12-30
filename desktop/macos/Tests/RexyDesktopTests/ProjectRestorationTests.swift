@@ -804,3 +804,40 @@ extension ProjectRestorationTests {
         XCTAssertTrue(history.isIncoming("destination"))
     }
 }
+
+extension ProjectRestorationTests {
+    @MainActor
+    func testBulkDeleteSkipsSelectedChatsWhenChoosingReplacement() async throws {
+        guard let path = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else {
+            throw XCTSkip("Set REXY_TEST_SERVER to the matching executable.")
+        }
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = DesktopModel(server: URL(fileURLWithPath: path), sessionsDirectory: root.appendingPathComponent("state"),
+                                 historyDefaults: defaults)
+        model.openProject(project, offline: true)
+        try await waitForProject(model)
+        let keep = try XCTUnwrap(model.activeChat)
+        model.draft = "Keep this draft"
+        model.startInCurrentProject()
+        try await waitForProject(model)
+        let first = try XCTUnwrap(model.activeChat)
+        model.draft = "First"
+        model.startInCurrentProject()
+        try await waitForProject(model)
+        let second = try XCTUnwrap(model.activeChat)
+        model.draft = "Second"
+        model.deleteConversations([first, second])
+        try await waitForProject(model)
+        XCTAssertEqual(model.activeChat, keep)
+        XCTAssertEqual(model.draft, "Keep this draft")
+        let remaining = try await model.workspace?.sessions()
+        let ids = try XCTUnwrap(remaining).map(\.id)
+        XCTAssertTrue(ids.contains(keep.id))
+        XCTAssertFalse(ids.contains(first.id))
+        XCTAssertFalse(ids.contains(second.id))
+        await model.workspace?.close()
+        model.tabs.shutDown()
+    }
+}

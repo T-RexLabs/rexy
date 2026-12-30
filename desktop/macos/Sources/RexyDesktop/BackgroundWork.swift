@@ -24,6 +24,18 @@ extension DesktopModel {
         return SidebarChat(url: root, id: sessionID, connection: connectionKey)
     }
 
+    func receiveReplies(_ events: [Event], in chat: SidebarChat) {
+        guard readingChat != chat, events.contains(where: { $0.kind == "assistant" && $0.text?.isEmpty == false }),
+              projects[chat.url.path]?.isUnread(chat.id, connection: chat.connection) == false else { return }
+        projects[chat.url.path]?.setUnread(true, for: chat.id, connection: chat.connection)
+    }
+
+    func readReplies(in chat: SidebarChat?) {
+        readingChat = chat
+        guard let chat, projects[chat.url.path]?.isUnread(chat.id, connection: chat.connection) == true else { return }
+        projects[chat.url.path]?.setUnread(false, for: chat.id, connection: chat.connection)
+    }
+
     func status(_ chat: SidebarChat) -> ChatWork? {
         guard chat == activeChat else { return work[chat] }
         if disconnected { return .disconnected }
@@ -77,6 +89,7 @@ extension DesktopModel {
                 while !Task.isCancelled {
                     let page = try await server.events(chat.id, after: cursor)
                     guard !Task.isCancelled, self != nil else { return }
+                    self?.receiveReplies(page.events, in: chat)
                     cursor = page.through
                     for event in page.events {
                         if event.kind == "suspended" { failed = event.reason != "provider_retry_scheduled" }
