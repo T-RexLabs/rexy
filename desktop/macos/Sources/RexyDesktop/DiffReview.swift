@@ -275,40 +275,28 @@ struct DiffReview: View {
     }
 
     @ViewBuilder private func previewAction(_ edit: EditSummary) -> some View {
-        if let source = model.previewTab(for: edit), case .browser(let browser) = source.content {
-            Button(browser.canReloadPreview ? "Reload preview" : "Open preview tab") {
+        if let source = model.previewTab(for: edit) {
+            Button("Show preview") {
                 guard model.previewTab(for: edit)?.id == source.id else { return }
-                model.tabs.reloadPreview(source.id)
+                model.tabs.showPreview(source.id)
             }
             .help(source.location)
-        } else if let tab = model.tabs.onlyBrowserTab, case .browser(let browser) = tab.content {
-            let reload = browser.canReloadPreview
-            let page = browser.webView.url
-            Button {
-                guard model.tabs.onlyBrowserTab?.id == tab.id,
-                      page == browser.webView.url, reload == browser.canReloadPreview else { return }
-                model.tabs.reloadPreview(tab.id)
-            } label: {
-                Text(reload ? "Reload \(tab.location)" : "Open browser tab")
-                    .lineLimit(1).truncationMode(.middle).frame(maxWidth: 168)
-            }
-            .help(reload ? "Reload the only open page · \(tab.title)" : "Open the browser without submitting its address")
+        } else if let tab = model.tabs.onlyBrowserTab {
+            Button("Show preview") { model.tabs.showPreview(tab.id) }
+                .help(tab.location)
         } else if model.tabs.browserTabs.isEmpty {
             Button("New Browser Tab") { model.newBrowser() }
         } else {
             Menu("Choose preview…") {
                 ForEach(Array(model.tabs.browserTabs.enumerated()), id: \.element.id) { index, tab in
-                    if case .browser(let browser) = tab.content {
-                        let action = browser.canReloadPreview ? "Reload" : "Open tab"
-                        let title = tab.location == tab.title ? tab.title : tab.title + " · " + tab.location
-                        Button("\(action) \(index + 1) · \(title)") { model.tabs.reloadPreview(tab.id) }
-                    }
+                    let title = tab.location == tab.title ? tab.title : tab.title + " · " + tab.location
+                    Button("Show \(index + 1) · \(title)") { model.tabs.showPreview(tab.id) }
                 }
                 Divider()
                 Button("New Browser Tab") { model.newBrowser() }
             }
             .fixedSize()
-            .help("Choose the browser tab to open or reload")
+            .help("Choose the browser tab to show")
         }
     }
 }

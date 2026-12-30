@@ -234,3 +234,31 @@ a scrollable test page and live ChatGPT in two standalone chats.
 The browser measures direct siblings in groups of up to 100 children. The
 preview does not solve general CSS layout or resolve conflicting explicit
 moves. Only the selected changes and their spacing instructions go to chat.
+
+## Live preview and visual comparison
+
+Checked the signed macOS app with a disposable local trail page and ChatGPT
+using gpt-6.3-astra. The page had a viewport-height introduction followed by
+a heading, link and input. Only the test project received file edits.
+
+- **32.** Switching to Changes and back initially moved the scroll indicator
+  from 51.62% to 33.38% even without an edit. The web view now keeps its
+  measured frame during tab changes. At 727 × 737 the indicator stayed at
+  49.74% through tab switches, a background undo and a live heading edit.
+- **41.** The first edit changed the heading. The second changed the link
+  label and color. The centered divider hid the change on the left. Side by
+  side now shows both links immediately. Checked the original and previous
+  images, divider drag and arrow keys. Cleared the pair and confirmed a new
+  comparison appeared for the third edit, “Alpine loop”.
+- **42.** Undo and redo worked at 375 × 737. Comparing with the desktop
+  original identified the different sizes and withheld the divider.
+- **43.** A warning above the page initially resized it. The overlay kept the
+  same position. Cancel kept the typed value. Leaving annotation mode allowed
+  a deferred reload. With the server stopped the file changed on disk and
+  the page failed to load. After restart, Retry preview restored the page at
+  the same position without applying the edit again.
+
+The tab holds a bounded set of viewport images. History advances on observed
+applications. Edits received together can share one comparison. This check
+used a static local HTTP server. It does not establish when a framework has
+finished an asynchronous rebuild or whether an HTTP 200 page is correct.

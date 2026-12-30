@@ -606,7 +606,7 @@ final class WorkspaceTabsTests: XCTestCase {
         XCTAssertEqual(model.review.linkedEdits(for: request.sequence), [rejected])
         let target = try XCTUnwrap(model.previewTab(for: applied))
         XCTAssertEqual(target.id, sourceTab.id)
-        model.tabs.reloadPreview(target.id)
+        model.tabs.showPreview(target.id)
         XCTAssertEqual(model.tabs.active.id, sourceTab.id)
         model.tabs.close(sourceTab)
         XCTAssertNil(model.previewTab(for: applied))
@@ -678,7 +678,7 @@ extension WorkspaceTabsTests {
         XCTAssertEqual(tabs.previewTab(for: "different")?.id, firstNote.tabID)
         tabs.show(.changes)
         second.address = "localhost:48732/in-progress"
-        tabs.reloadPreview(source.id)
+        tabs.showPreview(source.id)
         XCTAssertEqual(tabs.active.id, source.id)
         XCTAssertEqual(second.address, "localhost:48732/in-progress")
         XCTAssertFalse(second.webView.isLoading)

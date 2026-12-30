@@ -1123,6 +1123,7 @@ final class DesktopModel: ObservableObject {
     func decide(_ snapshot: ReviewedEdit, approve: Bool) async {
         guard !disconnected, let workspace, snapshot.session == sessionID, !connecting, !sending,
               review.canDecide(snapshot, approve: approve) else { return }
+        if approve { tabs.prepareProjectPreview(origin: previewURL) }
         await review.decide(snapshot, approve: approve, on: workspace)
         observeApplications()
         refreshGit()
@@ -1165,6 +1166,7 @@ final class DesktopModel: ObservableObject {
     func undoEdit(_ target: UndoTarget) {
         guard canUndoEdit, let sessionID, let workspace else { return }
         let review = review
+        tabs.prepareProjectPreview(origin: previewURL)
         review.reversing = true
         error = nil
         Task {
@@ -1407,6 +1409,7 @@ final class DesktopModel: ObservableObject {
             messageLocation = nil
             newTurn = UUID()
         }
+        if review.access == .editFiles { tabs.prepareProjectPreview(origin: previewURL) }
         pending = prompt
         sending = true
         steering = interruptReply
@@ -1445,6 +1448,10 @@ final class DesktopModel: ObservableObject {
                             browser.picking = false
                         }
                     }
+                }
+                if review.access == .editFiles && submitted.contains(where: { $0.selection?.unit == .css }) {
+                    // The draft preview has now been removed from the live DOM.
+                    tabs.prepareProjectPreview(origin: previewURL)
                 }
                 if redirect {
                     // Admission is durable even if the wake-up fails. Never submit the correction twice.

@@ -121,10 +121,10 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | ID | I want to… | Task |
 | --- | --- | --- |
 | 12 | Know what actually changed. | Accept one suggestion, decline another and check the result against the source. |
-| 32 | Stay in place as the page updates. | Refine a section halfway down the page and check it without navigating back. |
-| 41 | See the difference. | Compare the original page with today's result. Point out what changed in the last request alone. |
-| 42 | Check another screen size. | Find out whether the new heading and button still fit on a phone. Return to desktop size. |
-| 43 | Recognize an outdated preview. | The source changed but the page looks the same. Find the cause and recover without losing a half-filled form. |
+| 32 | Stay in place after an edit. | Change a heading halfway down the page. Return from review, undo and redo without losing the section, tab or draft. |
+| 41 | See what changed. | Make two refinements without preparing a screenshot. Compare the latest result with the original and with the previous version. Return to the live page. |
+| 42 | Check another screen size. | Check the heading and link on a phone and return to desktop. Tell which viewport a comparison represents and whether the two views line up. |
+| 43 | Recover an outdated preview. | Type in a form before a change. See why the page stayed open. Decide when to reload. Recover from a broken server without applying the change twice. |
 | 27 | Understand the combined result. | After several refinements, explain what this chat changed overall and find the intermediate wording. |
 | 28 | Undo a refinement. | Go back one version, bring the newer one back and check it tomorrow. |
 | 36 | Undo one whole request. | Take back the last request that changed both wording and styling. Keep your earlier changes. |

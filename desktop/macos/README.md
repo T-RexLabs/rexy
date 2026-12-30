@@ -174,9 +174,28 @@ Choose **Changes** in the workspace picker and then **Summary** to compare each 
 - **Ask before editing** stages the reversal for review. A reversal that removes a file always needs approval. **Read only** allows inspection.
 - If the file or Git checkout has changed, Rexy can refuse the action. Refresh the comparison and inspect the current file. When another edit interrupts a file’s recorded history, review the individual diffs.
 
-A loaded local project preview refreshes after an applied edit, including undo and redo. Set the project preview from the browser address menu or send a page annotation. Rexy preserves the active tab and attempts to restore the page scroll position. Automatic refresh is limited to loopback GET pages. Rexy remembers the exact annotated local page when saving tabs without a query or fragment. Reopen the address to resume automatic refresh. Navigation to another page or moving projects clears this link. If page input, a frame, a draft address or an active annotation prevents automatic refresh, a notice appears. Save any input before reloading manually.
+A loaded local project preview refreshes after an applied edit, undo or redo.
+Set it from the browser address menu or send a page annotation. Only linked
+loopback GET pages refresh automatically. Rexy keeps the active tab and tries
+to restore the scroll position. A saved local address without a query or
+fragment can resume this link after you open it. Leaving the page or changing
+projects clears the association.
 
-To compare the rendered page, open the viewport menu at the bottom of the browser and choose **Capture viewport for comparison** before the edit. After the page updates, choose **Compare with captured viewport**. The tab keeps one image in memory while you review changes. Rexy does not send this image to the model. Choose **Clear capture** to discard it. Leaving the page or closing the tab also clears it.
+Choose **Compare** below the page to see the last change side by side. After
+another edit, switch between **Last change** and **Original**. When the size,
+zoom and scroll position match, choose **Divider** and drag it or use the
+arrow keys. The images show the captured viewport, even if you have since
+scrolled. To compare a specific state, use the camera menu and **Capture
+viewport for comparison**, then compare **Captured** with the current page.
+These images stay in tab memory and are never attached to chat. Use **Clear
+comparison**, navigate away or close the tab to discard them.
+
+If the page has unsaved input, an embedded frame, annotations or a draft
+address, check **Out of date**. Finish your work before confirming **Reload**.
+For a submitted form, open the address again. If the preview server failed,
+restart it and choose **Retry preview**. This only reads the page again.
+Check both the files and the rendered result. A successful load can still
+show a development server error page.
 
 ## Review an annotation
 
@@ -197,7 +216,7 @@ Line comments identify their proposal, file and line. Click the chip to return t
 3. To exercise the flow offline, open a project with an existing CSS file, drag a web element, attach that single move and choose **Propose changes**. Select the stylesheet and enter a selector such as `.headline`. The offline test provider reads its revision and proposes an appended CSS translate rule. This example does not infer a selector or compile arbitrary notes. Check that the selector only affects the intended elements and that the stylesheet is loaded.
 4. When review is closed, choose **Review** beside the proposal number and filename in chat. For several pending proposals, choose **Review changes** or open one from its reply. **Changes → Edits** shows the selected diff and line numbers. When there are several edits, open the number above the diff to compare paths, status and sample text. Choose a number to switch edits. Open **Edit details** beside the status to see or copy the full digest. Switch between Unified and Split. Unified wraps long lines by default. Choose **Wrap lines** to toggle wrapping. Select the filename above the diff to open an available project file on disk. Hover over a line or use keyboard focus to reveal its comment button. Use the button to attach a comment with the digest, line and excerpt. Comments enter the composer and leave the approval decision open. One proposal may cover several files. **Reject** leaves the files alone. With a live provider, choose **Request revision** to ask for a separate diff. For applied changes, Rexy asks the provider to read the current file and preserve any later changes. The revision includes comments on this proposal. Select **Include chat draft** to also send the draft and other attachments. Otherwise, they stay in chat. Check **Preview request** before sending. Cancel keeps revision feedback with that proposal while the conversation stays open. Rexy keeps the original decision and lists each new diff separately for approval. The card after the reply shows the current decision, even if the original reply refers to a pending proposal. The **Apply** button names the proposal number and authorizes the whole proposal. The ordinary local diff viewer remains read-only.
 5. The ledger reports **Applied**, **Rejected**, **Out of date** or **Check workspace**. For a changed base, inspect the current files and request a new proposal. For interrupted writes, inspect all affected files. If the decision response was lost, refresh the status before deciding again. Reopen the conversation to recover recent proposals. After reconnecting, use the diff on the current connection to make your decision.
-6. On an applied diff, **Applied** identifies the result of that edit. **Next pending** cycles through the other pending diffs. When you request a revision, the parent stays selected until the new diff arrives. The preview action stays available while another proposal waits for approval. **Reload preview** returns to the page that supplied the annotation and revalidates resources such as stylesheets. Rexy uses the link between the proposal and its message to identify the page. Tab and page identifiers stay local. If the source page is unknown, Rexy offers the single open tab by name or **Choose preview** for several tabs. A restored address waits for **Open Address**. If no browser tab is open, choose **New Browser Tab**. **Open preview tab** keeps any unsubmitted address text. Verify the result independently.
+6. On an applied diff, **Applied** identifies the result of that edit. **Next pending** cycles through the other pending diffs. When you request a revision, the parent stays selected until the new diff arrives. The preview action stays available while another proposal waits for approval. **Show preview** returns to the page that supplied the annotation without reloading it. Rexy uses the link between the proposal and its message to identify the page. Tab and page identifiers stay local. If the source page is unknown, Rexy offers the single open tab or **Choose preview** for several tabs. A restored address waits for **Open Address**. If no browser tab is open, choose **New Browser Tab**. **Show preview** keeps any unsubmitted address text. Verify the result independently.
 
 ## Shortcuts
 

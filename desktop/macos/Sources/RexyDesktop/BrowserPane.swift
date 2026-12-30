@@ -4,8 +4,22 @@ import WebKit
 
 private struct WebContent: NSViewRepresentable {
     let webView: WKWebView
-    func makeNSView(context: Context) -> WKWebView { webView }
-    func updateNSView(_ view: WKWebView, context: Context) {}
+    let size: CGSize
+
+    // SwiftUI can briefly shrink the host when it switches tabs. Resizing a page
+    // with viewport-relative heights then changes WebKit's scroll position.
+    func makeNSView(context: Context) -> NSView {
+        let host = NSView()
+        host.autoresizesSubviews = false
+        host.addSubview(webView)
+        return host
+    }
+
+    func updateNSView(_ host: NSView, context: Context) {
+        if size.width > 0, size.height > 0, webView.frame.size != size {
+            webView.frame = CGRect(origin: .zero, size: size)
+        }
+    }
 }
 
 struct BrowserPane: View {
@@ -25,18 +39,6 @@ struct BrowserPane: View {
                 .overlay(alignment: .bottomLeading) {
                     if browser.loading { ProgressView(value: browser.progress).progressViewStyle(.linear) }
                 }
-            if let notice = browser.refreshNotice, browser.issue == nil {
-                HStack {
-                    Label(notice, systemImage: "arrow.clockwise")
-                    Spacer()
-                    Button { browser.refreshNotice = nil } label: { Image(systemName: "xmark") }
-                        .iconControl("Dismiss preview notice")
-                }
-                .font(FlightDeck.TypeScale.secondary)
-                .foregroundStyle(FlightDeck.warning)
-                .buttonStyle(.plain)
-                .padding(8)
-            }
             if browser.pageLoaded, let issue = browser.issue {
                 HStack {
                     Text(issue).lineLimit(2)
@@ -50,9 +52,12 @@ struct BrowserPane: View {
             }
             Hairline()
             ZStack {
-                WebContent(webView: browser.webView)
-                    .allowsHitTesting(!browser.annotating)
-                    .accessibilityHidden(browser.annotating)
+                GeometryReader { proxy in
+                    WebContent(webView: browser.webView, size: proxy.size)
+                        .id(tabID)
+                        .allowsHitTesting(!browser.annotating)
+                        .accessibilityHidden(browser.annotating)
+                }
                 if !browser.pageLoaded {
                     if browser.loading {
                         VStack {
@@ -80,6 +85,8 @@ struct BrowserPane: View {
                                     browser.navigate()
                                 }
                                 cancelRecovery
+                            } else if browser.canRetryPreview {
+                                Button("Retry preview") { browser.retryPreview() }
                             } else if hasAddress {
                                 Button(browser.issue == nil ? "Open Address" : "Try Again") { browser.navigate() }
                             }
@@ -105,6 +112,7 @@ struct BrowserPane: View {
             .frame(maxWidth: browser.width.limit)
             .frame(maxWidth: .infinity)
             .background(FlightDeck.background)
+            .overlay(alignment: .top) { previewNotice }
             Hairline()
             footer.disabled(browser.noteEditor != nil || savedNote != nil)
         }
@@ -132,22 +140,33 @@ struct BrowserPane: View {
             browser.endReselection()
             browser.previewDrag(nil)
         }
-        .sheet(isPresented: $compare) {
-            VStack {
-                HStack {
-                    if let reference = browser.comparison {
-                        VStack {
-                            Text("Captured")
-                            Image(nsImage: reference).resizable().scaledToFit()
-                        }.frame(maxWidth: .infinity)
-                    }
-                    VStack {
-                        Text("Current")
-                        ComparisonSnapshot(browser: browser)
-                    }.frame(maxWidth: .infinity)
+        .sheet(isPresented: $compare) { PreviewComparison(browser: browser) }
+        .alert("Reload this page?", isPresented: $browser.confirmRefresh) {
+            Button("Cancel", role: .cancel) {}
+            Button("Reload", role: .destructive) { browser.reloadDeferred() }
+        } message: {
+            Text("Unsaved input on this page will be lost. Chat drafts and attached notes will stay in place.")
+        }
+    }
+
+    @ViewBuilder private var previewNotice: some View {
+        if let notice = browser.refreshNotice, browser.issue == nil {
+            HStack {
+                Label(notice, systemImage: "arrow.clockwise")
+                Spacer()
+                if browser.needsRefresh, browser.canUpdatePreview {
+                    Button("Reload") { browser.reload() }
+                        .buttonStyle(.bordered)
                 }
-                Button("Done") { compare = false }.keyboardShortcut(.cancelAction)
-            }.padding().frame(width: 840, height: 500)
+                Button { browser.refreshNotice = nil } label: { Image(systemName: "xmark") }
+                    .iconControl("Dismiss preview notice")
+            }
+            .font(FlightDeck.TypeScale.secondary)
+            .foregroundStyle(FlightDeck.warning)
+            .buttonStyle(.plain)
+            .padding(8)
+            .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
+            .padding(8)
         }
     }
 
@@ -162,7 +181,8 @@ struct BrowserPane: View {
             Button { browser.webView.goForward() } label: { Image(systemName: "chevron.right").frame(width: 27, height: 30) }
                 .disabled(!browser.canGoForward).iconControl("Forward")
             Button {
-                if browser.loading { browser.stopLoading() } else { browser.reload() }
+                if browser.loading { browser.stopLoading() }
+                else { browser.reload() }
             } label: { Image(systemName: browser.loading ? "xmark" : "arrow.clockwise").frame(width: 27, height: 30) }
                 .disabled(!browser.loading && !browser.pageLoaded)
                 .iconControl(browser.loading ? "Stop loading" : "Reload")
@@ -279,17 +299,38 @@ struct BrowserPane: View {
         .background(FlightDeck.panel.opacity(0.44))
     }
 
+    @ViewBuilder private var previewControls: some View {
+        if browser.updatingPreview {
+            ProgressView().controlSize(.small).accessibilityLabel("Updating preview")
+        } else if browser.needsRefresh && browser.pageLoaded {
+            Button("Out of date") { browser.reload() }
+                .foregroundStyle(FlightDeck.warning)
+                .buttonStyle(.plain)
+        } else if browser.pageLoaded {
+            if browser.comparison != nil {
+                Button { compare = true } label: {
+                    Label("Compare", systemImage: "rectangle.split.2x1")
+                        .fixedSize().frame(height: 28).contentShape(Rectangle())
+                }
+                .buttonStyle(ControlStyle())
+                .foregroundStyle(FlightDeck.accent)
+                .help("Compare the rendered page before and after the change")
+            }
+            Menu {
+                Button("Capture viewport for comparison") { browser.captureComparison() }
+                if browser.comparison != nil {
+                    Button("Clear comparison") { browser.clearComparison() }
+                }
+            } label: { Image(systemName: "camera") }
+            .menuIndicator(.hidden).fixedSize()
+            .accessibilityLabel("Viewport capture")
+            .help("Keep a reference image in this tab")
+        }
+    }
+
     private var footer: some View {
         HStack {
             Menu {
-                Button("Capture viewport for comparison") {
-                    browser.captureComparison()
-                }
-                .disabled(!browser.pageLoaded || browser.loading)
-                if browser.comparison != nil {
-                    Button("Compare with captured viewport") { compare = true }
-                    Button("Clear capture") { browser.clearComparison() }
-                }
                 Picker("Viewport", selection: $browser.width) {
                     ForEach(PreviewWidth.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
@@ -297,6 +338,7 @@ struct BrowserPane: View {
                 Label(browser.width.rawValue, systemImage: browser.width.symbol)
             }
             .fixedSize()
+            if !browser.annotating { previewControls }
             Spacer()
             if browser.annotating, let selection = browser.history.current {
                 if let info = browser.layout, !selection.isRegion {
@@ -370,17 +412,4 @@ struct BrowserPane: View {
         .frame(height: FlightDeck.Spacing.footer)
     }
 
-}
-
-private struct ComparisonSnapshot: View {
-    let browser: BrowserModel
-    @State private var snapshot: NSImage?
-    var body: some View {
-        Group {
-            if let snapshot { Image(nsImage: snapshot).resizable().scaledToFit() }
-            else { Text("Current viewport unavailable") }
-        }
-        .frame(maxWidth: .infinity)
-        .onAppear { browser.webView.takeSnapshot(with: nil) { image, _ in snapshot = image } }
-    }
 }

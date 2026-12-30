@@ -1,0 +1,159 @@
+import AppKit
+import RexyClient
+import WebKit
+import XCTest
+@testable import RexyDesktop
+
+@MainActor
+final class PreviewTests: XCTestCase {
+    private func waitFor(_ condition: () -> Bool, line: UInt = #line) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(8)
+        while !condition() {
+            if clock.now >= deadline {
+                XCTFail("Preview timed out", line: line)
+                throw ClientError("Preview timed out at line \(line)")
+            }
+            try await Task.sleep(for: .milliseconds(30))
+        }
+    }
+
+    private func withPage(_ check: (BrowserModel, URL) async throws -> Void) async throws {
+        _ = NSApplication.shared
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try "First".write(to: file, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let server = Process()
+        server.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        // WebKit can preconnect. An idle socket must not block a second request.
+        server.arguments = ["-u", "-c", """
+            from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+            import sys, pathlib
+            class Page(BaseHTTPRequestHandler):
+                def do_POST(self):
+                    self.rfile.read(int(self.headers['Content-Length']))
+                    self.page('Submitted')
+                def do_GET(self):
+                    self.page(pathlib.Path(sys.argv[1]).read_text())
+                def page(self, title):
+                    data = (f'<!doctype html><title>{title}</title><body style="height:280vh">'
+                            '<form method="post" action="/submit"><input name="q" value="test"></form>').encode()
+                    self.send_response(500 if title == 'broken' else 200)
+                    self.send_header('Content-Type', 'text/html')
+                    self.send_header('Content-Length', str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                def log_message(self, *args): pass
+            server = ThreadingHTTPServer(('127.0.0.1', 0), Page)
+            print(server.server_port)
+            server.serve_forever()
+            """, file.path]
+        let pipe = Pipe()
+        server.standardOutput = pipe
+        try server.run()
+        defer { server.terminate(); server.waitUntilExit() }
+        let port = String(decoding: pipe.fileHandleForReading.availableData, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let browser = BrowserModel(store: .nonPersistent(), recentSites: RecentSites(defaults: defaults))
+        defer { browser.close() }
+        browser.webView.frame = CGRect(x: 0, y: 0, width: 640, height: 480)
+        browser.address = "http://127.0.0.1:\(try XCTUnwrap(Int(port)))/page"
+        browser.navigate()
+        try await waitFor { browser.pageLoaded }
+        _ = try await browser.webView.evaluateJavaScript("scrollTo(0,320)")
+        try await check(browser, file)
+    }
+
+    func testAppliedHistoryAndFailureRecovery() async throws {
+        try await withPage { browser, file in
+            let history = browser.historyImages
+            browser.prepareComparison()
+            try "Second".write(to: file, atomically: true, encoding: .utf8)
+            browser.refreshAfterEdit()
+            try await waitFor { !browser.updatingPreview }
+            let original = try XCTUnwrap(history.original)
+            XCTAssertEqual(original.id, history.previous?.id)
+            XCTAssertEqual(original.position.scroll.y, 320)
+            XCTAssertTrue(original.position.aligns(with: try XCTUnwrap(history.latest).position))
+            XCTAssertEqual(browser.webView.title, "Second")
+            browser.prepareComparison()
+            try "broken".write(to: file, atomically: true, encoding: .utf8)
+            browser.refreshAfterEdit()
+            try await waitFor { browser.canRetryPreview && !browser.loading }
+            XCTAssertTrue(browser.issue?.contains("500") == true)
+            XCTAssertEqual(history.previous?.id, original.id)
+            try "Third".write(to: file, atomically: true, encoding: .utf8)
+            browser.retryPreview()
+            try await waitFor { !browser.updatingPreview }
+            XCTAssertEqual(browser.webView.title, "Third")
+            XCTAssertEqual(history.original?.id, original.id)
+            XCTAssertNotEqual(try XCTUnwrap(history.previous).id, original.id)
+            XCTAssertEqual(history.latest?.position.scroll.y, 320)
+            XCTAssertFalse(browser.needsRefresh)
+            browser.prepareComparison()
+            browser.unlinkPreview()
+            XCTAssertNil(history.original)
+            XCTAssertNil(history.latest)
+            XCTAssertNil(browser.comparison)
+        }
+    }
+
+    func testRefreshProtectsDraftAddressNotesAndFormEvenOnKeyboardReload() async throws {
+        try await withPage { browser, file in
+            let address = browser.address
+            browser.address = "unfinished"
+            browser.refreshAfterEdit()
+            XCTAssertTrue(browser.needsRefresh)
+            XCTAssertEqual(browser.address, "unfinished")
+            browser.address = address
+            browser.refreshAfterEdit(hasNotes: true)
+            XCTAssertTrue(browser.refreshNotice?.contains("annotations") == true)
+            _ = try await browser.webView.evaluateJavaScript("""
+                const field = document.querySelector('input')
+                field.value = 'draft'
+                field.dispatchEvent(new Event('input'))
+                """)
+            try "Changed".write(to: file, atomically: true, encoding: .utf8)
+            browser.refreshAfterEdit()
+            try await waitFor { !browser.updatingPreview }
+            browser.reload()
+            XCTAssertTrue(browser.confirmRefresh)
+            browser.confirmRefresh = false
+            let value = try await browser.webView.evaluateJavaScript("document.querySelector('input').value")
+            XCTAssertEqual(value as? String, "draft")
+            XCTAssertEqual(browser.webView.title, "First")
+            browser.reloadDeferred()
+            try await waitFor { browser.pageLoaded && !browser.needsRefresh && !browser.updatingPreview }
+            XCTAssertEqual(browser.webView.title, "Changed")
+            XCTAssertNil(browser.historyImages.previous)
+        }
+    }
+
+    func testFormSubmissionIsNeverReplayedByRefresh() async throws {
+        try await withPage { browser, _ in
+            _ = try await browser.webView.evaluateJavaScript("document.forms[0].submit()")
+            try await waitFor { browser.pageLoaded && browser.webView.title == "Submitted" }
+            XCTAssertEqual(browser.webView.url?.path, "/submit")
+            browser.refreshAfterEdit()
+            XCTAssertTrue(browser.needsRefresh)
+            XCTAssertFalse(browser.canUpdatePreview)
+            browser.reload()
+            XCTAssertFalse(browser.confirmRefresh)
+            XCTAssertFalse(browser.updatingPreview)
+            XCTAssertTrue(browser.refreshNotice?.contains("resubmitting") == true)
+        }
+    }
+
+    func testOverlayRequiresMatchingScaleViewportAndPosition() {
+        func position(_ width: CGFloat = 600, zoom: CGFloat = 1, y: CGFloat = 0) -> PreviewPosition {
+            PreviewPosition(scroll: CGPoint(x: 0, y: y), size: CGSize(width: width, height: 500),
+                            zoom: zoom, protected: false)
+        }
+        XCTAssertFalse(position().aligns(with: position(375)))
+        XCTAssertFalse(position().aligns(with: position(zoom: 1.5)))
+        XCTAssertFalse(position().aligns(with: position(y: 100)))
+    }
+}

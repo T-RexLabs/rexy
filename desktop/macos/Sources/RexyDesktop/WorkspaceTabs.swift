@@ -164,24 +164,29 @@ final class WorkspaceTabs {
         }
     }
 
-    func refreshProjectPreview(origin: URL?, notes: [Annotation]) {
+    private func projectPreviews(origin: URL?, perform: (WorkspaceTab, BrowserModel) -> Void) {
         for tab in browserTabs {
-            guard case .browser(let browser) = tab.content,
-                  let url = browser.webView.url,
-                  browser.localPreview == url || !browser.previewRequests.isEmpty || (origin != nil && RecentSites.origin(url) == origin?.absoluteString)
-            else { continue }
+            guard case .browser(let browser) = tab.content, let url = browser.webView.url,
+                  browser.localPreview == url || !browser.previewRequests.isEmpty ||
+                  (origin != nil && RecentSites.origin(url) == origin?.absoluteString) else { continue }
+            perform(tab, browser)
+        }
+    }
+
+    func prepareProjectPreview(origin: URL?) {
+        projectPreviews(origin: origin) { _, browser in browser.prepareComparison() }
+    }
+
+    func refreshProjectPreview(origin: URL?, notes: [Annotation]) {
+        projectPreviews(origin: origin) { tab, browser in
             browser.refreshAfterEdit(hasNotes: notes.contains { $0.tabID == tab.id })
         }
     }
 
-    func reloadPreview(_ id: UUID) {
+    func showPreview(_ id: UUID) {
         guard let tab = items.first(where: { $0.id == id }), case .browser(let browser) = tab.content else { return }
         select(tab)
-        if browser.canReloadPreview {
-            browser.reload()
-        } else {
-            focusAddress = UUID()
-        }
+        if !browser.pageLoaded && !browser.loading && !browser.canRetryPreview { focusAddress = UUID() }
     }
 
     func reorder(_ source: UUID, to target: UUID) {
