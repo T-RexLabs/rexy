@@ -188,7 +188,8 @@ extension DesktopModel {
         let current = try store.collections().filter { enabled.contains($0.id) }
         guard current == index.groups, selectedSources(in: chat) == index.selection, matches.allSatisfy({ match in
             guard let item = store.entry(match.id) else { return false }
-            return item.saved == match.item.saved && item.text == match.item.text && item.name == match.item.name
+            return item.saved == match.item.saved && item.page?.revision == match.item.page?.revision
+                && item.text == match.item.text && item.name == match.item.name
         }) else {
             refreshKnowledge()
             throw ClientError("Library sources changed. Check the updated excerpts before sending.")

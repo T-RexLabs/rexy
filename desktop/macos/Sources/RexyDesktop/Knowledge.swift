@@ -21,13 +21,19 @@ extension LibraryStore {
     private var catalogURL: URL { folder.appendingPathComponent("collections.json") }
 
     func collections() throws -> [KnowledgeCollection] {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        try prepare()
         guard FileManager.default.fileExists(atPath: catalogURL.path) else { return [] }
-        let records = try JSONDecoder().decode([KnowledgeCollection].self, from: Data(contentsOf: catalogURL))
+        let records = try JSONDecoder().decode([KnowledgeCollection].self, from: Self.read(catalogURL, limit: 16 << 20))
         guard Set(records.map(\.id)).count == records.count else { throw ClientError("Duplicate collection identity.") }
         return records
     }
 
     func writeCollections(_ records: [KnowledgeCollection]) throws {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        try prepare()
         var names = Set<String>()
         for record in records {
             let name = record.name.trimmingCharacters(in: .whitespacesAndNewlines)

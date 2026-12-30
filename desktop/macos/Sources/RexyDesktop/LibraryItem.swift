@@ -30,6 +30,7 @@ struct LibraryItem: Identifiable, Codable, Sendable {
     var text: String
     var saved: Date?
     var modified: Date?
+    var page: PageProperties?
     var isNote: Bool { origin.hasPrefix("local-note/") }
 
     static func note(_ name: String, text: String = "") -> Self {
@@ -155,84 +156,83 @@ struct LibraryPassages {
 
 /// Only explicit saves get independent storage. Linked entries come from visible server history.
 struct LibraryStore: Sendable {
-    let folder: URL
+    let legacy: URL
+    var folder: URL { legacy.appendingPathComponent("Portable") }
+    var pages: URL { folder.appendingPathComponent("Pages") }
+    var assets: URL { pages.appendingPathComponent("assets") }
+    static let lock = NSRecursiveLock()
 
     init(sessions: URL, connection: String) {
         let scope = SHA256.hash(data: Data(connection.utf8)).map { String(format: "%02x", $0) }.joined()
-        folder = sessions.appendingPathComponent("Library").appendingPathComponent(scope)
+        legacy = sessions.appendingPathComponent("Library").appendingPathComponent(scope)
     }
 
-    private func directory(_ item: LibraryItem) -> URL { folder.appendingPathComponent(item.digest) }
+    func directory(_ item: LibraryItem) -> URL { folder.appendingPathComponent(item.digest) }
 
     func entry(_ digest: String) -> LibraryItem? {
-        guard digest.count == 64, digest.allSatisfy(\.isHexDigit) else { return nil }
-        let url = folder.appendingPathComponent(digest)
-        let metadata = url.appendingPathComponent("item.json")
-        guard (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false,
-              (try? metadata.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false,
-              let data = try? Data(contentsOf: metadata),
-              let item = try? JSONDecoder().decode(LibraryItem.self, from: data),
-              item.saved != nil, item.digest == url.lastPathComponent else { return nil }
-        return item
+        try? Self.lock.withLock {
+            try prepare()
+            return try readItem(digest, from: folder)
+        }
     }
 
     func entries() throws -> (items: [LibraryItem], incomplete: Bool) {
-        let files = FileManager.default
-        guard files.fileExists(atPath: folder.path) else { return ([], false) }
-        let urls = try files.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isSymbolicLinkKey],
-                                                options: .skipsHiddenFiles)
-        var incomplete = false
-        let items = urls.compactMap { url -> LibraryItem? in
-            guard url.lastPathComponent.count == 64, url.lastPathComponent.allSatisfy(\.isHexDigit) else { return nil }
-            guard let item = entry(url.lastPathComponent) else {
-                incomplete = true
-                return nil
+        try Self.lock.withLock {
+            try prepare()
+            var items = [LibraryItem]()
+            var incomplete = false
+            for key in try keys(in: folder) {
+                if let item = try? readItem(key, from: folder) { items.append(item) }
+                else { incomplete = true }
             }
-            return item
-        }.sorted { ($0.saved ?? .distantPast) > ($1.saved ?? .distantPast) }
-        return (items, incomplete)
+            return (items.sorted { ($0.saved ?? .distantPast) > ($1.saved ?? .distantPast) }, incomplete)
+        }
     }
 
-    func save(_ item: LibraryItem, image: String?) throws -> LibraryItem {
-        let files = FileManager.default
-        let destination = directory(item)
-        guard !files.fileExists(atPath: destination.path) else { throw ClientError("Already saved in Library.") }
-        let staging = folder.appendingPathComponent("." + UUID().uuidString)
-        try files.createDirectory(at: staging, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        defer { try? files.removeItem(at: staging) }
-        var copy = item
-        copy.saved = Date()
-        if item.kind == .image {
-            guard let image else { throw ClientError("The original image is unavailable.") }
-            try Data(image.utf8).write(to: staging.appendingPathComponent("image"))
+    func save(_ item: LibraryItem, image: String?, source: MarkdownPage? = nil) throws -> LibraryItem {
+        try Self.lock.withLock {
+            try prepare()
+            var copy = item
+            copy.saved = Date()
+            return try insert(copy, image: image, source: source, in: folder)
         }
-        try JSONEncoder().encode(copy).write(to: staging.appendingPathComponent("item.json"))
-        try files.moveItem(at: staging, to: destination)
-        return copy
+    }
+
+    func importFile(_ file: FileSnapshot) throws -> LibraryItem {
+        var item = try LibraryItem.imported(file)
+        if file.kind == "Text", ["md", "markdown"].contains((item.name as NSString).pathExtension.lowercased()) {
+            let source = try MarkdownPage(Data(item.text.utf8))
+            try source.read(into: &item, importing: true)
+            return try save(item, image: nil, source: source)
+        }
+        return try save(item, image: file.fixed?.image)
     }
 
     func image(_ item: LibraryItem) throws -> String {
-        let url = directory(item).appendingPathComponent("image")
-        guard try url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else {
+        guard let asset = item.page?.asset, let current = entry(item.digest),
+              current.saved == item.saved, current.page?.asset == asset else {
             throw ClientError("This image is unavailable.")
         }
-        return try String(contentsOf: url, encoding: .utf8)
+        return try imageDataURL(asset, in: assets)
     }
 
     // Membership pins the creation date. Revisions track edits without detaching the copy.
-    func update(_ item: LibraryItem, title: String, text: String) throws -> LibraryItem {
+    func update(_ item: LibraryItem, title: String, text: String, properties: PageProperties? = nil) throws -> LibraryItem {
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name.count <= 100, !name.contains(where: \.isNewline),
               item.kind != .image, text.utf8.count <= FileSnapshot.textLimit else {
             throw ClientError("Use a title of 1–100 characters and up to 1 MiB of text.")
         }
-        let url = directory(item).appendingPathComponent("item.json")
+        guard let page = item.page else { throw ClientError("Missing page identity.") }
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        let url = pages.appendingPathComponent(page.filename)
         var coordinationError: NSError?
         var result: Result<LibraryItem, Error>?
         NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: &coordinationError) { target in
             result = Result {
                 guard let current = entry(item.digest), current.saved == item.saved,
-                      current.modified == item.modified, current.name == item.name,
+                      current.page == page, current.name == item.name,
                       current.text.utf8.elementsEqual(item.text.utf8) else {
                     throw ClientError("This document changed. Save a separate copy to keep your edits.")
                 }
@@ -240,7 +240,20 @@ struct LibraryStore: Sendable {
                 updated.name = name
                 updated.text = text
                 updated.modified = Date()
-                try JSONEncoder().encode(updated).write(to: target, options: .atomic)
+                if let properties {
+                    guard properties.id == page.id, properties.asset == page.asset else {
+                        throw ClientError("Cannot change a page identity.")
+                    }
+                    if properties.parent != page.parent, let parent = properties.parent {
+                        try PageTree(try entries().items).validateMove(page.id, to: parent)
+                    }
+                    updated.page = properties
+                }
+                let old = try MarkdownPage(Self.read(target))
+                guard old.revision == page.revision else { throw ClientError("This page changed. Refresh Library.") }
+                let bytes = try old.encoded(updated)
+                try MarkdownPage(bytes).read(into: &updated)
+                try bytes.write(to: target, options: .atomic)
                 return updated
             }
         }
@@ -251,13 +264,15 @@ struct LibraryStore: Sendable {
 
     func delete(_ item: LibraryItem) throws {
         guard item.saved != nil else { throw ClientError("Linked items belong to their original conversation.") }
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
         let key = item.digest
-        guard let current = entry(key), current.saved == item.saved, current.modified == item.modified else { throw ClientError("This saved copy has changed.") }
+        guard let current = entry(key), current.saved == item.saved, current.page == item.page else { throw ClientError("This saved copy has changed.") }
         var groups = try collections()
         if groups.contains(where: { $0.members[key] != nil }) {
             for i in groups.indices { groups[i].members[key] = nil }
             try writeCollections(groups)
         }
-        try FileManager.default.removeItem(at: directory(item))
+        try erase(item)
     }
 }

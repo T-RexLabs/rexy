@@ -11,8 +11,9 @@ let package = Package(
 )
 
 #if os(macOS)
+package.dependencies.append(.package(url: "https://github.com/jpsim/Yams.git", exact: "6.1.0"))
 package.targets.append(.systemLibrary(name: "CArchive"))
-var desktopDependencies: [Target.Dependency] = ["RexyClient", "CArchive"]
+var desktopDependencies: [Target.Dependency] = ["RexyClient", "CArchive", "Yams"]
 #if compiler(>=6.2)
 package.dependencies.append(.package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.99.6"))
 desktopDependencies.append(.product(name: "SwiftTerm", package: "SwiftTerm"))
