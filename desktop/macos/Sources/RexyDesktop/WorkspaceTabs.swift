@@ -10,6 +10,7 @@ struct WorkspaceTab: Identifiable {
         case browser(BrowserModel)
         case files(URL?)
         case app
+        case attachments
         case changes
         case reading(ReadingLocation)
         case terminal(TerminalSession)
@@ -32,6 +33,7 @@ struct WorkspaceTab: Identifiable {
         switch content {
         case .browser(let browser): browser.title
         case .files(let url): url?.lastPathComponent ?? "Files"
+        case .attachments: "Chat files"
         case .app: "App Window"
         case .changes: "Changes"
         case .reading(let location): location.title
@@ -60,6 +62,7 @@ struct WorkspaceTab: Identifiable {
             case "rs", "go", "py": "terminal"
             default: "doc.text"
             }
+        case .attachments: "paperclip"
         case .app: "macwindow"
         case .changes: "arrow.triangle.branch"
         case .reading: "book"
@@ -76,6 +79,25 @@ final class WorkspaceTabs {
     private(set) var active: WorkspaceTab
     let appWindow = MacWindowModel()
     private let store = WKWebsiteDataStore.nonPersistent()
+    // The event stream carries image markers only. Keep a bounded, in-memory
+    // preview after admission without adding image data to preferences or copied text.
+    private(set) var recentImages: [(message: String, images: [Annotation])] = []
+
+    func rememberImages(_ submitted: [Annotation], message: String) {
+        let images = submitted.filter { $0.image != nil }
+        guard !images.isEmpty else { return }
+        recentImages.removeAll { $0.message == message }
+        recentImages.insert((message, images), at: 0)
+        var budget = 8 * 1024 * 1024
+        recentImages = Array(recentImages.prefix(while: { batch in
+            budget -= batch.images.reduce(0) { $0 + ($1.image?.utf8.count ?? 0) }
+            return budget >= 0
+        }).prefix(16))
+    }
+
+    var pendingFiles: [PendingFile] = []
+    var attachmentSelection: String?
+    var attachmentQuery = ""
     var focusAddress = UUID()
     var patch: URL?
     struct LineRequest {
@@ -84,7 +106,7 @@ final class WorkspaceTabs {
         let lines: ClosedRange<Int>
     }
     private(set) var lineRequest: LineRequest?
-    private enum Closed { case page(URL), addressDraft(String), file(URL?), app, changes, reading(ReadingLocation) }
+    private enum Closed { case page(URL), addressDraft(String), file(URL?), app, attachments, changes, reading(ReadingLocation) }
     private var closed: [(content: Closed, index: Int, position: FilePosition?)] = []
     var projectSearch = ProjectSearch()
     var fileRevision = UUID()
@@ -208,6 +230,7 @@ final class WorkspaceTabs {
                 return "Cannot reopen \(url.lastPathComponent). The file is unavailable or its path has changed."
             }
             show(.files(url))
+        case .attachments: show(.attachments)
         case .app: show(.app)
         case .changes: show(.changes)
         case .reading(let location): show(.reading(location))
@@ -264,6 +287,7 @@ final class WorkspaceTabs {
                 }
                 readers[sequence] = next.count
                 tab = WorkspaceTab(content: .reading(ReadingLocation(sequence, block: entry.block)))
+            case "attachments": tab = WorkspaceTab(content: .attachments)
             case "app": tab = WorkspaceTab(content: .app)
             case "changes": tab = WorkspaceTab(content: .changes)
             default: continue
@@ -284,6 +308,10 @@ final class WorkspaceTabs {
     }
 
     func leaveProject() {
+        recentImages = []
+        pendingFiles = []
+        attachmentSelection = nil
+        attachmentQuery = ""
         projectSearch = ProjectSearch()
         patch = nil
         lineRequest = nil
@@ -394,7 +422,7 @@ final class WorkspaceTabs {
     func show(_ content: WorkspaceTab.Content) {
         let existing = items.first { tab in
             switch (tab.content, content) {
-            case (.app, .app), (.changes, .changes): true
+            case (.attachments, .attachments), (.app, .app), (.changes, .changes): true
             case (.files(let a), .files(let b)): a == b
             case (.reading(let a), .reading(let b)): a.sequence == b.sequence
             default: false
@@ -474,6 +502,7 @@ final class WorkspaceTabs {
         case .files(let url): content = .file(url)
         case .changes: content = .changes
         case .reading(let location): content = .reading(location)
+        case .attachments: content = .attachments
         case .app: content = .app
         case .terminal(let session):
             session.stop()

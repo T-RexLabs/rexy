@@ -561,7 +561,7 @@ extension ProjectRestorationTests {
     }
 
     @MainActor
-    func testStandaloneFileSelectionIsBoundedAtomicAndOpensNoTabs() async throws {
+    func testStandaloneImportIsolatesFailuresAndPreservesReadyFiles() async throws {
         guard let path = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else {
             throw XCTSkip("Set REXY_TEST_SERVER to the matching executable.")
         }
@@ -584,36 +584,42 @@ extension ProjectRestorationTests {
         try Data("test".utf8).write(to: secret)
         try Data([0, 1]).write(to: binary)
         try Data(repeating: 65, count: 4097).write(to: big)
-        func importFull(_ urls: [URL]) async -> Bool {
-            guard model.prepareFiles(urls), let request = model.fileImport else { return false }
-            defer { model.fileImport = nil }
-            do {
-                let snapshots = try await request.load()
-                try model.commitImport(snapshots, for: request.chat)
-                return true
-            } catch { return false }
+        func stage(_ urls: [URL]) async throws {
+            XCTAssertTrue(model.prepareFiles(urls))
+            let request = try XCTUnwrap(model.fileImport)
+            XCTAssertTrue(model.hasUnresolvedFiles)
+            await model.importFiles(request)
+            XCTAssertNil(model.fileImport)
         }
-        for invalid in [symbolic, project, secret, binary] {
-            let imported = await importFull([file, invalid])
-            XCTAssertFalse(imported)
-            XCTAssertTrue(model.annotations.isEmpty)
-            model.error = nil
-        }
-        XCTAssertTrue(model.prepareFiles([big]))
-        let originalRequest = try XCTUnwrap(model.fileImport)
-        let sections = try await originalRequest.load()
-        XCTAssertEqual(sections.first?.options.map(\.text).joined(), String(repeating: "A", count: 4097))
-        XCTAssertEqual(sections.first?.options.count, 2)
+        let broken = project.appendingPathComponent("broken.docx")
+        try Data("invalid".utf8).write(to: broken)
+        try await stage([symbolic, project, secret, binary, file, broken, file])
+        XCTAssertEqual(model.annotations.count, 1)
+        XCTAssertEqual(model.tabs.pendingFiles.count, 5)
+        let failed = try XCTUnwrap(model.tabs.pendingFiles.last)
+        XCTAssertEqual(failed.url, broken)
+        XCTAssertTrue(failed.issue?.contains("Office document") == true)
+        XCTAssertFalse(failed.issue?.contains("ZIP") == true)
+        XCTAssertTrue(model.hasUnresolvedFiles)
+        model.tabs.pendingFiles = []
+        model.annotations = []
+        try await stage([big])
+        let originalChat = try XCTUnwrap(model.activeChat)
+        let section = try XCTUnwrap(model.tabs.pendingFiles.first?.snapshot)
+        XCTAssertTrue(section.needsSelection)
+        XCTAssertEqual(section.options.map(\.text).joined(), String(repeating: "A", count: 4097))
+        XCTAssertEqual(section.options.count, 2)
         XCTAssertTrue(model.annotations.isEmpty)
-        model.fileImport = nil
+        model.tabs.pendingFiles = []
         model.draft = String(repeating: "a", count: 4090)
-        let exceeded = await importFull([file])
-        XCTAssertFalse(exceeded)
+        try await stage([file])
+        XCTAssertTrue(model.hasUnresolvedFiles)
         XCTAssertTrue(model.annotations.isEmpty)
-        model.error = nil
+        model.tabs.pendingFiles = []
+        model.tabs.close(model.tabs.active)
         model.draft = ""
-        let attached = await importFull([file])
-        XCTAssertTrue(attached)
+        try await stage([file])
+        XCTAssertFalse(model.hasUnresolvedFiles)
         XCTAssertEqual(model.message, "Attached file: brief.txt\n" + content + "\n[End of attachment]")
         XCTAssertNil(DesktopAction.requestedPage(in: model.message))
         XCTAssertTrue(model.tabs.items.isEmpty)
@@ -630,14 +636,11 @@ extension ProjectRestorationTests {
         try await waitForProject(model)
         XCTAssertTrue(model.attachFiles([file], openTabs: false))
         XCTAssertEqual(model.annotations.last?.context, "Project file: brief.txt")
-        XCTAssertThrowsError(try model.commitImport(sections, for: originalRequest.chat))
+        XCTAssertThrowsError(try model.commitImport([section], for: originalChat))
         let external = root.appendingPathComponent("external.txt")
         try Data("Outside".utf8).write(to: external)
-        XCTAssertTrue(model.prepareFiles([file, external]))
-        let mixed = try XCTUnwrap(model.fileImport)
-        let snapshots = try await mixed.load()
-        XCTAssertEqual(snapshots.first?.fixed?.file, file.resolvingSymlinksInPath())
-        try model.commitImport(snapshots, for: mixed.chat)
+        try await stage([file, external])
+        XCTAssertFalse(model.hasUnresolvedFiles)
         XCTAssertEqual(model.annotations.filter { $0.file != nil }.count, 1)
         XCTAssertTrue(model.message.contains("Attached file: external.txt\nOutside"))
         XCTAssertFalse(model.message.contains(root.path))

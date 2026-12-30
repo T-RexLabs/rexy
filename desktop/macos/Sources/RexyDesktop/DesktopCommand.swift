@@ -12,7 +12,7 @@ enum DesktopCommand: String, CaseIterable, Identifiable {
     case palette, search, newChat, rename, move, attach, goal, plan, compose
     case reconnect, resume, retry, pause
     case openProject, newProject, provider, offline, configuration, files, quickOpen, findInProject, openFile, find, revealFile
-    case attachReference, reviewContext, copyContext
+    case chatFiles, attachReference, reviewContext, copyContext
     case changes, preview, browser, address, annotate, interact, reload, phone, desktop
     case terminal, terminalScreen, appWindow, sidebar, workspace, expand, reopen, close, next, previous
 
@@ -71,6 +71,7 @@ enum DesktopCommand: String, CaseIterable, Identifiable {
         case .move:
             return Info(.chat, "Move Conversation to Folder…", "folder", "move chat to project",
                         enabled: chat && !model.generating && !model.paused && !model.disconnected)
+        case .chatFiles: return Info(.workspace, "Chat Files", "paperclip", "attachments shared excerpts", enabled: model.sessionID != nil)
         case .attach: return Info(.chat, "Attach Files to Message…", "paperclip", "add upload", enabled: chat)
         case .attachReference:
             return Info(.project, "Attach File Reference", "paperclip", "add path current file context",
@@ -133,7 +134,7 @@ enum DesktopCommand: String, CaseIterable, Identifiable {
                         enabled: TerminalSession.available && !model.connecting && !model.editingWebNote)
         case .terminalScreen:
             return Info(.workspace, "Attach Terminal Screen", "text.badge.plus", "output snapshot shell",
-                        enabled: chat && model.layout != .chat && model.tabs.activeTerminal != nil)
+                        enabled: chat && model.layout != .chat && model.workspacePicker == nil && model.tabs.activeTerminal != nil)
         case .appWindow: return Info(.workspace, "Open App Window", "macwindow", "window capture", .init("a", modifiers: shift))
         case .sidebar:
             return Info(.workspace, model.showsSidebar ? "Hide Sidebar" : "Show Sidebar", "sidebar.left",
@@ -148,7 +149,7 @@ enum DesktopCommand: String, CaseIterable, Identifiable {
         case .reopen: return Info(.workspace, "Reopen Closed Tab", "arrow.uturn.backward", "restore tab",
                                   .init("t", modifiers: shift), enabled: model.tabs.canReopen)
         case .close: return Info(.workspace, "Close Workspace Tab", "xmark", "", .init("w", modifiers: shift),
-                                 enabled: model.layout != .chat && !model.tabs.items.isEmpty && !model.editingWebNote)
+                                 enabled: model.layout != .chat && (!model.tabs.items.isEmpty || model.workspacePicker != nil) && !model.editingWebNote)
         case .next: return Info(.workspace, "Next Tab", "chevron.right", "", .init(.tab, modifiers: .control),
                                 enabled: model.tabs.items.count > 1)
         case .previous: return Info(.workspace, "Previous Tab", "chevron.left", "", .init(.tab, modifiers: [.control, .shift]),
@@ -159,13 +160,13 @@ enum DesktopCommand: String, CaseIterable, Identifiable {
 
 extension DesktopModel {
     var commandBrowser: BrowserModel? {
-        guard layout != .chat, !tabs.items.isEmpty, case .browser(let browser) = tabs.active.content,
+        guard workspacePicker == nil, layout != .chat, !tabs.items.isEmpty, case .browser(let browser) = tabs.active.content,
               browser.noteEditor == nil, browser.reselection == nil else { return nil }
         return browser
     }
 
     var commandFile: URL? {
-        guard layout != .chat, case .files(let file) = tabs.active.content else { return nil }
+        guard workspacePicker == nil, layout != .chat, case .files(let file) = tabs.active.content else { return nil }
         return file
     }
 
@@ -185,6 +186,7 @@ extension DesktopModel {
         case .newChat: newChat()
         case .rename: renameTitle = title; renameChat = activeChat
         case .move: pickProject(move: true)
+        case .chatFiles: openChatFiles()
         case .attach: pickAttachments()
         case .attachReference:
             guard let file = commandFile, WorkspaceReference.isAvailable(file) else {
@@ -242,7 +244,9 @@ extension DesktopModel {
         case .reopen:
             if let issue = tabs.reopen() { error = issue }
             else { revealWorkspace() }
-        case .close: tabs.requestClose(tabs.active)
+        case .close:
+            if workspacePicker != nil { cancelWorkspacePicker() }
+            else { tabs.requestClose(tabs.active) }
         case .next, .previous: revealWorkspace(); tabs.cycle(command == .next ? 1 : -1)
         }
     }

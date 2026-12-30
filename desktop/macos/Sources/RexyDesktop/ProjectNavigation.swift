@@ -34,7 +34,7 @@ extension DesktopModel {
     }
 
     var pristine: Bool {
-        draft.isEmpty && options == ComposerOptions() && annotations.isEmpty && editor == nil && tabs.items.isEmpty &&
+        !hasUnresolvedFiles && draft.isEmpty && options == ComposerOptions() && annotations.isEmpty && editor == nil && tabs.items.isEmpty &&
         previous.isEmpty && transcript.messages.isEmpty && !generating && !paused &&
         sessions.first(where: { $0.id == sessionID })?.name == "New conversation"
     }

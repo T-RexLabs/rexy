@@ -2,12 +2,6 @@ import Foundation
 import RexyClient
 import SwiftUI
 
-struct FileImportFailure: LocalizedError {
-    let url: URL
-    let reason: String
-    var errorDescription: String? { "\(url.lastPathComponent) — \(reason)" }
-}
-
 struct FileImport: Identifiable, Sendable {
     let id = UUID()
     let chat: SidebarChat
@@ -28,148 +22,16 @@ struct FileImport: Identifiable, Sendable {
         return FileSnapshot(relative, kind: "Project reference", fixed: Annotation(tabID: UUID(), file: file, path: relative))
     }
 
-    // Decode away from the UI. No selection is attached until every input has
-    // succeeded and the user has reviewed the exact representation.
-    func load(excluding omitted: Set<URL> = []) async throws -> [FileSnapshot] {
-        guard (1...16).contains(urls.count) else { throw ClientError("Choose between 1 and 16 files.") }
-        var snapshots = [FileSnapshot]()
-        var budget = 8 * FileSnapshot.textLimit
-        var seen = Set<URL>()
-        for url in urls where !omitted.contains(url) && seen.insert(url).inserted {
-            try Task.checkCancellation()
-            do {
-                let snapshot = try autoreleasepool {
-                    try reference(url) ?? FileSnapshot.read(url, imagesAllowed: imagesAllowed)
-                }
-                budget -= snapshot.options.reduce(0) { $0 + $1.text.utf8.count }
-                budget -= snapshot.fixed?.image?.utf8.count ?? 0
-                guard budget >= 0 else { throw ClientError("Choose fewer files at once.") }
-                snapshots.append(snapshot)
-            } catch {
-                throw FileImportFailure(url: url, reason: error.localizedDescription)
+    nonisolated func read(_ url: URL) async throws -> FileSnapshot {
+        try await Task.detached(priority: .userInitiated) {
+            try autoreleasepool {
+                try reference(url) ?? FileSnapshot.read(url, imagesAllowed: imagesAllowed)
             }
-        }
-        return snapshots
+        }.value
     }
 }
 
-struct FileImportSheet: View {
-    @EnvironmentObject private var model: DesktopModel
-    @Environment(\.dismiss) private var dismiss
-    let request: FileImport
-    @State private var files = [FileSnapshot]()
-    @State private var selected = 0
-    @State private var issue: String?
-    @State private var failedURL: URL?
-    @State private var omitted = Set<URL>()
-
-    private func warning(_ all: [Annotation], bytes: Int) -> String? {
-        if let issue { return issue }
-        if files.contains(where: \.emptyText) { return "Enter text or reset the empty excerpt." }
-        if bytes > 4096 { return "Shorten the text, select a smaller section or remove a file." }
-        do { try Prompt.validateImages(all.compactMap(\.image)) }
-        catch { return error.localizedDescription }
-        return nil
-    }
-
-    // A previous editor can still deliver a write when its file is removed.
-    private func binding(for snapshot: FileSnapshot) -> Binding<FileSnapshot> {
-        Binding(get: { files.first { $0.id == snapshot.id } ?? snapshot }, set: { updated in
-            if let index = files.firstIndex(where: { $0.id == snapshot.id }) {
-                files[index] = updated
-                issue = nil
-            }
-        })
-    }
-
-    var body: some View {
-        let all = model.includingFiles(files)
-        let bytes = model.message(with: all).trimmingCharacters(in: .whitespacesAndNewlines).utf8.count
-        let problem = warning(all, bytes: bytes)
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("Review attachments").font(FlightDeck.TypeScale.title)
-                Spacer()
-                if !files.isEmpty {
-                    Text("\(bytes) / \(4096) bytes").monospacedDigit()
-                        .foregroundStyle(bytes > 4096 ? FlightDeck.warning : FlightDeck.muted)
-                        .help("Message text, including your draft. Images have a separate limit.")
-                }
-            }
-            if files.indices.contains(selected) {
-                HStack(spacing: 10) {
-                    if files.count > 1 {
-                        Picker("File", selection: $selected) {
-                            ForEach(files.indices, id: \.self) { i in
-                                Text(verbatim: "\(i + 1) · \(files[i].name)").tag(i)
-                            }
-                        }
-                        .labelsHidden().accessibilityLabel("File to preview")
-                    } else {
-                        Text(verbatim: files[selected].name).lineLimit(1).truncationMode(.middle)
-                    }
-                    Spacer(minLength: 0)
-                    if files.count > 1 {
-                        Button {
-                            let old = selected
-                            selected = max(0, selected - 1)
-                            files.remove(at: old)
-                            issue = nil
-                        } label: { Image(systemName: "xmark") }
-                        .iconControl("Remove from selection")
-                    }
-                }
-                SnapshotPreview(file: binding(for: files[selected])).id(files[selected].id)
-            } else if issue == nil {
-                ProgressView("Reading files on this Mac…").frame(maxWidth: .infinity)
-            }
-            if let problem {
-                Text(verbatim: problem).foregroundStyle(FlightDeck.warning).textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let failedURL, request.urls.contains(where: { !omitted.contains($0) && $0 != failedURL }) {
-                    Button("Review remaining files") {
-                        omitted.insert(failedURL)
-                        self.failedURL = nil
-                        issue = nil
-                    }
-                }
-            }
-            HStack {
-                Text("Nothing is sent until you send the message.")
-                    .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
-                Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                if !files.isEmpty {
-                    Button(files.count == 1 ? "Attach" : "Attach \(files.count) files") {
-                        do {
-                            try model.commitImport(files, for: request.chat)
-                            dismiss()
-                        } catch { issue = error.localizedDescription }
-                    }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(problem != nil || model.busy)
-                }
-            }
-        }
-        .padding(20)
-        .frame(width: 560)
-        .background(FlightDeck.field)
-        .task(id: omitted) {
-            do {
-                let loaded = try await request.load(excluding: omitted)
-                try Task.checkCancellation()
-                files = loaded
-            } catch {
-                if !Task.isCancelled {
-                    failedURL = (error as? FileImportFailure)?.url
-                    issue = error.localizedDescription
-                }
-            }
-        }
-    }
-}
-
-private struct SnapshotPreview: View {
+struct SnapshotPreview: View {
     @Binding var file: FileSnapshot
 
     var body: some View {
@@ -216,5 +78,77 @@ private struct SnapshotPreview: View {
             }
             .font(FlightDeck.TypeScale.secondary)
         }
+    }
+}
+
+// Only unresolved selections live here. They are never serialized into a prompt or tab history.
+@MainActor @Observable
+final class PendingFile: Identifiable {
+    let id = UUID()
+    let url: URL
+    var snapshot: FileSnapshot?
+    var issue: String?
+
+    init(_ url: URL) { self.url = url }
+}
+
+extension DesktopModel {
+    var hasUnresolvedFiles: Bool { fileImport != nil || !tabs.pendingFiles.isEmpty }
+
+    func openChatFiles(_ selection: String? = nil) {
+        revealWorkspace()
+        if let selection {
+            tabs.attachmentQuery = ""
+            tabs.attachmentSelection = selection
+        }
+        tabs.show(.attachments)
+    }
+
+    func importFiles(_ request: FileImport) async {
+        defer { if fileImport?.id == request.id { fileImport = nil } }
+        let owner = tabs
+        func current() -> Bool {
+            !Task.isCancelled && fileImport?.id == request.id && activeChat == request.chat && owner === tabs
+        }
+        guard current() else { return }
+        var budget = 8 * FileSnapshot.textLimit
+        for item in owner.pendingFiles { budget -= item.snapshot?.storageBytes ?? 0 }
+        var first: UUID?
+        for url in request.urls {
+            let item = PendingFile(url)
+            do {
+                let snapshot = try await request.read(url)
+                guard current() else { return }
+                guard snapshot.storageBytes <= budget else { throw ClientError("Finish other files first, then retry.") }
+                if !snapshot.needsSelection {
+                    do {
+                        try commitImport([snapshot], for: request.chat)
+                        continue
+                    } catch {
+                        // Text over the limit can be edited. Show the live shortfall instead of a stale error.
+                        if snapshot.fixed != nil { item.issue = error.localizedDescription }
+                    }
+                }
+                item.snapshot = snapshot
+                budget -= snapshot.storageBytes
+            } catch {
+                guard current() else { return }
+                item.issue = error.localizedDescription
+            }
+            owner.pendingFiles.append(item)
+            if first == nil { first = item.id }
+        }
+        if let first { openChatFiles(first.uuidString) }
+    }
+}
+
+extension FileSnapshot {
+    var storageBytes: Int {
+        options.reduce(fixed?.image?.utf8.count ?? 0) { $0 + $1.text.utf8.count }
+    }
+
+    var needsSelection: Bool {
+        guard fixed == nil else { return false }
+        return kind == "ZIP" || options.count > 1
     }
 }

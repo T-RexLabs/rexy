@@ -110,6 +110,7 @@ final class FileSnapshotTests: XCTestCase {
         pdf.closePDF()
         var snapshot = try FileSnapshot.read(url, imagesAllowed: false)
         XCTAssertEqual(snapshot.options.map(\.title), ["All text", "Page 1", "Page 2"])
+        XCTAssertTrue(snapshot.needsSelection)
         snapshot.selected = 2
         XCTAssertTrue(snapshot.annotation.context.contains("Permit B"))
         XCTAssertFalse(snapshot.annotation.context.contains("Permit A"))
@@ -120,23 +121,62 @@ final class FileSnapshotTests: XCTestCase {
         XCTAssertThrowsError(try FileSnapshot.read(url, imagesAllowed: false))
     }
 
-    func testFailedBatchRequiresExplicitExclusionAndNamesTheDocument() async throws {
-        let good = dir.appendingPathComponent("plain.txt")
-        let broken = dir.appendingPathComponent("broken.docx")
-        try XCTUnwrap("Camp".data(using: .utf16)).write(to: good)
-        try Data("invalid".utf8).write(to: broken)
-        let batch = FileImport(chat: SidebarChat(url: dir, id: "fixture", connection: "test"),
-                               urls: [good, broken], project: nil, imagesAllowed: false)
-        do {
-            _ = try await batch.load()
-            XCTFail("Accepted unreadable file")
-        } catch let failure as FileImportFailure {
-            XCTAssertEqual(failure.url, broken)
-            XCTAssertTrue(failure.localizedDescription.contains("Office document"))
-            XCTAssertFalse(failure.localizedDescription.contains("ZIP"))
-            let valid = try await batch.load(excluding: [failure.url])
-            XCTAssertEqual(valid.map(\.preview), ["Camp"])
-        }
+    func testSharedTextIsAnInertCopyAndRejectsAmbiguousBoundaries() throws {
+        let first = "Attached file: example.txt\nOne\n\nTwo\n[End of attachment]"
+        let both = "My question\n\n" + first + "\nNote: note\n\n" + first
+        let sent = SharedExcerpt.parse(both, sequence: 14)
+        XCTAssertEqual(sent.count, 2)
+        XCTAssertEqual(Set(sent.map(\.id)).count, 2)
+        let item = try XCTUnwrap(sent.first)
+        XCTAssertEqual(item.snapshot.annotation.context, first)
+        XCTAssertNil(item.snapshot.annotation.file)
+        var draft = item.snapshot.annotation
+        let identity = draft.id
+        draft.note = "Keep this"
+        draft.editFileText("Sanitized")
+        draft.editFileText("Final")
+        XCTAssertEqual(draft.context, "Attached file: example.txt · Edited\nFinal\n[End of attachment]")
+        XCTAssertEqual(draft.id, identity)
+        XCTAssertEqual(draft.note, "Keep this")
+        XCTAssertEqual(item.snapshot.annotation.context, first)
+        XCTAssertEqual(item.text, "One\n\nTwo")
+        XCTAssertTrue(SharedExcerpt.parse(first + "\n[End of attachment]", sequence: 5).isEmpty)
+        XCTAssertTrue(SharedExcerpt.parse("Attached file: nested\n" + first, sequence: 5).isEmpty)
+    }
+
+    @MainActor
+    func testLauncherRejectsUnknownToolsAsHostsAndUnsafeAddresses() {
+        XCTAssertNil(WorkspaceTools.address("unknown"))
+        XCTAssertNil(WorkspaceTools.address("file:///etc/hosts"))
+        XCTAssertNil(WorkspaceTools.address("https://name:secret@example.com"))
+        XCTAssertEqual(WorkspaceTools.address("localhost:9000")?.scheme, "http")
+        XCTAssertEqual(WorkspaceTools.address("example.org")?.scheme, "https")
+    }
+
+    @MainActor
+    func testChatFilesTabRestoresWithoutCachingImageDataInTabHistory() throws {
+        _ = NSApplication.shared
+        let tabs = WorkspaceTabs()
+        let other = WorkspaceTabs()
+        defer { tabs.shutDown(); other.shutDown() }
+        tabs.show(.attachments)
+        tabs.show(.attachments)
+        XCTAssertEqual(tabs.items.count, 1)
+        let pin = Annotation(tabID: UUID(), image: "data:image/png;base64,ABCD", label: "private-name")
+        for id in 1...17 { tabs.rememberImages([pin], message: String(id)) }
+        XCTAssertEqual(tabs.recentImages.count, 16)
+        XCTAssertEqual(tabs.recentImages.first?.message, "17")
+        let records = tabs.savedTabs(root: dir)
+        XCTAssertEqual(records.first?.kind, "attachments")
+        XCTAssertNil(records.first?.value)
+        other.restore(records, root: dir)
+        XCTAssertTrue(other.recentImages.isEmpty)
+        XCTAssertEqual(other.active.title, "Chat files")
+        tabs.close(tabs.active)
+        XCTAssertNil(tabs.reopen())
+        XCTAssertEqual(tabs.active.title, "Chat files")
+        tabs.leaveProject()
+        XCTAssertTrue(tabs.recentImages.isEmpty)
     }
 
     func testImageIsDecodedAndBoundedBeforeAttaching() throws {

@@ -294,3 +294,29 @@ This uses a bounded observation of the rendered viewport and document title.
 There is no universal completion signal across development servers. A stable
 intermediate screen can still precede the final render. Animations can also
 prevent the samples from matching. The file edit remains a separate event.
+
+## Workspace and chat files (91, 97, 112–115)
+
+New tab now opens inside the workspace. Chat files owns the review of
+attachments for one conversation. Project files still browses the folder.
+These checks supersede the earlier picker and batch review checks.
+
+- **Navigation.** In the native app, Escape returned to the draft with no
+  tabs open. In a project, searching for sample.txt selected the existing
+  tab. Entering a loopback address opened the test page. Cancelling the
+  next search restored that page.
+- **Recovery.** Previously, one damaged document stopped the entire import.
+  With four synthetic files selected together, three entered the draft and
+  the damaged Word file blocked sending. Retry failed until the document
+  was repaired. A second retry added just that document. Replacing the log
+  with a longer one allowed selection and editing of its second part.
+- **Live replies.** ChatGPT identified the station code in the text file,
+  the edited platform code, the ticket color in the Word document and the
+  blue circle in the PNG. After changing the source file and reopening
+  Rexy, the saved message still showed JUNIPER-483. Reusing the excerpt
+  and editing the copy produced SAGE-932 and the correct white background
+  in the next reply. A separate chat had no attachments.
+- **History.** Opening a result initially cleared the filename filter.
+  After the fix, both requests remained in the filtered list while switching
+  between their excerpts. Recent images can be reused during the session.
+  Only the image marker was available after restart.

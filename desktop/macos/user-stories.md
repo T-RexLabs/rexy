@@ -23,7 +23,8 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | ID | I want to… | Task |
 | --- | --- | --- |
 | 47 | Find an action by intent. | You remember closing a preview but cannot remember the name of the action that brings it back. Find it and recover the tab. |
-| 91 | Explore tools without rearranging my window. | Start with a draft in a standalone chat. See what you can open, change your mind and continue typing. Compare the choices in a project. |
+| 91 | Discover what I can open beside chat. | Start with a draft and no tabs. Explore the workspace, cancel it and continue typing. Compare the choices in a project. |
+| 112 | Open a destination without losing my place. | Filter tools with the keyboard, enter a local address and try another tab. Cancel and return to the same page. Switch back to an already open tab by name. |
 | 92 | Make room without closing my work. | Open a browser, start entering an address and open another tool. Hide both and bring them back. Focus one tool, restore the previous layout, then close the last tab and recover it. |
 | 48 | Stay on the keyboard. | With the sidebar hidden and a reply half written, look up a conversation, then look for an action instead. Cancel, check the draft and open a browser tab without using the mouse. |
 | 49 | See what I can do here. | Compare the actions in a standalone chat, a project with an edit awaiting review and a loaded page. Find the pending edit without approving it. |
@@ -67,6 +68,9 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | 73 | Compare and inspect an answer. | Sort a comparison by cost and return to the original order. Check the titles of two pages from one site, inspect an illustration and switch a flowchart to its source. |
 | 74 | Understand the work behind a reply. | Compare a direct answer, research and a plan. Check the time, output tokens and speed next to Copy. |
 | 75 | Reread a long conversation without losing my place. | Sort a table, expand its sources, scroll back through earlier diagrams, then return and type a follow-up. |
+| 113 | Keep writing while files load. | Drop an image, a short document, a long file and a damaged file together. Identify what is ready, fix only the damaged item, choose a section and inspect exactly what will be sent. |
+| 114 | Return to a shared excerpt. | After sending, change the original file. Find the sent text by name, inspect it beside chat and use it in another question. Check that another conversation cannot see it. |
+| 115 | Know which items are still local. | Compare a project reference, a document excerpt and an image. Remove one, cancel a pending selection and check that no unselected content reaches the provider. |
 | 95 | Ask about a document or image without a project. | Compare a photo, a PDF, a Word document, slides and spreadsheet figures. Check exactly which pages, slides, cells or pixels will be sent. Ask about details unique to the files. |
 | 96 | Share just the relevant part. | Choose a section of a long document or a text entry in a ZIP. Keep the rest private. Repeat in a project alongside a source reference and distinguish the reference from the snapshot. |
 | 97 | Recover from an attachment problem. | Start with a draft, add several files including one that cannot be read, fix the selection and try again. Cancel a preview, change chats and check that nothing was sent or lost. |

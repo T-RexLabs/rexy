@@ -39,6 +39,7 @@ struct SavedTab: Codable, Equatable {
                file.pathComponents.starts(with: base), file.pathComponents.count > base.count {
                 value = file.pathComponents.dropFirst(base.count).joined(separator: "/")
             }
+        case .attachments: kind = "attachments"
         case .app: kind = "app"
         case .terminal: kind = "terminal"
         case .changes: kind = "changes"

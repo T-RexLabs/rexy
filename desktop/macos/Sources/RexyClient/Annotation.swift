@@ -165,6 +165,15 @@ public struct Annotation: Identifiable, Codable, Sendable {
             .replacingOccurrences(of: "([a-z])([A-Z])", with: "$1 $2", options: .regularExpression) : selection.tag
         return role + (localLabel.map { " · " + $0 } ?? "")
     }
+    /// Change the draft excerpt in place without touching its original file or note.
+    public mutating func editFileText(_ value: String) {
+        guard context.hasPrefix("Attached file: "), let name = localLabel,
+              context.hasSuffix("\n[End of attachment]") else { return }
+        let title = name.hasSuffix(" · Edited") ? name : name + " · Edited"
+        localLabel = title
+        context = "Attached file: \(title)\n\(value)\n[End of attachment]"
+    }
+
     public var text: String {
         var target = includeLabel && selection != nil ? context + "\nLabel: " + label : context
         if let text = selection?.replacementText,

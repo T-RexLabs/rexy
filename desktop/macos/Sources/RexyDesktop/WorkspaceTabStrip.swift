@@ -43,6 +43,7 @@ struct WorkspaceTabList: View {
             let title = tabs.title(for: tab)
             let button = Button {
                 model.revealWorkspace()
+                model.workspacePicker = nil
                 tabs.select(tab)
             } label: {
                 Label(title, systemImage: tab.id == tabs.active.id ? "checkmark" : tab.symbol)

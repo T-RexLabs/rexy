@@ -547,12 +547,17 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
         issue = nil
     }
 
-    func navigate() {
+    nonisolated static func destination(_ address: String) -> URL? {
         let value = address.trimmingCharacters(in: .whitespacesAndNewlines)
         let host = value.prefix { $0 != ":" && $0 != "/" }
         let local = ["localhost", "127.0.0.1"].contains(String(host)) || value.hasPrefix("[::1]")
         let location = value.contains("://") ? value : (local ? "http://" : "https://") + value
-        guard let url = URL(string: location), Self.allowed(url) else {
+        guard let url = URL(string: location), Self.allowed(url) else { return nil }
+        return url
+    }
+
+    func navigate() {
+        guard let url = Self.destination(address) else {
             issue = "Enter an HTTP or HTTPS address without credentials."
             return
         }

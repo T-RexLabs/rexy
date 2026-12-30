@@ -6,7 +6,6 @@ struct InspectorWorkspace: View {
     let headerHeight: CGFloat
     let headerInset: CGFloat
     @State private var hovered: UUID?
-    @State private var picker: WorkspacePicker?
     @State private var leading = 0
     @GestureState private var dragging: (id: UUID, offset: CGFloat)?
 
@@ -20,26 +19,40 @@ struct InspectorWorkspace: View {
                     .frame(maxWidth: CGFloat(tabs.items.count) * (TabWindow.maximum + TabWindow.spacing) - TabWindow.spacing, maxHeight: 35)
                     .layoutPriority(1)
                 }
-                Button { picker = WorkspacePicker(tabs) } label: { Image(systemName: "plus") }
-                .iconControl("Open in workspace")
-                .foregroundStyle(FlightDeck.muted)
-                .popover(item: $picker, arrowEdge: .bottom) { picker in
-                    WorkspaceTools(picker: picker)
-                }
-                .layoutPriority(2)
-                Spacer(minLength: 0)
-                PanelButton(icon: model.layout == .workspace
-                            ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                            title: model.layout == .workspace ? "Restore panels" : "Expand workspace",
-                            action: model.toggleWorkspaceFocus)
+                if model.workspacePicker != nil {
+                    HStack {
+                        Text("New tab").font(FlightDeck.TypeScale.label)
+                        Button { model.cancelWorkspacePicker() } label: { Image(systemName: "xmark") }
+                            .iconControl("Cancel new tab")
+                    }
+                    .fixedSize()
+                    .padding(.leading, 10).padding(.trailing, 3)
+                    .frame(height: 35)
+                    .background(FlightDeck.active, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
                     .layoutPriority(2)
+                } else {
+                    Button { model.workspacePicker = WorkspacePicker(tabs) } label: { Image(systemName: "plus") }
+                        .iconControl("Open in workspace")
+                        .foregroundStyle(FlightDeck.muted)
+                        .layoutPriority(2)
+                }
+                Spacer(minLength: 0)
+                if !tabs.items.isEmpty {
+                    PanelButton(icon: model.layout == .workspace
+                                ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                                title: model.layout == .workspace ? "Restore panels" : "Expand workspace",
+                                action: model.toggleWorkspaceFocus)
+                        .layoutPriority(2)
+                }
             }
             .font(FlightDeck.TypeScale.interface)
             .padding(.leading, headerInset + 11)
             .padding(.trailing, 14)
             .frame(height: headerHeight).background(TitleDragArea())
             Hairline()
-            if !tabs.items.isEmpty {
+            if let picker = model.workspacePicker {
+                WorkspaceTools(picker: picker).id(picker.id)
+            } else if !tabs.items.isEmpty {
                 content.id(tabs.active.id)
                 .overlay(alignment: .trailing) {
                     if model.layout == .workspace && model.review.showingDraft {
@@ -96,11 +109,11 @@ struct InspectorWorkspace: View {
     }
 
     private func tabButton(_ tab: WorkspaceTab, in window: TabWindow) -> some View {
-        let selected = tabs.active.id == tab.id
+        let selected = model.workspacePicker == nil && tabs.active.id == tab.id
         let title = tabs.title(for: tab)
         let showClose = selected || hovered == tab.id
         return HStack(spacing: 0) {
-            Button { tabs.select(tab) } label: {
+            Button { model.workspacePicker = nil; tabs.select(tab) } label: {
                 HStack(spacing: 8) {
                     if case .browser(let browser) = tab.content, let icon = browser.favicon {
                         Image(nsImage: icon).resizable().frame(width: 14, height: 14)
@@ -179,6 +192,7 @@ struct InspectorWorkspace: View {
         case .browser(let browser): BrowserPane(tabID: tabs.active.id, browser: browser)
         case .files(let url): FilePane(tabID: tabs.active.id, file: url)
         case .terminal(let session): TerminalPane(session: session)
+        case .attachments: ChatAttachmentsPane()
         case .app: MacWindowPane(tabID: tabs.active.id, window: tabs.appWindow)
         case .changes: ChangesPane(tabs: tabs)
         case .reading(let location): ReadingPane(location: location)

@@ -97,7 +97,7 @@ extension DesktopModel {
         let panel = NSOpenPanel()
         if hasProject { panel.directoryURL = root }
         panel.message = hasProject
-            ? "Project text files attach as references. Review other files before attaching their contents."
+            ? "Project text files attach as references. Other files share an image or extracted text when you send."
             : "Choose text, images, PDF, Word, Excel, PowerPoint or ZIP files."
         panel.prompt = "Choose"
         panel.allowsMultipleSelection = true
@@ -108,13 +108,14 @@ extension DesktopModel {
 
     func prepareFiles(_ urls: [URL]) -> Bool {
         guard !busy, let chat = activeChat, fileImport == nil, !urls.isEmpty else { return false }
-        guard urls.count <= 16 else { error = "Choose up to 16 files."; return false }
-        let request = FileImport(chat: chat, urls: urls, project: hasProject ? root : nil, imagesAllowed: canSendImages)
-        if urls.allSatisfy({ request.reference($0) != nil }) {
-            let attached = attachFiles(urls, openTabs: false)
-            if attached { revealConversation() }
-            return attached
+        var seen = Set<URL>()
+        let unique = urls.filter { seen.insert($0).inserted }
+        guard unique.count + tabs.pendingFiles.count <= 16 else {
+            error = "Review pending files first or choose up to 16 files."
+            return false
         }
+        let request = FileImport(chat: chat, urls: unique, project: hasProject ? root : nil, imagesAllowed: canSendImages)
+        revealConversation()
         fileImport = request
         return true
     }

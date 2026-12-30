@@ -1065,13 +1065,13 @@ extension WorkspaceTabsTests {
     }
 
     @MainActor
-    func testEmptyWorkspaceRoutesToPickerWithoutChangingTheDraftOrLayout() throws {
+    func testEmptyWorkspaceOpensClosableLauncherWithoutChangingDraft() throws {
         _ = NSApplication.shared
         let model = DesktopModel(server: URL(fileURLWithPath: "/unused"))
         defer { model.tabs.shutDown() }
         model.draft = "Keep my place"
         model.runCommand(.workspace)
-        XCTAssertEqual(model.layout, .chat)
+        XCTAssertEqual(model.layout, .split)
         XCTAssertTrue(model.tabs.items.isEmpty)
         XCTAssertEqual(model.workspaceTools, TerminalSession.available ? [.browser, .terminal, .appWindow] : [.browser, .appWindow])
         XCTAssertFalse(DesktopCommand.expand.info(model).enabled)

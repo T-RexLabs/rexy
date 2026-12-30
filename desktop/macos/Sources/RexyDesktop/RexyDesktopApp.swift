@@ -171,6 +171,7 @@ struct WorkspaceWindow: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.refreshGit() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in model.saveTabs() }
         .onChange(of: model.tabs.active.id) {
+            model.workspacePicker = nil
             if model.tabs.items.isEmpty { model.layout = .chat; model.composerRequest = UUID() }
             if model.review.returningToTab != model.tabs.active.id {
                 model.review.showingDraft = false
@@ -185,8 +186,8 @@ struct WorkspaceWindow: View {
                 model.searchMode = nil
             }
         }
-        .sheet(item: $model.fileImport, onDismiss: { model.composerRequest = UUID() }) { request in
-            FileImportSheet(request: request)
+        .task(id: model.fileImport?.id) {
+            if let request = model.fileImport { await model.importFiles(request) }
         }
         .sheet(isPresented: $model.editingGoal) {
             ChatGoalEditor(goal: model.options.goal).environmentObject(model)

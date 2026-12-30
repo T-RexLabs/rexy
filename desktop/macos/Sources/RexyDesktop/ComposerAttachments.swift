@@ -23,13 +23,21 @@ struct ComposerAttachments: View {
         let pins = model.annotations
         let pending = model.editingWebNote ? nil : model.pendingWebSelection
         let others = model.otherWebMoves
-        if model.hasMessageContext || pending != nil || !others.isEmpty {
+        if model.hasUnresolvedFiles || model.hasMessageContext || pending != nil || !others.isEmpty {
             content(pins: pins, pending: pending, others: others)
         }
     }
 
     private func content(pins: [Annotation], pending: Annotation?, others: [Annotation]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
+            if model.fileImport != nil {
+                HStack { ProgressView().controlSize(.small); Text("Reading files…") }
+            } else if let first = model.tabs.pendingFiles.first {
+                Button { model.openChatFiles(first.id.uuidString) } label: {
+                    Label("Review files (\(model.tabs.pendingFiles.count)) before sending", systemImage: "exclamationmark.circle")
+                        .foregroundStyle(FlightDeck.warning)
+                }.buttonStyle(ControlStyle())
+            }
             if let pending {
                 Button { model.attach(pending) } label: {
                     Label("Attach \(model.attachmentTitle(pending))", systemImage: "plus")
@@ -113,17 +121,24 @@ struct ComposerAttachments: View {
         let label = "\(number) · " + (saved ? "Saved · " : "") + title
 
         return HStack(spacing: 0) {
-            Button { model.reveal(pin) } label: {
+            Button {
+                if pin.isDocumentCard { model.openChatFiles(pin.id.uuidString) }
+                else { model.reveal(pin) }
+            } label: {
                 HStack(spacing: 5) {
                     if model.annotations.count > 1 {
                         Text("\(number)").monospacedDigit().fixedSize().foregroundStyle(FlightDeck.accent)
                     }
-                    Image(systemName: saved ? "clock" : pin.contextIcon)
-                    if let replacement = pin.selection?.replacementText {
+                    if pin.isDocumentCard {
+                        DocumentCard(pin: pin, title: title)
+                    } else {
+                        Image(systemName: saved ? "clock" : pin.contextIcon)
+                    }
+                    if !pin.isDocumentCard, let replacement = pin.selection?.replacementText {
                         Text(verbatim: pin.selection?.localLabel ?? pin.targetTitle)
                         Image(systemName: "arrow.right").font(FlightDeck.TypeScale.caption)
                         Text(verbatim: replacement).foregroundStyle(FlightDeck.working)
-                    } else {
+                    } else if !pin.isDocumentCard {
                         Text(verbatim: title).truncationMode(pin.file == nil ? .tail : .middle)
                     }
                 }
@@ -149,5 +164,34 @@ struct ComposerAttachments: View {
             .strokeBorder(FlightDeck.accent.opacity(0.4)).allowsHitTesting(false))
         .onHover { model.review.highlightedNote = $0 ? pin.id : nil }
         .onDisappear { if model.review.highlightedNote == pin.id { model.review.highlightedNote = nil } }
+    }
+}
+
+private extension Annotation {
+    var isDocumentCard: Bool { image != nil || context.hasPrefix("Attached file: ") }
+}
+
+private struct DocumentCard: View {
+    let pin: Annotation
+    let title: String
+    @State private var thumbnail: NSImage?
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let thumbnail {
+                Image(nsImage: thumbnail).resizable().scaledToFill().frame(width: 32, height: 32)
+                    .clipShape(RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
+            } else {
+                Image(systemName: pin.contextIcon).font(FlightDeck.TypeScale.heading)
+                    .frame(width: 28, height: 32).foregroundStyle(FlightDeck.accent)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: title).truncationMode(.middle)
+                Text(pin.image == nil ? "Text · Preview" : "Image · Preview")
+                    .font(FlightDeck.TypeScale.caption).foregroundStyle(FlightDeck.muted)
+            }
+        }
+        .padding(.vertical, 6)
+        .task(id: pin.id) { thumbnail = pin.previewImage }
     }
 }

@@ -134,9 +134,6 @@ struct ConversationView: View {
             }
             PanelButton(icon: "sidebar.right", title: model.layout == .chat ? "Show workspace" : "Hide workspace",
                         action: model.toggleWorkspace)
-                .popover(item: $model.workspacePicker, arrowEdge: .bottom) { picker in
-                    WorkspaceTools(picker: picker)
-                }
         }
         .foregroundStyle(FlightDeck.muted)
         .padding(.leading, model.showsSidebar ? 20 : headerInset)
@@ -351,7 +348,7 @@ struct ConversationView: View {
         switch event.kind {
         case "user":
             let visible = event.text.map { EarlierChat.visibleText($0, prior: model.previous) }
-            UserMessage(text: visible ?? "", offline: model.offline, fonts: fonts)
+            UserMessage(text: visible ?? "", offline: model.offline, fonts: fonts, sequence: event.sequence)
                 .contextMenu { copyMessage(event) }
             if let text = visible, let request = DesktopAction.pageRequest(in: text) {
                 let url = request.url
@@ -449,7 +446,7 @@ private struct ConversationComposer: View {
 
     var body: some View {
         let bytes = model.outgoingText.utf8.count
-        let canSend = !model.editingWebNote && !model.disconnected &&
+        let canSend = !model.hasUnresolvedFiles && !model.editingWebNote && !model.disconnected &&
             !model.stopping && (1...4096).contains(bytes)
         func deliveryButton(_ action: DesktopModel.Delivery, _ title: String, help: String) -> some View {
             let primary = action == model.returnAction
@@ -772,6 +769,9 @@ struct UserMessage: View {
     let offline: Bool
     let fonts: FlightDeck.TypeScale.Conversation
 
+    var sequence: Int64? = nil
+    @EnvironmentObject private var model: DesktopModel
+
     static func summary(_ text: String, offline: Bool) -> String? {
         ReviewRequest.caption(text, offline: offline) ?? ComposerOptions.caption(text)
     }
@@ -803,7 +803,9 @@ struct UserMessage: View {
     var body: some View {
         let compact = Self.compactFiles(text)
         let summary = Self.summary(compact ?? text, offline: offline) ?? compact
-        Group {
+        let first = compact == nil ? nil : sequence.flatMap { SharedExcerpt.parse(text, sequence: $0).first }
+        let image = text.hasPrefix("[Image #1]") || text.contains("\n\n[Image #1]")
+        VStack(alignment: .leading, spacing: 4) {
             if let summary {
                 VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
                     let paragraphs = TranscriptProse.paragraphs(summary)
@@ -819,6 +821,12 @@ struct UserMessage: View {
                 }
             } else {
                 Text(verbatim: text)
+            }
+            if let sequence, first != nil || image {
+                Button { model.openChatFiles(first?.id ?? "image-\(sequence)-1") } label: {
+                    Label("View attachments", systemImage: "paperclip")
+                        .foregroundStyle(FlightDeck.inlineCode).font(FlightDeck.TypeScale.secondary)
+                }.buttonStyle(ControlStyle(size: .compact))
             }
         }
         .padding(.vertical, 10).padding(.horizontal, 14)

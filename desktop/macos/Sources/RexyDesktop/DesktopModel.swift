@@ -131,11 +131,22 @@ final class DesktopModel: ObservableObject {
     }
 
     func toggleWorkspace() {
-        if layout == .chat && tabs.items.isEmpty {
-            workspacePicker = workspacePicker == nil ? WorkspacePicker(tabs) : nil
-            return
+        if layout == .chat {
+            workspacePicker = tabs.items.isEmpty ? WorkspacePicker(tabs) : nil
+            layout = .split
+        } else {
+            let picker = workspacePicker
+            workspacePicker = nil
+            layout = .chat
+            picker?.finish(nil, in: self)
         }
-        layout = layout == .chat ? .split : .chat
+    }
+
+    func cancelWorkspacePicker() {
+        let picker = workspacePicker
+        workspacePicker = nil
+        if tabs.items.isEmpty { layout = .chat }
+        picker?.finish(nil, in: self)
     }
 
     // Expanding the workspace removes the composer and its AppKit field editor.
@@ -930,6 +941,7 @@ final class DesktopModel: ObservableObject {
         cancelModelRefresh()
         let id = initial.session
         workspacePicker = nil
+        fileImport = nil
         if messageLocation?.session != id || messageLocation?.project != root?.path { messageLocation = nil }
         sessionID = nil
         sessions = initial.sessions
@@ -1343,6 +1355,7 @@ final class DesktopModel: ObservableObject {
     func send(delivery: Delivery = .message, proposal: Prompt? = nil, revising revision: EditSummary? = nil,
               previous: Discussion? = nil, feedback: String = "", includeDraft: Bool = false) {
         guard !disconnected, let workspace, let sessionID, !busy, !stopping else { return }
+        guard !hasUnresolvedFiles else { openChatFiles(); return }
         switch delivery {
         case .message: guard !generating, !paused else { return }
         case .steer: guard (generating || paused), proposal == nil else { return }
@@ -1427,6 +1440,7 @@ final class DesktopModel: ObservableObject {
                 }
                 try await workspace.send(prompt, to: sessionID, propose: proposal != nil, afterCurrent: delivery == .later)
                 if !redirect { progress = progress ?? "Waiting to start" }
+                tabs.rememberImages(submitted, message: prompt.id)
                 tabs.rememberPreview(prompt.id, annotations: submitted, revising: original)
                 if proposal != nil {
                     review.requested(prompt.id, revising: revision)
