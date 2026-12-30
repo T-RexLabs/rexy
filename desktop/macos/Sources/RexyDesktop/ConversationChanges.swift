@@ -173,13 +173,18 @@ private struct ChangeList: View {
             Button {
                 if !collapsed.insert(file.path).inserted { collapsed.remove(file.path) }
             } label: {
-                Image(systemName: collapsed.contains(file.path) ? "chevron.right" : "chevron.down")
-                Text(verbatim: file.path).lineLimit(1).truncationMode(.middle)
+                HStack {
+                    Image(systemName: collapsed.contains(file.path) ? "chevron.right" : "chevron.down")
+                        .frame(width: 14).accessibilityHidden(true)
+                    Text(verbatim: file.path).lineLimit(1).truncationMode(.middle)
+                    if file.status == "created" { Text("Added").foregroundStyle(FlightDeck.success) }
+                    if file.status == "deleted" { Text("Deleted").foregroundStyle(FlightDeck.error) }
+                    Spacer(minLength: 0)
+                }
             }
-            .buttonStyle(.plain).help(file.path)
-            if file.status == "created" { Text("Added").foregroundStyle(FlightDeck.success) }
-            if file.status == "deleted" { Text("Deleted").foregroundStyle(FlightDeck.error) }
-            Spacer()
+            .buttonStyle(ControlStyle())
+            .accessibilityValue(collapsed.contains(file.path) ? "Collapsed" : "Expanded")
+            .help(file.path)
             if earlier == nil, let target = UndoTarget(file: file), review.access != .readOnly {
                 let proposal = review.access == .review || file.status == "created"
                 Button(proposal ? "Propose revert" : "Revert file") { model.undoEdit(target) }

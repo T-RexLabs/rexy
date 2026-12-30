@@ -386,6 +386,7 @@ struct ConversationView: View {
             HStack(spacing: 12) {
                 Button { copyText(event) } label: { Image(systemName: "square.on.square") }
                     .disabled(event.text?.isEmpty != false)
+                    .buttonStyle(ControlStyle())
                     .accessibilityLabel("Copy response")
                     .help("Copy response. Right-click for Copy Context.")
                 if !event.replyMetrics.isEmpty {

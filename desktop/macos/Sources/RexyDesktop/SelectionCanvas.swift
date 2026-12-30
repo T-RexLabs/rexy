@@ -344,14 +344,17 @@ struct AnnotationPalette<Surface: AnnotationSurface>: View {
             }
             separator
             Button { surface.undo(); focusCanvas() } label: { Image(systemName: "arrow.uturn.backward").frame(width: 36, height: 34).contentShape(Rectangle()) }
-                .disabled(!surface.history.canUndo).help("Undo selection or change (⌘Z)")
+                .disabled(!surface.history.canUndo).accessibilityLabel("Undo selection or change")
+                .help("Undo selection or change (⌘Z)")
             Button { surface.redo(); focusCanvas() } label: { Image(systemName: "arrow.uturn.forward").frame(width: 36, height: 34).contentShape(Rectangle()) }
-                .disabled(!surface.history.canRedo).help("Redo selection or change (⇧⌘Z)")
+                .disabled(!surface.history.canRedo).accessibilityLabel("Redo selection or change")
+                .help("Redo selection or change (⇧⌘Z)")
             separator
             Button { surface.picking = false } label: { Image(systemName: "xmark").frame(width: 36, height: 34).contentShape(Rectangle()) }
+                .accessibilityLabel("Exit annotation mode")
                 .help("Exit annotation mode")
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ControlStyle())
         .padding(6)
         .font(FlightDeck.TypeScale.icon)
         .background(FlightDeck.field.opacity(0.97), in: RoundedRectangle(cornerRadius: FlightDeck.Radius.palette))

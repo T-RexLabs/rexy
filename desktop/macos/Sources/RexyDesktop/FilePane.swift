@@ -12,10 +12,10 @@ struct FilePane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
+            HStack(spacing: 4) {
                 Button { model.tabs.treeOverride = !showTree } label: { Image(systemName: "sidebar.left") }
                     .disabled(model.root == nil || file == nil)
-                    .buttonStyle(.plain)
+                    .buttonStyle(ControlStyle())
                     .accessibilityLabel("Toggle file list")
                     .help("Toggle file list")
                 if let file, let root = model.root, file.pathComponents.starts(with: root.pathComponents) {
@@ -38,7 +38,7 @@ struct FilePane: View {
                     Button { model.runCommand(.revealFile) } label: {
                         Image(systemName: "folder")
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(ControlStyle())
                     .help("Reveal in Finder")
                     .accessibilityLabel("Reveal file in Finder")
                 }
@@ -48,7 +48,7 @@ struct FilePane: View {
                     Button { model.runCommand(.attachReference) } label: {
                         Image(systemName: attached ? "checkmark.circle" : "paperclip")
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(ControlStyle())
                     .help(attached ? "File reference attached" : "Attach the project path to this message")
                     .accessibilityLabel(attached ? "File reference attached" : "Attach file reference")
                     .disabled(!DesktopCommand.attachReference.info(model).enabled)
@@ -57,7 +57,7 @@ struct FilePane: View {
                     Button { model.runCommand(.findInProject) } label: {
                         Image(systemName: "text.magnifyingglass")
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(ControlStyle())
                     .help("Find in Project (⇧⌘F)")
                     .accessibilityLabel("Find in Project")
                     .disabled(!DesktopCommand.findInProject.info(model).enabled)
@@ -65,7 +65,7 @@ struct FilePane: View {
                 Button { model.runCommand(.openFile) } label: {
                     Image(systemName: "doc.badge.plus")
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(ControlStyle())
                 .accessibilityLabel("Open File…")
                 .help("Open File… (⇧⌘O)")
             }
@@ -137,6 +137,7 @@ private struct DirectoryList: View {
                 .disabled(folder == nil || folder?.standardizedFileURL.path == root.standardizedFileURL.path)
                 Spacer()
                 Button { model.diskRevision = UUID() } label: { Image(systemName: "arrow.clockwise") }
+                    .buttonStyle(ControlStyle())
                     .help("Refresh folder and file")
                     .accessibilityLabel("Refresh folder and file")
             }
@@ -345,7 +346,7 @@ struct TextPreview: View {
                     .help("File preview. Change Rexy’s editing permissions in chat.")
                     .accessibilityLabel("Read-only file preview")
                 Button { reload = UUID() } label: { Image(systemName: "arrow.clockwise") }
-                    .buttonStyle(.plain)
+                    .buttonStyle(ControlStyle(size: .compact))
                     .disabled(loading)
                     .help("Reload from disk")
                     .accessibilityLabel("Reload from disk")
@@ -353,7 +354,7 @@ struct TextPreview: View {
                     Image(systemName: "text.alignleft")
                         .foregroundStyle(wraps ? FlightDeck.accent : FlightDeck.muted)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(ControlStyle(size: .compact))
                 .help(wraps ? "Disable line wrapping" : "Wrap long lines")
                 .accessibilityLabel("Wrap long lines")
                 .accessibilityValue(wraps ? "On" : "Off")
@@ -369,7 +370,7 @@ struct TextPreview: View {
                     try? await Task.sleep(for: .seconds(2))
                     if !Task.isCancelled { copied = false }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(ControlStyle(size: .compact))
             }
             .foregroundStyle(FlightDeck.muted)
             .padding(.horizontal, 14)
@@ -482,8 +483,11 @@ struct TextPreview: View {
 
     private func navigation(_ reader: ScrollViewProxy) -> some View {
         HStack {
-            Button { finding.toggle(); inSearch = finding } label: { Image(systemName: "magnifyingglass") }
-                .buttonStyle(.plain).accessibilityLabel("Find in file")
+            Button {
+                if finding { closeFind() } else { finding = true; inSearch = true }
+            } label: { Image(systemName: "magnifyingglass") }
+                .buttonStyle(ControlStyle(size: .compact)).accessibilityLabel("Find in file")
+                .accessibilityValue(finding ? "Expanded" : "Collapsed")
                 .keyboardShortcut(DesktopCommand.find.info(model).shortcut).help("Find in file (⌘F)")
                 .onChange(of: model.findRequest) {
                     if tabID == model.tabs.active.id { finding = true; inSearch = true }
@@ -524,13 +528,22 @@ struct TextPreview: View {
         .padding(.horizontal, 12).frame(height: 34).controlSize(.small)
     }
 
+    private func closeFind() {
+        finding = false
+        search = ""
+    }
+
     private func findBar(_ reader: ScrollViewProxy) -> some View {
-        HStack {
+        HStack(spacing: 4) {
             TextField("Find in file", text: $search).focused($inSearch)
-                .onSubmit { advance(1, reader) }.onExitCommand { finding = false; search = "" }
+                .onSubmit { advance(1, reader) }.onExitCommand { closeFind() }
             Text(matches.isEmpty ? "0" : "\(next + 1) / \(matches.count)")
             Button { advance(-1, reader) } label: { Image(systemName: "chevron.up") }
+                .iconControl("Previous match").disabled(matches.count < 2)
             Button { advance(1, reader) } label: { Image(systemName: "chevron.down") }
+                .iconControl("Next match").disabled(matches.count < 2)
+            Button { closeFind() } label: { Image(systemName: "xmark") }
+                .iconControl("Close find")
         }.padding(8)
     }
 

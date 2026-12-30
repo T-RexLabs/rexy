@@ -193,21 +193,21 @@ struct DraftReview: View {
                     Button {
                         model.review.showingDraft = false
                         model.reveal(pin)
-                    } label: { Image(systemName: "scope").frame(width: 22, height: 22) }
+                    } label: { Image(systemName: "scope") }
                         .foregroundStyle(FlightDeck.working)
                         .accessibilityLabel("Locate attachment \(number)").help("Show in workspace")
                 }
                 Button {
                     // The sheet keeps both the review and the preview in place.
                     model.editor = pin
-                } label: { Image(systemName: "pencil").frame(width: 22, height: 22) }
+                } label: { Image(systemName: "pencil") }
                     .accessibilityLabel("Edit attachment \(number)")
                     .help(web && pin.localLabel != nil ? "Edit note and original label sharing" : "Edit note")
-                Button { model.remove(pin) } label: { Image(systemName: "xmark").frame(width: 22, height: 22) }
+                Button { model.remove(pin) } label: { Image(systemName: "xmark") }
                     .accessibilityLabel("Remove attachment \(number)")
                     .help("Remove from draft")
             }
-            .buttonStyle(.plain)
+            .buttonStyle(ControlStyle())
             if pin.file != nil {
                 Text(verbatim: pin.contextTitle).textSelection(.enabled)
                 if pin.lines != nil {
@@ -408,6 +408,7 @@ struct AnnotationEditor: View {
                     Text(annotation.includeLabel ? "Details · Original label included" : "Details")
                         .foregroundStyle(FlightDeck.muted)
                 }
+                .disclosureGroupStyle(SectionDisclosureStyle())
                 .font(FlightDeck.TypeScale.secondary)
             }
             let draftBytes = model.projectedBytes(for: proposed)

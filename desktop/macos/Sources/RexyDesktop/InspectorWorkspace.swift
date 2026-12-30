@@ -20,15 +20,9 @@ struct InspectorWorkspace: View {
                     .frame(maxWidth: CGFloat(tabs.items.count) * (TabWindow.maximum + TabWindow.spacing) - TabWindow.spacing, maxHeight: 35)
                     .layoutPriority(1)
                 }
-                Button { picker = WorkspacePicker(tabs) } label: {
-                    Image(systemName: "plus")
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                Button { picker = WorkspacePicker(tabs) } label: { Image(systemName: "plus") }
+                .iconControl("Open in workspace")
                 .foregroundStyle(FlightDeck.muted)
-                .accessibilityLabel("Open in workspace")
-                .help("Open in workspace")
                 .popover(item: $picker, arrowEdge: .bottom) { picker in
                     WorkspaceTools(picker: picker)
                 }
@@ -64,8 +58,7 @@ struct InspectorWorkspace: View {
         let window = TabWindow(width: width, count: items.count, active: active, leading: leading)
         return HStack(spacing: TabWindow.spacing) {
             ForEach(items[window.visible]) { tab in
-                tabButton(tab, width: window.tabWidth)
-                    .highPriorityGesture(moveTab(tab, in: window))
+                tabButton(tab, in: window)
                     .offset(x: dragging?.id == tab.id ? dragging?.offset ?? 0 : 0)
                     .zIndex(dragging?.id == tab.id ? 1 : 0)
             }
@@ -102,10 +95,11 @@ struct InspectorWorkspace: View {
             }
     }
 
-    private func tabButton(_ tab: WorkspaceTab, width: CGFloat) -> some View {
+    private func tabButton(_ tab: WorkspaceTab, in window: TabWindow) -> some View {
         let selected = tabs.active.id == tab.id
         let title = tabs.title(for: tab)
-        return HStack(spacing: 5) {
+        let showClose = selected || hovered == tab.id
+        return HStack(spacing: 0) {
             Button { tabs.select(tab) } label: {
                 HStack(spacing: 8) {
                     if case .browser(let browser) = tab.content, let icon = browser.favicon {
@@ -124,34 +118,35 @@ struct InspectorWorkspace: View {
                     }
                 }
                 .padding(.leading, 12)
+                .padding(.trailing, showClose ? 0 : ControlStyle.Size.regular.side + 3)
                 .frame(maxWidth: .infinity, minHeight: 35, alignment: .leading)
                 .contentShape(Rectangle())
             }
+            .highPriorityGesture(moveTab(tab, in: window))
+            .simultaneousGesture(TapGesture(count: 2).onEnded { model.toggleWorkspaceFocus() })
             .accessibilityLabel(title)
             .accessibilityValue(tab.isChanges && model.review.pending > 0 ? "\(model.review.pending) pending" : "")
             .accessibilityAction(named: "Close tab") { tabs.close(tab) }
             .accessibilityAddTraits(selected ? .isSelected : [])
             .help(tab.location)
-            Button { tabs.close(tab) } label: {
-                Image(systemName: "xmark").font(FlightDeck.TypeScale.caption).frame(width: 20, height: 28)
+            if showClose {
+                Button { tabs.close(tab) } label: {
+                    Image(systemName: "xmark").font(FlightDeck.TypeScale.caption)
+                }
+                .iconControl("Close \(title)")
+                .padding(.trailing, 3)
             }
-            .opacity(selected || hovered == tab.id ? 1 : 0)
-            .allowsHitTesting(selected || hovered == tab.id)
-            .help("Close \(title)")
-            .accessibilityLabel("Close \(title)")
         }
-        .frame(width: width)
+        .frame(width: window.tabWidth)
         .buttonStyle(.plain)
         .foregroundStyle(selected ? FlightDeck.text : FlightDeck.muted)
-        .background(selected || dragging?.id == tab.id ? FlightDeck.active : .clear,
+        .background(selected || dragging?.id == tab.id ? FlightDeck.active :
+                        hovered == tab.id ? FlightDeck.line.opacity(0.12) : .clear,
                     in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
         .onHover { inside in
             if inside { hovered = tab.id } else if hovered == tab.id { hovered = nil }
         }
         .overlay(MiddleClick { tabs.close(tab) })
-        .simultaneousGesture(TapGesture(count: 2).onEnded {
-            model.toggleWorkspaceFocus()
-        })
         .contextMenu {
             if let index = tabs.items.firstIndex(where: { $0.id == tab.id }) {
                 if index > 0 {

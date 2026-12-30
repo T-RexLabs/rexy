@@ -135,9 +135,11 @@ struct ComposerAttachments: View {
             .accessibilityLabel("\(action) · \(label)")
             .help(action + " · " + title + (pin.note.isEmpty ? "" : "\n" + pin.note))
 
-            Button { model.editNote(pin) } label: { Image(systemName: "pencil").frame(width: 24, height: 28) }
+            Button { model.editNote(pin) } label: { Image(systemName: "pencil") }
+                .buttonStyle(ControlStyle())
                 .accessibilityLabel("Edit annotation \(label)").help("Edit note")
-            Button { model.remove(pin) } label: { Image(systemName: "xmark").frame(width: 24, height: 28) }
+            Button { model.remove(pin) } label: { Image(systemName: "xmark") }
+                .buttonStyle(ControlStyle())
                 .accessibilityLabel("Remove attachment \(label)").help("Remove from draft")
         }
         .foregroundStyle(FlightDeck.muted)

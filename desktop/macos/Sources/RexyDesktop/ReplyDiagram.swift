@@ -77,9 +77,10 @@ struct ReplyDiagram: View {
                     .font(FlightDeck.TypeScale.secondary.weight(.medium))
                 Spacer()
                 Button(showSource ? "Diagram" : "Source") { showSource.toggle() }
+                    .buttonStyle(ControlStyle())
                     .help(showSource ? "Show diagram" : "Show Mermaid source")
                 Button { expanded = true } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
-                    .accessibilityLabel("Expand diagram").help("Expand diagram")
+                    .iconControl("Expand diagram")
             }
             .buttonStyle(.plain).font(FlightDeck.TypeScale.secondary)
             .foregroundStyle(FlightDeck.muted)

@@ -39,6 +39,7 @@ struct RexyDesktopApp: App {
     var body: some Scene {
         Window("Rexy", id: "workspace") {
             WorkspaceWindow()
+                .disclosureGroupStyle(SectionDisclosureStyle())
                 .environmentObject(model)
                 .onAppear { delegate.model = model }
                 .tint(FlightDeck.accent)
@@ -253,6 +254,7 @@ struct WorkspaceWindow: View {
                 .frame(height: 34)
                 .contentShape(Rectangle())
             }
+            .buttonStyle(ControlStyle())
             .padding(.top, 5)
             .disabled(model.busy)
             .padding(.horizontal, 9)
@@ -266,6 +268,7 @@ struct WorkspaceWindow: View {
                 .frame(height: 34)
                 .contentShape(Rectangle())
             }
+            .buttonStyle(ControlStyle())
             .accessibilityLabel("Search conversations")
             .padding(.horizontal, 9)
             HStack {
@@ -288,6 +291,7 @@ struct WorkspaceWindow: View {
                 }
                 .contentShape(Rectangle())
             }
+            .buttonStyle(ControlStyle())
             .padding(.horizontal, 9)
             .frame(height: 48)
         }
@@ -319,6 +323,7 @@ struct PanelButton: View {
         }
     }
 
+    @State private var hovered = false
     let icon: String
     let title: String
     var color: Color = FlightDeck.muted
@@ -327,6 +332,9 @@ struct PanelButton: View {
     var body: some View {
         HeaderButton(configuration: self)
             .frame(width: WorkspaceTitleBar.buttonSize, height: WorkspaceTitleBar.buttonSize)
+            .background(hovered ? FlightDeck.line.opacity(0.19) : .clear,
+                        in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
+            .onHover { hovered = $0 }
             .anchorPreference(key: Bounds.self, value: .bounds) { [title: $0] }
     }
 

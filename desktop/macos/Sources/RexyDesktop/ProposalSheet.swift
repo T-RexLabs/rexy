@@ -206,6 +206,7 @@ struct ProposalSheet: View {
                             .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                     }.padding(8).frame(height: 124).background(FlightDeck.background)
                 }
+                .disclosureGroupStyle(SectionDisclosureStyle())
             case .failure(let error):
                 if revision == nil || !clarification.isEmpty || !notes.isEmpty || includeDraft ||
                     revision.flatMap(model.revisionIssue) != nil {
@@ -269,7 +270,7 @@ struct ProposalSheet: View {
                 .help(path)
             if !path.isEmpty {
                 Button { path = "" } label: { Image(systemName: "xmark.circle") }
-                    .buttonStyle(.plain)
+                    .iconControl("Clear file selection")
             }
         }
     }

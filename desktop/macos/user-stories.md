@@ -128,5 +128,7 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | 69 | Find the next reply. | Start a new chat, leave while Rexy replies and return later. Tell which chat is open and which still needs reading. |
 | 70 | Organize several chats together. | Select a range in either direction, exclude one conversation, pin the rest and cancel a bulk deletion. Keep your place and draft. |
 | 22 | Recover when work stops. | After an interruption, work out what happened and finish once. Keep the next draft intact. |
+| 93 | Use a small control without aiming at its symbol. | Open two tabs. Close one near the edge of its close button. Clear a search without leaving it, then close search. Edit or remove one attachment without opening its neighbor. Tell which actions are available before clicking. |
+| 94 | Explore details without losing my place. | Open and close a section using its title, the space next to it and the keyboard. Check which sections are open. Use an action inside an open section without collapsing it. Start a project chat without toggling its group. |
 | 23 | Use the app with a keyboard and larger text. | Repeat the search, annotation and review tasks in a narrow window without a mouse. |
 | 76 | Leave a dialog without taking its action. | Open search, an enlarged diagram and a deletion confirmation. Click the surrounding window in each case and return to your original draft. |

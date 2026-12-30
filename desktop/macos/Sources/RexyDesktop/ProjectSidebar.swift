@@ -227,8 +227,11 @@ struct ProjectSidebar: View {
             } label: {
                 Label(model.projectLabel(url), systemImage: model.isChats(url) ? "bubble.left" : item.favorite ? "pin" : expanded ? "folder" : "folder.fill")
                     .lineLimit(1).font(FlightDeck.TypeScale.label)
-            }.help(model.isChats(url) ? "Chats without a project" : url.path)
-            Spacer()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(ControlStyle())
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+            .help(model.isChats(url) ? "Chats without a project" : url.path)
             if !expanded, let state = model.projectStatus(url, connection: item.connectionKey) {
                 Text(state.rawValue).font(FlightDeck.TypeScale.caption).foregroundStyle(FlightDeck.accent)
             }
@@ -237,11 +240,11 @@ struct ProjectSidebar: View {
                     .menuStyle(.borderlessButton)
                     .fixedSize()
                 Button { selection = SidebarSelection() } label: { Image(systemName: "xmark") }
-                    .accessibilityLabel("Clear selection")
+                    .iconControl("Clear selection")
                     .keyboardShortcut(.cancelAction)
             } else if !model.isChats(url) {
                 Button { model.openHistory(url, id: nil) } label: { Image(systemName: "plus") }
-                    .help("New chat in " + model.projectLabel(url)).disabled(model.busy)
+                    .iconControl("New chat in " + model.projectLabel(url)).disabled(model.busy)
             }
         }
         .padding(.horizontal, 9).frame(height: 30)
@@ -292,6 +295,7 @@ struct ProjectSidebar: View {
                     conversation(row, name: title, draft: draft, state: state, selected: highlighted, current: current,
                                  pinned: item.pinned.contains(row.id), unread: unread)
                 }
+                .buttonStyle(ControlStyle())
                 .accessibilityAddTraits(highlighted ? .isSelected : [])
                 .accessibilityValue(unread ? "Unread" : "")
                 .contextMenu {

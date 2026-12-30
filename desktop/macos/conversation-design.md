@@ -86,3 +86,16 @@ Used a separate Rexy Workspace debug build on macOS with a standalone draft and 
 | 91 | The old empty panel resized chat before a tool was chosen. The header, Workspace menu and ⌥⌘B now show a picker in place. The first build selected the whole draft on dismissal and could leave focus in chat after opening Browser. After the fix, typing after Escape inserted a character before the last letter of the draft. Return opened Browser with its address field focused. Clicking outside the tab picker also preserved the address caret. |
 | 91 | A standalone chat offered Browser and App Window. The project added Project Files, Changes and Quick Open. Control-N originally stayed on the first Quick Open result. After the fix it selected the second file and Control-P returned to the first. The same keys worked in the command palette. |
 | 92 | Relaunch restored the file and Changes tabs with Changes selected. Focus and restore preserved the hidden sidebar and 467-point chat width. Closing the last browser tab from focus returned to chat. Reopen Closed Tab recovered the unfinished address. |
+
+### Native checks for stories 93 and 94
+
+Used the separate Rexy Workspace debug app on macOS with the TrailDemo offline project. These are developer checks. The provider sheet was cancelled without a key or a request. No window was shared.
+
+| Story | Observation |
+| --- | --- |
+| 93 | Clicking inside the padding above and to the left of the tab close icon closed one tab. Dragging its title still reordered tabs and double-clicking it expanded the workspace. Clear kept search focused and Close returned to chat. Editing a file reference, cancelling and removing the reference preserved the draft. The attachment controls also worked with a 427-point workspace. |
+| 93 | File search previously offered Go Up and Go Down for zero matches. The new previous and next buttons were disabled at zero. Searching for Trail found three lines. Previous wrapped from 1 to 3, Next returned to 1 and Close dismissed the bar. |
+| 93 | A 100-point drag left chat at 467 points and a 30-point drag moved the sidebar only 14 points. After the fix the same drags changed chat from 467 to 567 and the sidebar from 262 to 292. Double-clicking each divider restored its starting width. |
+| 94 | Only the chevron opened the original App Window inspection section. The revised header responded to the title, trailing space, chevron, Space and arrow keys. Accessibility reported the disclosure state. Tab initially skipped Connection options in the provider sheet. After the fix Right opened it, Tab reached the nested name field, Shift-Tab returned and Left collapsed the section. The project header toggled separately from its New chat button. |
+
+The change summary’s revert action was outside this manual check. The offline scroll fixture retained its requested position and document height. Each of two 360-step runs had one first-pass step over 16.67 ms (18.86 and 16.68 ms). The highest per-pass 95th percentile was 3.55 ms. These measurements cover fixture layout and display work.

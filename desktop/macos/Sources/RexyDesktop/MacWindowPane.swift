@@ -20,7 +20,7 @@ struct MacWindowPane: View {
                     Text(issue).fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Button { window.issue = nil } label: { Image(systemName: "xmark") }
-                        .buttonStyle(.plain).help("Dismiss")
+                        .iconControl("Dismiss window error")
                 }
                 .foregroundStyle(FlightDeck.warning)
                 .padding(12)
@@ -74,7 +74,7 @@ struct MacWindowPane: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Button { window.needsAccessibility = false } label: { Image(systemName: "xmark") }
-                    .buttonStyle(.plain).help("Dismiss")
+                    .iconControl("Dismiss Accessibility notice")
             }
             Button("Open Accessibility Settings") { DesktopSettings.openPrivacy("Privacy_Accessibility") }
             Text("If Rexy is already on after a rebuild, remove the old entry and add this copy of Rexy.app.")
@@ -155,7 +155,7 @@ struct MacWindowPane: View {
                 Button {
                     NSRunningApplication(processIdentifier: source.pid)?.activate(options: [])
                 } label: { Image(systemName: "arrow.up.forward.app") }
-                .buttonStyle(.plain).help("Show original app")
+                .iconControl("Show original app")
                 Spacer(minLength: 0)
                 if !window.frozen {
                     Button { window.inspectControls() } label: {

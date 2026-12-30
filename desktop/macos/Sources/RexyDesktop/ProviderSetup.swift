@@ -152,6 +152,7 @@ struct ProviderSetup: View {
                             if !useSaved { Button("Load from .env…") { loadKey() } }
                         }.padding(.top, 6)
                     }
+                    .disclosureGroupStyle(SectionDisclosureStyle())
                     Text("API usage is billed separately. Rexy saves your key in Keychain when you continue.")
                         .foregroundStyle(FlightDeck.muted)
                     Button(models.isEmpty ? "Test connection" : "Refresh models") { discover(login: false) }

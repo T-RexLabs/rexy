@@ -363,9 +363,9 @@ private struct DiffContent: View {
                     if diff.hunks.count > 1 {
                         Text("Change \(hunk + 1) of \(diff.hunks.count)").monospacedDigit()
                         Button { hunk -= 1 } label: { Image(systemName: "chevron.up") }
-                            .disabled(hunk == 0).help("Previous change")
+                            .disabled(hunk == 0).iconControl("Previous change", size: .compact)
                         Button { hunk += 1 } label: { Image(systemName: "chevron.down") }
-                            .disabled(hunk + 1 >= diff.hunks.count).help("Next change")
+                            .disabled(hunk + 1 >= diff.hunks.count).iconControl("Next change", size: .compact)
                     }
                 }
                 .padding(8)

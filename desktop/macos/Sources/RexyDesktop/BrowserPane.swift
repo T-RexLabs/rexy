@@ -30,7 +30,7 @@ struct BrowserPane: View {
                     Label(notice, systemImage: "arrow.clockwise")
                     Spacer()
                     Button { browser.refreshNotice = nil } label: { Image(systemName: "xmark") }
-                        .accessibilityLabel("Dismiss preview notice")
+                        .iconControl("Dismiss preview notice")
                 }
                 .font(FlightDeck.TypeScale.secondary)
                 .foregroundStyle(FlightDeck.warning)
@@ -42,7 +42,7 @@ struct BrowserPane: View {
                     Text(issue).lineLimit(2)
                     Spacer()
                     Button { browser.issue = nil } label: { Image(systemName: "xmark") }
-                        .help("Dismiss")
+                        .iconControl("Dismiss browser error")
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(FlightDeck.warning)
@@ -152,15 +152,14 @@ struct BrowserPane: View {
     private var addressBar: some View {
         HStack(spacing: 3) {
             Button { browser.webView.goBack() } label: { Image(systemName: "chevron.left").frame(width: 27, height: 30) }
-                .disabled(!browser.canGoBack).help("Back")
+                .disabled(!browser.canGoBack).iconControl("Back")
             Button { browser.webView.goForward() } label: { Image(systemName: "chevron.right").frame(width: 27, height: 30) }
-                .disabled(!browser.canGoForward).help("Forward")
+                .disabled(!browser.canGoForward).iconControl("Forward")
             Button {
                 if browser.loading { browser.stopLoading() } else { browser.reload() }
             } label: { Image(systemName: browser.loading ? "xmark" : "arrow.clockwise").frame(width: 27, height: 30) }
                 .disabled(!browser.loading && !browser.pageLoaded)
-                .help(browser.loading ? "Stop loading" : "Reload")
-                .accessibilityLabel(browser.loading ? "Stop loading" : "Reload")
+                .iconControl(browser.loading ? "Stop loading" : "Reload")
             HStack {
                 // Reserve the same width as the actions menu to center the origin.
                 Color.clear.frame(width: 16, height: 1)
@@ -280,10 +279,10 @@ struct BrowserPane: View {
                 if let info = browser.layout, !selection.isRegion {
                     if let label = selection.localLabel {
                         Button { model.execute(.find(label)) } label: { Image(systemName: "doc.text.magnifyingglass") }
-                            .buttonStyle(.plain).help("Find this text in project source")
+                            .iconControl("Find this text in project source")
                     }
                     Button { browser.inspecting.toggle() } label: { Image(systemName: "ruler") }
-                        .buttonStyle(.plain).accessibilityLabel("Inspect").help("Inspect layout and navigate the DOM")
+                        .buttonStyle(ControlStyle()).accessibilityLabel("Inspect").help("Inspect layout and navigate the DOM")
                         .popover(isPresented: $browser.inspecting) {
                             LayoutDetails(browser: browser, info: info, selection: selection)
                         }

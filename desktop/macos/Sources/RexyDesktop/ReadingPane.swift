@@ -141,7 +141,7 @@ private struct ReadingPage: View {
                 copied = false
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ControlStyle())
         .font(FlightDeck.TypeScale.interface)
         .foregroundStyle(FlightDeck.muted)
         .padding(.horizontal, FlightDeck.Spacing.panel)

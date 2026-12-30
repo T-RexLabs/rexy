@@ -32,14 +32,14 @@ struct WaitingMessages: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if item.deferred == true {
                         Button { editing = item } label: { Image(systemName: "pencil") }
-                            .accessibilityLabel("Edit queued message").help("Edit queued message")
+                            .iconControl("Edit queued message")
                         Button {
                             Task {
                                 do { try await model.reviseWaiting(item, text: nil) }
                                 catch { model.error = error.localizedDescription }
                             }
                         } label: { Image(systemName: "xmark") }
-                        .accessibilityLabel("Cancel queued message").help("Cancel queued message")
+                        .iconControl("Cancel queued message")
                     }
                 }
             }
