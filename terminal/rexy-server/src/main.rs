@@ -226,10 +226,10 @@ fn serve_workspace(
         config.knowledge_roots,
         &knowledge_state,
     ));
-    let notes = if config.listen.is_none()
-        && std::env::var_os("REXY_DESKTOP").is_some_and(|v| v == "1")
-        && std::env::var_os("REXY_CHAT_ONLY").is_none_or(|v| v != "1")
-    {
+    let private_desktop =
+        config.listen.is_none() && std::env::var_os("REXY_DESKTOP").is_some_and(|v| v == "1");
+    let desktop_memory = private_desktop.then_some(config.memory_policy);
+    let notes = if private_desktop && std::env::var_os("REXY_CHAT_ONLY").is_none_or(|v| v != "1") {
         config::default_state_dir()
             .ok()
             .map(|directory| directory.join(format!("knowledge-{memory_scope}.json")))
@@ -597,6 +597,7 @@ fn serve_workspace(
             delegation: config.delegation,
             progress,
             memory,
+            desktop_memory,
             history,
             identity: memory_scope,
             files: workspace_files,

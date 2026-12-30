@@ -1,3 +1,4 @@
+mod facts;
 use crate::{
     commands::Commands,
     edits::Edits,
@@ -95,6 +96,7 @@ pub(crate) struct WorkspaceContext {
     pub(crate) controls: Option<crate::window_control::Bridge>,
     pub(crate) delegation: crate::delegation::Policy,
     pub(crate) memory: MemoryStore,
+    pub(crate) desktop_memory: Option<crate::config::MemoryPolicy>,
     pub(crate) history: crate::workspace_history::History,
     pub(crate) identity: String,
     pub(crate) files: Arc<Workspace>,
@@ -546,6 +548,7 @@ impl Server {
                     .map_err(|_| rpc_error(-32603, "Shared sessions are unavailable"))?,
             ),
             Call::SharedRead { id } => self.read_shared(&id),
+            Call::DesktopFacts { session, action } => self.desktop_facts(&session, *action),
             Call::MemorySearch { query } => self.memory_search(&query),
             Call::MemorySave { key, text } => self.memory_save(&key, &text),
             Call::MemoryForget { key } => self.memory_forget(&key),

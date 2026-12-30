@@ -272,6 +272,45 @@ pub struct NoteChange {
     pub content: String,
 }
 
+/// Owner actions for remembered facts. The host chooses the workspace.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FactAction {
+    /// Search visible items in pages.
+    List {
+        /// Literal query, empty for all.
+        query: String,
+        /// Number of results already shown.
+        offset: u32,
+    },
+    /// Preview local matches without saving or submitting the draft.
+    Preview {
+        /// Composed message.
+        text: String,
+    },
+    /// Inspect the exact snapshot in the latest saved model request.
+    Last,
+    /// Create a new fact without overwriting an existing key.
+    Add {
+        /// Client-generated identifier.
+        key: String,
+        /// User-entered content.
+        text: String,
+    },
+    /// Replace the reviewed version of an owned item.
+    Edit {
+        /// Original item shown to the user.
+        previous: MemoryItem,
+        /// Corrected content.
+        text: String,
+    },
+    /// Forget the reviewed version of an owned item.
+    Forget {
+        /// Original item shown to the user.
+        previous: MemoryItem,
+    },
+}
+
 /// Supported local methods and their parameters.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "method", content = "params", deny_unknown_fields)]
@@ -851,6 +890,14 @@ pub enum Call {
     Resume {
         /// Session to wake.
         session: String,
+    },
+    /// Manage scoped memory in the private desktop client.
+    #[serde(rename = "desktop.facts")]
+    DesktopFacts {
+        /// Active owner session.
+        session: String,
+        /// Requested inspection or reviewed edit.
+        action: Box<FactAction>,
     },
     /// Searches memory visible to this workspace.
     #[serde(rename = "memory.search")]

@@ -6912,3 +6912,100 @@ fn desktop_delete_removes_decisions_without_reverting_files() -> Result<()> {
     assert!(empty.edits.is_empty());
     Ok(())
 }
+
+fn fact_call(action: Value) -> Result<Call> {
+    Ok(Call::DesktopFacts {
+        session: "main".into(),
+        action: Box::new(serde_json::from_value(action)?),
+    })
+}
+
+#[test]
+fn desktop_facts_preserve_request_history_and_reject_stale_changes() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start_configured(root.path(), "chat", 0, &[], |cmd| {
+        cmd.env("REXY_DESKTOP", "1").env("REXY_CHAT_ONLY", "1");
+    })?;
+    let list = fact_call(json!({"kind":"list","query":"","offset":0}))?;
+    assert!(server.call(&list).is_err());
+    server.open("main")?;
+    let add = fact_call(json!({"kind":"add","key":"orchard","text":"Orchard is Maple"}))?;
+    server.call(&add)?;
+    assert!(server.call(&add).is_err());
+    let before = server.call(&list)?["items"][0].clone();
+    let preview = fact_call(json!({"kind":"preview","text":"Orchard?"}))?;
+    assert_eq!(server.call(&preview)?["items"], json!([before]));
+    let change = fact_call(json!({"kind":"edit","previous":before,"text":"Orchard is Cedar"}))?;
+    server.call(&change)?;
+    assert!(server.call(&change).is_err());
+    assert!(server
+        .call(&fact_call(json!({"kind":"forget","previous":before}))?)
+        .is_err());
+    let revised = server.call(&preview)?["items"][0].clone();
+    assert_eq!(revised["revision"], 2);
+    assert_eq!(revised["text"], "Orchard is Cedar");
+    let snapshot = fact_call(json!({"kind":"last"}))?;
+    assert!(server.call(&snapshot)?["request"].is_null());
+    server.send("main", "question", "Orchard?")?;
+    server.until("main", 0, |_, events| ended(events))?;
+    assert_eq!(server.call(&snapshot)?["items"], json!([revised]));
+
+    let mut other = Server::start_configured(root.path(), "project", 0, &[], |cmd| {
+        cmd.env("REXY_DESKTOP", "1");
+    })?;
+    other.open("main")?;
+    assert_eq!(other.call(&list)?["items"], json!([]));
+    server.call(&Call::MemoryShare {
+        key: "orchard".into(),
+        workspace: root.path().join("project").to_string_lossy().into_owned(),
+        enabled: true,
+    })?;
+    assert_eq!(other.call(&list)?["items"], json!([revised]));
+    let forget = fact_call(json!({"kind":"forget","previous":revised}))?;
+    assert!(other.call(&forget).is_err());
+    server.call(&forget)?;
+    assert_eq!(other.call(&list)?["items"], json!([]));
+    assert_eq!(server.call(&preview)?["items"], json!([]));
+    assert_eq!(server.call(&snapshot)?["items"], json!([revised]));
+    server.call(&add)?;
+    assert!(server.call(&forget).is_err());
+    Ok(())
+}
+
+#[test]
+fn desktop_facts_respect_policy_and_paging() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let config = root.path().join("settings.lua");
+    fs::write(&config, "return {memory = {retrieve = 0, capture = true}}")?;
+    let mut server = Server::start_configured(
+        root.path(),
+        "project",
+        0,
+        &["--config", config.to_str().ok_or("path")?],
+        |cmd| {
+            cmd.env("REXY_DESKTOP", "1");
+        },
+    )?;
+    server.open("main")?;
+    for index in 0..33 {
+        server.call(&fact_call(
+            json!({"kind":"add","key":format!("fact-{index}"),"text":format!("Orchard {index}")}),
+        )?)?;
+    }
+    let list = fact_call(json!({"kind":"list","query":"","offset":0}))?;
+    let first = server.call(&list)?;
+    assert_eq!(first["more"], true);
+    assert_eq!(first["capture"], true);
+    let next = server.call(&fact_call(json!({"kind":"list","query":"","offset":32}))?)?;
+    assert_eq!(next["items"].as_array().ok_or("items")?.len(), 1);
+    let preview = server.call(&fact_call(
+        json!({"kind":"preview","text":"Remember: Orchard"}),
+    )?)?;
+    assert_eq!(preview["items"], json!([]));
+    assert_eq!(server.call(&list)?, first);
+    drop(server);
+    let mut terminal = Server::start(root.path(), 0)?;
+    terminal.open("main")?;
+    assert!(terminal.call(&list).is_err());
+    Ok(())
+}
