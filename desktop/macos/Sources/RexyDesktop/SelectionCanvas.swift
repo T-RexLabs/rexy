@@ -18,6 +18,7 @@ struct AnnotationPin: Identifiable {
             } else {
                 frame = target == selected ? target.destination : target.bounds
             }
+            guard CGRect(origin: .zero, size: size).intersects(frame) else { continue }
             let x = max(14, min(frame.maxX, size.width - 14))
             let y = max(14, min(frame.minY >= 36 ? frame.minY - 22 : frame.minY + 16, size.height - 14))
             let center = position(near: CGPoint(x: x, y: y), width: size.width, avoiding: pins)
@@ -199,10 +200,11 @@ struct SelectionCanvas<Surface: AnnotationSurface>: View {
     private var preview: SurfaceSelection? {
         let current = surface.history.current
         guard let drag, !cancelled, surface.tool == .select else { return current }
-        if let current, let corner = current.corner(at: drag.startLocation) {
+        let currentOrigin = current.map(surface.movementOrigin)
+        if let current = currentOrigin, let corner = current.corner(at: drag.startLocation) {
             return current.resize(corner: corner, by: drag.translation)
         }
-        if let current, !current.isRegion, current.destination.contains(drag.startLocation) {
+        if let current = currentOrigin, !current.isRegion, current.destination.contains(drag.startLocation) {
             return current.moved(by: drag.translation)
         }
         return surface.hover?.moved(by: drag.translation)
@@ -350,9 +352,28 @@ struct AnnotationPalette<Surface: AnnotationSurface>: View {
                 .disabled(!surface.history.canRedo).accessibilityLabel("Redo selection or change")
                 .help("Redo selection or change (⇧⌘Z)")
             separator
-            Button { surface.picking = false } label: { Image(systemName: "xmark").frame(width: 36, height: 34).contentShape(Rectangle()) }
-                .accessibilityLabel("Exit annotation mode")
-                .help("Exit annotation mode")
+            if let browser = surface as? BrowserModel {
+                let available = browser.history.current == nil || browser.layout?.inFlow == true
+                let enabled = available && browser.spacingEnabled
+                Button {
+                    browser.toggleSpacing()
+                    focusCanvas()
+                } label: {
+                    Text("Make room").font(FlightDeck.TypeScale.secondary)
+                        .padding(.horizontal, 7).frame(height: 34)
+                        .foregroundStyle(enabled ? FlightDeck.background : FlightDeck.text)
+                        .background(enabled ? FlightDeck.accent : .clear,
+                                    in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
+                }
+                .accessibilityAddTraits(enabled ? .isSelected : [])
+                .help(available ? "Shift nearby items to avoid overlap in a stack or row. Turn off to move freely."
+                                : "This selection moves freely. Make room needs a stack or a single row.")
+                .disabled(!available)
+            } else {
+                Button { surface.picking = false } label: { Image(systemName: "xmark").frame(width: 36, height: 34).contentShape(Rectangle()) }
+                    .accessibilityLabel("Exit annotation mode")
+                    .help("Exit annotation mode")
+            }
         }
         .buttonStyle(ControlStyle())
         .padding(6)

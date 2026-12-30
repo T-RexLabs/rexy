@@ -29,15 +29,16 @@ struct ElementLayout: Decodable {
     let tag: String
     let label, editableText: String?
     let geometry: [CGFloat]
+    let displayed: [CGFloat]?
     let padding, margin: String
     let appearance: WebAppearance
     var display: String { appearance.display }
     let children: [[CGFloat]]
     let paddingBox, marginBox: [CGFloat]
-    let parent, child: Bool
+    let parent, child, inFlow: Bool
 
-    func selection(in size: CGSize) -> SurfaceSelection? {
-        var target = SurfaceSelection(tag: tag, geometry: geometry, viewport: size, offset: .zero)
+    func selection(in size: CGSize, retained: Bool = false) -> SurfaceSelection? {
+        var target = SurfaceSelection(tag: tag, geometry: geometry, viewport: size, offset: .zero, retained: retained)
         target?.localLabel = label
         target?.editableText = editableText
         target?.webTargetID = id
@@ -72,12 +73,32 @@ extension BrowserModel {
     // All reads run in the isolated client world. Never interpolate selectors or page text into code.
     static let describeElement = "const batch = false\n" + measureElements
 
-    private static let measureElements = WebAppearance.script + "\n" + textPreview + "\n" + """
+    // Only reason about a single axis. Responsive grids, wrapping rows,
+    // floats and independently positioned elements keep their own layout.
+    private static let flow = """
+    const flowAxis = n => {
+      const parent = n.parentElement
+      if (!parent || parent.childElementCount > 100) return null
+      const style = getComputedStyle(n), group = getComputedStyle(parent)
+      if (!['static','relative'].includes(style.position) || style.float !== 'none' ||
+          group.writingMode !== 'horizontal-tb') return null
+      if (group.display.includes('flex') && group.flexWrap === 'nowrap')
+        return group.flexDirection.startsWith('row') ? 'x' : 'y'
+      if (['block','flow-root'].includes(group.display) && group.columnCount === 'auto' &&
+          ['block','flex','grid','list-item','flow-root'].includes(style.display)) return 'y'
+      return null
+    }
+    """
+
+    private static let measureElements = flow + "\n" + WebAppearance.script + "\n" + textPreview + "\n" + """
     // Hit-test the displayed page, then measure in original coordinates. Re-selecting
     // the animated node must not turn its temporary location into a new baseline.
     const previews = globalThis.rexyAnimations ?? new Map()
     const targets = globalThis.rexyTargets ??= new Map()
     const ids = globalThis.rexyIDs ??= new WeakMap()
+    const shifted = !batch && previews.has(node) ? node.getBoundingClientRect() : null
+    const displayed = shifted && [shifted.x/innerWidth, shifted.y/innerHeight,
+                                   shifted.width/innerWidth, shifted.height/innerHeight]
     const describe = node => {
       if (!node?.isConnected) return null
       if (!ids.has(node)) ids.set(node, globalThis.rexyLastID = (globalThis.rexyLastID || 0) + 1)
@@ -100,7 +121,7 @@ extension BrowserModel {
       const sample = safe ? Array.from(node.childNodes).slice(0,12).filter(n => n.nodeType===3)
         .map(n => clip(n.data, 65)).join(' ').trim() : ''
       const label = sample.length > 64 ? clip(sample, 63) + '…' : sample
-      return JSON.stringify({id,tag:node.localName,label:label||null,editableText:safe ? plainText(node) : null,geometry:[...box(node),innerWidth,innerHeight],
+      return JSON.stringify({id,displayed,inFlow:!!flowAxis(node),tag:node.localName,label:label||null,editableText:safe ? plainText(node) : null,geometry:[...box(node),innerWidth,innerHeight],
         appearance:appearance(node),padding:style.padding,margin:style.margin,
         children:Array.from(node.children).slice(0,60).map(box),
         paddingBox:edges('padding'),marginBox:edges('margin'),parent:!!node.parentElement,child:!!node.firstElementChild})
@@ -149,7 +170,7 @@ extension BrowserModel {
     func decodeTarget(_ raw: Any?, size: CGSize) -> SurfaceSelection? {
         guard let json = raw as? String,
               let info = try? JSONDecoder().decode(ElementLayout.self, from: Data(json.utf8)),
-              let target = info.selection(in: size)
+              let target = info.selection(in: size, retained: info.displayed != nil || history.placements[info.id] != nil)
         else { return nil }
         // Preserve the inspector's existing handle budget. Never silently
         // discard an earlier proposal to display a new one.
@@ -159,6 +180,10 @@ extension BrowserModel {
         }
         layouts.removeAll { $0.id == info.id }
         layouts.append(info)
+        // The shifted sibling may only now have acquired a handle.
+        if let box = info.displayed, box.count == 4 {
+            previewFrames[info.id] = CGRect(x: box[0], y: box[1], width: box[2], height: box[3])
+        }
         if layouts.count > 101, let index = layouts.firstIndex(where: { history.placements[$0.id] == nil && $0.id != info.id }) {
             layouts.remove(at: index)
         }
@@ -169,7 +194,7 @@ extension BrowserModel {
 
     // Panel changes cause a real WebKit reflow. Resolve only the retained nodes
     // after layout, never a new element at an old pointer location.
-    func remeasureTargets(in size: CGSize) {
+    func remeasureTargets(in size: CGSize, reveal: Int? = nil, onResume: (() -> Void)? = nil) {
         let token = lookup
         let script = """
         // SwiftUI can announce the new panel size before WebKit resizes its page.
@@ -188,16 +213,23 @@ extension BrowserModel {
           })
           if (!fits()) return null
         }
+        const requested = globalThis.rexyTargets?.get(revealID)
+        if (requested?.isConnected) {
+          const box = requested.getBoundingClientRect()
+          if (box.bottom <= 0 || box.top >= innerHeight || box.right <= 0 || box.left >= innerWidth)
+            requested.scrollIntoView({block:'center', inline:'nearest', behavior:'instant'})
+        }
         const batch = true
         \(Self.measureElements)
         """
         let retained = layouts
-        let arguments: [String: Any] = ["handles": retained.map(\.id),
+        let arguments: [String: Any] = ["handles": retained.map(\.id), "revealID": reveal ?? 0,
                                         "width": size.width / webView.pageZoom,
                                         "height": size.height / webView.pageZoom]
         webView.callAsyncJavaScript(script, arguments: arguments,
                                     in: nil, in: .defaultClient) { [weak self] result in
             guard let self, self.picking, self.lookup == token else { return }
+            defer { onResume?() }
             guard case .success(let raw) = result, let descriptions = raw as? [Any],
                   descriptions.count == retained.count else {
                 self.invalidateSurface()
@@ -209,7 +241,7 @@ extension BrowserModel {
                 guard let json = description as? String,
                       let info = try? JSONDecoder().decode(ElementLayout.self, from: Data(json.utf8)),
                       info.id == old.id, info.tag == old.tag, info.label == old.label,
-                      info.editableText == old.editableText, let target = info.selection(in: size) else { continue }
+                      info.editableText == old.editableText, let target = info.selection(in: size, retained: true) else { continue }
                 measured.append(info)
                 targets[info.id] = target
             }
@@ -220,11 +252,14 @@ extension BrowserModel {
             self.layouts = measured
             let surviving = Set(targets.keys)
             self.stagedTargets.formIntersection(surviving)
-            self.targetsChanged?(surviving, size)
+            self.targetsChanged?(surviving, onResume == nil ? size : nil)
             if let editor = self.noteEditor, updated.current == nil || editor.pin.selection?.webTargetID != updated.current?.webTargetID {
                 self.noteEditor = nil
             }
+            let unchanged = updated.placements == self.history.placements && updated.current == self.history.current
             self.history = updated
+            // Siblings may have changed even when the target has not moved.
+            if unchanged, onResume != nil { self.preview(updated.current) }
             for (id, value) in targets where updated.placements[id] == nil {
                 self.placementChanged?(value)
             }
@@ -241,7 +276,28 @@ extension BrowserModel {
             return
         }
         if dragRestore == nil { dragRestore = previewing }
-        preview(selection)
+        preview(prepareMove(selection))
+    }
+
+    var spacingEnabled: Bool { history.current?.makesRoom ?? makeRoom }
+
+    func toggleSpacing() {
+        makeRoom = !spacingEnabled
+        if let current = history.current, layout?.inFlow == true, current.offset != .zero {
+            history.record(current.movingNeighbors(makeRoom))
+        }
+    }
+
+    func movementOrigin(_ value: SurfaceSelection) -> SurfaceSelection {
+        guard let id = value.webTargetID, value.offset == .zero, value.proposedSize == nil,
+              let frame = previewFrames[id] else { return value }
+        return value.moved(by: CGSize(width: frame.minX * value.viewport.width - value.bounds.minX,
+                                      height: frame.minY * value.viewport.height - value.bounds.minY))
+    }
+
+    func prepareMove(_ value: SurfaceSelection) -> SurfaceSelection {
+        let eligible = layouts.last { $0.id == value.webTargetID }?.inFlow == true
+        return value.movingNeighbors(eligible ? value.makesRoom ?? makeRoom : nil)
     }
 
     func preview(_ selection: SurfaceSelection?) {
@@ -262,6 +318,7 @@ extension BrowserModel {
             var frame: [String: Any] = ["id": id, "tag": target.tag,
                     "x": rect.minX, "y": rect.minY, "w": rect.width, "h": rect.height,
                     "dx": delta.width, "dy": delta.height, "width": size.width, "height": size.height]
+            frame["makeRoom"] = target.makesRoom == true
             if let text = target.replacementText, let original = target.editableText {
                 frame["text"] = text
                 frame["original"] = original
@@ -285,15 +342,16 @@ extension BrowserModel {
                 rendered[box[0].intValue] = CGRect(x: box[1].doubleValue, y: box[2].doubleValue,
                                                    width: box[3].doubleValue, height: box[4].doubleValue)
             }
-            self.previewFrames = rendered
+            // The next drag event still reports the total distance from pointer down.
+            if self.dragRestore == nil { self.previewFrames = rendered }
             self.previewing = active.map { rendered[$0] != nil } ?? false
-            if rendered.count != frames.count { self.issue = "The target changed. Select it again to preview." }
+            if !placements.keys.allSatisfy({ rendered[$0] != nil }) { self.issue = "The target changed. Select it again to preview." }
         }
     }
 
     // Validate every original rectangle before any resize can change sibling
     // layout. Size the group first, then position parents before their children.
-    private static let applyPlacements = textPreview + "\n" + """
+    private static let applyPlacements = flow + "\n" + textPreview + "\n" + """
     restoreText()
     edits.clear()
     const previews = globalThis.rexyAnimations ??= new Map()
@@ -308,6 +366,19 @@ extension BrowserModel {
           Math.abs(r.width-p.w)>1 || Math.abs(r.height-p.h)>1) continue
       if (p.text != null && plainText(n) !== p.original) continue
       targets.push({n,p})
+    }
+    const groups = new Map()
+    const explicit = new Set(targets.filter(({p}) => p.dx || p.dy || p.width).map(t => t.n))
+    for (const {n,p} of targets) {
+      if (!p.makeRoom || groups.has(n.parentElement)) continue
+      const axis = flowAxis(n)
+      if (!axis) continue
+      const items = Array.from(n.parentElement.children)
+        .filter(child => flowAxis(child) === axis)
+        .map(child => ({child, origin:child.getBoundingClientRect()}))
+        .filter(item => item.origin.width > 0 && item.origin.height > 0)
+        .sort((a,b) => a.origin[axis] - b.origin[axis])
+      groups.set(n.parentElement, {axis,items})
     }
     targets.sort((a,b) => a.n.compareDocumentPosition(b.n) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1)
     for (const entry of targets) {
@@ -334,7 +405,49 @@ extension BrowserModel {
       frame.translate = (p.x + p.dx - base.x)+'px '+(p.y + p.dy - base.y)+'px'
       previews.get(p.id).effect.setKeyframes([frame,frame])
     }
-    return targets.map(({n,p}) => {
+    // Push only a colliding run of siblings. Never override another explicit
+    // move, pull a distant item along or rewrite the page's inline styles.
+    const extra = []
+    for (const {axis,items} of groups.values()) {
+      const horizontal = axis === 'x'
+      const length = horizontal ? 'width' : 'height'
+      const cross = horizontal ? 'y' : 'x'
+      const breadth = horizontal ? 'height' : 'width'
+      for (const item of items) {
+        item.box = item.child.getBoundingClientRect()
+        item.shift = 0
+      }
+      for (const {n,p} of targets) {
+        const delta = horizontal ? p.dx : p.dy
+        if (!p.makeRoom || !delta) continue
+        const start = items.findIndex(item => item.child === n)
+        if (start < 0) continue
+        const step = Math.sign(delta)
+        for (let i=start+step; i>=0 && i<items.length; i+=step) {
+          const prev = items[i-step], next = items[i]
+          if (explicit.has(next.child)) break
+          const a = prev.box, b = next.box
+          if (a[cross]+a[breadth] <= b[cross] || b[cross]+b[breadth] <= a[cross]) break
+          const gap = step > 0 ? next.origin[axis]-prev.origin[axis]-prev.origin[length]
+                               : prev.origin[axis]-next.origin[axis]-next.origin[length]
+          if (gap < -0.5) break
+          const room = Math.max(0,Math.min(8,gap))
+          const push = a[axis]+prev.shift-b[axis]+(step>0 ? a[length]+room : -b[length]-room)
+          if (step*(push-next.shift) <= 0) break
+          next.shift = push
+        }
+      }
+      for (const {child,shift} of items) {
+        if (!shift) continue
+        const transform = (horizontal ? 'translateX(' : 'translateY(')+shift+'px)'
+        const effect = child.animate([{transform},{transform}], {duration:1000,fill:'both',composite:'add'})
+        effect.pause()
+        previews.set(child,effect)
+        const id = globalThis.rexyIDs?.get(child)
+        if (id) extra.push({n:child,p:{id}})
+      }
+    }
+    return targets.concat(extra).map(({n,p}) => {
       const r = n.getBoundingClientRect()
       return [p.id, r.x/innerWidth, r.y/innerHeight, r.width/innerWidth, r.height/innerHeight]
     })

@@ -43,6 +43,8 @@ protocol AnnotationSurface: AnyObject {
     var issue: String? { get set }
     var missedTarget: String { get }
 
+    func movementOrigin(_ value: SurfaceSelection) -> SurfaceSelection
+    func prepareMove(_ value: SurfaceSelection) -> SurfaceSelection
     func sizeChanged(_ size: CGSize)
     func endHover()
     func cancelLookup()
@@ -63,10 +65,13 @@ extension AnnotationSurface {
         history.redo()
     }
 
+    func movementOrigin(_ value: SurfaceSelection) -> SurfaceSelection { value }
+    func prepareMove(_ value: SurfaceSelection) -> SurfaceSelection { value }
+
     func nudge(_ delta: CGSize) {
         guard let current = history.current else { return }
         cancelLookup()
-        history.record(current.nudged(by: delta))
+        history.record(prepareMove(movementOrigin(current).nudged(by: delta)))
     }
 
     func pick(start: CGPoint, delta: CGSize, in viewport: CGSize,
@@ -75,15 +80,15 @@ extension AnnotationSurface {
         cancelLookup()
         issue = nil
         let moved = hypot(delta.width, delta.height) >= 4
-        if moved, tool == .select, let value = history.current, let corner = value.corner(at: start) {
+        if moved, tool == .select, let value = history.current.map(movementOrigin), let corner = value.corner(at: start) {
             let resized = value.resize(corner: corner, by: delta)
             history.record(resized)
             onMove?(resized)
             return
         }
-        if moved, tool == .select, let value = history.current, !value.isRegion,
+        if moved, tool == .select, let value = history.current.map(movementOrigin), !value.isRegion,
            value.destination.contains(start) {
-            let changed = value.moved(by: delta)
+            let changed = prepareMove(value.moved(by: delta))
             history.record(changed)
             onMove?(changed)
             return
@@ -98,7 +103,7 @@ extension AnnotationSurface {
                 return
             }
             if self.tool == .select && moved {
-                let changed = result.moved(by: delta)
+                let changed = self.prepareMove(self.movementOrigin(result).moved(by: delta))
                 self.history.record(changed)
                 onMove?(changed)
             } else {

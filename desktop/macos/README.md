@@ -44,6 +44,21 @@ In **Annotate**, right-click an element or Control-click it. Choose **Edit Text*
 
 You can preview several changes together. Undo, redo or remove a change before sending. When you exit Annotate, the page returns to its original text unless it has updated the element itself. Attachments remain in the draft. Sending the draft shares the replacement, note and selection details. It leaves project files untouched until you approve a diff.
 
+### Move elements and use the page
+
+**Make room** starts on. Drag down in a stack or sideways in a single flex row.
+Nearby items shift only as needed. A second drag starts where the item appears.
+Turn off **Make room** to overlap items intentionally. You can change this
+setting for the selected move, undo it and check each move in **Context**.
+Grids, wrapped rows and independently positioned items use free placement.
+Rexy leaves other explicit moves in place. The preview does not edit project files.
+
+Choose **Interact** to use a menu, type or scroll with the preview in place.
+Choose **Resume** to annotate again. Click an attachment to return to an
+offscreen element. If the page replaced the element, choose **Reselect on page**
+and confirm the new target. Regions have no element identity and return as
+saved notes. The close button exits annotation and keeps the draft.
+
 ### Resume an annotated draft
 
 Click a live attachment to locate it on the page. A clock and **Saved** mark a snapshot from an earlier view. The draft keeps the comment, movement, size and proposed text. You can send a snapshot without reopening the page.

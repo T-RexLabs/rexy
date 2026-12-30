@@ -43,6 +43,15 @@ public struct SurfaceSelection: Sendable, Equatable, Codable {
     /// The full source stays local. Only a deliberate replacement is added to the request.
     public var editableText: String?
     public private(set) var replacementText: String?
+    /// Nil for older drafts and targets outside a supported page layout.
+    public private(set) var makesRoom: Bool?
+
+    public func movingNeighbors(_ enabled: Bool?) -> Self {
+        var copy = self
+        copy.makesRoom = unit == .css && !isRegion && offset != .zero ? enabled : nil
+        return copy
+    }
+
     public var hasChanges: Bool { offset != .zero || proposedSize != nil || replacementText != nil }
 
     public func replacingText(with text: String?) -> Self {
@@ -56,7 +65,7 @@ public struct SurfaceSelection: Sendable, Equatable, Codable {
     private let sourceSize: CGSize
     public private(set) var viewport: CGSize
 
-    public init?(tag: String, geometry: [CGFloat], viewport: CGSize, offset: CGSize) {
+    public init?(tag: String, geometry: [CGFloat], viewport: CGSize, offset: CGSize, retained: Bool = false) {
         // DOM local names accepted by the inspector follow [a-z][a-z0-9-]{0,40}.
         let bytes = tag.utf8
         guard let first = bytes.first, (97...122).contains(first), bytes.count <= 41,
@@ -72,7 +81,7 @@ public struct SurfaceSelection: Sendable, Equatable, Codable {
         let yScale = viewport.height / geometry[5]
         let rect = CGRect(x: geometry[0] * xScale, y: geometry[1] * yScale,
                           width: geometry[2] * xScale, height: geometry[3] * yScale)
-        guard rect.intersects(CGRect(origin: .zero, size: viewport)) else { return nil }
+        guard retained || rect.intersects(CGRect(origin: .zero, size: viewport)) else { return nil }
 
         unit = .css
         self.tag = tag
@@ -143,6 +152,7 @@ public struct SurfaceSelection: Sendable, Equatable, Codable {
               isRegion || target.webTargetID != nil,
               replacementText == nil || target.editableText != nil else { return nil }
         var fresh = target.original
+        fresh.makesRoom = makesRoom
         fresh.proposedSize = proposedSize
         fresh.replacementText = replacementText
         fresh.offset = CGSize(width: sourceOffset.width * fresh.viewport.width / fresh.sourceSize.width,
@@ -152,6 +162,7 @@ public struct SurfaceSelection: Sendable, Equatable, Codable {
 
     public var original: Self {
         var value = self
+        value.makesRoom = nil
         value.offset = .zero
         value.proposedSize = nil
         value.replacementText = nil
@@ -166,11 +177,16 @@ public struct SurfaceSelection: Sendable, Equatable, Codable {
     public func moved(by delta: CGSize) -> Self {
         guard !isRegion, delta.width.isFinite, delta.height.isFinite else { return self }
         var copy = self
-        let visible = CGRect(origin: bounds.origin, size: destination.size).intersection(CGRect(origin: .zero, size: viewport))
+        let original = CGRect(origin: bounds.origin, size: destination.size)
+        let clipped = original.intersection(CGRect(origin: .zero, size: viewport))
+        // A retained move may still be visible after its original box scrolls out of view.
+        let visible = clipped.isNull ? original : clipped
         copy.offset.width = min(max(offset.width + delta.width, -visible.minX), viewport.width - visible.maxX)
         copy.offset.height = min(max(offset.height + delta.height, -visible.minY), viewport.height - visible.maxY)
         return copy
     }
+
+    public var isInViewport: Bool { CGRect(origin: .zero, size: viewport).intersects(destination) }
 
     public var destination: CGRect {
         var rect = bounds.offsetBy(dx: offset.width, dy: offset.height)
@@ -220,7 +236,8 @@ public struct SurfaceSelection: Sendable, Equatable, Codable {
     }
 
     public func prefersTopPalette(in size: CGSize) -> Bool {
-        let footprint = CGRect(x: (size.width - 264) / 2, y: size.height - 74, width: 264, height: 74)
+        let width: CGFloat = unit == .css ? 308 : 264
+        let footprint = CGRect(x: (size.width - width) / 2, y: size.height - 74, width: width, height: 74)
         return destination.intersects(footprint) && destination.minY > 74
     }
 
@@ -255,7 +272,13 @@ public struct SurfaceSelection: Sendable, Equatable, Codable {
         if unit == .window {
             return "Mac window \(tag) in \(size) pt · window x, y, width, height (\(frame))\(move) pt."
         }
-        return "Web \(target) in \(size) · x, y, width, height (\(frame))\(move) CSS px."
+        let spacing: String
+        switch includeProposal ? makesRoom : nil {
+        case true: spacing = " Make room by shifting neighboring items in the layout to avoid overlap."
+        case false: spacing = " Move only this element, leaving neighboring items in place."
+        case nil: spacing = ""
+        }
+        return "Web \(target) in \(size) · x, y, width, height (\(frame))\(move) CSS px." + spacing
     }
 }
 
@@ -293,7 +316,8 @@ public struct SelectionHistory {
     public func remeasured(using targets: [Int: SurfaceSelection]) -> Self? {
         // A missing node must not discard other placements or come back through undo.
         func refresh(_ step: Step) -> Step {
-            Step(selection: step.selection?.remeasured(using: targets),
+            let selected = step.selection?.remeasured(using: targets)
+            return Step(selection: selected?.isInViewport == true ? selected : nil,
                  placements: step.placements.compactMapValues { $0.remeasured(using: targets) })
         }
         guard !targets.isEmpty else { return nil }

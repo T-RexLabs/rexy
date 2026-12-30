@@ -21,6 +21,7 @@ extension DesktopModel {
         review.showingDraft = false
         revealWorkspace()
         if tabs.active.id != tab.id { tabs.select(tab) }
+        if restoreIfNeeded(pin, on: browser, target: value, then: { [weak self] in self?.editNote($0, text: text) }) { return }
         browser.cancelLookup()
         browser.history.record(value)
         browser.openNote(pin, editingText: text)

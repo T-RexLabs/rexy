@@ -51,7 +51,7 @@ extension DesktopModel {
         review.showingDraft = false
         revealWorkspace()
         tabs.select(destination)
-        browser.beginReselection(session)
+        browser.resumeAnnotations { browser.beginReselection(session) }
     }
 
     func cancelReselection(in browser: BrowserModel) {

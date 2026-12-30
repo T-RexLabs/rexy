@@ -13,7 +13,7 @@ enum DesktopCommand: String, CaseIterable, Identifiable {
     case reconnect, resume, retry, pause
     case openProject, newProject, provider, offline, configuration, files, quickOpen, findInProject, openFile, find, revealFile
     case attachReference, reviewContext, copyContext
-    case changes, preview, browser, address, annotate, reload, phone, desktop
+    case changes, preview, browser, address, annotate, interact, reload, phone, desktop
     case terminal, terminalScreen, appWindow, sidebar, workspace, expand, reopen, close, next, previous
 
     var id: String { rawValue }
@@ -122,6 +122,9 @@ enum DesktopCommand: String, CaseIterable, Identifiable {
         case .annotate:
             return Info(.browser, page?.picking == true ? "Exit Annotation Mode" : "Annotate Page",
                         "cursorarrow", "select element comment", enabled: loaded)
+        case .interact:
+            return Info(.browser, page?.interacting == true ? "Resume Annotations" : "Interact with Page",
+                        "hand.point.up.left", "pause browse scroll", enabled: loaded && page?.picking == true && page?.noteEditor == nil && page?.reselection == nil)
         case .reload: return Info(.browser, "Reload Page", "arrow.clockwise", "refresh browser", enabled: loaded)
         case .phone: return Info(.browser, "Phone Viewport", "iphone", "mobile responsive", enabled: loaded && page?.width != .phone)
         case .desktop: return Info(.browser, "Desktop Viewport", "desktopcomputer", "full width", enabled: loaded && page?.width != .desktop)
@@ -219,6 +222,11 @@ extension DesktopModel {
             if case .browser = tabs.active.content, !tabs.items.isEmpty { tabs.focusAddress = UUID() }
             else { tabs.newBrowser() }
         case .annotate: commandBrowser?.picking.toggle()
+        case .interact:
+            if let browser = commandBrowser {
+                if browser.interacting { browser.resumeAnnotations() }
+                else { browser.interact() }
+            }
         case .reload: commandBrowser?.reload()
         case .phone: commandBrowser?.width = .phone
         case .desktop: commandBrowser?.width = .desktop

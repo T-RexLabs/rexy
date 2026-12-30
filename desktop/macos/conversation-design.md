@@ -205,3 +205,32 @@ They check window size propagation, foreground job cleanup, capture limits
 and tab history. A project move test confirmed the shell ended and the
 attached text stayed with the chat. The checks cover ordinary foreground jobs. Processes
 that deliberately detach from the terminal can outlive it.
+
+## Browser interaction and spacing (107–109)
+
+I used a signed build with an isolated profile, the local Ridgeline page,
+a scrollable test page and live ChatGPT in two standalone chats.
+
+- **107 · Independent.** Interact let me open and close About on Ridgeline.
+  I typed into a page field and scrolled. After Resume, clicking a button
+  selected it. Interact returned control to the page and kept the typed value.
+  Closing the preview left the move in the draft. A new browser tab initially
+  left focus in chat. After the fix, the first and second tabs both focused
+  their address field.
+- **108 · Independent for stacks.** Moving the Ridgeline heading down 100 CSS
+  pixels moved the paragraph and button clear. Undo and redo restored the
+  spacing choice. A second drag initially snapped a shifted paragraph back
+  from y=105 to y=90. WebKit now reports y=115 after a further 10-pixel drag.
+  Native WebKit tests also covered a flex row, a fixed overlay, grid fallback,
+  edited text and removal of the temporary effects.
+- **109 · Independent.** Returning through an attachment brought both pins
+  back after scrolling. Replacing the heading with an identical copy left
+  only the paragraph live. I confirmed the replacement and kept the order.
+  Without offsets or spacing answers in the question, ChatGPT reported the
+  heading at +25 CSS pixels with neighbors shifting and the paragraph at +35
+  with neighbors staying in place. The earlier Ridgeline reply identified
+  the h1 and its +100 move. Neither check requested file changes.
+
+The browser measures direct siblings in groups of up to 100 children. The
+preview does not solve general CSS layout or resolve conflicting explicit
+moves. Only the selected changes and their spacing instructions go to chat.

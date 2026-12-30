@@ -45,6 +45,9 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | 80 | Change a field and scroll a list with one approval. | Select a text field and a scrollbar. Check the exact replacement and position. Verify the app changes in order and the password field is unavailable. |
 | 81 | Pause a sequence and keep my own edits. | Pause after one step. Resume without repeating it. If I changed the next field, keep my edit and offer a fresh inspection for the remaining work. |
 | 19 | Experiment before editing. | Move two elements, rename a link and explain one change. Keep all but the last adjustment. Leave the source untouched. |
+| 107 | Use the page between annotations. | Open a menu, type or scroll without ending the preview. Switch back to annotating and keep the same targets, notes and undo history. |
+| 108 | Move a heading without covering the paragraph. | Make room in a stack or row. Switch to a free move for an intentional overlap. See the difference and undo it before sending. |
+| 109 | Trust a move after the page changes. | Return to a scrolled page. Keep notes on their original elements, recover replaced targets and tell Rexy which moves should affect nearby content. |
 | 58 | Resume a visual draft. | Move the headline and subtitle, rename the link and add a comment. Quit and reopen Rexy. Continue the same draft on the page without retyping the changes. |
 | 59 | Recover just one selection. | Someone replaced the link while you were away. Find the saved note, try a different target and cancel. Choose the correct link and keep the other two changes. |
 | 60 | Trust the preview as it changes. | Check the draft at phone and desktop widths. One element disappears. Find out which changes are still on the page and what a message would include. |

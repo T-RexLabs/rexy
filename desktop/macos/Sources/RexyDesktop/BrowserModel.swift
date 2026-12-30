@@ -110,6 +110,33 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
             tool = .select
         }
     }
+    private(set) var interacting = false
+    var annotating: Bool { picking && !interacting }
+    var makeRoom = true
+
+    func interact() {
+        guard annotating, noteEditor == nil, reselection == nil else { return }
+        inspecting = false
+        cancelLookup()
+        previewDrag(nil)
+        interacting = true
+    }
+
+    /// Keep the page in control until WebKit verifies the retained nodes.
+    func resumeAnnotations(reveal: Int? = nil, then completion: @escaping () -> Void = {}) {
+        guard interacting || reveal != nil else { completion(); return }
+        cancelLookup()
+        guard !layouts.isEmpty else {
+            invalidateSurface()
+            completion()
+            return
+        }
+        remeasureTargets(in: webView.bounds.size, reveal: reveal) { [weak self] in
+            self?.interacting = false
+            completion()
+        }
+    }
+
     var tool = PickTool.select {
         didSet { cancelLookup() }
     }
@@ -139,7 +166,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
 
     var reselection: Reselection?
     var reselecting: UUID? { reselection?.note }
-    @ObservationIgnored var targetsChanged: ((Set<Int>, CGSize) -> Void)?
+    @ObservationIgnored var targetsChanged: ((Set<Int>, CGSize?) -> Void)?
     // Only change-only attachments may disappear on undo and return on redo.
     @ObservationIgnored var stagedTargets = Set<Int>()
     var inspecting = false
@@ -444,6 +471,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     }
 
     func invalidateSurface() {
+        interacting = false
         dismissedNote = nil
         noteEditor = nil
         inspecting = false
@@ -483,7 +511,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     }
 
     func highlight(_ point: CGPoint, in viewport: CGSize) {
-        guard picking, tool != .region, noteEditor == nil else { return }
+        guard annotating, tool != .region, noteEditor == nil else { return }
         guard !hoverBusy else {
             queuedHover = point
             return
@@ -525,7 +553,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
 
     private func inspectPoint(_ point: CGPoint, in size: CGSize, region: CGRect?, details: Bool,
                               completion: @escaping (SurfaceSelection?) -> Void) {
-        guard !closed, size.width > 0, size.height > 0 else {
+        guard annotating, !closed, size.width > 0, size.height > 0 else {
             completion(nil)
             return
         }
@@ -540,7 +568,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
         """
         let arguments: [String: Any] = ["x": point.x / size.width, "y": point.y / size.height, "area": region != nil]
         webView.callAsyncJavaScript(script, arguments: arguments, in: nil, in: .defaultClient) { [weak self] result in
-            guard let self, self.lookup == token, self.picking, !self.closed else { return }
+            guard let self, self.lookup == token, self.annotating, !self.closed else { return }
             if details, case .success(let value) = result {
                 completion(self.decodeTarget(value, size: size))
                 return

@@ -253,6 +253,9 @@ struct DraftReview: View {
                     Label([horizontal, vertical].filter { !$0.isEmpty }.joined(separator: ", "),
                           systemImage: "arrow.up.and.down.and.arrow.left.and.right")
                 }
+                if let room = value.makesRoom {
+                    Label(room ? "Make room" : "Move freely", systemImage: "arrow.up.and.down.and.arrow.left.and.right")
+                }
                 if let size = value.proposedSize {
                     Label("Resize to \(Int(size.width.rounded())) × \(Int(size.height.rounded())) \(unit)",
                           systemImage: "arrow.up.left.and.arrow.down.right")

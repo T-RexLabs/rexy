@@ -384,12 +384,12 @@ final class DesktopModel: ObservableObject {
            let tab = tabs.items.first(where: { $0.id == annotation.tabID }),
            case .browser(let browser) = tab.content, browser.surfaceID == surface {
             let tabID = tab.id
-            browser.targetsChanged = { [weak self] surviving, size in
+            browser.targetsChanged = { [weak self] surviving, unchangedViewport in
                 guard let self, self.tabs.items.contains(where: { $0.id == tabID }) else { return }
                 for index in self.annotations.indices {
                     let pin = self.annotations[index]
                     guard pin.surfaceID == surface, let value = pin.selection else { continue }
-                    let retained = value.webTargetID.map(surviving.contains) ?? (value.viewport == size)
+                    let retained = value.webTargetID.map(surviving.contains) ?? (value.viewport == unchangedViewport)
                     if !retained { self.annotations[index].detachWebTarget() }
                 }
             }

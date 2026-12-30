@@ -76,7 +76,7 @@ extension DesktopModel {
     /// Selection alone stays local. A completed gesture can stage a change.
     var pendingWebSelection: Annotation? {
         guard layout == .split, case .browser(let browser) = tabs.active.content,
-              browser.picking, let selection = browser.history.current,
+              browser.annotating, let selection = browser.history.current,
               attachedNote(on: browser.surfaceID, for: selection) == nil
         else { return nil }
         return browser.annotation(tabID: tabs.active.id, selection: selection)
@@ -84,7 +84,7 @@ extension DesktopModel {
 
     /// Keep a route to earlier unattached moves when focus moves to a new target.
     var otherWebMoves: [Annotation] {
-        guard layout == .split, case .browser(let browser) = tabs.active.content, browser.picking else { return [] }
+        guard layout == .split, case .browser(let browser) = tabs.active.content, browser.annotating else { return [] }
         let moves = browser.history.placements
         return moves.keys.sorted().compactMap { id in
             guard id != browser.history.current?.webTargetID, let value = moves[id],
@@ -224,6 +224,21 @@ extension DesktopModel {
                           label: "\(title) · \(rep.pixelsWide) × \(rep.pixelsHigh)")
     }
 
+    /// Resume before using the pin. Scrolling may change every attachment's coordinates.
+    func restoreIfNeeded(_ pin: Annotation, on browser: BrowserModel, target: SurfaceSelection,
+                         then action: @escaping (Annotation) -> Void) -> Bool {
+        guard browser.interacting || (!target.isInViewport && target.webTargetID != nil) else { return false }
+        browser.resumeAnnotations(reveal: target.webTargetID) { [weak self] in
+            guard let self, let updated = self.annotations.first(where: { $0.id == pin.id }) else { return }
+            if let value = updated.selection, !value.isInViewport {
+                self.editor = updated
+            } else {
+                action(updated)
+            }
+        }
+        return true
+    }
+
     func reveal(_ pin: Annotation) {
         if let target = pin.reviewLine {
             guard !disconnected, !review.deciding, let edit = review.items.first(where: target.belongs) else {
@@ -255,6 +270,7 @@ extension DesktopModel {
         guard let selection = pin.selection else { editor = pin; return }
         switch tab.content {
         case .browser(let browser) where browser.surfaceID == pin.surfaceID && browser.picking:
+            if restoreIfNeeded(pin, on: browser, target: selection, then: { [weak self] in self?.reveal($0) }) { return }
             browser.cancelLookup()
             browser.history.record(selection)
             if selection.webTargetID != nil {

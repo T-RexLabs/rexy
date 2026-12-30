@@ -51,8 +51,8 @@ struct BrowserPane: View {
             Hairline()
             ZStack {
                 WebContent(webView: browser.webView)
-                    .allowsHitTesting(!browser.picking)
-                    .accessibilityHidden(browser.picking)
+                    .allowsHitTesting(!browser.annotating)
+                    .accessibilityHidden(browser.annotating)
                 if !browser.pageLoaded {
                     if browser.loading {
                         VStack {
@@ -87,9 +87,9 @@ struct BrowserPane: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(FlightDeck.field)
                     }
-                } else if browser.picking, let savedNote {
+                } else if browser.annotating, let savedNote {
                     ReselectionCanvas(browser: browser, pin: savedNote).id(savedNote.id)
-                } else if browser.picking {
+                } else if browser.annotating {
                     if browser.guides, let info = browser.layout, let target = browser.history.current, !target.isRegion {
                         LayoutGuides(info: info, target: target, previewing: browser.previewing)
                     }
@@ -108,7 +108,13 @@ struct BrowserPane: View {
             Hairline()
             footer.disabled(browser.noteEditor != nil || savedNote != nil)
         }
-        .onAppear { addressFocused = !browser.pageLoaded && !browser.loading && savedNote == nil }
+        .task(id: tabID) {
+            // Wait for the new pane's field editor to join the window.
+            await Task.yield()
+            guard !Task.isCancelled, tabID == model.tabs.active.id,
+                  !browser.pageLoaded, !browser.loading, savedNote == nil else { return }
+            addressFocused = true
+        }
         .onChange(of: browser.pageLoaded) {
             guard browser.pageLoaded, let session = browser.reselection else { return }
             guard let page = browser.webView.url, BrowserModel.allowed(page),
@@ -227,27 +233,44 @@ struct BrowserPane: View {
                     .allowsHitTesting(false)
             }
             .padding(.horizontal, 6)
-            Button {
-                addressFocused = false
-                browser.picking.toggle()
-            } label: {
-                HStack(spacing: 5) {
-                    PickTool.select.icon.scaleEffect(0.86)
-                    Text("Annotate")
+            if browser.picking {
+                Button {
+                    addressFocused = false
+                    model.runCommand(.interact)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: browser.interacting ? "cursorarrow" : "hand.point.up.left")
+                        Text(browser.interacting ? "Resume" : "Interact")
+                    }
+                    .font(FlightDeck.TypeScale.secondary)
+                    .frame(width: 88, height: 30)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(ControlStyle())
+                .foregroundStyle(browser.interacting ? FlightDeck.accent : FlightDeck.text)
+                .disabled(browser.noteEditor != nil || browser.reselection != nil)
+                .help(browser.interacting ? "Resume annotating this page" : "Use the page without ending your preview")
+                Button { browser.picking = false } label: { Image(systemName: "xmark") }
+                    .iconControl("Exit annotation mode")
+            } else {
+                Button {
+                    addressFocused = false
+                    browser.picking = true
+                } label: {
+                    HStack(spacing: 5) {
+                        PickTool.select.icon.scaleEffect(0.86)
+                        Text("Annotate")
+                    }
                     .font(FlightDeck.TypeScale.secondary)
                     .fixedSize()
                     .padding(.horizontal, 10).frame(height: 30)
-                    .foregroundStyle(browser.picking ? FlightDeck.accent : FlightDeck.text)
-                    .background(browser.picking ? FlightDeck.accent.opacity(0.1) : FlightDeck.panel,
-                                in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
-                    .overlay(RoundedRectangle(cornerRadius: FlightDeck.Radius.compact).strokeBorder(
-                        browser.picking ? FlightDeck.accent.opacity(0.42) : .clear))
+                    .background(FlightDeck.panel, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
+                    .overlay(RoundedRectangle(cornerRadius: FlightDeck.Radius.compact).strokeBorder(FlightDeck.rule))
+                }
+                .accessibilityLabel("Annotate")
+                .help("Annotate page")
+                .disabled(!browser.pageLoaded)
             }
-            .accessibilityLabel("Annotate")
-            .help(browser.picking ? "Exit annotation mode" : "Annotate page")
-            .disabled(!browser.pageLoaded)
-            .accessibilityAddTraits(browser.picking ? .isSelected : [])
         }
         .buttonStyle(.plain)
         .font(FlightDeck.TypeScale.icon)
@@ -275,7 +298,7 @@ struct BrowserPane: View {
             }
             .fixedSize()
             Spacer()
-            if browser.picking, let selection = browser.history.current {
+            if browser.annotating, let selection = browser.history.current {
                 if let info = browser.layout, !selection.isRegion {
                     if let label = selection.localLabel {
                         Button { model.execute(.find(label)) } label: { Image(systemName: "doc.text.magnifyingglass") }

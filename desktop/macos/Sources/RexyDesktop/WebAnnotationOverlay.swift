@@ -122,7 +122,7 @@ struct WebAnnotationOverlay: View {
         var controls = pins.map { CGRect(x: $0.center.x - 14, y: $0.center.y - 14, width: 28, height: 28) }
         if !editing {
             let top = selected?.prefersTopPalette(in: size) == true
-            controls.append(CGRect(x: size.width / 2 - 132, y: top ? 22 : size.height - 72, width: 264, height: 50))
+            controls.append(CGRect(x: size.width / 2 - 154, y: top ? 22 : size.height - 72, width: 308, height: 50))
             controls.append(CGRect(x: rect.maxX - 16, y: rect.maxY + 6, width: 32, height: 32))
         }
         let neighbors = (appearance?.nearby ?? []).compactMap { box -> CGRect? in
