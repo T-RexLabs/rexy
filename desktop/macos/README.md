@@ -32,8 +32,8 @@ The default ad hoc signature changes when you rebuild the executable. If macOS l
 
 Choose **Terminal** in the workspace picker or **New Terminal Tab** in the command palette. Each tab starts a local login shell in the project folder or, for a standalone chat, your home folder. Your commands run with your Mac account permissions, even when Rexy has read-only project access.
 
-- Select output and choose **Annotate**, or choose **Annotate** first and drag over the lines. **Attach screen** previews the text currently visible in that terminal.
-- Check for sensitive data, add an optional comment and choose **Attach to chat**. The snapshot becomes part of the saved draft. Sending the message shares that snapshot with the provider. The model cannot type into the shell or monitor subsequent output.
+- Select text and choose **Annotate**, or right-click the selection. With no selection, **Annotate** freezes the visible lines while the shell continues. Click a line, Shift-click to extend a range or Command-click to add or remove individual lines. Choose **Review**. **Back to live** discards the frozen view.
+- **Attach screen** previews all visible text. If it is too large, pick fewer lines. In review, edit the copy to remove sensitive values and add an optional comment. Check the combined message size and choose **Add to draft**. Click the attachment to revise it even after closing the terminal. Only sending the message shares that copy with the provider. The model cannot type into the shell or monitor subsequent output.
 - Switch tabs or conversations to keep the shell running. After it exits, review the output or choose **Restart**. Closing a tab, moving its conversation to another project or quitting ends the shell. Tab history never restores a terminal.
 
 ### Edit text in a web preview

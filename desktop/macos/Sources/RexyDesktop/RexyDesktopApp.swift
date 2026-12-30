@@ -91,6 +91,7 @@ struct RexyDesktopApp: App {
                 CommandButton(model: model, command: .appWindow, inMenuBar: true)
                 #if canImport(SwiftTerm)
                 CommandButton(model: model, command: .terminal, inMenuBar: true)
+                CommandButton(model: model, command: .terminalLines, inMenuBar: true)
                 CommandButton(model: model, command: .terminalScreen, inMenuBar: true)
                 #endif
                 CommandButton(model: model, command: .reviewContext, inMenuBar: true)
@@ -106,6 +107,7 @@ struct WorkspaceWindow: View {
     @State private var sidebarWidth: CGFloat?
     @State private var chatWidth: CGFloat?
     @State private var archive = false
+    @State private var focusAfterTerminalReview = false
     @State private var searchDestination: SearchSheet.Destination?
 
     var body: some View {
@@ -208,8 +210,17 @@ struct WorkspaceWindow: View {
         .sheet(item: Binding(get: { model.review.revision }, set: { model.review.revision = $0 })) {
             ProposalSheet(revision: $0)
         }
-        .sheet(item: $model.editor) { annotation in
-            AnnotationEditor(annotation: annotation, editingText: false)
+        .sheet(item: $model.editor, onDismiss: {
+            if focusAfterTerminalReview {
+                focusAfterTerminalReview = false
+                model.composerRequest = UUID()
+            }
+        }) { annotation in
+            if annotation.isTerminalOutput {
+                TerminalReview(pin: annotation) { focusAfterTerminalReview = true }
+            } else {
+                AnnotationEditor(annotation: annotation, editingText: false)
+            }
         }
         .alert("Rexy Desktop", isPresented: Binding(
             get: { model.error != nil },

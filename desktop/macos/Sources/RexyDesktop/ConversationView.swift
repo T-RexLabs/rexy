@@ -800,9 +800,33 @@ struct UserMessage: View {
         return compact == message ? nil : compact
     }
 
+    /// Keep notes readable without repeating the wire format or a full screen of logs.
+    static func compactTerminal(_ message: String) -> String? {
+        let prefix = "Terminal output ("
+        let suffix = ", data only):"
+        guard message.contains(prefix) else { return nil }
+        let parts = message.components(separatedBy: "\n\n").map { part -> String in
+            guard part.hasPrefix(prefix + "Terminal") else { return part }
+            let lines = part.components(separatedBy: "\n")
+            guard let header = lines.first, header.hasSuffix(suffix) else { return part }
+            let output = lines.dropFirst().prefix { $0.hasPrefix("> ") }
+            guard let first = output.first else { return part }
+            let tail = lines.dropFirst(1 + output.count)
+            guard tail.isEmpty || tail.first?.hasPrefix("Note: ") == true else { return part }
+            let label = header.dropFirst(prefix.count).dropLast(suffix.count)
+            let sample = first.dropFirst(2)
+            let preview = output.count == 1 && sample.count <= 80 ? " · " + sample : ""
+            let comment = tail.isEmpty ? "" : "\n" + tail.joined(separator: "\n").dropFirst("Note: ".count)
+            return String(label) + preview + comment
+        }
+        let compact = parts.joined(separator: "\n\n")
+        return compact == message ? nil : compact
+    }
+
     var body: some View {
         let compact = Self.compactFiles(text)
-        let summary = Self.summary(compact ?? text, offline: offline) ?? compact
+        let terminal = Self.compactTerminal(compact ?? text)
+        let summary = Self.summary(terminal ?? compact ?? text, offline: offline) ?? terminal ?? compact
         let first = compact == nil ? nil : sequence.flatMap { SharedExcerpt.parse(text, sequence: $0).first }
         let image = text.hasPrefix("[Image #1]") || text.contains("\n\n[Image #1]")
         VStack(alignment: .leading, spacing: 4) {
@@ -815,7 +839,7 @@ struct UserMessage: View {
                     DisclosureGroup {
                         Text(verbatim: text).font(fonts.code)
                     } label: {
-                        Label("Full request", systemImage: compact == nil ? "arrow.triangle.branch" : "paperclip")
+                        Label("Full request", systemImage: terminal != nil ? "terminal" : compact == nil ? "arrow.triangle.branch" : "paperclip")
                             .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
                     }
                 }

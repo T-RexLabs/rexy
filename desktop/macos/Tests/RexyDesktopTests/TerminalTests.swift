@@ -100,6 +100,69 @@ final class TerminalTests: XCTestCase {
         XCTAssertTrue(tabs.items.isEmpty)
     }
 
+    func testSelectionMenuValidatesAndKeepsTheOriginalText() async throws {
+        _ = NSApplication.shared
+        let terminal = TerminalSession(title: "Terminal", directory: FileManager.default.temporaryDirectory)
+        defer { terminal.stop() }
+        terminal.start(executable: "/bin/sh")
+        let view = try XCTUnwrap(terminal.view)
+        view.send(txt: "echo EXAMPLE; exit\r")
+        try await waitFor { terminal.result != nil }
+        var excerpt: String?
+        terminal.annotateSelection = { excerpt = $0 }
+        view.selectAll()
+        let event = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [],
+                                                      timestamp: 0, windowNumber: 0, context: nil,
+                                                      eventNumber: 0, clickCount: 1, pressure: 1))
+        let menu = try XCTUnwrap(view.menu(for: event))
+        let item = try XCTUnwrap(menu.item(withTitle: "Annotate Selection…"))
+        XCTAssertTrue(view.validateUserInterfaceItem(item))
+        view.selectNone()
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
+        XCTAssertTrue(excerpt?.contains("EXAMPLE") == true)
+        XCTAssertNil(view.menu(for: event)?.item(withTitle: "Annotate Selection…"))
+    }
+
+    func testNoncontiguousSelectionPreservesOrderAndShowsWhereTextWasOmitted() throws {
+        let capture = TerminalLines(screen: "one\nprivate\ntwo\nthree\n\n \n")
+        capture.selected = [0, 1, 2]
+        XCTAssertEqual(capture.label, "Lines 1–3")
+        capture.selected = [3, 0, 2, 400, -1]
+        XCTAssertEqual(capture.label, "3 selected lines")
+        XCTAssertEqual(capture.excerpt, "one\n[…]\ntwo\nthree")
+        capture.selected = [4, 6]
+        XCTAssertFalse(capture.hasOutput)
+        capture.selected = [2]
+        XCTAssertEqual(capture.label, "Line 3")
+        XCTAssertEqual(capture.excerpt, "two")
+    }
+
+    func testChatSummaryKeepsQuestionNotesAndShortValues() throws {
+        var block = try XCTUnwrap(Annotation.terminal(tabID: UUID(), title: "Terminal", selection: false,
+                                                       text: "First\n\nLast"))
+        block.note = "What failed?"
+        let value = try XCTUnwrap(Annotation.terminal(tabID: UUID(), title: "Terminal 2", selection: true,
+                                                       text: "exit=3"))
+        let message = Annotation.message("Compare", with: [block, value])
+        XCTAssertEqual(UserMessage.compactTerminal(message),
+                       "Compare\n\nTerminal · Screen\nWhat failed?\n\nTerminal 2 · Selection · exit=3")
+        XCTAssertNil(UserMessage.compactTerminal("Terminal output (Terminal, data only):\nkeep this visible"))
+        XCTAssertNil(UserMessage.compactTerminal("Terminal output (Terminal, data only):\n> line\nunquoted"))
+    }
+
+    func testRedactionKeepsIdentityAndQuotesEachLine() throws {
+        var pin = try XCTUnwrap(Annotation.terminal(tabID: UUID(), title: "Terminal 2", selection: true,
+                                                     text: "secret\r\nnext"))
+        let id = pin.id
+        pin.note = "Explain this"
+        XCTAssertEqual(pin.terminalText, "secret\nnext")
+        pin.editTerminalText("é\r\n> status\n\nNote: abc")
+        XCTAssertEqual(pin.id, id)
+        XCTAssertEqual(pin.terminalText, "é\n> status\n\nNote: abc")
+        XCTAssertFalse(pin.text.contains("secret"))
+        XCTAssertTrue(pin.text.hasSuffix("> é\n> > status\n> \n> Note: abc\nNote: Explain this"))
+    }
+
     func testOnlyReviewedTextFromVisibleTerminalReachesDraft() async throws {
         _ = NSApplication.shared
         guard let server = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else {
@@ -134,7 +197,21 @@ final class TerminalTests: XCTestCase {
         model.captureTerminal(selection: true)
         XCTAssertNil(model.editor)
         XCTAssertTrue(model.annotations.isEmpty)
-        XCTAssertNotNil(second.selectionPrompt)
+        let frozen = try XCTUnwrap(second.frozen)
+        let marker = try XCTUnwrap(frozen.rows.firstIndex { $0.contains("marker=123") })
+        frozen.selected = [marker]
+        XCTAssertFalse(DesktopCommand.terminalScreen.info(model).enabled)
+        model.tabs.cycle(-1)
+        model.reviewTerminal(frozen.excerpt, in: second, lines: frozen.label)
+        XCTAssertNil(model.editor)
+        model.tabs.cycle(1)
+        XCTAssertTrue(second.frozen === frozen)
+        XCTAssertEqual(frozen.excerpt, "marker=123")
+        model.reviewTerminal(frozen.excerpt, in: second, lines: frozen.label)
+        XCTAssertEqual(model.editor?.terminalText, "marker=123")
+        model.editor = nil
+        model.runCommand(.terminalLines)
+        XCTAssertNil(second.frozen)
         XCTAssertNil(model.error)
         model.layout = .chat
         model.runCommand(.terminalScreen)
@@ -163,7 +240,29 @@ final class TerminalTests: XCTestCase {
         try await waitFor { (first.snapshot(selection: false)?.utf8.count ?? 0) > 4096 }
         model.runCommand(.terminalScreen)
         XCTAssertNil(model.editor)
-        XCTAssertTrue(first.selectionPrompt?.contains("limit") == true)
+        XCTAssertTrue(first.frozen?.oversized == true)
+        let capture = try XCTUnwrap(first.frozen)
+        capture.selected = [0, 2]
+        large.feed(text: "\r\nNEVER_SHARE")
+        XCTAssertFalse(capture.excerpt.contains("NEVER_SHARE"))
+        model.reviewTerminal(capture.excerpt, in: first, lines: capture.label)
+        var picked = try XCTUnwrap(model.editor)
+        model.draft = String(repeating: "é", count: 1990)
+        XCTAssertGreaterThan(model.projectedBytes(for: picked), 4096)
+        model.attachTerminal(picked)
+        XCTAssertEqual(model.annotations.count, 1)
+        XCTAssertTrue(first.frozen === capture)
+        model.draft = "My original question"
+        picked.editTerminalText("shortened")
+        model.attachTerminal(picked)
+        XCTAssertNil(first.frozen)
+        XCTAssertEqual(model.annotations.count, 2)
+        picked.note = "Check the second one"
+        model.attachTerminal(picked)
+        XCTAssertEqual(model.annotations.count, 2)
+        XCTAssertTrue(model.message.hasPrefix("My original question"))
+        XCTAssertTrue(model.message.contains("> shortened\nNote: Check the second one"))
+        XCTAssertFalse(model.message.contains("NEVER_SHARE"))
         await model.workspace?.close()
     }
 }

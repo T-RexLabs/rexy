@@ -349,7 +349,7 @@ struct AnnotationEditor: View {
         let textChange = proposed.selection?.replacementText != nil
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Image(systemName: annotation.isTerminalOutput ? "terminal" : annotation.file != nil ? "doc.text" : editingText ? "character.cursor.ibeam" : "bubble.left")
+                Image(systemName: annotation.file != nil ? "doc.text" : editingText ? "character.cursor.ibeam" : "bubble.left")
                     .foregroundStyle(FlightDeck.accent)
                 Text(verbatim: target).font(FlightDeck.TypeScale.heading)
                     .lineLimit(2).fixedSize(horizontal: false, vertical: true).help(target)
@@ -385,10 +385,6 @@ struct AnnotationEditor: View {
                     .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
             } else if annotation.selection == nil {
                 context(proposed)
-                if proposed.isTerminalOutput {
-                    Text("Only this snapshot will be shared when you send. Check it for secrets.")
-                        .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
-                }
             }
             if editingText {
                 ConversationField(prompt: "Replacement text", text: $replacement)
@@ -483,6 +479,6 @@ struct AnnotationEditor: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .foregroundStyle(FlightDeck.muted)
         }
-        .frame(maxHeight: draft.isTerminalOutput ? 200 : 90).scrollBounceBehavior(.basedOnSize)
+        .frame(maxHeight: 90).scrollBounceBehavior(.basedOnSize)
     }
 }

@@ -320,3 +320,39 @@ These checks supersede the earlier picker and batch review checks.
   After the fix, both requests remained in the filtered list while switching
   between their excerpts. Recent images can be reused during the session.
   Only the image marker was available after restart.
+
+## Terminal annotations (105, 116–118)
+
+The terminal tab owns a frozen copy of its visible rows. Review edits a
+second copy. Only a confirmed attachment enters the draft. Closing the
+tab ends the shell and releases the frozen rows. Editing an attachment
+keeps its identity and never requires a running terminal.
+
+I ran a separately signed development build on macOS 27.2 with synthetic
+output and a standalone ChatGPT conversation using gpt-6.3-astra.
+
+- **Moving output.** A command printed three lines and then a delayed
+  fourth line. Shift-click selected all three. Command-click excluded
+  the owner. Cancelling review kept the selection. I removed the tag
+  from the first line, attached the copy and saw the delayed line and
+  original tag in the live shell. After closing the tab I edited the
+  comment. The draft contained one attachment. Message text showed
+  only the selected values with an omission marker between them.
+  ChatGPT returned RAVEN-42, exit code 17 and an unknown owner.
+- **Repeated selection.** SwiftTerm initially disabled the new menu
+  action. Adding a frozen excerpt also returned focus to the shell.
+  After the fixes I used the context menu on a live selection, picked
+  a second line from the frozen view and pressed Return in chat.
+  ChatGPT returned both values, CEDAR-68 and 35.
+- **Recovery.** The previous screen action rejected a large capture.
+  With 55 lines of multibyte output, the new action opened the line
+  picker. At first the composer kept keyboard focus. After the list
+  took focus on mount, Down and Shift-Down selected two rows. Return
+  opened review. A longer edit exceeded the limit by 160 bytes and
+  disabled adding. Reset restored the 305-byte draft. Escape cancelled
+  review and a second Escape returned to the shell.
+- **Exit and history.** After exit status 2, I attached a synthetic
+  compile error with the Diagnose comment. ChatGPT identified the
+  missing BlueLake module and explained what was still uncertain.
+  After relaunch, the compact messages kept short values and comments.
+  Full request restored the exact reviewed lines.

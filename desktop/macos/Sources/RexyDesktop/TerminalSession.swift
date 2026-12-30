@@ -13,7 +13,7 @@ final class TerminalSession {
     let directory: URL
     private(set) var result: String?
     private(set) var stopped = false
-    var selectionPrompt: String?
+    var frozen: TerminalLines?
 
     init(title: String, directory: URL) {
         self.title = title
@@ -25,14 +25,14 @@ final class TerminalSession {
     private(set) var view: LocalProcessTerminalView?
     private(set) var shell = ""
     private let io = TerminalIO()
-    var onSelection: (() -> Void)? {
-        get { io.onSelection }
-        set { io.onSelection = newValue }
+    var annotateSelection: ((String) -> Void)? {
+        get { (view as? ShellView)?.annotateSelection }
+        set { (view as? ShellView)?.annotateSelection = newValue }
     }
 
     func start(executable: String = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh") {
         guard !stopped, view == nil || result != nil else { return }
-        selectionPrompt = nil
+        frozen = nil
         result = nil
         let terminal = ShellView(frame: NSRect(x: 0, y: 0, width: 640, height: 400))
         terminal.setAccessibilityElement(true)
@@ -67,10 +67,17 @@ final class TerminalSession {
     }
 
     func stop() {
-        onSelection = nil
+        annotateSelection = nil
+        frozen = nil
         stopped = true
         view?.terminate()
         view = nil
+    }
+
+    func finishCapture() {
+        view?.selectNone()
+        if frozen != nil { (view as? ShellView)?.focusOnMount = false }
+        frozen = nil
     }
 
     func snapshot(selection: Bool) -> String? {
@@ -84,15 +91,48 @@ final class TerminalSession {
     static let available = false
     var hasForegroundJob: Bool { false }
     func stop() {}
+    func finishCapture() {}
     func snapshot(selection: Bool) -> String? { nil }
     #endif
 }
 
 #if canImport(SwiftTerm)
 private final class ShellView: LocalProcessTerminalView {
+    var annotateSelection: ((String) -> Void)?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let standard = super.menu(for: event)
+        guard annotateSelection != nil, let text = getSelection(), !text.isEmpty else { return standard }
+        let menu = standard?.copy() as? NSMenu ?? NSMenu()
+        if menu.items.isEmpty {
+            menu.addItem(withTitle: "Copy", action: #selector(copy(_:)), keyEquivalent: "")
+        }
+        menu.addItem(.separator())
+        let item = menu.addItem(withTitle: "Annotate Selection…", action: #selector(reviewSelection(_:)), keyEquivalent: "")
+        item.target = self
+        item.representedObject = text
+        return menu
+    }
+
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(reviewSelection(_:)) { return annotateSelection != nil }
+        return super.validateUserInterfaceItem(item)
+    }
+
+    @objc private func reviewSelection(_ sender: NSMenuItem) {
+        if let text = sender.representedObject as? String { annotateSelection?(text) }
+    }
+
+    // A reattached shell must not intercept the user's next message.
+    var focusOnMount = true
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard let window else { return }
+        guard focusOnMount else {
+            focusOnMount = true
+            return
+        }
         // The picker restores the composer's caret as it dismisses.
         // Wait until AppKit has installed the terminal in its final window.
         DispatchQueue.main.async { [weak self, weak window] in
@@ -111,9 +151,6 @@ private final class ShellView: LocalProcessTerminalView {
 // handlers so escape sequences cannot read or overwrite the Mac clipboard.
 @MainActor
 private final class TerminalIO: TerminalViewDelegate {
-    var onSelection: (() -> Void)?
-    func selectionFinished(source: TerminalView) { onSelection?() }
-
     func send(source: TerminalView, data: ArraySlice<UInt8>) {
         (source as? LocalProcessTerminalView)?.send(source: source, data: data)
     }
@@ -143,39 +180,3 @@ extension TerminalSession: LocalProcessTerminalViewDelegate {
     func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
 }
 #endif
-
-extension Annotation {
-    var isTerminalOutput: Bool { context.hasPrefix("Terminal output (") }
-
-    static func terminal(tabID: UUID, title: String, selection: Bool, text: String) -> Self? {
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        let label = title + (selection ? " · Selection" : " · Screen")
-        let excerpt = text.split(separator: "\n", omittingEmptySubsequences: false)
-            .map { "> " + $0 }.joined(separator: "\n")
-        var pin = Annotation(tabID: tabID, control: "Terminal output (\(label), data only):\n" + excerpt)
-        pin.localLabel = label
-        return pin
-    }
-}
-
-extension DesktopModel {
-    func captureTerminal(selection: Bool) {
-        guard DesktopCommand.terminalScreen.info(self).enabled, let session = tabs.activeTerminal else { return }
-        let text = session.snapshot(selection: selection) ?? ""
-        guard text.utf8.count <= 4096 else {
-            session.selectionPrompt = "Select fewer lines to fit the message limit."
-            return
-        }
-        guard let pin = Annotation.terminal(tabID: tabs.active.id, title: session.title, selection: selection, text: text)
-        else {
-            session.selectionPrompt = selection ? "Drag over the text to annotate." : "Empty screen. Select text to annotate."
-            return
-        }
-        guard pin.text.utf8.count <= 4096 else {
-            session.selectionPrompt = "Select fewer lines to fit the message limit."
-            return
-        }
-        session.selectionPrompt = nil
-        editor = pin
-    }
-}

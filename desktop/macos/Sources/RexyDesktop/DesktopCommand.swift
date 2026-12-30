@@ -14,7 +14,7 @@ enum DesktopCommand: String, CaseIterable, Identifiable {
     case openProject, newProject, provider, offline, configuration, files, quickOpen, findInProject, openFile, find, revealFile
     case chatFiles, attachReference, reviewContext, copyContext
     case changes, preview, browser, address, annotate, interact, reload, phone, desktop
-    case terminal, terminalScreen, appWindow, sidebar, workspace, expand, reopen, close, next, previous
+    case terminal, terminalLines, terminalScreen, appWindow, sidebar, workspace, expand, reopen, close, next, previous
 
     var id: String { rawValue }
 
@@ -132,9 +132,14 @@ enum DesktopCommand: String, CaseIterable, Identifiable {
         case .terminal:
             return Info(.workspace, "New Terminal Tab", "terminal", "shell command line",
                         enabled: TerminalSession.available && !model.connecting && !model.editingWebNote)
+        case .terminalLines:
+            let frozen = model.tabs.activeTerminal?.frozen != nil
+            return Info(.workspace, frozen ? "Back to Live Terminal" : "Annotate Terminal Lines",
+                        "bubble.left", "freeze select output shell",
+                        enabled: chat && model.layout != .chat && model.workspacePicker == nil && model.tabs.activeTerminal != nil)
         case .terminalScreen:
             return Info(.workspace, "Attach Terminal Screen", "text.badge.plus", "output snapshot shell",
-                        enabled: chat && model.layout != .chat && model.workspacePicker == nil && model.tabs.activeTerminal != nil)
+                        enabled: chat && model.layout != .chat && model.workspacePicker == nil && model.tabs.activeTerminal != nil && model.tabs.activeTerminal?.frozen == nil)
         case .appWindow: return Info(.workspace, "Open App Window", "macwindow", "window capture", .init("a", modifiers: shift))
         case .sidebar:
             return Info(.workspace, model.showsSidebar ? "Hide Sidebar" : "Show Sidebar", "sidebar.left",
@@ -236,6 +241,11 @@ extension DesktopModel {
             revealWorkspace()
             let folder = hasProject ? root.map(Workspace.projectRoot) : nil
             tabs.newTerminal(in: folder ?? FileManager.default.homeDirectoryForCurrentUser)
+        case .terminalLines:
+            if let session = tabs.activeTerminal {
+                if session.frozen == nil { freezeTerminal(session) }
+                else { session.frozen = nil }
+            }
         case .terminalScreen: captureTerminal(selection: false)
         case .appWindow: revealWorkspace(); tabs.show(.app)
         case .sidebar: toggleSidebar()

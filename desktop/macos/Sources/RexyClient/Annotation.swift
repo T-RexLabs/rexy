@@ -165,6 +165,14 @@ public struct Annotation: Identifiable, Codable, Sendable {
             .replacingOccurrences(of: "([a-z])([A-Z])", with: "$1 $2", options: .regularExpression) : selection.tag
         return role + (localLabel.map { " · " + $0 } ?? "")
     }
+    /// Keep terminal output quoted as data, including each line added during review.
+    public mutating func editTerminalText(_ text: String) {
+        guard context.hasPrefix("Terminal output ("), let end = context.firstIndex(of: "\n") else { return }
+        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let quoted = normalized.components(separatedBy: "\n").map { "> " + $0 }.joined(separator: "\n")
+        context = String(context[..<end]) + "\n" + quoted
+    }
+
     /// Change the draft excerpt in place without touching its original file or note.
     public mutating func editFileText(_ value: String) {
         guard context.hasPrefix("Attached file: "), let name = localLabel,
