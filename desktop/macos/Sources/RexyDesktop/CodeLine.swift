@@ -61,36 +61,60 @@ enum TranscriptProse {
     enum Block: Equatable {
         case text(String)
         case table([[String]])
+        case image(String, URL)
     }
 
     static func blocks(_ text: String) -> [Block] {
         paragraphs(text).flatMap { paragraph -> [Block] in
-            guard paragraph.contains("|"), paragraph.contains("---") else { return [.text(paragraph)] }
-            let lines = paragraph.components(separatedBy: "\n")
-            var result: [Block] = []
-            var start = 0
-            var index = 0
-            while index + 2 < lines.count {
-                guard let header = cells(lines[index]), let rule = cells(lines[index + 1]),
-                      header.count == rule.count,
-                      rule.allSatisfy({ $0.range(of: #"^:?-{3,}:?$"#, options: .regularExpression) != nil }),
-                      let first = cells(lines[index + 2]), first.count == header.count else {
-                    index += 1
-                    continue
-                }
-                if start < index { result.append(.text(lines[start..<index].joined(separator: "\n"))) }
-                var rows = [header, first]
-                index += 3
-                while index < lines.count, let row = cells(lines[index]), row.count == header.count {
-                    rows.append(row)
-                    index += 1
-                }
-                result.append(.table(rows))
-                start = index
+            guard paragraph.contains("!["), let images = inlineImages else { return tables(paragraph) }
+            var blocks = [Block]()
+            var start = paragraph.startIndex
+            for match in images.matches(in: paragraph, range: NSRange(paragraph.startIndex..., in: paragraph)).prefix(32) {
+                guard let range = Range(match.range, in: paragraph),
+                      let label = Range(match.range(at: 1), in: paragraph),
+                      let link = Range(match.range(at: 2), in: paragraph),
+                      let url = URL(string: String(paragraph[link])), BrowserModel.allowed(url),
+                      paragraph[..<range.lowerBound].filter({ $0 == "`" }).count.isMultiple(of: 2) else { continue }
+                let before = paragraph[start..<range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+                if !before.isEmpty { blocks += tables(before) }
+                blocks.append(.image(String(paragraph[label]), url))
+                start = range.upperBound
             }
-            if start < lines.count { result.append(.text(lines[start...].joined(separator: "\n"))) }
-            return result
+            let after = paragraph[start...].trimmingCharacters(in: .newlines)
+            if !after.isEmpty { blocks += tables(after) }
+            return blocks
         }
+    }
+
+    private static let inlineImages = try? NSRegularExpression(
+        pattern: #"!\[([^\]\n]*)\]\((https?://[^\s)]+)(?:\s+"[^"]*")?\)"#)
+
+    private static func tables(_ paragraph: String) -> [Block] {
+        guard paragraph.contains("|"), paragraph.contains("---") else { return [.text(paragraph)] }
+        let lines = paragraph.components(separatedBy: "\n")
+        var result: [Block] = []
+        var start = 0
+        var index = 0
+        while index + 2 < lines.count {
+            guard let header = cells(lines[index]), let rule = cells(lines[index + 1]),
+                  header.count == rule.count,
+                  rule.allSatisfy({ $0.range(of: #"^:?-{3,}:?$"#, options: .regularExpression) != nil }),
+                  let first = cells(lines[index + 2]), first.count == header.count else {
+                index += 1
+                continue
+            }
+            if start < index { result.append(.text(lines[start..<index].joined(separator: "\n"))) }
+            var rows = [header, first]
+            index += 3
+            while index < lines.count, let row = cells(lines[index]), row.count == header.count {
+                rows.append(row)
+                index += 1
+            }
+            result.append(.table(rows))
+            start = index
+        }
+        if start < lines.count { result.append(.text(lines[start...].joined(separator: "\n"))) }
+        return result
     }
 
     struct ListItem: Equatable {
@@ -145,6 +169,8 @@ struct AssistantText: View {
                     switch blocks[index] {
                     case .text(let value): prose(value)
                     case .table(let rows): table(rows)
+                    case .image(let alt, let url):
+                        ReplyImage(url: url, alt: alt).id(url)
                     }
                 }
             } else if let end = sections[i].firstIndex(of: "\n") {
@@ -153,6 +179,8 @@ struct AssistantText: View {
                 if streaming {
                     // Partial actions must never be executable. Highlight code only when complete.
                     if language != "rexy" { Text(verbatim: source).font(fonts.code) }
+                } else if language == "mermaid", i + 1 < sections.count, let chart = Flowchart(source) {
+                    ReplyDiagram(chart: chart, source: source)
                 } else if language == "rexy", let action = DesktopAction(source) {
                     // The linked decision or Prepare changes below the reply handles an
                     // already submitted request. Never ask for a new attachment there.
@@ -168,6 +196,9 @@ struct AssistantText: View {
             } else {
                 Text(verbatim: sections[i]).font(fonts.code)
             }
+        }
+        if !streaming && text.contains("http") {
+            ReplySources(sections: sections)
         }
     }
 
@@ -194,7 +225,7 @@ struct AssistantText: View {
 
     private func paragraph(_ value: String) -> some View {
         let project = !streaming && model.hasProject ? model.root : nil
-        let rendered = Self.render(value, fonts: fonts, projectLinks: project != nil)
+        let rendered = Self.render(value, fonts: fonts, projectLinks: project != nil, root: project)
         return ReplyParagraph(rendered: rendered, project: project)
     }
 
@@ -241,7 +272,7 @@ struct AssistantText: View {
         }
     }
 
-    static func render(_ text: String, fonts: FlightDeck.TypeScale.Conversation, projectLinks: Bool = true) -> AttributedString {
+    static func render(_ text: String, fonts: FlightDeck.TypeScale.Conversation, projectLinks: Bool = true, root: URL? = nil) -> AttributedString {
         var result = AttributedString()
         for (index, line) in text.components(separatedBy: "\n").enumerated() {
             if index > 0 { result += AttributedString("\n") }
@@ -251,6 +282,7 @@ struct AssistantText: View {
             if body.hasPrefix("- ") || body.hasPrefix("* ") { body = "•  " + body.dropFirst(2) }
             var part = (try? AttributedString(markdown: body,
                 options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(body)
+            ReplyLinks.decorate(&part, root: root, projectLinks: projectLinks)
             if isHeading { part.font = fonts.heading(level: heading) }
             for run in part.runs where run.inlinePresentationIntent?.contains(.code) == true {
                 let value = String(part[run.range].characters)
@@ -260,8 +292,7 @@ struct AssistantText: View {
                 // A citation and the quoted line can share a single inline code span.
                 let citation = value.range(of: #"^[^:\n]+:[1-9][0-9]*(?=\s+[—–-]\s+)"#, options: .regularExpression)
                 let target = citation.map { String(value[$0]) } ?? value
-                guard let link = WorkspaceReference.link(target),
-                      projectLinks || link.scheme != "rexy-file" else { continue }
+                guard run.link == nil, let link = ReplyLinks.route(target, root: root, projectLinks: projectLinks) else { continue }
                 let start = run.range.lowerBound
                 let end = part.characters.index(start, offsetBy: target.count)
                 part[start..<end].link = link

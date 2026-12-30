@@ -226,7 +226,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
         invalidateSurface()
     }
 
-    static func allowed(_ url: URL) -> Bool {
+    nonisolated static func allowed(_ url: URL) -> Bool {
         guard let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
               let host = url.host, !host.isEmpty else { return false }
         return url.user == nil && url.password == nil
