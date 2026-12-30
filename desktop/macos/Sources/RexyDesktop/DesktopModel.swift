@@ -1,12 +1,17 @@
 import AppKit
+import Observation
 import RexyClient
 import SwiftUI
+
+@Observable
+private final class ComposerInput { var text = "" }
 
 @MainActor
 final class DesktopModel: ObservableObject {
     @Published private(set) var root: URL?
     @Published var sessions: [Session] = [] { didSet { recordHistory() } }
     @Published private(set) var sessionID: String?
+    let replyCache = ReplyCache()
     @Published private(set) var transcript = Transcript()
     @Published var connecting = false
     @Published var organizing = false
@@ -66,7 +71,12 @@ final class DesktopModel: ObservableObject {
         return catalog.choices.models.filter { !$0.id.isEmpty }
     }
     @Published var error: String?
-    @Published var draft = ""
+    // Only views reading the draft need to update on each keystroke.
+    private let input = ComposerInput()
+    var draft: String {
+        get { input.text }
+        set { input.text = newValue }
+    }
     @Published private(set) var waiting: [Workspace.WaitingMessage] = []
     var readingChat: SidebarChat?
     @Published var work = [SidebarChat: ChatWork]()
@@ -913,6 +923,7 @@ final class DesktopModel: ObservableObject {
         progress = nil
         stopping = false
         paused = false
+        replyCache.reset()
         transcript = Transcript()
         review = ReviewModel()
         review.access = initial.access

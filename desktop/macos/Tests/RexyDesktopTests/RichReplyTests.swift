@@ -5,10 +5,37 @@ import XCTest
 
 final class RichReplyTests: XCTestCase {
     @MainActor
+    func testReplyReuseIsLimitedToOneProjectAndTextSize() throws {
+        let cache = ReplyCache()
+        let root = URL(fileURLWithPath: "/tmp/example")
+        let text = "[Notes](docs/Notes.md)"
+        let first = cache.document(text, fonts: .init(size: 14), project: root)
+        XCTAssertTrue(first === cache.document(text, fonts: .init(size: 14), project: root))
+        XCTAssertEqual(AssistantText.sourceLinks(in: try XCTUnwrap(first.formatted[text])).count, 1)
+        let resized = cache.document(text, fonts: .init(size: 16), project: root)
+        XCTAssertFalse(first === resized)
+        let chat = cache.document(text, fonts: .init(size: 16), project: nil)
+        XCTAssertTrue(AssistantText.sourceLinks(in: try XCTUnwrap(chat.formatted[text])).isEmpty)
+        cache.reset()
+        XCTAssertFalse(chat === cache.document(text, fonts: .init(size: 16), project: nil))
+    }
+
+    @MainActor
+    func testStreamingHasNoActionOrSourceFooter() {
+        let text = "| Site | Value |\n|---|---|\n| [Page](https://one.org/read) | 2 |\n\n```rexy\nmove -12 7\n```"
+        let draft = ReplyDocument(text: text, fonts: .init(size: 14), project: nil, streaming: true)
+        XCTAssertTrue(draft.sources.isEmpty)
+        XCTAssertEqual(draft.blocks.count, 1)
+        let reply = ReplyDocument(text: text, fonts: .init(size: 14), project: nil)
+        XCTAssertEqual(reply.sources.map(\.title), ["Page"])
+        guard case .action(.move(-12, 7)) = reply.blocks.last else { return XCTFail("Missing action") }
+    }
+
+    @MainActor
     func testSourcesKeepWebLinksAndSkipFencedExamples() {
         let sections = ["[Article](https://one.org/read) and https://two.org/page. [Again](https://one.org/read)",
                         "text\nhttps://ignored.org", "\n[File](docs/README.md#L7)"]
-        let links = ReplyLinks.sources(sections)
+        let links = ReplyDocument(text: sections.joined(separator: "```"), fonts: .init(size: 14), project: nil).sources
         XCTAssertEqual(links.map(\.title), ["Article", "https://two.org/page"])
         XCTAssertEqual(links.map(\.url.absoluteString), ["https://one.org/read", "https://two.org/page"])
     }

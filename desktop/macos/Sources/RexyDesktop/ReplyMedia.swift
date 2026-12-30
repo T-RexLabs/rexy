@@ -82,30 +82,16 @@ enum ReplyLinks {
             return url.path.isEmpty || url.path == "/" ? domain : (url.host ?? domain) + url.path
         }
     }
-
-    @MainActor static func sources(_ sections: [String]) -> [Source] {
-        var seen = Set<URL>()
-        var sources = [Source]()
-        for index in sections.indices where index.isMultiple(of: 2) {
-            let text = AssistantText.render(sections[index], fonts: .init(size: 14), projectLinks: false)
-            for run in text.runs {
-                guard let url = run.link, BrowserModel.allowed(url), seen.insert(url).inserted else { continue }
-                sources.append(Source(url: url, title: String(text[run.range].characters)))
-            }
-        }
-        return sources
-    }
 }
 
 struct ReplySources: View {
     @EnvironmentObject private var model: DesktopModel
-    let sections: [String]
+    let sources: [ReplyLinks.Source]
     let operations: [Event]
     @State private var expanded = false
     @State private var titles = [URL: String]()
 
     var body: some View {
-        let sources = ReplyLinks.sources(sections)
         if !sources.isEmpty {
             DisclosureGroup("Sources · \(sources.count)", isExpanded: $expanded) {
                 VStack(alignment: .leading, spacing: 0) {

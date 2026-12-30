@@ -2,18 +2,23 @@ import SwiftUI
 import UniformTypeIdentifiers
 import RexyClient
 
+// The macOS 14 direction check needs the previous offset. Scrolling inside
+// the transcript must not invalidate every message for each new offset.
+private final class TranscriptGeometry {
+    var last: CGRect?
+}
+
 struct ConversationView: View {
     let headerHeight: CGFloat
     let headerInset: CGFloat
     @EnvironmentObject private var model: DesktopModel
 
-    @FocusState private var composing: Bool
-    @State private var positionedSession: String?
-    @State private var restoredSelection: NSRange?
     @Environment(\.controlActiveState) private var windowState
     @State private var following = true
     @State private var reading = false
-    @State private var lastFrame: CGRect?
+    @State private var geometry = TranscriptGeometry()
+    @State private var retainedRows = 2
+    @State private var contentHeight: CGFloat?
     @AppStorage("desktop.bodySize") private var bodySize = FlightDeck.TypeScale.Conversation.defaultSize
     private var fonts: FlightDeck.TypeScale.Conversation { .init(size: bodySize) }
 
@@ -32,7 +37,7 @@ struct ConversationView: View {
                     conversation
                 }
                 // Keep the text field and its selection alive while reviewing context.
-                composer.frame(maxWidth: starting ? 680 : 820)
+                ConversationComposer().frame(maxWidth: starting ? 680 : 820)
                     .task(id: model.attachmentSearch?.id) { model.revealAttachmentMatch() }
                 if starting && !model.review.showingDraft { Spacer(minLength: 0) }
             }
@@ -150,49 +155,16 @@ struct ConversationView: View {
     private func messages(viewport: CGSize) -> some View {
         ScrollViewReader { reader in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 18) {
-                    PreviousConversation(fonts: fonts)
+                VStack(alignment: .leading, spacing: 18) {
                     let rows = model.transcript.rows
-                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                        let request = ConversationRow.reviewRequest(at: index, in: rows)
-                        Group {
-                            if row.first.kind == "assistant" {
-                                let operations = index > 0 ? rows[index - 1].operations : []
-                                reply(row.first, operations: operations, request: request, latest: index == rows.count - 1)
-                            } else if !row.operations.isEmpty {
-                                VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
-                                    RexyWordmark()
-                                    ActivityRow(events: row.operations)
-                                    // A steered turn can span two messages. Use the actual tool
-                                    // result without inventing ownership for request-level undo.
-                                    ForEach(row.operations) { operation in
-                                        if let id = operation.editDiffId, model.review.sources[id] == nil {
-                                            DecisionCard(request: nil, editID: id)
-                                        }
-                                    }
-                                }
-                            } else if row.first.kind != "suspended" || index != rows.count - 1 ||
-                                        (!model.paused && model.providerFailure == nil && !model.disconnected) {
-                                message(row.first)
-                            }
-                        }
-                        .background {
-                            if model.messageLocation?.session == model.sessionID, model.messageLocation?.sequence == row.id {
-                                RoundedRectangle(cornerRadius: FlightDeck.Radius.row)
-                                    .fill(FlightDeck.accent.opacity(0.10)).padding(-5)
-                            }
-                        }
-                        .id(row.id)
-                        .task(id: model.review.items.map(\.id)) {
-                            if let request { await model.linkEdits(request) }
-                        }
-                        if let request {
-                            ForEach(model.review.linkedEdits(for: request.sequence)) { edit in
-                                DecisionCard(request: request.sequence, editID: edit.id)
-                            }
-                            RequestUndoButton(request: request.sequence)
+                    let recent = TranscriptPosition.recentStart(in: rows, limit: retainedRows)
+                    if recent > 0 || !model.previous.isEmpty {
+                        LazyVStack(alignment: .leading, spacing: 18) {
+                            PreviousConversation(fonts: fonts)
+                            messages(rows, in: 0..<recent)
                         }
                     }
+                    messages(rows, in: recent..<rows.count)
                     if let progress = model.progress {
                         VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
                             if rows.last?.first.kind != "tool" { RexyWordmark() }
@@ -221,16 +193,34 @@ struct ConversationView: View {
                 .onGeometryChange(for: CGRect.self) { proxy in
                     proxy.frame(in: .scrollView)
                 } action: { frame in
+                    let nearBottom = frame.maxY <= viewport.height + 8
+                    if contentHeight != frame.height { contentHeight = frame.height }
+                    let next: Bool
                     if #available(macOS 15, *) {
-                        if reading { following = frame.maxY <= viewport.height + 8 }
+                        guard reading else { return }
+                        next = nearBottom
                     } else {
-                        following = TranscriptPosition.followsLatest(following, previous: lastFrame,
-                                                                    frame: frame, viewport: viewport.height)
+                        next = TranscriptPosition.followsLatest(following, previous: geometry.last,
+                                                                frame: frame, viewport: viewport.height)
+                        geometry.last = frame
                     }
-                    lastFrame = frame
+                    if next != following { following = next }
                 }
             }
             .trackReading($reading)
+            .task(id: following && !reading && model.messageLocation == nil ? model.activeChat : nil) {
+                guard following, !reading, model.messageLocation == nil else { return }
+                // Show the latest turn first. Bring preceding turns into the
+                // retained stack between frames, never while reading history.
+                let rows = model.transcript.rows
+                let count = rows.count - TranscriptPosition.recentStart(in: rows, limit: TranscriptPosition.rowLimit)
+                while retainedRows < count {
+                    do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
+                    guard !reading, following, model.messageLocation == nil else { return }
+                    retainedRows += 2
+                }
+                if !Task.isCancelled { retainedRows = TranscriptPosition.rowLimit }
+            }
             .onChange(of: following && windowState == .key ? model.activeChat : nil, initial: true) {
                 model.readReplies(in: following && windowState == .key ? model.activeChat : nil)
             }
@@ -257,7 +247,9 @@ struct ConversationView: View {
                 }
             }
             .onChange(of: model.sessionID, initial: true) {
-                lastFrame = nil
+                retainedRows = 2
+                geometry = TranscriptGeometry()
+                contentHeight = nil
                 reading = false
                 following = true
             }
@@ -266,7 +258,7 @@ struct ConversationView: View {
                     reader.scrollTo(target.sequence, anchor: .center)
                 }
             }
-            .task(id: ScrollTarget(viewport: viewport, contentHeight: lastFrame?.height,
+            .task(id: ScrollTarget(viewport: viewport, contentHeight: contentHeight,
                                    last: model.transcript.messages.last?.sequence,
                                    draft: model.transcript.draft?.utf8.count,
                                    progress: model.progress, reviewing: model.review.pending > 0)) {
@@ -278,6 +270,51 @@ struct ConversationView: View {
                     reader.scrollTo("end", anchor: .bottom)
                 }
             }
+        }
+    }
+
+    private func messages(_ rows: [ConversationRow], in range: Range<Int>) -> some View {
+        ForEach(range.map { (index: $0, row: rows[$0]) }, id: \.row.id) { index, row in
+            VStack(alignment: .leading, spacing: 18) {
+                let request = ConversationRow.reviewRequest(at: index, in: rows)
+                Group {
+                    if row.first.kind == "assistant" {
+                        let operations = index > 0 ? rows[index - 1].operations : []
+                        reply(row.first, operations: operations, request: request, latest: index == rows.count - 1)
+                    } else if !row.operations.isEmpty {
+                        VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
+                            RexyWordmark()
+                            ActivityRow(events: row.operations)
+                            // A steered turn can span two messages. Use the actual tool
+                            // result without inventing ownership for request-level undo.
+                            ForEach(row.operations) { operation in
+                                if let id = operation.editDiffId, model.review.sources[id] == nil {
+                                    DecisionCard(request: nil, editID: id)
+                                }
+                            }
+                        }
+                    } else if row.first.kind != "suspended" || index != rows.count - 1 ||
+                                (!model.paused && model.providerFailure == nil && !model.disconnected) {
+                        message(row.first)
+                    }
+                }
+                .background {
+                    if model.messageLocation?.session == model.sessionID, model.messageLocation?.sequence == row.id {
+                        RoundedRectangle(cornerRadius: FlightDeck.Radius.row)
+                            .fill(FlightDeck.accent.opacity(0.10)).padding(-5)
+                    }
+                }
+                .task(id: model.review.items.map(\.id)) {
+                    if let request { await model.linkEdits(request) }
+                }
+                if let request {
+                    ForEach(model.review.linkedEdits(for: request.sequence)) { edit in
+                        DecisionCard(request: request.sequence, editID: edit.id)
+                    }
+                    RequestUndoButton(request: request.sequence)
+                }
+            }
+            .id(row.id)
         }
     }
 
@@ -366,8 +403,15 @@ struct ConversationView: View {
         Button("Copy Message") { copyText(event) }
             .disabled(event.text?.isEmpty != false)
     }
+}
 
-    private var composer: some View {
+private struct ConversationComposer: View {
+    @EnvironmentObject private var model: DesktopModel
+    @FocusState private var composing: Bool
+    @State private var positionedSession: String?
+    @State private var restoredSelection: NSRange?
+
+    var body: some View {
         let bytes = model.outgoingText.utf8.count
         let canSend = !model.editingWebNote && !model.disconnected &&
             !model.stopping && (1...4096).contains(bytes)
@@ -594,6 +638,18 @@ private extension View {
 }
 
 enum TranscriptPosition {
+    // Retain recent interactive views (including sort and disclosure state)
+    // across scrolls. Bound initial work by row count and source size.
+    static let rowLimit = 96
+    static func recentStart(in rows: [ConversationRow], limit: Int) -> Int {
+        var bytes = 0
+        for index in rows.indices.suffix(limit).reversed() {
+            bytes += rows[index].first.text?.utf8.count ?? 0
+            if bytes > 65_536 { return index + 1 }
+        }
+        return max(0, rows.count - limit)
+    }
+
     static func followsLatest(_ following: Bool, previous: CGRect?, frame: CGRect, viewport: CGFloat) -> Bool {
         if frame.maxY <= viewport + 8 { return true }
         // Lazy rows change the estimated height while history and edit cards

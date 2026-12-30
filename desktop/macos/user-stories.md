@@ -51,6 +51,7 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | 72 | Inspect a rich reply. | Read a flowchart, open the relevant line of code, preview an image and compare the linked sources without leaving the conversation. |
 | 73 | Compare and inspect an answer. | Sort a comparison by cost and return to the original order. Check the titles of two pages from one site, inspect an illustration and switch a flowchart to its source. |
 | 74 | Understand the work behind a reply. | Compare a direct answer, research and a plan. Check the time, output tokens and speed next to Copy. |
+| 75 | Reread a long conversation without losing my place. | Sort a table, expand its sources, scroll back through earlier diagrams, then return and type a follow-up. |
 | 17 | Control what leaves my Mac. | Prepare a question with code, an image and a file reference. Leave the image out and check what the message contains. Compare with attaching a text file outside a project. |
 | 61 | Check my attachments at a glance. | Keep four notes beside the page while giving it more room. Identify each note, the current link text and its requested replacement. Edit one comment and remove another without leaving the draft. |
 | 62 | Manage a larger set without losing my place. | Add several files to the notes. Find the last file and an earlier note, check the full set and remove one file. Keep the question, goal and plan intact. |
@@ -112,3 +113,4 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | 70 | Organize several chats together. | Select a range in either direction, exclude one conversation, pin the rest and cancel a bulk deletion. Keep your place and draft. |
 | 22 | Recover when work stops. | After an interruption, work out what happened and finish once. Keep the next draft intact. |
 | 23 | Use the app with a keyboard and larger text. | Repeat the search, annotation and review tasks in a narrow window without a mouse. |
+| 76 | Leave a dialog without taking its action. | Open search, an enlarged diagram and a deletion confirmation. Click the surrounding window in each case and return to your original draft. |

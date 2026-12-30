@@ -178,72 +178,15 @@ struct AssistantText: View {
     var streaming = false
 
     var body: some View {
-        let sections = text.components(separatedBy: "```")
-        ForEach(sections.indices, id: \.self) { i in
-            if i.isMultiple(of: 2) {
-                let blocks = TranscriptProse.blocks(sections[i])
-                ForEach(blocks.indices, id: \.self) { index in
-                    switch blocks[index] {
-                    case .text(let value): prose(value)
-                    case .table(let rows): ReplyTable(rows: rows, cell: paragraph)
-                    case .image(let alt, let url):
-                        ReplyImage(url: url, alt: alt).id(url)
-                    }
-                }
-            } else if let end = sections[i].firstIndex(of: "\n") {
-                let language = String(sections[i][..<end]).lowercased()
-                let source = String(sections[i][sections[i].index(after: end)...])
-                if streaming {
-                    // Partial actions must never be executable. Highlight code only when complete.
-                    if language != "rexy" { Text(verbatim: source).font(fonts.code) }
-                } else if language == "mermaid", i + 1 < sections.count, let chart = Flowchart(source) {
-                    ReplyDiagram(chart: chart, source: source)
-                } else if language == "rexy", let action = DesktopAction(source) {
-                    // The linked decision or Prepare changes below the reply handles an
-                    // already submitted request. Never ask for a new attachment there.
-                    if action != .review || (!hasReview && model.proposalIssue == nil) {
-                        Button { model.execute(action) } label: {
-                            Label(action.title, systemImage: "arrow.up.forward.app")
-                                .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                        }
-                        .font(FlightDeck.TypeScale.interface)
-                        .buttonStyle(.bordered).help("Run this proposed workspace action")
-                    }
-                } else { FencedCode(language: language, source: source).font(fonts.code) }
-            } else {
-                Text(verbatim: sections[i]).font(fonts.code)
-            }
+        let document = streaming
+            ? ReplyDocument(text: text, fonts: fonts, project: nil, streaming: true)
+            : model.replyCache.document(text, fonts: fonts, project: model.hasProject ? model.root : nil)
+        ReplyBlocks(document: document, fonts: fonts, model: model,
+                    allowReview: !hasReview && model.proposalIssue == nil)
+            .equatable()
+        if !document.sources.isEmpty {
+            ReplySources(sources: document.sources, operations: operations)
         }
-        if !streaming && text.contains("http") {
-            ReplySources(sections: sections, operations: operations)
-        }
-    }
-
-    @ViewBuilder
-    private func prose(_ value: String) -> some View {
-        if let items = TranscriptProse.list(value) {
-            // Grid merges the entire list into a single accessibility label on macOS.
-            let markerSize = items.map(\.marker.count).max() ?? 1
-            VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
-                ForEach(items.indices, id: \.self) { i in
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(verbatim: items[i].marker)
-                            .foregroundStyle(FlightDeck.muted)
-                            .monospacedDigit()
-                            .frame(width: CGFloat(markerSize) * fonts.size * 0.65, alignment: .trailing)
-                        paragraph(items[i].text)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityElement(children: .contain)
-                    }
-                }
-            }
-        } else { paragraph(value) }
-    }
-
-    private func paragraph(_ value: String) -> some View {
-        let project = !streaming && model.hasProject ? model.root : nil
-        let rendered = Self.render(value, fonts: fonts, projectLinks: project != nil, root: project)
-        return ReplyParagraph(rendered: rendered, project: project)
     }
 
     static func checkLinks(in paragraph: AttributedString, available: Set<URL>) -> AttributedString {
@@ -294,6 +237,76 @@ struct AssistantText: View {
         }
         return result
     }
+}
+
+// A draft keystroke or scroll update must not rebuild completed tables
+// and diagrams. File checks and review availability still update independently.
+private struct ReplyBlocks: View, Equatable {
+    let document: ReplyDocument
+    let fonts: FlightDeck.TypeScale.Conversation
+    let model: DesktopModel
+    let allowReview: Bool
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.document === rhs.document && lhs.model === rhs.model && lhs.allowReview == rhs.allowReview
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
+            ForEach(document.blocks.indices, id: \.self) { i in
+                switch document.blocks[i] {
+                case .paragraph(let value): paragraph(value)
+                case .table(let rows): ReplyTable(rows: rows) { paragraph($0) }
+                case .image(let alt, let url): ReplyImage(url: url, alt: alt).id(url)
+                case .diagram(let chart, let source): ReplyDiagram(chart: chart, source: source)
+                case .plainCode(let source): Text(verbatim: source).font(fonts.code)
+                case .code(let language, let source): FencedCode(language: language, source: source).font(fonts.code)
+                case .action(let action):
+                    if action != .review || allowReview {
+                        Button { model.execute(action) } label: {
+                            Label(action.title, systemImage: "arrow.up.forward.app")
+                                .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                        }
+                        .font(FlightDeck.TypeScale.interface)
+                        .buttonStyle(.bordered).help("Run this proposed workspace action")
+                    }
+                case .list(let items):
+                    let markerSize = items.map(\.marker.count).max() ?? 1
+                    VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
+                        ForEach(items.indices, id: \.self) { index in
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(verbatim: items[index].marker)
+                                    .foregroundStyle(FlightDeck.muted)
+                                    .monospacedDigit()
+                                    .frame(width: CGFloat(markerSize) * fonts.size * 0.65, alignment: .trailing)
+                                paragraph(items[index].text)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .accessibilityElement(children: .contain)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func paragraph(_ value: String) -> some View {
+        let rendered = document.formatted[value] ?? AttributedString(value)
+        if rendered.runs.contains(where: { $0.link?.scheme == "rexy-file" }) {
+            ReplyParagraph(rendered: rendered, project: document.project)
+        } else if rendered.runs.contains(where: { $0.link != nil }) {
+            Text(rendered)
+                .tint(FlightDeck.inlineCode)
+                .environment(\.openURL, OpenURLAction { url in
+                    model.follow(url)
+                    return .handled
+                })
+        } else {
+            Text(rendered)
+        }
+    }
+
 }
 
 /// Only decorate project references that resolve to readable files. Recheck on open.

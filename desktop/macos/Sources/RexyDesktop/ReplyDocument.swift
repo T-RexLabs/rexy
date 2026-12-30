@@ -1,0 +1,101 @@
+import RexyClient
+import SwiftUI
+
+/// A snapshot of formatting only. File availability, review decisions, loaded
+/// images and the open session remain live in their respective views.
+@MainActor
+final class ReplyDocument {
+    enum Block {
+        case paragraph(String)
+        case list([TranscriptProse.ListItem])
+        case table([[String]])
+        case image(String, URL)
+        case code(String, String)
+        case plainCode(String)
+        case diagram(Flowchart, String)
+        case action(DesktopAction)
+    }
+
+    private(set) var blocks = [Block]()
+    private(set) var sources = [ReplyLinks.Source]()
+    private(set) var formatted = [String: AttributedString]()
+    let project: URL?
+
+    init(text: String, fonts: FlightDeck.TypeScale.Conversation, project: URL?, streaming: Bool = false) {
+        self.project = project
+        let sections = text.components(separatedBy: "```")
+        var seen = Set<URL>()
+        func prepare(_ value: String) {
+            if formatted[value] != nil { return }
+            let part = AssistantText.render(value, fonts: fonts, projectLinks: project != nil, root: project)
+            formatted[value] = part
+            guard !streaming else { return }
+            for run in part.runs {
+                guard let url = run.link, BrowserModel.allowed(url), seen.insert(url).inserted else { continue }
+                sources.append(.init(url: url, title: String(part[run.range].characters)))
+            }
+        }
+        for i in sections.indices {
+            let section = sections[i]
+            if i.isMultiple(of: 2) {
+                for block in TranscriptProse.blocks(section) {
+                    switch block {
+                    case .text(let value):
+                        if let items = TranscriptProse.list(value) {
+                            for item in items { prepare(item.text) }
+                            blocks.append(.list(items))
+                        } else {
+                            prepare(value)
+                            blocks.append(.paragraph(value))
+                        }
+                    case .table(let rows):
+                        for row in rows { for cell in row { prepare(cell) } }
+                        blocks.append(.table(rows))
+                    case .image(let alt, let url):
+                        blocks.append(.image(alt, url))
+                    }
+                }
+            } else if let end = section.firstIndex(of: "\n") {
+                let language = String(section[..<end]).lowercased()
+                let source = String(section[section.index(after: end)...])
+                if streaming {
+                    if language != "rexy" { blocks.append(.plainCode(source)) }
+                } else if language == "mermaid", i + 1 < sections.count, let chart = Flowchart(source) {
+                    blocks.append(.diagram(chart, source))
+                } else if language == "rexy", let action = DesktopAction(source) {
+                    blocks.append(.action(action))
+                } else {
+                    blocks.append(.code(language, source))
+                }
+            } else {
+                blocks.append(.plainCode(section))
+            }
+        }
+    }
+}
+
+@MainActor
+final class ReplyCache {
+    private let entries = NSCache<NSString, ReplyDocument>()
+    private var project: URL?
+    private var size: Double?
+
+    init() {
+        entries.countLimit = 96
+        entries.totalCostLimit = 1_048_576
+    }
+
+    func reset() { entries.removeAllObjects() }
+
+    func document(_ text: String, fonts: FlightDeck.TypeScale.Conversation, project: URL?) -> ReplyDocument {
+        if self.project != project || size != fonts.size {
+            reset()
+            self.project = project
+            size = fonts.size
+        }
+        if let document = entries.object(forKey: text as NSString) { return document }
+        let document = ReplyDocument(text: text, fonts: fonts, project: project)
+        entries.setObject(document, forKey: text as NSString, cost: text.utf8.count)
+        return document
+    }
+}
