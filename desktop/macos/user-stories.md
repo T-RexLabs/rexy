@@ -58,6 +58,9 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | 6 | Check an exact reference. | Inspect the line Rexy mentioned. Include the two relevant lines in a question and point Rexy to another project file without copying its contents. |
 | 71 | Check a current claim. | Ask for recent news without a project. Check the cited pages and ask about one URL. Continue in a read-only project. |
 | 72 | Inspect a rich reply. | Read a flowchart, open the relevant line of code, preview an image and compare the linked sources without leaving the conversation. |
+| 98 | Understand a diagram as I read. | Ask for a TCP handshake with client and server notes. Read the arrows, directions and states inside chat and Reading view. Enlarge it in a narrow split, then return to the same draft. |
+| 99 | Reuse the diagram in a document. | Copy Mermaid code directly from the diagram. Inspect the original, copy it again and switch back. Reopen the conversation and check both diagrams in a reply. |
+| 100 | Know when a diagram could not be drawn. | Receive an incomplete or unsupported diagram. Read and copy the source. Keep using the rest of the answer without opening links or running code. |
 | 73 | Compare and inspect an answer. | Sort a comparison by cost and return to the original order. Check the titles of two pages from one site, inspect an illustration and switch a flowchart to its source. |
 | 74 | Understand the work behind a reply. | Compare a direct answer, research and a plan. Check the time, output tokens and speed next to Copy. |
 | 75 | Reread a long conversation without losing my place. | Sort a table, expand its sources, scroll back through earlier diagrams, then return and type a follow-up. |

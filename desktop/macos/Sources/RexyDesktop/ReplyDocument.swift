@@ -23,7 +23,7 @@ final class ReplyDocument {
         case image(String, URL)
         case code(String, String)
         case plainCode(String)
-        case diagram(Flowchart, String)
+        case diagram(String)
         case action(DesktopAction)
     }
 
@@ -78,13 +78,13 @@ final class ReplyDocument {
                         blocks.append(.image(alt, url))
                     }
                 }
-            } else if let end = section.firstIndex(of: "\n") {
+            } else if let end = section.firstIndex(where: \.isNewline) {
                 let language = String(section[..<end]).lowercased()
                 let source = String(section[section.index(after: end)...])
-                if streaming {
+                if language.trimmingCharacters(in: .whitespaces) == "mermaid", i + 1 < sections.count {
+                    blocks.append(.diagram(source))
+                } else if streaming {
                     if language != "rexy" { blocks.append(.plainCode(source)) }
-                } else if language == "mermaid", i + 1 < sections.count, let chart = Flowchart(source) {
-                    blocks.append(.diagram(chart, source))
                 } else if language == "rexy", let action = DesktopAction(source) {
                     blocks.append(.action(action))
                 } else {

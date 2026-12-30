@@ -12,8 +12,16 @@ let package = Package(
 
 #if os(macOS)
 package.targets.append(.systemLibrary(name: "CArchive"))
+var desktopDependencies: [Target.Dependency] = ["RexyClient", "CArchive"]
+#if compiler(>=6.2)
+package.dependencies.append(.package(url: "https://github.com/2389-research/MermaidKit.git", exact: "2.13.0"))
+desktopDependencies += [
+    .product(name: "MermaidLayout", package: "MermaidKit"),
+    .product(name: "MermaidRender", package: "MermaidKit")
+]
+#endif
 package.targets.append(
-    .executableTarget(name: "RexyDesktop", dependencies: ["RexyClient", "CArchive"])
+    .executableTarget(name: "RexyDesktop", dependencies: desktopDependencies)
 )
 package.targets.append(
     .testTarget(name: "RexyDesktopTests", dependencies: ["RexyDesktop", "RexyClient"])

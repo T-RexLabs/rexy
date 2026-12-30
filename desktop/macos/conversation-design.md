@@ -115,3 +115,23 @@ Used an isolated macOS debug build and synthetic documents. These observations c
 Office and PDF support covers extracted text and stored values. The checks do not establish OCR, visual fidelity, spreadsheet recalculation or compatibility with every document producer. Image input requires a compatible model. Treat document content as untrusted input.
 
 The final seven-file check used ChatGPT with gpt-6.3-astra. Context showed six collapsed text rows and one image. Expanding the archive row showed the selected entry. The current message used 907 bytes. The answer matched the source values, including 23 fruit crates and 17 blanket crates, for a total of 40. Two offline 360-step scroll runs retained the requested position and document height. The first run had no steps over 16.67 ms. The second had one at 17.87 ms. These measurements cover fixture layout and display work.
+
+## Mermaid diagrams in chat and Reading view (98–100)
+
+The previous renderer accepted a small set of flowcharts. A TCP sequence with
+participant aliases and state notes appeared as code. The transcript now keeps
+the original text for copying. Once a Mermaid fence closes, a separate renderer
+prepares a local preview and a vector drawing for zoom. Chat and Reading view
+share that work. Neither view executes diagram actions.
+
+| Story | Observation in the macOS app with ChatGPT and gpt-6.3-astra |
+| --- | --- |
+| 98 | A saved handshake and a fresh reply showed the client and server, state notes and message directions. The sequence and state diagrams appeared together in Reading view. Zoom, Fit and Escape returned to the reply with the draft intact. |
+| 99 | The first copy confirmation shifted Source. Reserving space for both labels kept Source clickable while Copied was visible. Reopening the conversation restored both diagrams. A pasteboard test compared the original bytes, including CRLF and indentation. |
+| 100 | A live reply contained an unknown diagram followed by a cyclic flowchart. The first block retained its code and the second displayed the loop. Separate tests covered incomplete streams, malformed edges, oversized input and a click directive. |
+
+The same offline 16-turn scroll fixture ran back to back on this Mac with
+debug builds. Across three passes the median display step was 4.73–4.83 ms
+on 2354480 and 4.23–4.28 ms with previews. Each had one step over 16.67 ms
+in 360 steps. Both retained the requested position and transcript height
+during scrolling. These measurements cover application work on one display.

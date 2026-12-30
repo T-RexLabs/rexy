@@ -6,7 +6,7 @@ Use the [desktop user stories](user-stories.md) to evaluate a build from first l
 
 ## Run locally
 
-Use macOS 14 or newer, Xcode 16.2 or newer, Rustup and Python 3. Run from the repository root on the desktop branch.
+Use macOS 14 or newer, Xcode 16.2 or newer, Rustup and Python 3. For native Mermaid rendering use Swift 6.2 or newer (Xcode 26 or newer). Earlier compilers retain basic flowchart previews. Run from the repository root on the desktop branch.
 
 ~~~sh
 desktop/macos/build.sh
@@ -74,7 +74,7 @@ You can also right-click an inactive chat and choose **Move to Project** without
 - Right-click projects and conversations to pin or organize them. The sidebar keeps pinned projects first and remembers the recent order within each group. It saves project paths, conversation titles and activity times locally. Choose **Delete…** and confirm to permanently delete a conversation from this Mac. This removes its messages, drafts, saved tabs, and change history, including earlier visits after a move. Applied changes stay in your project files. There is no restore action. Renaming a chat in another project updates the sidebar immediately. Rexy saves its title to the server when you open the chat.
 - New chats appear below pins. The orange dot marks an unread reply. Shift-click to select a range within one group. Command-click to add or remove a chat. Right-click a selected chat for shared actions. Escape clears the selection.
 - Online chats can use public web search and fetch when enabled. Expand **Sources** below a reply for page titles and domains. Rexy uses saved web results when available. It falls back to link text or the page address without a new request. A link alone does not confirm that Rexy read the page.
-- Open project file links such as `[Readme](README.md#L7)` in the workspace. Select a table heading to sort ascending, descending and then restore the original order. Use **Source** to inspect a Mermaid flowchart. Unsupported syntax stays visible as code. Choose **Load image** to request a public HTTPS image from its source. Opening a chat does not download previews. Click a loaded image to enlarge it.
+- Open project file links such as `[Readme](README.md#L7)` in the workspace. Select a table heading to sort ascending, descending and then restore the original order. Rexy draws complete Mermaid blocks locally in chat and Reading view. Choose **Copy code** to copy just the original Mermaid text, **Source** to inspect it or **Expand diagram** to zoom. **Fit** restores the whole drawing. Escape returns to the reply. A block that fails validation or exceeds 16 KiB stays available as code. The native renderer ignores custom styling and interactive links. Choose **Load image** to request a public HTTPS image from its source. Opening a chat does not download previews. Click a loaded image to enlarge it.
 - The footer beside Copy shows the available measurements. Elapsed time covers the turn. Generation speed uses the provider’s output tokens and generation time.
 - When you open a project, Rexy returns to the last selected chat for the connection if it is still available and visible. Otherwise it opens the most recently active visible chat or starts a new one. You can still select a chat in **Archived conversations** or choose **Restore Hidden Chats** from the project menu.
 - Open or close details by clicking anywhere on the disclosure header. With the header focused, Space toggles it, Right opens it and Left closes it. Tab moves to the next control. Actions inside the section work independently.

@@ -60,6 +60,7 @@ final class RichReplyTests: XCTestCase {
         XCTAssertNil(ReplyImage.thumbnail(Data("No image".utf8)))
     }
 
+    #if !canImport(MermaidRender)
     func testBranchingDiagramOrFallback() throws {
         let graph = try XCTUnwrap(Flowchart("flowchart TD\nA[Choose] -->|Yes| B[Apply]\nA -->|No| C[Stop]"))
         XCTAssertEqual(graph.layers, [["A"], ["B", "C"]])
@@ -68,6 +69,7 @@ final class RichReplyTests: XCTestCase {
         XCTAssertNil(Flowchart("flowchart TD\nA --> B --> A"))
         XCTAssertNil(Flowchart("graph LR;A --> B; click A callback"))
     }
+    #endif
 }
 
 extension RichReplyTests {

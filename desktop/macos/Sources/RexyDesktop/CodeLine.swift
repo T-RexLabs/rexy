@@ -338,7 +338,8 @@ struct ReplyBlocks: View, Equatable {
         case .paragraph(let value): paragraph(value)
         case .table(let rows): ReplyTable(rows: rows, bodySize: fonts.size) { paragraph($0) }
         case .image(let alt, let url): ReplyImage(url: url, alt: alt).id(url)
-        case .diagram(let chart, let source): ReplyDiagram(chart: chart, source: source)
+        case .diagram(let source):
+            ReplyDiagram(source: source).id(source).font(fonts.code)
         case .plainCode(let source): Text(verbatim: source).font(fonts.code)
         case .code(let language, let source): FencedCode(language: language, source: source).font(fonts.code)
         case .action(let action):
@@ -430,15 +431,46 @@ private struct ReplyParagraph: View {
     }
 }
 
+struct CopyCodeButton: View {
+    let source: String
+    @State private var copied = false
+
+    @MainActor
+    static func copy(_ source: String, to board: NSPasteboard = .general) -> Bool {
+        board.clearContents()
+        return board.setString(source, forType: .string)
+    }
+
+    var body: some View {
+        Button {
+            copied = Self.copy(source)
+        } label: {
+            Text("Copy code").hidden().overlay {
+                Text(copied ? "Copied" : "Copy code")
+            }
+        }
+        .fixedSize()
+        .accessibilityLabel(copied ? "Copied" : "Copy code")
+        .buttonStyle(ControlStyle(size: .compact))
+        .help("Copy code")
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(1.5))
+            if !Task.isCancelled { copied = false }
+        }
+    }
+}
+
 struct FencedCode: View {
     let language: String
     let source: String
+    var showsHeader = true
     @State private var syntax: Syntax?
 
     // The final newline puts the closing fence on its own line. Keep it
     // in the original source for copying and syntax highlighting.
     static func displayLines(_ source: String) -> [String] {
-        var lines = source.components(separatedBy: "\n")
+        var lines = source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
         if lines.last == "" { lines.removeLast() }
         return lines
     }
@@ -448,19 +480,15 @@ struct FencedCode: View {
                    "rust": "rs", "shell": "sh"][language] ?? language
         let lines = Self.displayLines(source)
         VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(Syntax.languages[ext] ?? language).lineLimit(1)
-                Spacer()
-                Button("Copy code") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(source, forType: .string)
+            if showsHeader {
+                HStack {
+                    Text(Syntax.languages[ext] ?? language).lineLimit(1)
+                    Spacer()
+                    CopyCodeButton(source: source)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Copy code")
-                .help("Copy code")
+                .font(FlightDeck.TypeScale.caption).foregroundStyle(FlightDeck.muted)
+                Divider()
             }
-            .font(FlightDeck.TypeScale.caption).foregroundStyle(FlightDeck.muted)
-            Divider()
             ForEach(lines.indices, id: \.self) { i in
                 CodeLine(line: lines[i], tokens: syntax?.lines[i])
             }
