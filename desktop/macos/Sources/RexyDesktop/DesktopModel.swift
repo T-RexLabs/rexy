@@ -13,6 +13,7 @@ final class DesktopModel: ObservableObject {
     @Published private(set) var sessionID: String?
     let replyCache = ReplyCache()
     @Published private(set) var transcript = Transcript()
+    @Published private(set) var loadingTranscript = true
     @Published var connecting = false
     @Published var organizing = false
     @Published private(set) var sending = false
@@ -203,6 +204,8 @@ final class DesktopModel: ObservableObject {
         let session: String
         let sequence: Int64
         let project: String
+        enum Target: Equatable { case message, reading(section: Int?) }
+        var target = Target.message
         let request = UUID()
     }
 
@@ -929,6 +932,7 @@ final class DesktopModel: ObservableObject {
         generatingReply = false
         paused = false
         replyCache.reset()
+        loadingTranscript = true
         transcript = Transcript()
         review = ReviewModel()
         review.access = initial.access
@@ -973,7 +977,10 @@ final class DesktopModel: ObservableObject {
                     if !replaying, let chat = self?.activeChat {
                         self?.receiveReplies(page.events, in: chat)
                     }
-                    if !page.more { replaying = false }
+                    if replaying && !page.more {
+                        replaying = false
+                        self?.loadingTranscript = false
+                    }
                     if self?.tokenLimit != page.contextWindowTokens { self?.tokenLimit = page.contextWindowTokens }
                     if !page.more {
                         self?.generatingReply = page.generatingReply

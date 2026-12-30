@@ -204,14 +204,27 @@ struct AssistantText: View {
         let document = streaming
             ? ReplyDocument(text: text, fonts: fonts, project: nil, streaming: true)
             : model.replyCache.document(text, fonts: fonts, project: model.hasProject ? model.root : nil)
-        if document.offersNavigation, let jump { sections(document, jump: jump) }
+        if document.longReply, let jump { navigation(document, jump: jump) }
         ReplyBlocks(document: document, fonts: fonts, model: model, sequence: sequence,
                     allowReview: !hasReview && model.proposalIssue == nil)
             .equatable()
         if !document.sources.isEmpty {
             ReplySources(sources: document.sources, operations: operations)
         }
-        if document.offersNavigation, let jump { sections(document, jump: jump) }
+        if document.longReply, let jump { navigation(document, jump: jump) }
+    }
+
+    private func navigation(_ document: ReplyDocument, jump: @escaping (ReplyAnchor) -> Void) -> some View {
+        HStack(spacing: 16) {
+            if document.offersNavigation { sections(document, jump: jump) }
+            Button { model.readReply(sequence) } label: {
+                Label("Reading view", systemImage: "book")
+            }
+            .buttonStyle(.plain)
+            .help("Read this answer alongside chat")
+        }
+        .font(FlightDeck.TypeScale.secondary)
+        .foregroundStyle(FlightDeck.muted)
     }
 
     private func sections(_ document: ReplyDocument, jump: @escaping (ReplyAnchor) -> Void) -> some View {
@@ -280,56 +293,73 @@ struct AssistantText: View {
 
 // A draft keystroke or scroll update must not rebuild completed tables
 // and diagrams. File checks and review availability still update independently.
-private struct ReplyBlocks: View, Equatable {
+struct ReplyBlocks: View, Equatable {
     let document: ReplyDocument
     let fonts: FlightDeck.TypeScale.Conversation
     let model: DesktopModel
     let sequence: Int64
     let allowReview: Bool
+    var reading = false
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.document === rhs.document && lhs.sequence == rhs.sequence &&
-            lhs.model === rhs.model && lhs.allowReview == rhs.allowReview
+            lhs.model === rhs.model && lhs.allowReview == rhs.allowReview && lhs.reading == rhs.reading
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: max(10, fonts.size * 0.8)) {
-            ForEach(document.blocks.indices, id: \.self) { i in
-                switch document.blocks[i] {
-                case .heading(let value):
-                    paragraph(value)
-                        .accessibilityAddTraits(.isHeader)
-                        .padding(.top, i == 0 ? 0 : fonts.size)
-                        .id(ReplyAnchor(message: sequence, block: i))
-                case .paragraph(let value): paragraph(value)
-                case .table(let rows): ReplyTable(rows: rows) { paragraph($0) }
-                case .image(let alt, let url): ReplyImage(url: url, alt: alt).id(url)
-                case .diagram(let chart, let source): ReplyDiagram(chart: chart, source: source)
-                case .plainCode(let source): Text(verbatim: source).font(fonts.code)
-                case .code(let language, let source): FencedCode(language: language, source: source).font(fonts.code)
-                case .action(let action):
-                    if action != .review || allowReview {
-                        Button { model.execute(action) } label: {
-                            Label(action.title, systemImage: "arrow.up.forward.app")
-                                .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                        }
-                        .font(FlightDeck.TypeScale.interface)
-                        .buttonStyle(.bordered).help("Run this proposed workspace action")
-                    }
-                case .list(let items):
-                    let markerSize = items.map(\.marker.count).max() ?? 1
-                    VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
-                        ForEach(items.indices, id: \.self) { index in
-                            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                Text(verbatim: items[index].marker)
-                                    .foregroundStyle(FlightDeck.muted)
-                                    .monospacedDigit()
-                                    .frame(width: CGFloat(markerSize) * fonts.size * 0.65, alignment: .trailing)
-                                paragraph(items[index].text)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .accessibilityElement(children: .contain)
-                            }
-                        }
+        if reading {
+            VStack(alignment: .leading, spacing: fonts.size) {
+                ForEach(document.blocks.indices, id: \.self) { i in
+                    block(i).frame(maxWidth: .infinity, alignment: .leading).id(i)
+                }
+            }
+            .scrollTargetLayout()
+        } else {
+            VStack(alignment: .leading, spacing: max(10, fonts.size * 0.8)) {
+                ForEach(document.blocks.indices, id: \.self) { i in
+                    block(i)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func block(_ i: Int) -> some View {
+        switch document.blocks[i] {
+        case .heading(let value):
+            paragraph(value)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.top, i == 0 ? 0 : fonts.size)
+                .id(ReplyAnchor(message: sequence, block: i))
+        case .paragraph(let value): paragraph(value)
+        case .table(let rows): ReplyTable(rows: rows) { paragraph($0) }
+        case .image(let alt, let url): ReplyImage(url: url, alt: alt).id(url)
+        case .diagram(let chart, let source): ReplyDiagram(chart: chart, source: source)
+        case .plainCode(let source): Text(verbatim: source).font(fonts.code)
+        case .code(let language, let source): FencedCode(language: language, source: source).font(fonts.code)
+        case .action(let action):
+            if reading {
+                Text(verbatim: action.title).foregroundStyle(FlightDeck.muted)
+            } else if action != .review || allowReview {
+                Button { model.execute(action) } label: {
+                    Label(action.title, systemImage: "arrow.up.forward.app")
+                        .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                }
+                .font(FlightDeck.TypeScale.interface)
+                .buttonStyle(.bordered).help("Run this proposed workspace action")
+            }
+        case .list(let items):
+            let markerSize = items.map(\.marker.count).max() ?? 1
+            VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
+                ForEach(items.indices, id: \.self) { index in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(verbatim: items[index].marker)
+                            .foregroundStyle(FlightDeck.muted)
+                            .monospacedDigit()
+                            .frame(width: CGFloat(markerSize) * fonts.size * 0.65, alignment: .trailing)
+                        paragraph(items[index].text)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityElement(children: .contain)
                     }
                 }
             }
@@ -420,7 +450,10 @@ struct FencedCode: View {
                 Button("Copy code") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(source, forType: .string)
-                }.buttonStyle(.plain)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Copy code")
+                .help("Copy code")
             }
             .font(FlightDeck.TypeScale.caption).foregroundStyle(FlightDeck.muted)
             Divider()

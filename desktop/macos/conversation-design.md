@@ -38,6 +38,20 @@ The 48-turn stress case originally had ten steps above 16.67 ms on the first pas
 
 Keeping the same bounded set of recent rows throughout a scroll reduced the first-pass 95th percentile to 11.83 ms. One of 360 steps exceeded 16.67 ms, with a 33.22 ms maximum. The height and requested positions stayed within one point. The trade-off is first display time for this diagram-heavy debug fixture, which rose from 173 ms to 1,145 ms. Earlier rows outside the 96-row or 64 KiB window still load lazily. These measurements cover this fixture only.
 
-## Next comparison
+After adding the reader, the 16-turn test had a first-pass 95th percentile of 7.18 ms, with all 360 steps below 16.67 ms. In the 48-turn test with the separate evaluation app still open, the first-pass 95th percentile was 19.03 ms and 54 of 360 steps exceeded 16.67 ms. The same test run in isolation measured 11.86 ms at the first-pass 95th percentile with one step over 16.67 ms, a maximum of 30.13 ms and a first display of 1,237 ms. Both runs maintained document height and position. The difference between runs does not establish a cause. The benchmark draws the transcript alone. It does not measure a split window during live inference.
 
-Give readers the same guide in a narrow split view and a wide chat. Ask them to locate the run command, find the permission warning, copy the complete implementation and return to the conversation. Record missed steps, extra scrolling and lost position. Compare the inline version with an optional read-only workspace view for a standalone program or guide. Keep file creation and execution separate from reading.
+## Reading view
+
+A long answer can become a reference while the conversation continues. Keep the answer inline and offer **Reading view** at either end of a completed reply of at least 900 UTF-8 bytes. The message menu works for shorter answers. A new answer never replaces an open reference. A tab belongs to one reply in the current conversation. It resolves that reply from the transcript and shares its formatting cache. Workspace actions appear as text. Opening a reader makes no provider request and grants no file access.
+
+Use **Contents** in a narrow pane and a persistent outline when there are multiple headings and at least 880 points of workspace width. A program with no headings needs neither. Restore the top visible block when returning to the tab. A long code fence counts as one block, so restoration does not track individual lines. The saved tab contains the event number and block index. Moving a conversation to another project drops these references because the new session can reuse event numbers.
+
+### Native checks for stories 89 and 90
+
+Used the separate signed Rexy Review debug app on macOS, with ChatGPT and gpt-6.3-astra. The original harness guide came from saved history. The trail tracker was a new standalone chat. These are developer checks.
+
+| Story | Observation |
+| --- | --- |
+| 89 | The live 718-token guide contained four headings, a table and Python. The reader stayed at section three while the 24-token follow-up arrived. Pasting full copy into an empty draft showed the Markdown headings, code fence and last paragraph. Copy code produced only Python. Cleared both test pastes without sending them. A third, 498-token code-only answer opened in a second tab without a Contents menu. |
+| 90 | Show in chat initially centered a tall message. After targeting the heading, jumping to the implementation and the permission warning in the harness guide returned to the corresponding sections. The unsent test draft survived a chat switch. Reopening the tab and relaunching the app restored the selected section. |
+| 90 | Returning from a project chat initially selected section three in the outline but showed the top of the guide. After restoring the block once the pane is mounted, the reader returned to the same scroll fraction for sections two and three and the end of the guide. A separate local fixture checked duplicate tabs, reference-only storage and removal of references on project moves. |

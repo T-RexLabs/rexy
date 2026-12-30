@@ -30,7 +30,7 @@ final class ReplyDocument {
     private(set) var blocks = [Block]()
     private(set) var headings = [Heading]()
     var offersNavigation: Bool { headings.count >= 3 && longReply }
-    private let longReply: Bool
+    let longReply: Bool
     private(set) var sources = [ReplyLinks.Source]()
     private(set) var formatted = [String: AttributedString]()
     let project: URL?

@@ -14,6 +14,7 @@ struct SavedTab: Codable, Equatable {
     var selected = false
     var linkedPreview: Bool?
     var position: FilePosition?
+    var block: Int?
 
     @MainActor
     init(_ tab: WorkspaceTab, root: URL) {
@@ -40,6 +41,10 @@ struct SavedTab: Codable, Equatable {
             }
         case .app: kind = "app"
         case .changes: kind = "changes"
+        case .reading(let location):
+            kind = "reading"
+            value = String(location.sequence)
+            block = location.block
         }
     }
 }

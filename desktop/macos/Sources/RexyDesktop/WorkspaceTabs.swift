@@ -11,6 +11,7 @@ struct WorkspaceTab: Identifiable {
         case files(URL?)
         case app
         case changes
+        case reading(ReadingLocation)
     }
 
     let id = UUID()
@@ -27,6 +28,7 @@ struct WorkspaceTab: Identifiable {
         case .files(let url): url?.lastPathComponent ?? "Files"
         case .app: "App Window"
         case .changes: "Changes"
+        case .reading(let location): location.title
         }
     }
 
@@ -53,6 +55,7 @@ struct WorkspaceTab: Identifiable {
             }
         case .app: "macwindow"
         case .changes: "arrow.triangle.branch"
+        case .reading: "book"
         }
     }
 }
@@ -73,7 +76,7 @@ final class WorkspaceTabs {
         let lines: ClosedRange<Int>
     }
     private(set) var lineRequest: LineRequest?
-    private enum Closed { case page(URL), addressDraft(String), file(URL?), app, changes }
+    private enum Closed { case page(URL), addressDraft(String), file(URL?), app, changes, reading(ReadingLocation) }
     private var closed: [(content: Closed, index: Int, position: FilePosition?)] = []
     var projectSearch = ProjectSearch()
     var fileRevision = UUID()
@@ -194,6 +197,7 @@ final class WorkspaceTabs {
             show(.files(url))
         case .app: show(.app)
         case .changes: show(.changes)
+        case .reading(let location): show(.reading(location))
         }
         // Reopening an already open file should just focus its current view.
         if items.count > count {
@@ -208,6 +212,7 @@ final class WorkspaceTabs {
         var next: [WorkspaceTab] = []
         var restored: [UUID: FilePosition] = [:]
         var files: [URL?: Int] = [:]
+        var readers: [Int64: Int] = [:]
         var selection = 0
         for entry in entries.prefix(Self.restorationLimit) {
             // If the selected file is gone, prefer the next tab, then the previous one.
@@ -238,6 +243,14 @@ final class WorkspaceTabs {
                 files[file] = next.count
                 tab = WorkspaceTab(content: .files(file))
                 if file != nil { restored[tab.id] = entry.position }
+            case "reading":
+                guard let sequence = entry.value.flatMap(Int64.init), sequence > 0 else { continue }
+                if let existing = readers[sequence] {
+                    if entry.selected { selection = existing }
+                    continue
+                }
+                readers[sequence] = next.count
+                tab = WorkspaceTab(content: .reading(ReadingLocation(sequence, block: entry.block)))
             case "app": tab = WorkspaceTab(content: .app)
             case "changes": tab = WorkspaceTab(content: .changes)
             default: continue
@@ -263,6 +276,7 @@ final class WorkspaceTabs {
         lineRequest = nil
         for tab in items {
             if case .files = tab.content { close(tab) }
+            if case .reading = tab.content { close(tab) }
             if case .browser(let browser) = tab.content { browser.unlinkPreview() }
         }
         closed.removeAll()
@@ -348,6 +362,7 @@ final class WorkspaceTabs {
             switch (tab.content, content) {
             case (.app, .app), (.changes, .changes): true
             case (.files(let a), .files(let b)): a == b
+            case (.reading(let a), .reading(let b)): a.sequence == b.sequence
             default: false
             }
         }
@@ -401,6 +416,7 @@ final class WorkspaceTabs {
             browser.close()
         case .files(let url): content = .file(url)
         case .changes: content = .changes
+        case .reading(let location): content = .reading(location)
         case .app: content = .app
         }
         closed.append((content, index, positions.removeValue(forKey: tab.id)))

@@ -184,6 +184,7 @@ struct InspectorWorkspace: View {
         case .files(let url): FilePane(tabID: tabs.active.id, file: url)
         case .app: MacWindowPane(tabID: tabs.active.id, window: tabs.appWindow)
         case .changes: ChangesPane(tabs: tabs)
+        case .reading(let location): ReadingPane(location: location)
         }
     }
 }

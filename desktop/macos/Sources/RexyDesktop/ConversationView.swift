@@ -226,6 +226,9 @@ struct ConversationView: View {
                 model.readReplies(in: following && windowState == .key ? model.activeChat : nil)
             }
             .onDisappear { model.readReplies(in: nil) }
+            .onChange(of: reading) {
+                if reading, case .reading = model.messageLocation?.target { model.messageLocation = nil }
+            }
             .onChange(of: model.newTurn) { following = true }
             .overlay(alignment: .bottomTrailing) {
                 if !following {
@@ -251,19 +254,26 @@ struct ConversationView: View {
                 reading = false
                 following = true
             }
-            .onChange(of: model.messageLocation) {
-                if let target = model.messageLocation, target.session == model.sessionID {
-                    reader.scrollTo(target.sequence, anchor: .center)
-                }
-            }
-            .task(id: ScrollTarget(viewport: viewport, contentHeight: contentHeight,
+            .task(id: ScrollTarget(viewport: viewport, contentHeight: contentHeight, location: model.messageLocation,
                                    last: model.transcript.messages.last?.sequence,
                                    draft: model.transcript.draft?.utf8.count,
                                    progress: model.progress, reviewing: model.review.pending > 0)) {
                 await Task.yield()
                 guard !Task.isCancelled else { return }
                 if let target = model.messageLocation, target.session == model.sessionID {
-                    reader.scrollTo(target.sequence, anchor: .center)
+                    switch target.target {
+                    case .message:
+                        reader.scrollTo(target.sequence, anchor: .center)
+                    case .reading(let section):
+                        following = false
+                        // A heading in lazy history exists only after its row appears.
+                        reader.scrollTo(target.sequence, anchor: .top)
+                        if let section {
+                            await Task.yield()
+                            guard !Task.isCancelled else { return }
+                            reader.scrollTo(ReplyAnchor(message: target.sequence, block: section), anchor: .top)
+                        }
+                    }
                 } else if following {
                     reader.scrollTo("end", anchor: .bottom)
                 }
@@ -403,6 +413,9 @@ struct ConversationView: View {
     }
 
     @ViewBuilder private func copyMessage(_ event: Event) -> some View {
+        if event.kind == "assistant", event.text?.isEmpty == false {
+            Button("Open in Reading View") { model.readReply(event.sequence) }
+        }
         Button("Copy Context") { model.copyContext(event: event.sequence) }
             .help("Copy diagnostics and a reference to this message")
         Button("Copy Message") { copyText(event) }
@@ -685,6 +698,7 @@ enum TranscriptPosition {
 private struct ScrollTarget: Equatable {
     let viewport: CGSize
     let contentHeight: CGFloat?
+    let location: DesktopModel.MessageLocation?
     let last: Int64?
     let draft: Int?
     let progress: String?
