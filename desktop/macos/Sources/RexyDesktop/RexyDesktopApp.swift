@@ -182,6 +182,12 @@ struct WorkspaceWindow: View {
         }
         .onChange(of: model.tabs.items.map(\.id) + [model.tabs.active.id]) { model.saveTabs() }
         .onChange(of: model.layout) { model.saveTabs() }
+        .sheet(isPresented: $model.showingLibrary) {
+            LibraryView().environmentObject(model)
+        }
+        .sheet(item: $model.librarySave) { item in
+            SaveLibraryItem(item: item, image: nil) { _ in }.environmentObject(model)
+        }
         .sheet(item: $model.searchMode, onDismiss: finishSearch) { mode in
             SearchSheet(mode: mode, archive: archive) { result in
                 searchDestination = result
@@ -289,6 +295,17 @@ struct WorkspaceWindow: View {
             }
             .buttonStyle(ControlStyle())
             .accessibilityLabel("Search conversations")
+            .padding(.horizontal, 9)
+            Button { model.runCommand(.library) } label: {
+                HStack {
+                    Image(systemName: "books.vertical").font(FlightDeck.TypeScale.icon).frame(width: 20)
+                    Text("Library")
+                    Spacer()
+                }
+                .frame(height: 34)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(ControlStyle())
             .padding(.horizontal, 9)
             HStack {
                 Text("Conversations").font(FlightDeck.TypeScale.secondary.weight(.semibold))

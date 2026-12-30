@@ -6,7 +6,7 @@ import XCTest
 
 final class WorkspaceTabsTests: XCTestCase {
     @MainActor
-    func testComposerMenuKeepsThreeStableLabelsAndReflectsPlanState() async throws {
+    func testComposerMenuKeepsStableLabelsAndReflectsPlanState() async throws {
         _ = NSApplication.shared
         let model = DesktopModel()
         defer { model.tabs.shutDown() }
@@ -18,14 +18,14 @@ final class WorkspaceTabsTests: XCTestCase {
             menu.delegate?.menuNeedsUpdate?(menu)
             return menu.items.dropFirst().filter { !$0.isSeparatorItem }.map(\.title)
         }
-        XCTAssertEqual(titles(), ["Files", "Goal", "Plan"])
+        XCTAssertEqual(titles(), ["Files", "Library", "Goal", "Plan"])
         XCTAssertGreaterThanOrEqual(menu.size.width, 212)
         XCTAssertEqual(menu.item(withTitle: "Files")?.keyEquivalent, "")
         let plan = try XCTUnwrap(menu.item(withTitle: "Plan"))
         XCTAssertEqual(plan.state, .off)
         model.options.goal = "Read the project brief"
         commands.plan()
-        XCTAssertEqual(titles(), ["Files", "Goal", "Plan"])
+        XCTAssertEqual(titles(), ["Files", "Library", "Goal", "Plan"])
         XCTAssertEqual(plan.state, .on)
     }
 

@@ -52,6 +52,7 @@ struct ComposerAddMenu: NSViewRepresentable {
         }
 
         @objc func attach() { owner.model.pickAttachments() }
+        @objc func library() { owner.model.runCommand(.library) }
         @objc func goal() { owner.editingGoal = true }
         @objc func plan() { owner.model.options.plan.toggle() }
     }
@@ -82,6 +83,7 @@ struct ComposerAddMenu: NSViewRepresentable {
         // A pull-down button reserves its first item for the closed state.
         add("", "plus", nil)
         add("Files", "paperclip", #selector(Commands.attach))
+        add("Library", "books.vertical", #selector(Commands.library))
         menu.addItem(.separator())
         add("Goal", "target", #selector(Commands.goal))
         add("Plan", "list.number", #selector(Commands.plan))

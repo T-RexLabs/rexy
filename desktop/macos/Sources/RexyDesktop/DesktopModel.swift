@@ -171,6 +171,8 @@ final class DesktopModel: ObservableObject {
         return saved.range
     }
     var searchFocus: SearchFocus?
+    @Published var showingLibrary = false
+    @Published var librarySave: LibraryItem?
     @Published var searchMode: SearchMode?
     @Published var editingGoal = false
     @Published var renameChat: SidebarChat?

@@ -46,7 +46,45 @@ private struct SentImage: Identifiable {
     let id: String
     let name: String
     let sequence: Int64
+    let index: Int
     let data: String?
+}
+
+private struct RecoveredImage<Actions: View>: View {
+    @EnvironmentObject private var model: DesktopModel
+    let photo: SentImage
+    @ViewBuilder let actions: (FileSnapshot?) -> Actions
+    @State private var restored: String?
+    @State private var unavailable = false
+
+    var body: some View {
+        Group {
+            if let data = photo.data ?? restored {
+                let pin = Annotation(tabID: UUID(), image: data, label: photo.name)
+                if let image = pin.previewImage {
+                    Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 360)
+                        .accessibilityLabel(photo.name)
+                }
+                actions(FileSnapshot(photo.name, kind: "Image", fixed: pin))
+            } else if unavailable {
+                Text("Preview unavailable. Choose the original image to attach it again.")
+                actions(nil)
+            } else {
+                ProgressView().controlSize(.small)
+            }
+        }
+        .task(id: model.activeChat) {
+            restored = nil
+            unavailable = false
+            guard photo.data == nil, let chat = model.activeChat else { return }
+            do {
+                let value = try await model.storedImage(chat, sequence: photo.sequence, index: photo.index)
+                if !Task.isCancelled { restored = value }
+            } catch {
+                if !Task.isCancelled { unavailable = true }
+            }
+        }
+    }
 }
 
 struct ChatAttachmentsPane: View {
@@ -115,16 +153,8 @@ struct ChatAttachmentsPane: View {
                             heading("Sent images", photos.count)
                             ForEach(photos) { photo in
                                 entry(photo.id, photo.name, "photo", "Request \(ordinals[photo.sequence] ?? 1)") {
-                                    if let data = photo.data {
-                                        let pin = Annotation(tabID: UUID(), image: data, label: photo.name)
-                                        if let image = pin.previewImage {
-                                            Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 360)
-                                                .accessibilityLabel(photo.name)
-                                        }
-                                        actions(FileSnapshot(photo.name, kind: "Image", fixed: pin), sequence: photo.sequence)
-                                    } else {
-                                        Text("Preview unavailable. Choose the original image to attach it again.")
-                                        actions(nil, sequence: photo.sequence)
+                                    RecoveredImage(photo: photo) { snapshot in
+                                        actions(snapshot, sequence: photo.sequence)
                                     }
                                 }
                             }
@@ -167,7 +197,7 @@ struct ChatAttachmentsPane: View {
             for line in visible.components(separatedBy: "\n") where line.hasPrefix("[Image #\(number)]") {
                 let image = batch?.images.dropFirst(number - 1).first
                 photos.append(SentImage(id: "image-\(event.sequence)-\(number)",
-                                        name: image?.label ?? "Image \(number)", sequence: event.sequence, data: image?.image))
+                                        name: image?.label ?? "Image \(number)", sequence: event.sequence, index: number - 1, data: image?.image))
                 number += 1
             }
         }

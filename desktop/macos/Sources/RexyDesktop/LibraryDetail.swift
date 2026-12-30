@@ -1,0 +1,191 @@
+import SwiftUI
+import RexyClient
+
+struct LibraryThumbnail: View {
+    @EnvironmentObject private var model: DesktopModel
+    let item: LibraryItem
+    let origin: SidebarChat?
+    @State private var bitmap: NSImage?
+
+    var body: some View {
+        Group {
+            if let bitmap {
+                Image(nsImage: bitmap).resizable().scaledToFit()
+            } else if item.kind == .image || item.kind == .diagram {
+                Image(systemName: item.kind.symbol).font(FlightDeck.TypeScale.title)
+            } else {
+                Text(verbatim: String(item.text.prefix(120))).font(FlightDeck.TypeScale.caption)
+                    .lineLimit(4).padding(6)
+            }
+        }
+        .task(id: item.id) {
+            #if canImport(MermaidRender)
+            if let diagram = item.diagram, let drawing = await MermaidPreview.shared.drawing(diagram) {
+                bitmap = NSImage(cgImage: drawing.thumbnail, size: .zero)
+            }
+            #endif
+            if let data = try? await model.libraryImage(item, origin: origin) {
+                bitmap = Annotation(tabID: UUID(), image: data, label: item.name).previewImage
+            }
+        }
+    }
+}
+
+struct LibraryDetail: View {
+    @EnvironmentObject private var model: DesktopModel
+    @Environment(\.dismiss) private var dismiss
+    let item: LibraryItem
+    let origin: SidebarChat?
+    let stagedFile: FileSnapshot?
+    private var staged: Bool { stagedFile != nil }
+    let selecting: Bool
+    let destination: SidebarChat?
+    let onSave: (LibraryItem) -> Void
+    let onDelete: () -> Void
+    let onStage: (FileSnapshot) -> Void
+    let onAttach: (FileSnapshot) -> Void
+    @State private var file: FileSnapshot?
+    @State private var image: String?
+    @State private var error: String?
+    @State private var saving = false
+    @State private var deleting = false
+    @State private var copied = false
+    @State private var bitmap: NSImage?
+    @State private var document: ReplyDocument?
+    @AppStorage("desktop.bodySize") private var size = FlightDeck.TypeScale.Conversation.defaultSize
+    private var fonts: FlightDeck.TypeScale.Conversation { .init(size: size) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Label(item.name, systemImage: item.kind.symbol)
+                    .font(FlightDeck.TypeScale.title).lineLimit(2).truncationMode(.middle)
+                Spacer()
+                if item.saved == nil {
+                    Button { saving = true } label: { Image(systemName: "bookmark") }
+                        .iconControl("Save a copy to Library").disabled(file == nil)
+                }
+                Menu {
+                    Button("Copy reference") { copy(item.locator) }
+                    if item.kind != .image { Button("Copy text") { copy(item.text) } }
+                    Button("Export…") { export() }.disabled(file == nil)
+                    if item.saved != nil {
+                        Divider()
+                        Button("Delete saved copy…", role: .destructive) { deleting = true }
+                    }
+                } label: { Image(systemName: "ellipsis") }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .accessibilityLabel("Library item actions")
+            }
+            HStack {
+                Text(item.saved == nil ? "Linked" : "Saved copy").foregroundStyle(FlightDeck.muted)
+                Text("·")
+                if origin != nil {
+                    Button {
+                        dismiss()
+                        model.revealLibrarySource(item)
+                    } label: {
+                        Label(item.conversation, systemImage: "arrow.up.forward").lineLimit(1)
+                    }.buttonStyle(ControlStyle()).foregroundStyle(FlightDeck.inlineCode)
+                        .help("Open original message")
+                } else {
+                    Text("Original chat unavailable").foregroundStyle(FlightDeck.muted)
+                }
+                Spacer()
+                if copied { Text("Copied").foregroundStyle(FlightDeck.success) }
+            }.font(FlightDeck.TypeScale.secondary)
+            Hairline()
+            if let error { Text(error).foregroundStyle(FlightDeck.error) }
+            if let file {
+                if let bitmap {
+                    Image(nsImage: bitmap).resizable().scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity).accessibilityLabel(item.name)
+                } else {
+                    ScrollView {
+                        if let document, file.options.count <= 1 {
+                            VStack(alignment: .leading, spacing: fonts.size) {
+                                ReplyBlocks(document: document, fonts: fonts, model: model,
+                                            sequence: 0, allowReview: false, reading: true, library: true)
+                                    .equatable()
+                            }
+                            .textSelection(.enabled).font(fonts.body).lineSpacing(fonts.lineSpacing)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            Text(verbatim: file.preview)
+                                .font(item.kind == .code ? FlightDeck.TypeScale.code : FlightDeck.TypeScale.interface)
+                                .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                        }
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity).id(file.selected)
+                }
+                if file.options.count > 1 {
+                    Picker("Attach only", selection: Binding(get: { file.selected }, set: { self.file?.selected = $0 })) {
+                        ForEach(file.options.indices, id: \.self) { i in Text(file.options[i].title).tag(i) }
+                    }.disabled(staged)
+                }
+                HStack {
+                    Button { onStage(file) } label: {
+                        Label(staged ? "Selected" : "Select", systemImage: staged ? "checkmark.circle.fill" : "circle")
+                    }.buttonStyle(ControlStyle()).help("Select several items to add together")
+                    Spacer()
+                    if !selecting {
+                        Button("Add to draft") { onAttach(file) }.buttonStyle(.borderedProminent)
+                    }
+                }.disabled(destination == nil || model.busy || model.editingWebNote)
+            } else {
+                Spacer()
+                if error == nil { ProgressView().frame(maxWidth: .infinity) }
+                Spacer()
+            }
+        }
+        .padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(FlightDeck.field)
+        .sheet(isPresented: $saving) { SaveLibraryItem(item: item, image: image, saved: onSave) }
+        .alert("Delete saved copy?", isPresented: $deleting) {
+            Button("Cancel", role: .cancel) {}
+            Button("Delete", role: .destructive, action: onDelete)
+        } message: { Text("This permanently deletes the Library copy. Any original message stays in its conversation.") }
+        .task(id: item.id) {
+            do {
+                let snapshot: FileSnapshot
+                if let stagedFile {
+                    snapshot = stagedFile
+                    image = stagedFile.fixed?.image
+                } else {
+                    image = try await model.libraryImage(item, origin: origin)
+                    snapshot = try item.snapshot(image: image)
+                }
+                if item.kind == .image {
+                    guard let preview = snapshot.fixed?.previewImage else { throw ClientError("Image preview unavailable.") }
+                    bitmap = preview
+                }
+                file = snapshot
+                if [.reply, .section, .diagram].contains(item.kind) {
+                    document = ReplyDocument(text: item.text, fonts: fonts, project: nil)
+                }
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        copied = NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    private func export() {
+        let panel = NSSavePanel()
+        var data = Data(item.text.utf8)
+        var suffix = item.kind == .code || item.kind == .document ? ".txt" : ".md"
+        if let image, let comma = image.firstIndex(of: ",") {
+            guard let bytes = Data(base64Encoded: String(image[image.index(after: comma)...])) else {
+                error = "Image data unavailable."
+                return
+            }
+            data = bytes
+            suffix = image.hasPrefix("data:image/jpeg") ? ".jpg" : image.hasPrefix("data:image/webp") ? ".webp" : ".png"
+        }
+        panel.nameFieldStringValue = item.name.replacingOccurrences(of: "/", with: "-") + suffix
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do { try data.write(to: url, options: .atomic) }
+        catch { self.error = error.localizedDescription }
+    }
+}

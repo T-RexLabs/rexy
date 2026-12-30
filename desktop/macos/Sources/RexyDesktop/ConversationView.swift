@@ -397,7 +397,11 @@ struct ConversationView: View {
                     .buttonStyle(ControlStyle())
                     .accessibilityLabel("Copy response")
                     .help("Copy response. Right-click for Copy Context.")
-                if event.text?.isEmpty == false { ReadingButton(sequence: event.sequence) }
+                if event.text?.isEmpty == false {
+                    Button { model.saveReply(event.sequence) } label: { Image(systemName: "bookmark") }
+                        .iconControl("Save reply to Library")
+                    ReadingButton(sequence: event.sequence)
+                }
                 if !event.replyMetrics.isEmpty {
                     ViewThatFits(in: .horizontal) {
                         Text(verbatim: event.replyMetrics.joined(separator: "  ·  ")).fixedSize()
@@ -477,6 +481,13 @@ private struct ConversationComposer: View {
                                   "Ask Rexy or describe a change…",
                                   text: $model.draft)
                     .focused($composing)
+                    .onChange(of: model.draft) { old, new in
+                        guard composing, !model.busy, new == old + "@", old.last?.isWhitespace != false,
+                              let editor = NSApp.keyWindow?.firstResponder as? NSTextView,
+                              editor.string == new, !editor.hasMarkedText() else { return }
+                        model.draft = old
+                        model.runCommand(.library)
+                    }
                     .onKeyPress(keys: [.return], phases: [.down, .repeat]) { key in
                         guard composing, key.modifiers.intersection([.command, .control, .option]).isEmpty,
                               let editor = NSApp.keyWindow?.firstResponder as? NSTextView,

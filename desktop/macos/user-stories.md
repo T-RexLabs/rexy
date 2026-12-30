@@ -33,6 +33,18 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | 52 | Switch files without losing my place. | With a message half written, look for a file and cancel. Finish the sentence, open a second file, then return to the first one without typing its name again. |
 | 53 | Trust the project boundary. | Look up a file that has moved. Recover without opening a different file by mistake. Switch projects and then return to a standalone chat. Check which files you can find. |
 
+## Find and reuse work across conversations
+
+| ID | I want to… | Task |
+| --- | --- | --- |
+| 119 | Find an item without remembering the chat. | Look up a diagram by a label in it. Find a document by a phrase in the shared excerpt. Filter by type, project and saved status. |
+| 120 | Reuse an image after relaunch. | Send two images, quit, reopen and attach the second image to another conversation without locating the original file. |
+| 121 | Save just the useful part. | Save a whole reply, a single section and a code example. Verify the section excludes the next heading and the code still copies exactly. |
+| 122 | Reference earlier work while writing. | Start a draft, find a Library item with @ or the attachment menu and cancel. Then add two items. Inspect and remove one before sending. Keep the existing draft intact when a selection exceeds the message limit. |
+| 123 | Check the origin. | From a result, open the exact source message and return to your original draft. Copy a reference and find it again after restarting. |
+| 128 | Control what is shared. | Browse in a chat without a project. No provider should receive any material until you send. Reuse an excerpt from another project without granting that project’s file access. |
+| 130 | Keep only the work I choose. | Save an independent copy. Delete the original conversation, reopen and verify that linked items are gone. Delete the saved copy separately. |
+
 ## Show and discuss
 
 | ID | I want to… | Task |
@@ -69,7 +81,7 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | 74 | Understand the work behind a reply. | Compare a direct answer, research and a plan. Check the time, output tokens and speed next to Copy. |
 | 75 | Reread a long conversation without losing my place. | Sort a table, expand its sources, scroll back through earlier diagrams, then return and type a follow-up. |
 | 113 | Keep writing while files load. | Drop an image, a short document, a long file and a damaged file together. Identify what is ready, fix only the damaged item, choose a section and inspect exactly what will be sent. |
-| 114 | Return to a shared excerpt. | After sending, change the original file. Find the sent text by name, inspect it beside chat and use it in another question. Check that another conversation cannot see it. |
+| 114 | Return to a shared excerpt. | After sending, change the original file. Find the sent text by name, inspect it beside chat and use it in another question. Check that another conversation receives it only when you attach and send it there. |
 | 115 | Know which items are still local. | Compare a project reference, a document excerpt and an image. Remove one, cancel a pending selection and check that no unselected content reaches the provider. |
 | 95 | Ask about a document or image without a project. | Compare a photo, a PDF, a Word document, slides and spreadsheet figures. Check exactly which pages, slides, cells or pixels will be sent. Ask about details unique to the files. |
 | 96 | Share just the relevant part. | Choose a section of a long document or a text entry in a ZIP. Keep the rest private. Repeat in a project alongside a source reference and distinguish the reference from the snapshot. |

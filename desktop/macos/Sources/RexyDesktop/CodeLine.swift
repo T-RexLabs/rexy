@@ -277,12 +277,13 @@ struct ReplyBlocks: View, Equatable {
     let sequence: Int64
     let allowReview: Bool
     var reading = false
+    var library = false
     var navigation: ReplyNavigation?
     var selectedHeading: Int?
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.document === rhs.document && lhs.sequence == rhs.sequence &&
-            lhs.model === rhs.model && lhs.allowReview == rhs.allowReview && lhs.reading == rhs.reading &&
+            lhs.model === rhs.model && lhs.allowReview == rhs.allowReview && lhs.reading == rhs.reading && lhs.library == rhs.library &&
             lhs.navigation === rhs.navigation && lhs.selectedHeading == rhs.selectedHeading
     }
 
@@ -293,7 +294,7 @@ struct ReplyBlocks: View, Equatable {
                     // Include the leading space in block zero so Top and
                     // restoration reach the same edge as a manual scroll.
                     block(i).frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.top, i == 0 ? ReadingPane.pageInset : 0)
+                        .padding(.top, i == 0 && !library ? ReadingPane.pageInset : 0)
                         .id(i)
                 }
             }
@@ -330,6 +331,15 @@ struct ReplyBlocks: View, Equatable {
         case .heading(let value):
             paragraph(value)
                 .accessibilityAddTraits(.isHeader)
+                .contextMenu {
+                    if !library && sequence > 0 {
+                        Button("Save section to Library…") {
+                            if let index = document.headings.firstIndex(where: { $0.id == i }) {
+                                model.saveReply(sequence, kind: .section, part: index)
+                            }
+                        }
+                    }
+                }
                 .overlay(alignment: .leading) {
                     if selectedHeading == i {
                         Capsule().fill(FlightDeck.accent).frame(width: 3).offset(x: -9)
@@ -338,11 +348,31 @@ struct ReplyBlocks: View, Equatable {
                 .padding(.top, i == 0 ? 0 : fonts.size)
         case .paragraph(let value): paragraph(value)
         case .table(let rows): ReplyTable(rows: rows, bodySize: fonts.size) { paragraph($0) }
-        case .image(let alt, let url): ReplyImage(url: url, alt: alt).id(url)
+        case .image(let alt, let url):
+            if library { Label(alt.isEmpty ? "External image" : alt, systemImage: "photo") }
+            else { ReplyImage(url: url, alt: alt).id(url) }
         case .diagram(let source):
             ReplyDiagram(source: source).id(source).font(fonts.code)
+                .contextMenu {
+                    if !library && sequence > 0 {
+                        Button("Save diagram to Library…") {
+                            let index = document.blocks.prefix(i).filter { if case .diagram = $0 { return true }; return false }.count
+                            model.saveReply(sequence, kind: .diagram, part: index, name: "Mermaid diagram",
+                                            source: "```mermaid\n" + source + "```")
+                        }
+                    }
+                }
         case .plainCode(let source): Text(verbatim: source).font(fonts.code)
-        case .code(let language, let source): FencedCode(language: language, source: source).font(fonts.code)
+        case .code(let language, let source):
+            FencedCode(language: language, source: source).font(fonts.code)
+                .contextMenu {
+                    if !library && sequence > 0 {
+                        Button("Save code to Library…") {
+                            model.saveReply(sequence, kind: .code, part: i,
+                                            name: language.isEmpty ? "Code" : language + " code", source: source)
+                        }
+                    }
+                }
         case .action(let action):
             if reading {
                 Text(verbatim: action.title).foregroundStyle(FlightDeck.muted)

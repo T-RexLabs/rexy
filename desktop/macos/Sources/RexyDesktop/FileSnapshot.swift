@@ -34,7 +34,7 @@ struct FileSnapshot: Identifiable, Sendable {
         options = []
     }
 
-    private init(_ name: String, kind: String, parts: [DocumentPart], archive: Bool = false) throws {
+    init(_ name: String, kind: String, parts: [DocumentPart], archive: Bool = false) throws {
         self.name = name
         self.kind = kind
         fixed = nil

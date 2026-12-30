@@ -141,9 +141,9 @@ struct ProjectSidebar: View {
                         .foregroundStyle(FlightDeck.muted).padding(9)
                 }
                 ForEach(urls, id: \.path) { url in
-                    VStack(alignment: .leading, spacing: 0) {
-                        group(url, model.projects[url.path] ?? ProjectHistory())
-                    }.padding(.bottom, 13)
+                    // A chat group can span many screens. Estimate individual rows, not whole projects.
+                    group(url, model.projects[url.path] ?? ProjectHistory())
+                    Color.clear.frame(height: 13)
                 }
                 if archive || urls.contains(where: { model.projects[$0.path]?.archived.isEmpty == false }) {
                     Button(archive ? "Back to conversations" : "Archived conversations") { archive.toggle() }
@@ -163,9 +163,9 @@ struct ProjectSidebar: View {
             }
         } message: { target in
             if target.chats.count == 1 {
-                Text("“\(target.title)” and its drafts and change history will be permanently deleted from this Mac. Project files will stay unchanged.")
+                Text("“\(target.title)” and its drafts and change history will be permanently deleted from this Mac. Project files and saved Library copies will stay.")
             } else {
-                Text("Permanently delete \(target.chats.count) conversations, their drafts and change history from this Mac? Project files will stay unchanged.")
+                Text("Permanently delete \(target.chats.count) conversations, their drafts and change history from this Mac? Project files and saved Library copies will stay.")
             }
         }
         .alert("Rename project in sidebar", isPresented: Binding(get: { renameProject != nil },
