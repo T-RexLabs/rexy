@@ -4,8 +4,8 @@ import SwiftUI
 /// A move starts a new server session under the destination's file authority.
 /// Keep only the conversation text for display. Tools, approval IDs, credentials
 /// and images stay in the source ledger.
-struct EarlierChat: Codable, Identifiable {
-    struct Line: Codable {
+struct EarlierChat: Codable, Equatable, Identifiable {
+    struct Line: Codable, Equatable {
         let user: Bool
         let text: String
     }
@@ -292,9 +292,49 @@ extension DesktopModel {
         }
     }
 
+    // A round trip can expose both the original and the returned conversation
+    // after a sidebar reset. Send each selected visit to the store only once.
+    func deletionVisits(for sources: [SidebarChat], in item: ProjectHistory) async throws -> [SidebarChat] {
+        let selected = Set(sources)
+        var visits = Set(sources.filter { !item.isIncoming($0.id) })
+        for source in sources {
+            let prior = try earlierChats(source.id, connection: source.connection)
+            for (index, earlier) in prior.enumerated() {
+                let visit = SidebarChat(url: URL(fileURLWithPath: earlier.path, isDirectory: true),
+                                        id: earlier.id, connection: source.connection)
+                if selected.contains(visit) || visits.contains(visit) { continue }
+                let project = projects[earlier.path]
+                if project?.relocated?.contains(earlier.id) != true {
+                    // An independently listed chat must be explicitly selected.
+                    if project?.connectionKey == visit.connection,
+                       project?.rows.contains(where: { $0.id == visit.id }) == true { continue }
+                    // Without a move marker require both the same chain and an
+                    // exact transcript from the registered, owned source ledger.
+                    let prefix = try earlierChats(visit.id, connection: visit.connection)
+                    guard !earlier.lines.isEmpty, prefix.elementsEqual(prior.prefix(index)),
+                          let record = try await storedVisit(visit, prior: prefix, title: earlier.title),
+                          record.lines == earlier.lines, record.pending == 0 else {
+                        throw ClientError("The earlier chat in “\(earlier.name)” changed. Check its history before deleting.")
+                    }
+                }
+                guard visit != activeChat, monitors[visit] == nil else {
+                    throw ClientError("Close the original review before deleting this conversation.")
+                }
+                visits.insert(visit)
+            }
+        }
+        return Array(visits)
+    }
+
     private func backgroundEntries(_ source: SidebarChat, item: ProjectHistory, title: String) async throws -> [EarlierChat] {
         var entries = try earlierChats(source.id, connection: source.connection)
-        if item.isIncoming(source.id) { return entries }
+        if !item.isIncoming(source.id), let visit = try await storedVisit(source, prior: entries, title: title) {
+            entries.append(visit)
+        }
+        return entries
+    }
+
+    private func storedVisit(_ source: SidebarChat, prior entries: [EarlierChat], title: String) async throws -> EarlierChat? {
         var lines: [EarlierChat.Line] = []
         var cursor: Int64 = 0
         var pending = false
@@ -310,10 +350,8 @@ extension DesktopModel {
             if !page.more { break }
             cursor = page.through
         }
-        if !lines.isEmpty || pending {
-            entries.append(EarlierChat(id: source.id, path: source.url.path, name: projectLabel(source.url),
-                                       title: title, pending: pending ? 1 : 0, lines: lines))
-        }
-        return entries
+        guard !lines.isEmpty || pending else { return nil }
+        return EarlierChat(id: source.id, path: source.url.path, name: projectLabel(source.url),
+                           title: title, pending: pending ? 1 : 0, lines: lines)
     }
 }

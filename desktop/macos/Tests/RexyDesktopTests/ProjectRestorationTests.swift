@@ -841,3 +841,62 @@ extension ProjectRestorationTests {
         model.tabs.shutDown()
     }
 }
+
+extension ProjectRestorationTests {
+    @MainActor
+    func testBulkDeleteAfterRoundTripWithLostSidebarHistory() async throws {
+        guard let path = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else { throw XCTSkip("No server") }
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = root.appendingPathComponent("state")
+        let binary = URL(fileURLWithPath: path)
+        let model = DesktopModel(server: binary, sessionsDirectory: state, historyDefaults: defaults)
+        let other = root.appendingPathComponent("Other", isDirectory: true)
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: false)
+        model.openProject(project, offline: true)
+        try await waitForProject(model)
+        let first = try XCTUnwrap(model.activeChat)
+        for folder in [other, project] {
+            model.draft = "Test visit to " + folder.lastPathComponent
+            model.send()
+            let deadline = ContinuousClock.now + .seconds(12)
+            while model.transcript.messages.count < 2 || model.sending {
+                guard ContinuousClock.now < deadline else { throw ClientError("No offline response") }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            model.moveConversation(to: folder)
+            try await waitForProject(model)
+        }
+        let last = try XCTUnwrap(model.activeChat)
+        let saved = try model.earlierChats(last.id)
+        XCTAssertEqual(saved.count, 2)
+        let middle = try XCTUnwrap(saved.last)
+        model.projects[middle.path] = nil
+        model.projects[first.url.path]?.relocated = nil
+        let history = try XCTUnwrap(model.projects[first.url.path])
+        let visits = try await model.deletionVisits(for: [last], in: history)
+        XCTAssertFalse(visits.contains(first), "An unselected visible original must survive")
+        let mismatch = EarlierChat(id: middle.id, path: middle.path, name: middle.name, title: middle.title,
+                                   pending: 0, lines: [.init(user: true, text: "Not the same transcript")])
+        try model.writeEarlier([saved[0], mismatch], to: last.id, connection: last.connection)
+        do {
+            _ = try await model.deletionVisits(for: [first, last], in: history)
+            XCTFail("Unverified history must stop the batch")
+        } catch is ClientError {}
+        try model.writeEarlier(saved, to: last.id, connection: last.connection)
+        model.deleteConversations([first, last])
+        try await waitForProject(model)
+        let ids = try await model.workspace?.sessions().map(\.id)
+        XCTAssertFalse(try XCTUnwrap(ids).contains { $0 == first.id || $0 == last.id })
+        XCTAssertTrue(try model.earlierChats(last.id).isEmpty)
+        XCTAssertTrue(try model.earlierChats(middle.id).isEmpty)
+        do {
+            _ = try await StoredMessages.read(binary: binary, sessions: state, project: other,
+                                              connection: "offline", id: middle.id, after: 0)
+            XCTFail("Unlisted middle visit survived deletion")
+        } catch is ClientError {}
+        await model.workspace?.close()
+        model.tabs.shutDown()
+    }
+}

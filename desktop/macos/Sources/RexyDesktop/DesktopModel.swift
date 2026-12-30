@@ -1526,21 +1526,7 @@ extension DesktopModel {
         Task {
             defer { organizing = false }
             do {
-                var visits = [SidebarChat]()
-                for source in sources {
-                    let prior = try earlierChats(source.id, connection: source.connection)
-                    for earlier in prior {
-                        if earlier.path == root?.path && earlier.id == sessionID && source.connection == connectionKey {
-                            throw ClientError("Close the original review before deleting this conversation.")
-                        }
-                        guard projects[earlier.path]?.relocated?.contains(earlier.id) == true else {
-                            throw ClientError("Rexy couldn’t verify the original conversation. Nothing was deleted.")
-                        }
-                        visits.append(SidebarChat(url: URL(fileURLWithPath: earlier.path, isDirectory: true),
-                                                  id: earlier.id, connection: source.connection))
-                    }
-                    if !item.isIncoming(source.id) { visits.append(source) }
-                }
+                var visits = try await deletionVisits(for: sources, in: item)
                 let replacement = try await deletionReplacement(current: current, item: item, excluding: ids)
                 try await StoredMessages.delete(binary: serverURL(), sessions: sessionsDirectory(),
                     connection: source.connection, visits: visits.map { ($0.url.path, $0.id) })
