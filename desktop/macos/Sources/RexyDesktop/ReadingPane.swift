@@ -34,6 +34,7 @@ extension DesktopModel {
 }
 
 struct ReadingPane: View {
+    static let pageInset: CGFloat = 28
     @EnvironmentObject private var model: DesktopModel
     @AppStorage("desktop.bodySize") private var bodySize = FlightDeck.TypeScale.Conversation.defaultSize
     let location: ReadingLocation
@@ -194,7 +195,7 @@ private struct ReadingPage: View {
             .textSelection(.enabled)
             .frame(maxWidth: 700, alignment: .leading)
             .padding(.horizontal, 24)
-            .padding(.vertical, 28)
+            .padding(.bottom, ReadingPane.pageInset)
             .frame(maxWidth: .infinity)
         }
         .scrollPosition(id: $top, anchor: .top)

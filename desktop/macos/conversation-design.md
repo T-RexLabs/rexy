@@ -40,6 +40,25 @@ Keeping the same bounded set of recent rows throughout a scroll reduced the firs
 
 After adding the reader, the 16-turn test had a first-pass 95th percentile of 7.18 ms, with all 360 steps below 16.67 ms. In the 48-turn test with the separate evaluation app still open, the first-pass 95th percentile was 19.03 ms and 54 of 360 steps exceeded 16.67 ms. The same test run in isolation measured 11.86 ms at the first-pass 95th percentile with one step over 16.67 ms, a maximum of 30.13 ms and a first display of 1,237 ms. Both runs maintained document height and position. The difference between runs does not establish a cause. The benchmark draws the transcript alone. It does not measure a split window during live inference.
 
+### Opening a saved conversation
+
+The desktop model processes each event page in order. It updates history after replay and combines repeated session and usage requests. The conversation pane waits for the last page before laying out messages and scrolling to the end. On a connection failure, the partial history and recovery controls remain available.
+
+A lazy stack for each turn cut first display to 148 ms in the 48-turn fixture but moved the requested scroll position by 373 points. We discarded it. The retained window stays the same size. Tables wrap when the columns have room and keep horizontal scrolling for wider content. Diagrams draw connectors in one pass and keep the nodes as native text.
+
+Ran the same 48-turn fixture before and after the change, in sequence with the evaluation app open. The baseline uses the reading view commit d66f330 with the same timing and restoration checks. Both debug runs used a 468 by 800 point test window and the local offline server.
+
+| Measurement | Baseline | Updated |
+| --- | ---: | ---: |
+| First display of preloaded messages | 1,364 ms | 1,136 ms |
+| Return from an empty chat through replay and layout | 2,537 ms | 1,099 ms |
+| Fresh model and server through display of the latest reply | 2,621 ms | 1,148 ms |
+| First scroll pass, 95th percentile | 18.11 ms | 5.58 ms |
+| Steps above 16.67 ms across three passes | 40 of 360 | 1 of 360 |
+| Draft update, median | 20.03 ms | 14.92 ms |
+
+All 96 message IDs stayed in order. With cells wrapping, the document grew from 49,514 to 52,538 points. Each run held its own height and requested positions within one point while scrolling. Both restores reached the end. The longest updated step took 22.46 ms. These are local application timings. The resume check has warm AppKit and rendering caches and excludes process launch and provider sign-in.
+
 ## Reading view
 
 A long answer can become a reference while the conversation continues. Keep the answer inline and offer **Reading view** at either end of a completed reply of at least 900 UTF-8 bytes. The message menu works for shorter answers. A new answer never replaces an open reference. A tab belongs to one reply in the current conversation. It resolves that reply from the transcript and shares its formatting cache. Workspace actions appear as text. Opening a reader makes no provider request and grants no file access.
@@ -55,3 +74,5 @@ Used the separate signed Rexy Review debug app on macOS, with ChatGPT and gpt-6.
 | 89 | The live 718-token guide contained four headings, a table and Python. The reader stayed at section three while the 24-token follow-up arrived. Pasting full copy into an empty draft showed the Markdown headings, code fence and last paragraph. Copy code produced only Python. Cleared both test pastes without sending them. A third, 498-token code-only answer opened in a second tab without a Contents menu. |
 | 90 | Show in chat initially centered a tall message. After targeting the heading, jumping to the implementation and the permission warning in the harness guide returned to the corresponding sections. The unsent test draft survived a chat switch. Reopening the tab and relaunching the app restored the selected section. |
 | 90 | Returning from a project chat initially selected section three in the outline but showed the top of the guide. After restoring the block once the pane is mounted, the reader returned to the same scroll fraction for sections two and three and the end of the guide. A separate local fixture checked duplicate tabs, reference-only storage and removal of references on project moves. |
+| 75, 89 | A new live ChatGPT checklist included a sortable table and branching diagram. At 467 points the columns wrapped and the diagram expanded. While a 432-token follow-up streamed, scrolling up held position and the table stayed sorted. Jump to latest returned to the end. Switching chats restored the unsent draft and the reader position. |
+| 90 | Show in chat left Jump to latest at the end of the transcript. After checking the actual distance to the end, the button appeared for an earlier section and cleared at the bottom. Top in the reader previously left 28 points above the first heading out of view. After the fix, Top and relaunch both reached scroll position zero. |

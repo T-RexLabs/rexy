@@ -965,6 +965,7 @@ final class DesktopModel: ObservableObject {
         refreshGit()
         stream = Task { [weak self] in
             var replaying = true
+            var refreshSessions = false
             while !Task.isCancelled {
                 do {
                     guard let cursor = self?.transcript.cursor else { return }
@@ -977,7 +978,8 @@ final class DesktopModel: ObservableObject {
                     if !replaying, let chat = self?.activeChat {
                         self?.receiveReplies(page.events, in: chat)
                     }
-                    if replaying && !page.more {
+                    let restoredHistory = replaying && !page.more
+                    if restoredHistory {
                         replaying = false
                         self?.loadingTranscript = false
                     }
@@ -989,9 +991,9 @@ final class DesktopModel: ObservableObject {
                     }
                     if self?.transcript.cursor != page.through || self?.transcript.draft != page.draft {
                         self?.transcript.receive(page)
-                        if cursor == 0 || page.events.contains(where: { $0.kind == "user" }) {
-                            self?.recordHistory()
-                        }
+                    }
+                    if restoredHistory || (!replaying && page.events.contains(where: { $0.kind == "user" })) {
+                        self?.recordHistory()
                     }
                     if let self {
                         if !page.more, page.activity?.work == nil, self.transcript.providerFailure != nil {
@@ -1016,10 +1018,16 @@ final class DesktopModel: ObservableObject {
                             if version == self.queueVersion && messages != self.waiting { self.waiting = messages }
                         }
                     }
+                    // A replay can span many pages. Refresh the session list and
+                    // usage once, even when the last page itself is empty.
                     if page.events.contains(where: { $0.kind == "ended" || $0.kind == "assistant" }) {
+                        refreshSessions = true
+                    }
+                    if refreshSessions && !page.more {
+                        refreshSessions = false
                         let refreshed = try? await server.sessions()
                         if !Task.isCancelled, let refreshed { self?.sessions = refreshed }
-                        if self?.offline == false {
+                        if !Task.isCancelled, self?.offline == false {
                             let usage = try? await server.contextUsage(id)
                             if !Task.isCancelled { self?.inputTokens = usage }
                         }

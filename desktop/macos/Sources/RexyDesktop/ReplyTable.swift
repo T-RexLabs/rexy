@@ -34,12 +34,16 @@ struct ReplySort {
 
 struct ReplyTable<Cell: View>: View {
     let rows: [[String]]
+    let bodySize: CGFloat
     let cell: (String) -> Cell
     @State private var sort = ReplySort()
 
     var body: some View {
+        // ViewThatFits otherwise tests the unwrapped width of the longest
+        // cells. Allow seven em per column, plus padding and the sort icon.
+        let readableWidth = CGFloat(rows[0].count) * (bodySize * 7 + 34)
         ViewThatFits(in: .horizontal) {
-            grid
+            grid.frame(idealWidth: readableWidth)
             ScrollView(.horizontal) { grid }
         }
         .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))

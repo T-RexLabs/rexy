@@ -138,11 +138,14 @@ struct ReplyDiagram: View {
                     : CGPoint(x: width / 2 + position * dx, y: h / 2 + dy * CGFloat(i))
             }
         }
+        // Connectors have no independent interaction. Draw them in one pass
+        // while keeping node labels native for wrapping, scaling and tooltips.
+        let points = centers
         return ZStack(alignment: .topLeading) {
-            ForEach(chart.edges.indices, id: \.self) { i in
-                let edge = chart.edges[i]
-                if let from = centers[edge.start], let to = centers[edge.end] {
-                    connector(from, to, edge.label, horizontal: horizontal, w: w, h: h)
+            Canvas { context, _ in
+                for edge in chart.edges {
+                    guard let from = points[edge.start], let to = points[edge.end] else { continue }
+                    connector(&context, from, to, edge.label, horizontal: horizontal, w: w, h: h)
                 }
             }
             ForEach(chart.layers.flatMap { $0 }, id: \.self) { id in
@@ -158,7 +161,7 @@ struct ReplyDiagram: View {
                     .background(start || end ? color.opacity(0.09) : FlightDeck.panel, in: shape)
                     .overlay(shape.strokeBorder(start || end ? color.opacity(0.42) : FlightDeck.line.opacity(0.6)))
                     .help(chart.labels[id] ?? id)
-                    .position(centers[id] ?? .zero)
+                    .position(points[id] ?? .zero)
             }
         }
         .frame(width: width, height: height)
@@ -169,26 +172,28 @@ struct ReplyDiagram: View {
         }.joined(separator: ". "))
     }
 
-    private func connector(_ from: CGPoint, _ to: CGPoint, _ label: String?, horizontal: Bool, w: CGFloat, h: CGFloat) -> some View {
+    private func connector(_ context: inout GraphicsContext, _ from: CGPoint, _ to: CGPoint, _ label: String?, horizontal: Bool, w: CGFloat, h: CGFloat) {
         let a = CGPoint(x: from.x + (horizontal ? w / 2 : 0), y: from.y + (horizontal ? 0 : h / 2))
         let b = CGPoint(x: to.x - (horizontal ? w / 2 : 0), y: to.y - (horizontal ? 0 : h / 2))
         let middle = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
-        return Group {
-            Path { p in
-                p.move(to: a)
-                p.addCurve(to: b, control1: horizontal ? CGPoint(x: middle.x, y: a.y) : CGPoint(x: a.x, y: middle.y),
-                           control2: horizontal ? CGPoint(x: middle.x, y: b.y) : CGPoint(x: b.x, y: middle.y))
-            }
-            .stroke(FlightDeck.line, lineWidth: 1.5)
-            Image(systemName: horizontal ? "chevron.right" : "chevron.down")
-                .font(FlightDeck.TypeScale.caption.weight(.semibold)).foregroundStyle(FlightDeck.muted)
-                .position(x: b.x - (horizontal ? 5 : 0), y: b.y - (horizontal ? 0 : 5))
-            if let label {
-                Text(verbatim: label).font(FlightDeck.TypeScale.caption)
-                    .foregroundStyle(FlightDeck.emphasis)
-                    .padding(.horizontal, 5).padding(.vertical, 3)
-                    .background(FlightDeck.field, in: Capsule()).position(middle)
-            }
+        let line = Path { p in
+            p.move(to: a)
+            p.addCurve(to: b, control1: horizontal ? CGPoint(x: middle.x, y: a.y) : CGPoint(x: a.x, y: middle.y),
+                       control2: horizontal ? CGPoint(x: middle.x, y: b.y) : CGPoint(x: b.x, y: middle.y))
+        }
+        context.stroke(line, with: .color(FlightDeck.line), lineWidth: 1.5)
+        let arrow = Path { p in
+            p.move(to: CGPoint(x: b.x - (horizontal ? 8 : 4), y: b.y - (horizontal ? 4 : 8)))
+            p.addLine(to: b)
+            p.addLine(to: CGPoint(x: b.x + (horizontal ? -8 : 4), y: b.y + (horizontal ? 4 : -8)))
+        }
+        context.stroke(arrow, with: .color(FlightDeck.muted), lineWidth: 1.5)
+        if let label {
+            let text = Text(verbatim: label).font(FlightDeck.TypeScale.caption).foregroundColor(FlightDeck.emphasis)
+            let size = context.resolve(text).measure(in: CGSize(width: 400, height: 24))
+            let box = CGRect(x: middle.x - size.width / 2, y: middle.y - size.height / 2, width: size.width, height: size.height)
+            context.fill(Capsule().path(in: box.insetBy(dx: -5, dy: -3)), with: .color(FlightDeck.field))
+            context.draw(text, at: middle)
         }
     }
 }

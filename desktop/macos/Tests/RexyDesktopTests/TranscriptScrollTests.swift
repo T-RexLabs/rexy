@@ -8,6 +8,36 @@ import RexyClient
 /// server, display and window dimensions for comparisons on one Mac.
 final class TranscriptScrollTests: XCTestCase {
     @MainActor
+    func testResponsiveTableOnlyScrollsWhenColumnsDoNotFit() {
+        _ = NSApplication.shared
+        checkTable(["North", "Rock and gravel", "3.2 km"], overflowsWhenNarrow: false)
+        checkTable(["Northern lake circuit", "Exposed rock and gravel paths", "3.2 kilometres"], overflowsWhenNarrow: true)
+    }
+
+    @MainActor
+    private func checkTable(_ values: [String], overflowsWhenNarrow: Bool) {
+        let rows = [["Trail", "Surface", "Length"], values]
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 240),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: ReplyTable(rows: rows, bodySize: 14) { Text(verbatim: $0) })
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        func hasOverflow(_ view: NSView) -> Bool {
+            if let scroll = view as? NSScrollView, let document = scroll.documentView {
+                return document.frame.width > scroll.contentView.bounds.width + 1
+            }
+            return view.subviews.contains(where: hasOverflow)
+        }
+        for (width, overflow) in [(420, false), (310, overflowsWhenNarrow), (520, false)] {
+            window.setContentSize(NSSize(width: width, height: 240))
+            window.layoutIfNeeded()
+            window.displayIfNeeded()
+            XCTAssertEqual(hasOverflow(host), overflow, "Table width \(width)")
+        }
+    }
+
+    @MainActor
     func testScrollRichHistory() async throws {
         let env = ProcessInfo.processInfo.environment
         guard env["REXY_SCROLL_BENCHMARK"] == "1", let server = env["REXY_TEST_SERVER"] else {
@@ -97,7 +127,49 @@ final class TranscriptScrollTests: XCTestCase {
         typing.sort()
         print(String(format: "DRAFT median=%.2f max=%.2f", typing[typing.count / 2], typing.last ?? 0))
         model.draft = ""
+        let before = model.transcript.messages.map(\.sequence)
+        model.startInCurrentProject()
+        try await wait { !model.connecting && !model.loadingTranscript && model.sessionID != session }
+        XCTAssertTrue(model.transcript.messages.isEmpty)
+        let opening = CACurrentMediaTime()
+        model.select(session)
+        try await wait { !model.connecting && !model.loadingTranscript && model.sessionID == session }
+        window.layoutIfNeeded()
+        window.displayIfNeeded()
+        CATransaction.flush()
+        print(String(format: "REOPEN restored=%.2f", (CACurrentMediaTime() - opening) * 1000))
+        XCTAssertEqual(model.transcript.messages.map(\.sequence), before)
+        try await checkRestoredTranscript(host, height: initialHeight)
+        XCTAssertTrue(model.prepareToQuit { _ in .alertFirstButtonReturn })
+        window.contentView = nil
         await client.close()
+
+        // Include server startup and replay with a fresh model and view.
+        // AppKit itself and process-wide rendering caches are already warm.
+        let launch = CACurrentMediaTime()
+        let resumed = DesktopModel(server: URL(fileURLWithPath: server),
+                                   sessionsDirectory: base.appendingPathComponent("state"), historyDefaults: defaults)
+        let view = NSHostingView(rootView: ConversationView(headerHeight: 52, headerInset: 0).environmentObject(resumed))
+        window.contentView = view
+        resumed.resumeLastConversation()
+        try await wait { !resumed.connecting && !resumed.loadingTranscript && resumed.sessionID == session }
+        window.layoutIfNeeded()
+        window.displayIfNeeded()
+        CATransaction.flush()
+        try await checkRestoredTranscript(view, height: initialHeight)
+        print(String(format: "RESUME latest=%.2f", (CACurrentMediaTime() - launch) * 1000))
+        XCTAssertEqual(resumed.transcript.messages.map(\.sequence), before)
+        await resumed.workspace?.close()
+    }
+
+    @MainActor
+    private func checkRestoredTranscript(_ host: NSView, height: CGFloat) async throws {
+        let scroll = try XCTUnwrap(Self.transcript(host))
+        try await wait {
+            guard let content = scroll.documentView else { return false }
+            return content.frame.height > 6000 && abs(content.frame.height - scroll.contentView.bounds.maxY) < 2
+        }
+        XCTAssertEqual(scroll.documentView?.frame.height ?? 0, height, accuracy: 1)
     }
 
     @MainActor

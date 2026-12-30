@@ -310,7 +310,11 @@ struct ReplyBlocks: View, Equatable {
         if reading {
             VStack(alignment: .leading, spacing: fonts.size) {
                 ForEach(document.blocks.indices, id: \.self) { i in
-                    block(i).frame(maxWidth: .infinity, alignment: .leading).id(i)
+                    // Include the leading space in block zero so Top and
+                    // restoration reach the same edge as a manual scroll.
+                    block(i).frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, i == 0 ? ReadingPane.pageInset : 0)
+                        .id(i)
                 }
             }
             .scrollTargetLayout()
@@ -332,7 +336,7 @@ struct ReplyBlocks: View, Equatable {
                 .padding(.top, i == 0 ? 0 : fonts.size)
                 .id(ReplyAnchor(message: sequence, block: i))
         case .paragraph(let value): paragraph(value)
-        case .table(let rows): ReplyTable(rows: rows) { paragraph($0) }
+        case .table(let rows): ReplyTable(rows: rows, bodySize: fonts.size) { paragraph($0) }
         case .image(let alt, let url): ReplyImage(url: url, alt: alt).id(url)
         case .diagram(let chart, let source): ReplyDiagram(chart: chart, source: source)
         case .plainCode(let source): Text(verbatim: source).font(fonts.code)

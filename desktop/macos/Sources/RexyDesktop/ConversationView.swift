@@ -15,6 +15,9 @@ struct ConversationView: View {
 
     @Environment(\.controlActiveState) private var windowState
     @State private var following = true
+    // A section jump suspends following even when the target already fits
+    // at the end. Only offer a jump if there is actually more to see.
+    @State private var atBottom = true
     @State private var reading = false
     @State private var geometry = TranscriptGeometry()
     @State private var contentHeight: CGFloat?
@@ -46,7 +49,10 @@ struct ConversationView: View {
 
     @ViewBuilder
     private var conversation: some View {
-        if starting {
+        if model.loadingTranscript && !model.disconnected {
+            ProgressView("Opening conversation…").controlSize(.small)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if starting {
             Spacer(minLength: 0)
             if model.draft.isEmpty && model.annotations.isEmpty && model.options == ComposerOptions() {
                 ChatStart()
@@ -81,7 +87,7 @@ struct ConversationView: View {
     }
 
     private var starting: Bool {
-        model.layout == .chat && model.tabs.items.isEmpty && model.previous.isEmpty &&
+        !model.loadingTranscript && model.layout == .chat && model.tabs.items.isEmpty && model.previous.isEmpty &&
         model.transcript.messages.isEmpty && model.transcript.draft == nil &&
         !model.generating && !model.paused && !model.disconnected && model.review.pending == 0
     }
@@ -208,6 +214,7 @@ struct ConversationView: View {
                     proxy.frame(in: .scrollView)
                 } action: { frame in
                     let nearBottom = frame.maxY <= viewport.height + 8
+                    if atBottom != nearBottom { atBottom = nearBottom }
                     if contentHeight != frame.height { contentHeight = frame.height }
                     let next: Bool
                     if #available(macOS 15, *) {
@@ -231,7 +238,7 @@ struct ConversationView: View {
             }
             .onChange(of: model.newTurn) { following = true }
             .overlay(alignment: .bottomTrailing) {
-                if !following {
+                if !following && !atBottom {
                     Button {
                         model.messageLocation = nil
                         following = true
