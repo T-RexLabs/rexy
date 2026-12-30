@@ -148,6 +148,15 @@ impl Bridge {
         json!({"active":delivered})
     }
 
+    pub(crate) fn describe_access(&self, store: &Store, session: &str, host: &mut Value) {
+        if self.available_for(store, session) {
+            host["app_window"] = json!({
+                "selection":"one checkbox",
+                "permission":"Request one state change for this message. Rexy handles approval. Workspace mode applies to files and commands only."
+            });
+        }
+    }
+
     fn input(&self, store: &Store, session: &str) -> Option<(i64, String)> {
         let id = {
             let slot = self.current();
@@ -172,7 +181,7 @@ impl TurnTool for Bridge {
     }
 
     fn description(&self) -> &'static str {
-        "Request one state for the checkbox the user selected in App Window. Wait for user approval and observed state. No access to other controls or screen content. Never retry. Report only the verified checkbox state, not effects on other content."
+        "Use this tool once when the user asks to turn the selected App Window checkbox on or off. It is available independently of project file permissions, including plan and read-only access. No mode switch is needed. The desktop asks for approval and verifies the state. You cannot see other controls or screen content. Report only the observed state or cancellation. Never retry."
     }
 
     fn argument_schema(&self) -> Value {

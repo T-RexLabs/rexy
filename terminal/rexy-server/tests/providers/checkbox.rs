@@ -44,7 +44,10 @@ fn scenario(mode: &str, cancel: bool) -> Result<(), Failure> {
         json!({"session":"shared","message_id":"first","text":"Turn the selected checkbox on."}),
     )?;
     let (stream, _, body) = read_provider_request(&provider)?;
-    assert!(has_tool(&model_projection(&body)?));
+    let first = model_projection(&body)?;
+    assert!(has_tool(&first));
+    assert!(first.to_string().contains("one checkbox"));
+    assert!(first.to_string().contains("No mode switch is needed"));
     write_openai_stream(
         stream,
         "openai-fixture",
@@ -53,6 +56,29 @@ fn scenario(mode: &str, cancel: bool) -> Result<(), Failure> {
         ]})
         .to_string(),
     )?;
+    verify_approval(&mut call, cancel)?;
+    let (stream, _, body) = read_provider_request(&provider)?;
+    let projection = model_projection(&body)?;
+    assert!(!has_tool(&projection));
+    assert!(!projection.to_string().contains("one checkbox"));
+    assert!(
+        projection.to_string().contains(if cancel {
+            "checkbox_cancelled"
+        } else {
+            "verified"
+        }),
+        "{projection}"
+    );
+    write_openai_stream(
+        stream,
+        "openai-fixture",
+        &json!({"finish":"reply","text":"Done."}).to_string(),
+    )?;
+    wait_for_reply(&mut call, "Done.")?;
+    Ok(())
+}
+
+fn verify_approval(call: &mut Call, cancel: bool) -> Result<(), Failure> {
     let deadline = Instant::now() + Duration::from_secs(5);
     let proposal = loop {
         let page = call("session.events", json!({"session":"shared","after":0}))?;
@@ -89,22 +115,5 @@ fn scenario(mode: &str, cancel: bool) -> Result<(), Failure> {
         assert_eq!(step("shared", "first", action, "on")?["active"], true);
     }
     assert_eq!(step("shared", "first", action, "on")?["active"], false);
-    let (stream, _, body) = read_provider_request(&provider)?;
-    let projection = model_projection(&body)?;
-    assert!(!has_tool(&projection));
-    assert!(
-        projection.to_string().contains(if cancel {
-            "checkbox_cancelled"
-        } else {
-            "verified"
-        }),
-        "{projection}"
-    );
-    write_openai_stream(
-        stream,
-        "openai-fixture",
-        &json!({"finish":"reply","text":"Done."}).to_string(),
-    )?;
-    wait_for_reply(&mut call, "Done.")?;
     Ok(())
 }

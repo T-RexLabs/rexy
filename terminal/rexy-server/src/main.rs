@@ -403,7 +403,7 @@ fn serve_workspace(
             knowledge::register(&mut gateway, &workspace, &worker_knowledge)
                 .map_err(|error| error.to_string())?;
             let control = worker_checkbox.is_some();
-            if let Some(bridge) = worker_checkbox {
+            if let Some(bridge) = worker_checkbox.clone() {
                 gateway
                     .register_turn_tool(bridge)
                     .map_err(|error| error.to_string())?;
@@ -434,13 +434,18 @@ fn serve_workspace(
                 let mode = crate::mode::get(store, session).ok();
                 // A desktop chat cannot use the terminal's development guest.
                 // Keep the actual mode for enforcement and omit unavailable tools.
-                if chat_only {
-                    return serde_json::json!({"workspace_mode":mode,"desktop":"no_project"});
-                }
-                if desktop && mode.is_some_and(crate::mode::desktop_access) {
-                    let mut status = serde_json::json!({"workspace_mode":mode,"desktop":"project"});
-                    if let Some(changes) = workspace_changes::observe(&workspace, store, session) {
-                        status["workspace_changes"] = serde_json::json!(changes);
+                if chat_only || (desktop && mode.is_some_and(crate::mode::desktop_access)) {
+                    let scope = if chat_only { "no_project" } else { "project" };
+                    let mut status = serde_json::json!({"workspace_mode":mode,"desktop":scope});
+                    if let Some(bridge) = &worker_checkbox {
+                        bridge.describe_access(store, session, &mut status);
+                    }
+                    if !chat_only {
+                        if let Some(changes) =
+                            workspace_changes::observe(&workspace, store, session)
+                        {
+                            status["workspace_changes"] = serde_json::json!(changes);
+                        }
                     }
                     return status;
                 }
