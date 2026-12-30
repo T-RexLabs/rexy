@@ -1,6 +1,12 @@
 # Computer use in Rexy Desktop
 
-Proposal for the first macOS release. The current [App Window](README.md#annotate-a-running-mac-app) preview remains read-only. This plan adds no permissions or tools.
+[App Window](README.md#annotate-a-running-mac-app) supports the first local, read-only inspection step. The provider has no computer-use tool. The grant, protocol, execution and recovery stages below are planned.
+
+## Current local check
+
+Choose **Inspect** in a live window to freeze a frame. The inspector compares the captured window number, running process instance, bundle and geometry with a single Accessibility window before and after the read. It discards the live references after inspection. Only the positions, binary states and press support of up to 32 checkboxes enter the local overlay. No text, titles or field contents enter this observation. A selection identifies a frozen observation only. Execution will require a new identity check and a separate grant.
+
+Run `bash desktop/macos/Fixtures/test-filter.sh` on macOS. The optional native test starts its own AppKit window with a filter, a result list and a secure field. It supplies the fixture geometry directly to the preview model, reads the actual Accessibility tree twice and checks the independent action count. It skips the live read if the test host lacks Accessibility. It does not exercise the system sharing picker or grant new access.
 
 ## First user journey
 

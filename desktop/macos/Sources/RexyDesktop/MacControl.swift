@@ -1,3 +1,4 @@
+import AppKit
 import ApplicationServices
 import Foundation
 import RexyClient
@@ -78,33 +79,12 @@ enum MacControl {
 
     // Query only the chosen process. Global hit testing would select Rexy when it covers the window.
     static func snapshot(pid: pid_t, geometry: WindowGeometry) -> WindowControls? {
-        guard pid > 0, pid != getpid(), AXIsProcessTrusted() else { return nil }
-        let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.2)
         let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-        guard let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement],
-              windows.count <= 100 else { return nil }
-        var frames = [CGRect]()
-        for candidate in windows {
-            guard !Task.isCancelled, ContinuousClock.now < deadline else { return nil }
-            AXUIElementSetMessagingTimeout(candidate, 0.2)
-            frames.append(frame(of: candidate) ?? .null)
-        }
-        guard let index = geometry.uniqueMatch(frames) else { return nil }
-        let window = windows[index]
-        guard belongs(window, to: pid) else { return nil }
-
-        var queue = [(window, 0)]
-        var cursor = 0
+        guard let window = uniqueWindow(pid, geometry, deadline) else { return nil }
         var elements = [WindowControl]()
         let titles = UserDefaults.standard.bool(forKey: "desktop.inspectControlTitles")
         let containers: Set<String> = ["AXWindow", "AXGroup", "AXScrollArea", "AXWebArea", "AXSplitGroup"]
-        while cursor < queue.count && ContinuousClock.now < deadline {
-            guard !Task.isCancelled else { return nil }
-            let (node, depth) = queue[cursor]
-            cursor += 1
-            AXUIElementSetMessagingTimeout(node, 0.2)
-            guard belongs(node, to: pid), let role = role(of: node) else { continue }
+        visit(window, pid: pid, until: deadline) { node, role, depth in
             if depth > 0, !containers.contains(role), let rect = frame(of: node),
                var control = geometry.control(role: role, screenFrame: rect, depth: depth) {
                 if titles, ["AXButton", "AXCheckBox", "AXRadioButton"].contains(role),
@@ -113,6 +93,46 @@ enum MacControl {
                 }
                 elements.append(control)
             }
+        }
+        guard !elements.isEmpty, let rect = frame(of: window), geometry.uniqueMatch([rect]) != nil else {
+            return nil
+        }
+        return WindowControls(geometry: geometry, elements: elements)
+    }
+
+    private static func uniqueWindow(_ pid: pid_t, _ geometry: WindowGeometry,
+                                     _ deadline: ContinuousClock.Instant, strict: Bool = false) -> AXUIElement? {
+        guard pid > 0, pid != getpid(), AXIsProcessTrusted() else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.2)
+        guard let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement],
+              windows.count <= 100 else { return nil }
+        var frames = [CGRect]()
+        for candidate in windows {
+            guard !Task.isCancelled, ContinuousClock.now < deadline else { return nil }
+            AXUIElementSetMessagingTimeout(candidate, 0.2)
+            let bounds = frame(of: candidate)
+            if strict && bounds == nil { return nil }
+            frames.append(bounds ?? .null)
+        }
+        guard let index = geometry.uniqueMatch(frames) else { return nil }
+        let window = windows[index]
+        guard belongs(window, to: pid) else { return nil }
+
+        return window
+    }
+
+    private static func visit(_ window: AXUIElement, pid: pid_t, until deadline: ContinuousClock.Instant,
+                              body: (AXUIElement, String, Int) -> Void) {
+        var queue = [(window, 0)]
+        var cursor = 0
+        while cursor < queue.count && ContinuousClock.now < deadline {
+            guard !Task.isCancelled else { return }
+            let (node, depth) = queue[cursor]
+            cursor += 1
+            AXUIElementSetMessagingTimeout(node, 0.2)
+            guard belongs(node, to: pid), let role = role(of: node) else { continue }
+            body(node, role, depth)
             guard depth < 16, queue.count < 600 else { continue }
             var children: CFArray?
             if AXUIElementCopyAttributeValues(node, kAXChildrenAttribute as CFString, 0,
@@ -121,9 +141,35 @@ enum MacControl {
                 queue.append(contentsOf: values.map { ($0, depth + 1) })
             }
         }
-        guard !elements.isEmpty, let rect = frame(of: window), geometry.uniqueMatch([rect]) != nil else {
-            return nil
+    }
+}
+
+extension MacControl {
+    /// Local dry run. Read only the state of a checkbox belonging to this AX
+    /// window. No control references survive the second identity check.
+    static func checkboxes(_ source: WindowSource, _ geometry: WindowGeometry) -> WindowInspection? {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        guard source.matchesCapture(geometry),
+              let window = uniqueWindow(source.pid, geometry, deadline, strict: true),
+              role(of: window) == kAXWindowRole else { return nil }
+
+        var boxes = [WindowInspection.Checkbox]()
+        visit(window, pid: source.pid, until: deadline) { node, role, _ in
+            guard role == kAXCheckBoxRole, boxes.count < 32,
+                  let owner = attribute(node, kAXWindowAttribute), CFEqual(owner, window),
+                  let rect = frame(of: node), geometry.screen.contains(rect),
+                  let value = attribute(node, kAXValueAttribute) as? NSNumber,
+                  value == 0 || value == 1,
+                  let enabled = attribute(node, kAXEnabledAttribute) as? Bool else { return }
+            var actions: CFArray?
+            let canPress = enabled && AXUIElementCopyActionNames(node, &actions) == .success
+                && (actions as? [String])?.contains(kAXPressAction) == true
+            let local = rect.offsetBy(dx: -geometry.screen.minX, dy: -geometry.screen.minY)
+            boxes.append(.init(frame: local, checked: value.boolValue, canPress: canPress))
         }
-        return WindowControls(geometry: geometry, elements: elements)
+        guard !Task.isCancelled, ContinuousClock.now < deadline,
+              let verified = uniqueWindow(source.pid, geometry, deadline, strict: true),
+              CFEqual(verified, window), source.matchesCapture(geometry) else { return nil }
+        return WindowInspection(source: source, geometry: geometry, boxes: boxes)
     }
 }

@@ -35,6 +35,7 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | 2 | Open a page in conversation. | Ask Rexy to show the local site. Ask again while looking at a particular section. |
 | 3 | Point at something precisely. | Mark the headline for discussion. Check what Rexy would receive, then change your mind. |
 | 11 | Refer to a Mac control privately. | Show which button you mean without sharing the whole window. Find out what would remain if you closed the app. |
+| 77 | Check what Rexy can see before allowing any control. | Inspect the filter checkbox in one app window. Find out its current state, verify nothing changes and return to the live preview. |
 | 19 | Experiment before editing. | Move two elements, rename a link and explain one change. Keep all but the last adjustment. Leave the source untouched. |
 | 58 | Resume a visual draft. | Move the headline and subtitle, rename the link and add a comment. Quit and reopen Rexy. Continue the same draft on the page without retyping the changes. |
 | 59 | Recover just one selection. | Someone replaced the link while you were away. Find the saved note, try a different target and cancel. Choose the correct link and keep the other two changes. |

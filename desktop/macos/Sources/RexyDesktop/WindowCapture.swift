@@ -3,10 +3,22 @@ import CoreImage
 import RexyClient
 import ScreenCaptureKit
 
-struct WindowSource {
+struct WindowSource: Sendable {
     let pid: pid_t
     let bundleID: String
     let name: String
+    let generation = UUID()
+    let windowID: CGWindowID?
+    let process: NSRunningApplication?
+
+    init(pid: pid_t, bundleID: String, name: String, windowID: CGWindowID? = nil,
+         process: NSRunningApplication? = nil) {
+        self.pid = pid
+        self.bundleID = bundleID
+        self.name = name
+        self.windowID = windowID
+        self.process = process
+    }
 }
 
 struct WindowFrame {
@@ -108,7 +120,9 @@ final class WindowCapture {
         }
         self.output = sink
         self.stream = stream
-        receive?(.sharing(WindowSource(pid: app.processID, bundleID: app.bundleIdentifier, name: app.applicationName)))
+        let process = NSRunningApplication(processIdentifier: app.processID)
+        receive?(.sharing(WindowSource(pid: app.processID, bundleID: app.bundleIdentifier, name: app.applicationName,
+                                       windowID: window.windowID, process: process)))
         Task { @MainActor [weak self] in
             guard self?.stream === stream else { return }
             do {

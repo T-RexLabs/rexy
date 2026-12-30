@@ -44,6 +44,7 @@ struct MacWindowPane: View {
             }
         }
         .onDisappear {
+            if window.inspectingCheckboxes { window.resume() }
             if window.active && window.frame == nil { window.stop() }
         }
     }
@@ -106,19 +107,35 @@ struct MacWindowPane: View {
             }
             .buttonStyle(.plain)
             .help("Stop sharing and choose another window")
-            Button {
-                NSRunningApplication(processIdentifier: source.pid)?.activate(options: [])
-            } label: { Image(systemName: "arrow.up.forward.app") }
-            .buttonStyle(.plain).help("Show original app")
-            Spacer(minLength: 0)
-            Button(window.frozen ? "Resume" : "Freeze",
-                   systemImage: window.frozen ? "play.fill" : "pause.fill") {
-                if window.frozen { window.resume() } else { window.freeze() }
+            if window.inspectingCheckboxes {
+                Spacer()
+                Label("Inspect only", systemImage: "eye").foregroundStyle(FlightDeck.working)
+                Button("Done") { window.resume() }.keyboardShortcut(.cancelAction)
+            } else {
+                Button {
+                    NSRunningApplication(processIdentifier: source.pid)?.activate(options: [])
+                } label: { Image(systemName: "arrow.up.forward.app") }
+                .buttonStyle(.plain).help("Show original app")
+                Spacer(minLength: 0)
+                if !window.frozen {
+                    Button { window.inspectCheckboxes() } label: {
+                        ViewThatFits(in: .horizontal) {
+                            Label("Inspect", systemImage: "viewfinder").fixedSize()
+                            Image(systemName: "viewfinder")
+                        }
+                    }
+                    .accessibilityLabel("Inspect checkboxes")
+                    .help("Inspect checkboxes on this Mac without changing them")
+                }
+                Button(window.frozen ? "Resume" : "Freeze",
+                       systemImage: window.frozen ? "play.fill" : "pause.fill") {
+                    if window.frozen { window.resume() } else { window.freeze() }
+                }
+                Button(window.picking ? "Done" : "Annotate", systemImage: "pencil.tip") {
+                    if window.picking { window.picking = false } else { window.annotate() }
+                }
+                .buttonStyle(.borderedProminent)
             }
-            Button(window.picking ? "Done" : "Annotate", systemImage: "pencil.tip") {
-                if window.picking { window.picking = false } else { window.annotate() }
-            }
-            .buttonStyle(.borderedProminent)
         }
         .padding(.horizontal, 12)
         .frame(height: 48)
@@ -129,7 +146,24 @@ struct MacWindowPane: View {
             let size = geometry.fitted(in: proxy.size)
             ZStack {
                 WindowPixels(window: window)
-                if window.picking {
+                if let observation = window.observation {
+                    ForEach(observation.boxes) { box in
+                        let rect = box.scaled(from: geometry.screen.size, to: size)
+                        let selected = window.selectedBox?.id == box.id
+                        Button { window.selectCheckbox(box.id) } label: {
+                            RoundedRectangle(cornerRadius: 4)
+                                .fill(FlightDeck.accent.opacity(selected ? 0.26 : 0.08))
+                                .overlay(RoundedRectangle(cornerRadius: 4)
+                                    .strokeBorder(FlightDeck.accent, lineWidth: selected ? 3 : 1))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(box.summary)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .frame(width: rect.width, height: rect.height)
+                        .position(x: rect.midX, y: rect.midY)
+                    }
+                } else if window.picking {
                     SelectionCanvas(tabID: tabID, surface: window, floatingTools: false)
                         .onAppear { window.sizeChanged(size) }
                 }
@@ -144,7 +178,19 @@ struct MacWindowPane: View {
 
     private var footer: some View {
         VStack(spacing: 8) {
-            if window.picking && window.controls == nil {
+            if window.inspectingCheckboxes {
+                HStack {
+                    if window.observation == nil {
+                        ProgressView().controlSize(.small)
+                        Text("Finding checkboxes…")
+                    } else {
+                        Text(window.selectedBox?.summary ?? "Select a highlighted checkbox to inspect it.")
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                }
+                .font(FlightDeck.TypeScale.interface)
+            } else if window.picking && window.controls == nil {
                 HStack {
                     if window.inspecting {
                         ProgressView().controlSize(.small)

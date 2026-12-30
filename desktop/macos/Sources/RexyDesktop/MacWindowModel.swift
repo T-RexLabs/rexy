@@ -22,6 +22,9 @@ final class MacWindowModel: AnnotationSurface {
     private(set) var hover: SurfaceSelection?
     private(set) var inspecting = false
     private(set) var controls: WindowControls?
+    private(set) var inspectingCheckboxes = false
+    private(set) var observation: WindowInspection?
+    private(set) var selectedBox: WindowInspection.Checkbox?
     @ObservationIgnored private var inspection: Task<Void, Never>?
     var history = SelectionHistory()
     var issue: String?
@@ -50,11 +53,18 @@ final class MacWindowModel: AnnotationSurface {
             case .choices(let list):
                 self.choices = list
             case .sharing(let source):
+                if self.source != nil {
+                    self.latest = nil
+                    self.resume()
+                }
                 self.choices = []
                 self.source = source
             case .frame(let next):
                 self.latest = next
-                if !self.frozen { self.frame = next }
+                if self.inspectingCheckboxes && (!next.canMatchControls || self.geometry != next.geometry) {
+                    self.resume()
+                    self.issue = "The window changed. Inspect it again."
+                } else if !self.frozen { self.frame = next }
             case .ended(let reason):
                 self.stop()
                 self.issue = reason
@@ -82,6 +92,9 @@ final class MacWindowModel: AnnotationSurface {
         inspection = nil
         inspecting = false
         controls = nil
+        inspectingCheckboxes = false
+        observation = nil
+        selectedBox = nil
         frame = latest
         frozen = false
         surfaceID = UUID()
@@ -91,7 +104,60 @@ final class MacWindowModel: AnnotationSurface {
         tool = .select
     }
 
+    func inspectCheckboxes(trusted: Bool = AXIsProcessTrusted(),
+                           read: @escaping @Sendable (WindowSource, WindowGeometry) -> WindowInspection? = {
+                               MacControl.checkboxes($0, $1)
+                           }) {
+        guard !frozen, let source, let frame else { return }
+        guard trusted else {
+            issue = "Allow Rexy in System Settings → Privacy & Security → Accessibility to inspect checkboxes."
+            return
+        }
+        guard frame.canMatchControls, source.windowID != nil else {
+            issue = "Couldn’t identify the window. Choose it again."
+            return
+        }
+        issue = nil
+        inspectingCheckboxes = true
+        frozen = true
+        let id = surfaceID
+        let geometry = frame.geometry
+        inspection = Task.detached(priority: .userInitiated) { [weak self] in
+            let result = read(source, geometry)
+            guard !Task.isCancelled else { return }
+            await self?.finishCheck(result, for: id)
+        }
+    }
+
+    private func finishCheck(_ result: WindowInspection?, for id: UUID) {
+        guard inspectingCheckboxes, id == surfaceID else { return }
+        guard let result, result.generation == source?.generation,
+              result.geometry == geometry, result.geometry == latest?.geometry else {
+            resume()
+            issue = "Couldn’t verify one window. Separate overlapping windows and inspect again."
+            return
+        }
+        guard !result.boxes.isEmpty else {
+            resume()
+            issue = "No accessible checkboxes found in this window."
+            return
+        }
+        observation = result
+        inspection = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(30)) } catch { return }
+            guard let self, self.inspectingCheckboxes, self.surfaceID == id else { return }
+            self.resume()
+            self.issue = "Inspection expired. Inspect again to refresh the controls."
+        }
+    }
+
+    func selectCheckbox(_ id: UUID) {
+        guard inspectingCheckboxes, let observation, observation.generation == source?.generation else { return }
+        selectedBox = observation.boxes.first { $0.id == id }
+    }
+
     func annotate() {
+        guard !inspectingCheckboxes else { return }
         freeze()
         picking = frozen
     }
