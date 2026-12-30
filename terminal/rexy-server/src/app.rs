@@ -2822,7 +2822,7 @@ fn excerpt(bytes: &[u8]) -> String {
         .join(" ")
 }
 
-fn validate_images(images: &[String]) -> Result<(), RemoteError> {
+pub(crate) fn validate_images(images: &[String]) -> Result<(), RemoteError> {
     use base64::{engine::general_purpose::STANDARD, Engine};
 
     if images.is_empty()

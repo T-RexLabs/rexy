@@ -66,16 +66,30 @@ public struct StoredMessages: Decodable, Sendable {
     public let more: Bool
 
     public static func read(binary: URL, sessions: URL, project: URL, connection: String,
-                            id: String, after: Int64) async throws -> Self {
+                            id: String, after: Int64, library: Bool = false) async throws -> Self {
         let failure = "Couldn’t read this conversation from local history."
         let state = try directory(sessions, connection: connection, failure: failure)
         let args = ["desktop-messages", "--project", project.path, "--state", state.path,
-                    "--session", id, "--after", String(after)] + (connection == "offline" ? ["--offline"] : [])
+                    "--session", id, "--after", String(after)] + (library ? ["--library"] : [])
+            + (connection == "offline" ? ["--offline"] : [])
         let data = try await Helper.run(binary, arguments: args, environment: ["PATH": "/usr/bin:/bin"],
                                         timeout: 10, failure: failure)
         let page = try JSONDecoder().decode(Self.self, from: data)
         guard !page.more || page.through > after else { throw ClientError(failure) }
         return page
+    }
+
+    /// Read one admitted set by identity. Browsing never loads the image payloads into the client.
+    public static func images(binary: URL, sessions: URL, project: URL, connection: String,
+                              id: String, sequence: Int64) async throws -> [String] {
+        let failure = "Couldn’t load the original images for this message."
+        let state = try directory(sessions, connection: connection, failure: failure)
+        let args = ["desktop-messages", "--project", project.path, "--state", state.path,
+                    "--session", id, "--after", "0", "--images-at", String(sequence)]
+            + (connection == "offline" ? ["--offline"] : [])
+        let data = try await Helper.run(binary, arguments: args, environment: ["PATH": "/usr/bin:/bin"],
+                                        timeout: 10, failure: failure)
+        return try JSONDecoder().decode([String].self, from: data)
     }
 
     private static func directory(_ sessions: URL, connection: String, failure: String) throws -> URL {

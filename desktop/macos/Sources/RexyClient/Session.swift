@@ -21,6 +21,7 @@ public struct Event: Decodable, Identifiable, Sendable {
     public let reason: String?
     public let detail: String?
     public let messageId: String?
+    public let imageCount: Int?
     public let editDiffId: Int64?
     public struct Generation: Decodable, Sendable {
         public let outputTokens: UInt32

@@ -60,6 +60,8 @@ pub(crate) fn desktop_messages(
     session: &str,
     after: i64,
     offline: bool,
+    library: bool,
+    images_at: Option<i64>,
 ) -> Result<Value, Failure> {
     use harness_runtime::model::{Content, Response};
     let root = project.canonicalize()?;
@@ -82,15 +84,33 @@ pub(crate) fn desktop_messages(
         params![session, crate::app::ACTOR],
         |row| row.get(0),
     )?;
+    // Fetch pixels only for an explicitly selected message in the validated session.
+    if let Some(sequence) = images_at {
+        let bytes: Vec<u8> = db.query_row(
+            "SELECT p.bytes FROM events e
+             JOIN message_images i ON i.inbox_ordinal = e.inbox_ordinal
+             JOIN payloads p ON p.digest = i.payload_digest
+             WHERE e.session_id = ?1 AND e.sequence = ?2 AND e.kind = 'message'",
+            params![session, sequence],
+            |row| row.get(0),
+        )?;
+        let images: Vec<String> = serde_json::from_slice(&bytes)?;
+        crate::app::validate_images(&images).map_err(|_| "Invalid saved images")?;
+        return Ok(json!(images));
+    }
     let mut statement = db.prepare(
-        "SELECT e.sequence, e.kind, p.bytes FROM events e
+        "SELECT e.sequence, e.kind, p.bytes,
+            CASE WHEN ?3 AND e.kind = 'message' THEN
+            (SELECT json_array_length(CAST(img.bytes AS TEXT)) FROM message_images i
+             JOIN payloads img ON img.digest = i.payload_digest WHERE i.inbox_ordinal = e.inbox_ordinal) END
+         FROM events e
          JOIN payloads p ON p.digest = e.payload_digest
          WHERE e.session_id = ?1 AND e.sequence > ?2 AND e.kind IN ('message','model_output')
            AND NOT EXISTS (SELECT 1 FROM model_turns t WHERE t.session_id = e.session_id
                            AND t.output_sequence = e.sequence AND t.suppressed = 1)
          ORDER BY e.sequence",
     )?;
-    let mut rows = statement.query(params![session, after])?;
+    let mut rows = statement.query(params![session, after, library])?;
     let mut events = Vec::new();
     let mut through = after;
     let mut more = false;
@@ -111,11 +131,27 @@ pub(crate) fn desktop_messages(
             }
         };
         bytes += text.len();
-        events.push(json!({"sequence":through,"kind":kind,"text":text}));
+        let image_count: Option<i64> = row.get(3)?;
+        if library && image_count.is_none() {
+            let marker = if kind == "user" {
+                "Attached file: "
+            } else {
+                "```"
+            };
+            if !text.contains(marker) {
+                continue;
+            }
+        }
+        let mut event = json!({"sequence":through,"kind":kind,"text":text});
+        if let Some(count) = image_count {
+            event["imageCount"] = json!(count);
+        }
+        events.push(event);
     }
-    let pending = crate::edits::pending_sessions(&source.database)?
-        .iter()
-        .any(|id| id == session);
+    let pending = !library
+        && crate::edits::pending_sessions(&source.database)?
+            .iter()
+            .any(|id| id == session);
     Ok(json!({"mode":access,"through":through,"more":more,"events":events,"pending":pending}))
 }
 
@@ -701,12 +737,38 @@ mod tests {
         store.open_session("chat", actor)?;
         store.open_session("other", "someone")?;
         store.set_session_preference("other", "someone", "rexy.workspace_mode", "plan")?;
-        let read = |id, offline| desktop_messages(&root, &root, id, 0, offline);
+        let read = |id, offline| desktop_messages(&root, &root, id, 0, offline, false, None);
         assert!(read("chat", true).is_err());
         assert!(read("other", true).is_err());
         store.set_session_preference("chat", actor, "rexy.workspace_mode", "plan")?;
         assert!(read("chat", false).is_err());
         assert_eq!(read("chat", true)?["events"], json!([]));
+        let images = vec!["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=".to_owned()];
+        store.enqueue_owned_with_images(
+            &Message {
+                session: "chat",
+                actor,
+                id: "image",
+                payload: b"[Image #1]",
+            },
+            1,
+            false,
+            &images,
+        )?;
+        store.activate("chat", 1)?;
+        let lease = store.claim_next(1, 100)?.ok_or("missing lease")?;
+        store.import_inbox(&lease, 2)?;
+        let (sequence, _) = store
+            .latest_user_message("chat")?
+            .ok_or("missing message")?;
+        assert!(read("chat", true)?["events"][0].get("imageCount").is_none());
+        let page = desktop_messages(&root, &root, "chat", 0, true, true, None)?;
+        assert_eq!(page["events"][0]["imageCount"], 1);
+        assert!(!page.to_string().contains("base64"));
+        let pixels = |id, seq| desktop_messages(&root, &root, id, 0, true, false, Some(seq));
+        assert_eq!(pixels("chat", sequence)?, json!(images));
+        assert!(pixels("other", sequence).is_err());
+        assert!(pixels("chat", sequence + 1).is_err());
         assert!(!root
             .join(format!("workspace-{}.sqlite3", workspace_identity(&root)))
             .exists());

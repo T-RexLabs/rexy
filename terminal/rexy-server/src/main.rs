@@ -86,9 +86,13 @@ fn main() -> ExitCode {
                 state,
                 session,
                 after,
+                library,
+                images_at,
                 offline,
-            } => workspace_history::desktop_messages(&project, &state, &session, after, offline)
-                .map(|messages| println!("{messages}")),
+            } => workspace_history::desktop_messages(
+                &project, &state, &session, after, offline, library, images_at,
+            )
+            .map(|messages| println!("{messages}")),
             config::Command::DesktopPending { worktree, sessions } => {
                 workspace_history::desktop_pending(&worktree, &sessions)
                     .map(|pending| println!("{pending}"))

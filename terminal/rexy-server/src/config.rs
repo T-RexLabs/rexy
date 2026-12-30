@@ -118,6 +118,10 @@ pub(crate) enum Command {
         #[arg(long)]
         after: i64,
         #[arg(long)]
+        library: bool,
+        #[arg(long, conflicts_with = "library")]
+        images_at: Option<i64>,
+        #[arg(long)]
         offline: bool,
     },
     /// Check the desktop session directories without loading any provider.
