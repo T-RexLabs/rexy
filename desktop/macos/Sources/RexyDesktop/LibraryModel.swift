@@ -24,20 +24,7 @@ extension DesktopModel {
     func libraryItems(_ source: LibraryOrigin) async throws -> [LibraryItem] {
         let chat = source.chat
         let prior = try earlierChats(chat.id, connection: chat.connection)
-        var cursor: Int64 = 0
-        var batches = [[LibraryItem]]()
-        while true {
-            try Task.checkCancellation()
-            let page = try await StoredMessages.read(binary: serverURL(), sessions: sessionsDirectory(),
-                                                     project: chat.url, connection: chat.connection,
-                                                     id: chat.id, after: cursor, library: true)
-            for event in page.events {
-                let items = source.linked(event, previous: prior)
-                if !items.isEmpty { batches.append(items) }
-            }
-            if !page.more { return batches.reversed().flatMap { $0 } }
-            cursor = page.through
-        }
+        return try await source.items(previous: prior, binary: serverURL(), sessions: sessionsDirectory())
     }
 
     func storedImage(_ chat: SidebarChat, sequence: Int64, index: Int) async throws -> String {
@@ -72,5 +59,24 @@ extension DesktopModel {
         let hit = ConversationMatch(text: "Event \(item.sequence)", term: "Event", sequence: item.sequence)
         openSearchResult(ConversationResult(id: source.chat, title: source.title, activity: nil, pinned: false,
                                             hasDraft: false, match: hit))
+    }
+}
+
+private extension LibraryOrigin {
+    func items(previous prior: [EarlierChat], binary: URL, sessions: URL) async throws -> [LibraryItem] {
+        var cursor: Int64 = 0
+        var batches = [[LibraryItem]]()
+        while true {
+            try Task.checkCancellation()
+            let page = try await StoredMessages.read(binary: binary, sessions: sessions,
+                                                     project: chat.url, connection: chat.connection,
+                                                     id: chat.id, after: cursor, library: true)
+            for event in page.events {
+                let items = linked(event, previous: prior)
+                if !items.isEmpty { batches.append(items) }
+            }
+            if !page.more { return batches.reversed().flatMap { $0 } }
+            cursor = page.through
+        }
     }
 }

@@ -78,6 +78,9 @@ These restore the original knowledge scenarios alongside the saved-copy stories 
 | ID | I want to… | Task |
 | --- | --- | --- |
 | 144 | Browse without losing my place. | Start with a draft and workspace tabs. Open Library in the window body. Filter by project, type, origin and knowledge base. Switch list and grid, open a document and go back. Check the same results and position. Return to the draft with tabs intact. Use @ for quick attachment. |
+| 161 | Browse a growing Library smoothly. | Start reading saved notes while chat items load. Scroll in both layouts, change filters and revisit a base. Keep my place without waiting for another scan. Tell when results are still loading or incomplete. |
+| 162 | Reach the same page from any route. | Find a page in Library, filter by its base or open that base. Use the same metadata filters and page controls. Follow links, then go back through the same searches and positions. Choose the context of a shared page without changing chat access. |
+| 163 | Know which sources I am asking about. | Select pages, then narrow the results. Only matching selections can go to chat. Make it clear when nothing is selected. Never silently send the entire base instead. |
 | 145 | Curate a knowledge base. | Create a base, add saved items from two projects, inspect source status, search the contents and remove a member. Check that the original stays available. Rename the base and reopen it. |
 | 146 | Ask about just these sources. | Start a new chat from a base and inspect matching passages. Repeat with selected sources only. A matching detail from another source must stay out of the request. Return to the original draft and verify its retrieval settings did not change. |
 | 147 | Write in my Library. | Create a note inside a base, edit it and undo typing. Switch documents, reopen and restart. Check the saved content and membership. Change a saved copy without altering the original conversation. |

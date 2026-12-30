@@ -378,14 +378,14 @@ extension KnowledgeTests {
         XCTAssertThrowsError(try store.delete(prior))
         let reopened = try store.entries().items
         let browser = LibraryLocation()
-        browser.filter = group.id
-        browser.kind = .document
-        browser.query = "Tamarind"
-        browser.project = "No project"
-        XCTAssertEqual(browser.results(reopened, groups: [group]).map(\.text), ["Tamarind route 42"])
+        browser.filters.filter = group.id
+        browser.filters.kind = .document
+        browser.filters.query = "Tamarind"
+        browser.filters.project = "No project"
+        XCTAssertEqual(LibraryCatalog(saved: reopened, groups: [group]).results(browser).rows.map(\.text), ["Tamarind route 42"])
         browser.open(.bases, base: group.id)
-        browser.notesOnly = true
-        XCTAssertEqual(browser.results(reopened, groups: [group]).map(\.name), ["Trails"])
+        browser.filters.notesOnly = true
+        XCTAssertEqual(LibraryCatalog(saved: reopened, groups: [group]).results(browser).rows.map(\.name), ["Trails"])
         let scoped = try KnowledgeIndex(store: store, enabled: [group.id], selection: [prior.digest])
         XCTAssertEqual(scoped.matches("Tamarind route", budget: 4096).map(\.excerpt), ["Tamarind route 42"])
         let empty = try KnowledgeIndex(store: store, enabled: [group.id], selection: [])

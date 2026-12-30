@@ -30,7 +30,7 @@ The default ad hoc signature changes when you rebuild the executable. If macOS l
 
 ### Reuse work in another conversation
 
-Open **Library** from the sidebar or command palette. Search across the current connection and filter by project, type, knowledge base and saved status. Open an item to read it in the main window. Go back to return to the results or select a conversation to return to chat.
+Open **Library** from the sidebar or command palette. Search across the current connection and filter by project, type, knowledge base and saved status. Open an item to read it in the main window. Back restores the previous search and scroll position. Select a conversation to return to chat. Saved items appear first while Rexy checks visible conversations for linked items.
 
 Choose **Import** for a local copy of a supported image or extracted text from a text file, PDF or modern Office document. Extract ZIP entries separately before importing. In Project notes, **Save a copy** keeps the selected passage in Library. Subsequent changes to a copy leave the source file unchanged.
 
@@ -80,11 +80,11 @@ The server checks each matching note again before sending. If the note changes, 
 
 1. Open **Knowledge bases** in Library. Choose **New base** and give it a name. Existing collections appear here.
 2. Use **Add sources** to include saved items or **New note** to write in the base. Removing a member keeps the original. Images require manual attachment.
-3. Choose **Ask this base** for a fresh conversation or check individual sources and choose **Ask selected**. The previous conversation keeps its draft and settings.
+3. Choose **Ask this base** for a fresh conversation or check individual sources and choose **Ask selected**. A filter can hide selected sources. **Ask selected** includes only visible selections. Clear the search to see them again. The previous conversation keeps its draft and settings.
 4. To keep working in the current conversation, use **Use in this chat** in the base menu. Choose **Chat matching** for this conversation. **Keywords + meaning** also checks related English words. Ordinary new chats start with retrieval off.
 5. Type a question. Open the collection name above the composer to inspect matches or leave out a source. Send shares the selected excerpts in the message. Open **Full request** afterwards to check the text. Use **×** to turn off all retrieval for this chat.
 
-In an open base, combine filters such as `tag:field tag:routes status:published under:"East station"`. Use `parent:` for direct children. Use a page ID when two pages have the same title.
+Select a base from **All bases** or open it from **Knowledge bases**. Both routes support filters such as `tag:field tag:routes status:published under:"East station"`. Use `parent:` for direct children. Use a page ID when two pages have the same title.
 
 To ask Rexy to search beyond the excerpts, open the source chip and choose **Next message → Search pages**. Choose **Edit pages** for direct changes to the enabled Library pages. A selection restricts both options. Start from the full base to create a page. Project file access remains separate. Choose **Revoke page access** during a request to stop further calls. Completed edits stay in place. The next message returns to **Excerpts only**. See the [query contract](knowledge-contract.md) for limits and examples.
 
@@ -98,7 +98,7 @@ Removing a member or deleting a collection keeps the saved items. Deleting a sav
 
 ### Organize and back up knowledge
 
-Open a page in a base. **Add subpage** creates a child. **Properties** changes the parent, tags, status or description. Choose **No parent** to move a page to the top level. A shared page has one parent across bases. **Filter** combines all selected tags, status and descendants of a parent. **Under** excludes the parent itself.
+Open a page from Library or a base. If a page belongs to several bases, use the base picker in the page header when browsing all bases. It determines which links and children you can follow. **Add subpage** creates a child. **Properties** changes the parent, tags, status or description. Choose **No parent** to move a page to the top level. A shared page has one parent across bases. **Filter** combines all selected tags, status and descendants of a parent. **Under** excludes the parent itself.
 
 Use **Copy Markdown link** in the item menu and paste it into another page. Follow the link or use **Backlinks** to return. **Ask → This page** and **Ask → Page and subpages** start a chat with a fixed set of eligible text sources. New children do not join an existing selection automatically. The excerpt limits above still apply.
 

@@ -55,7 +55,16 @@ struct LibraryItem: Identifiable, Codable, Sendable {
 
     var reference: String { "\(origin)/\(sequence)" }
     var id: String { "\(reference)/\(kind.rawValue)/\(part)" }
-    var digest: String { SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined() }
+    private static let hex = Array("0123456789abcdef".utf8)
+    var digest: String {
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(64)
+        for byte in SHA256.hash(data: Data(id.utf8)) {
+            bytes.append(Self.hex[Int(byte >> 4)])
+            bytes.append(Self.hex[Int(byte & 15)])
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
     var locator: String { "rexy-item#" + digest }
 
     var diagram: String? {

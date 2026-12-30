@@ -97,10 +97,10 @@ final class PortableKnowledgeTests: XCTestCase {
         XCTAssertEqual(scope, [child.digest, leaf.digest])
         let location = LibraryLocation()
         location.open(.bases, base: base.id)
-        location.tags = ["agents", "runtime"]
-        location.under = a
-        location.status = "published"
-        XCTAssertEqual(location.results(rows, groups: [base]).map(\.id), [leaf.id])
+        location.filters.tags = ["agents", "runtime"]
+        location.filters.under = a
+        location.filters.status = "published"
+        XCTAssertEqual(LibraryCatalog(saved: rows, groups: [base]).results(location).rows.map(\.id), [leaf.id])
         var move = try XCTUnwrap(child.page)
         move.parent = c
         XCTAssertThrowsError(try store.update(child, title: "Cycle", text: child.text, properties: move))

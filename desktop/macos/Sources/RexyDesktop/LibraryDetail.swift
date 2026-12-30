@@ -19,6 +19,9 @@ struct LibraryThumbnail: View {
             }
         }
         .task(id: item.id) {
+            // Avoid starting an image helper for every cell crossed in a fast scroll.
+            guard item.kind == .image || item.kind == .diagram else { return }
+            do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
             #if canImport(MermaidRender)
             if let diagram = item.diagram, let drawing = await MermaidPreview.shared.drawing(diagram) {
                 bitmap = NSImage(cgImage: drawing.thumbnail, size: .zero)

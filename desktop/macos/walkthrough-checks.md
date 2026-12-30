@@ -150,6 +150,9 @@ Use disposable folders, synthetic content and a local page with a stylesheet, a 
 | 142 | Planned. Check storage totals and filtering before and after removing a saved copy. |
 | 143 | Planned. Review selections from two tools and verify @ search respects project access. |
 | 144 | Open Library from the sidebar and use list and grid. Search for text inside a note, open it and go back. Verify the search and position, switch conversations and cancel the @ picker. |
+| 161 | Compare native scroll timings on the same saved data before and after the change. Check list and grid while linked results load. Return from a document and a base. Verify the position, count, refresh and empty states. |
+| 162 | Search by two exact tags, status and a quoted ancestor via the base picker and the base directory. Compare IDs. Try a missing ancestor. Open the same result from all three routes. Check Properties, Ask, Add subpage, links, shared membership and Back. |
+| 163 | Select two sources. Filter one out, then both. Inspect the Ask action before clearing the filter and selection. Check that browsing alone grants no chat access. |
 | 145 | Create a base, import a test file, add an existing item, remove it and add it again. Verify membership, name and available sources after restart. |
 | 146 | Use distinct markers with identical search terms. Ask selected and ask the whole base in separate chats. Compare preview counts, sent sources and answers. Check the previous draft. |
 | 147 | Edit a local note and an imported copy. Undo and redo, navigate away after autosave and inspect the original file. |
@@ -161,6 +164,8 @@ Use disposable folders, synthetic content and a local page with a stylesheet, a 
 | 154 | Compare Library and tool results for the same scope and filters across multiple result pages. Include a tag in prose only, a matching sibling and a matching excluded page. Revoke access between search and read. Check direct ID access and stale revisions. |
 | 155 | Inspect tool calls for a metadata-only query and a section read. Check that counts and summaries cover only accessible pages. Follow a link outside the selection and confirm access stays restricted. |
 | 156 | Start with the existing JSON store. Simulate an interrupted conversion, duplicate IDs and a changed source. Ensure retries are safe, shared pages remain shared, and rollback leaves the original store intact. |
+
+For the native scroll check, run `REXY_LIBRARY_BENCHMARK=1 swift test --package-path desktop/macos --filter LibraryScrollTests` from the repository root. Add `REXY_LIBRARY_GRID=1` for cards or `REXY_LIBRARY_LARGE=1` for 1,000 notes. Compare the first and second passes on the same host. Timings cover scroll, layout and display work. Use Instruments on the signed app to check presentation delays separately.
 
 ## Record the result
 

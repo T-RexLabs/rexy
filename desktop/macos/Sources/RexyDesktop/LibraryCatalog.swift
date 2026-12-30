@@ -1,0 +1,115 @@
+import Foundation
+
+/// One membership snapshot drives search, breadcrumbs, links and Ask.
+/// A saved copy can belong to several bases. Its chat origin grants no membership.
+struct LibraryScope {
+    let group: KnowledgeCollection
+    let members: [LibraryItem]
+    let tree: PageTree
+    let available: Set<String>
+
+    init(_ group: KnowledgeCollection, items: [LibraryItem]) {
+        self.group = group
+        members = items.filter(group.contains)
+        tree = PageTree(members)
+        available = Set(members.filter { $0.kind != .image && !$0.text.isEmpty }.map(\.digest))
+    }
+}
+
+struct LibraryFilters: Equatable {
+    var query = ""
+    var project: String?
+    var kind: LibraryItem.Kind?
+    var filter: UUID?
+    var tags = Set<String>()
+    var under: UUID?
+    var status: String?
+    var savedOnly = false
+    var sort = LibrarySort.recent
+    var notesOnly = false
+
+    func results(_ items: [LibraryItem], scope: LibraryScope?, adding: Bool) throws -> [LibraryItem] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidates: [LibraryItem]
+        if let scope, !adding {
+            // Local references never become model filters. Resolve ancestors before narrowing rows.
+            let reference = term.hasPrefix("rexy-item#")
+            let parsed = try PageQuery.parse(reference ? "" : term, tree: scope.tree,
+                                             tags: tags, status: status, under: under)
+            let members = reference ? scope.members.filter { $0.matches(term) } : scope.members
+            candidates = try parsed.apply(members, tree: scope.tree, sort: sort == .title ? "title" : "updated")
+        } else {
+            candidates = items.filter { item in
+                if adding && (item.saved == nil || scope?.group.contains(item) != false) { return false }
+                return item.matches(term)
+            }
+        }
+        let rows = candidates.filter { item in
+            (!notesOnly || item.isNote) && (!savedOnly || item.saved != nil)
+                && (project == nil || project == item.project) && (kind == nil || kind == item.kind)
+        }
+        if scope != nil, !adding, sort == .title || sort == .recent { return rows }
+        switch sort {
+        case .size: return rows.sorted { $0.text.utf8.count > $1.text.utf8.count }
+        case .created: return rows.sorted { ($0.saved ?? .distantPast) > ($1.saved ?? .distantPast) }
+        case .recent: return rows.sorted {
+            ($0.modified ?? $0.saved ?? .distantPast) > ($1.modified ?? $1.saved ?? .distantPast)
+        }
+        case .title: return rows.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        }
+    }
+}
+
+struct LibraryResults {
+    let id = UUID()
+    let rows: [LibraryItem]
+    let invalid: Bool
+    let visible: Set<String>
+
+    init(_ rows: [LibraryItem], scope: LibraryScope?, invalid: Bool = false) {
+        self.rows = rows
+        self.invalid = invalid
+        visible = scope.map { $0.available.intersection(rows.map(\.digest)) } ?? []
+    }
+}
+
+/// Keep expensive projections out of scroll and model update callbacks.
+/// Replace the snapshot on any local edit, membership change or disk refresh.
+@MainActor
+final class LibraryCatalog {
+    let saved: [LibraryItem]
+    let groups: [KnowledgeCollection]
+    let items: [LibraryItem]
+    let projects: [String]
+    private var scopes = [UUID: LibraryScope]()
+    private var last: (filters: LibraryFilters, base: UUID?, adding: Bool, result: LibraryResults)?
+
+    init(saved: [LibraryItem] = [], linked: [LibraryItem] = [], groups: [KnowledgeCollection] = []) {
+        self.saved = saved
+        self.groups = groups
+        var ids = Set(saved.map(\.id))
+        items = saved + linked.filter { ids.insert($0.id).inserted }
+        projects = Set(items.map(\.project)).sorted()
+    }
+
+    func scope(_ id: UUID?) -> LibraryScope? {
+        guard let id else { return nil }
+        if let scope = scopes[id] { return scope }
+        guard let group = groups.first(where: { $0.id == id }) else { return nil }
+        let scope = LibraryScope(group, items: saved)
+        scopes[id] = scope
+        return scope
+    }
+
+    func results(_ location: LibraryLocation) -> LibraryResults {
+        let filters = location.filters
+        let id = location.base ?? filters.filter
+        if let last, last.filters == filters, last.base == id, last.adding == location.adding { return last.result }
+        let scope = scope(id)
+        guard id == nil || scope != nil else { return LibraryResults([], scope: nil, invalid: true) }
+        let rows = try? filters.results(items, scope: scope, adding: location.adding)
+        let result = LibraryResults(rows ?? [], scope: location.adding ? nil : scope, invalid: rows == nil)
+        last = (filters, id, location.adding, result)
+        return result
+    }
+}

@@ -147,26 +147,26 @@ struct PageFilters: View {
     let members: [LibraryItem]
 
     var body: some View {
-        let tags = Set(members.flatMap { $0.page?.tags ?? [] }.map { $0.lowercased() }).union(location.tags)
+        let tags = Set(members.flatMap { $0.page?.tags ?? [] }.map { $0.lowercased() }).union(location.filters.tags)
         let statuses = Set(members.compactMap(\.page?.status)).subtracting([""])
         let parents = Set(members.compactMap(\.page?.parent))
-        let count = location.tags.count + (location.status == nil ? 0 : 1) + (location.under == nil ? 0 : 1)
+        let count = location.filters.tags.count + (location.filters.status == nil ? 0 : 1) + (location.filters.under == nil ? 0 : 1)
         Menu(count == 0 ? "Filter" : "Filters (\(count))") {
             Menu("All tags") {
                 ForEach(tags.sorted(), id: \.self) { tag in
-                    Toggle(tag, isOn: Binding(get: { location.tags.contains(tag) }, set: { on in
-                        if on { location.tags.insert(tag) } else { location.tags.remove(tag) }
+                    Toggle(tag, isOn: Binding(get: { location.filters.tags.contains(tag) }, set: { on in
+                        if on { location.filters.tags.insert(tag) } else { location.filters.tags.remove(tag) }
                     }))
                 }
             }.disabled(tags.isEmpty)
             Menu("Status") {
-                Picker("Status", selection: $location.status) {
+                Picker("Status", selection: $location.filters.status) {
                     Text("Any status").tag(String?.none)
                     ForEach(statuses.sorted(), id: \.self) { Text($0).tag(Optional($0)) }
                 }.pickerStyle(.inline)
             }.disabled(statuses.isEmpty)
             Menu("Under") {
-                Picker("Under", selection: $location.under) {
+                Picker("Under", selection: $location.filters.under) {
                     Text("All pages").tag(UUID?.none)
                     ForEach(members.filter { $0.page.map { parents.contains($0.id) } == true }) { item in
                         Text(verbatim: item.name).tag(item.page?.id)

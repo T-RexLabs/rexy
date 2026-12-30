@@ -11,95 +11,71 @@ final class LibraryLocation: ObservableObject {
     @Published var page = LibraryPage.all
     @Published var base: UUID?
     @Published var document: String?
-    private var trail = [String]()
-    func follow(_ item: LibraryItem) {
-        if let document, document != item.id { trail.append(document) }
-        document = item.id
-    }
-
-    func back() { document = trail.popLast() }
-
-    @Published var anchor: String?
-    @Published var query = ""
-    @Published var project: String?
-    @Published var kind: LibraryItem.Kind?
-    @Published var filter: UUID?
-    @Published var tags = Set<String>()
-    @Published var under: UUID?
-    @Published var status: String?
-    @Published var savedOnly = false
-    @Published var sort = LibrarySort.recent
+    @Published var documentBase: UUID?
+    @Published var filters = LibraryFilters()
     @Published var adding = false
-    @Published var notesOnly = false
     @Published var selection = Set<String>()
+
+    // Scroll updates do not change the result set or any other workspace controls.
+    var position = LibraryPosition()
+    private var trail = [(String, UUID?)]()
+    private var history = [(LibraryPage, UUID?, LibraryFilters, LibraryPosition, Set<String>)]()
 
     init(connection: String = "") { self.connection = connection }
 
+    func follow(_ item: LibraryItem) {
+        if let document, document != item.id { trail.append((document, documentBase)) }
+        document = item.id
+    }
+
+    func back() {
+        if document != nil {
+            let previous = trail.popLast()
+            document = previous?.0
+            documentBase = previous?.1
+        } else if let previous = history.popLast() {
+            (page, base, filters, position, selection) = previous
+            adding = false
+        } else {
+            open(base == nil ? .all : .bases)
+        }
+    }
+
     func clearFilters() {
-        tags = []
-        status = nil
-        under = nil
-        query = ""
-        project = nil
-        kind = nil
-        filter = nil
-        savedOnly = false
+        filters = LibraryFilters(sort: filters.sort)
+        selection = []
+        position = LibraryPosition()
+    }
+
+    func selectBase(_ id: UUID?) {
+        filters.filter = id
+        filters.tags = []
+        filters.status = nil
+        filters.under = nil
+        filters.notesOnly = false
+        position = LibraryPosition()
+        selection = []
+    }
+
+    func visit(_ page: LibraryPage, base: UUID? = nil, adding: Bool = false) {
+        history.append((self.page, self.base, filters, position, selection))
+        reset(page, base: base)
+        self.adding = adding
     }
 
     func open(_ page: LibraryPage, base: UUID? = nil) {
+        history = []
+        reset(page, base: base)
+    }
+
+    private func reset(_ page: LibraryPage, base: UUID?) {
         self.page = page
         self.base = base
         trail = []
         document = nil
-        anchor = nil
+        documentBase = nil
         adding = false
-        notesOnly = false
-        selection = []
         clearFilters()
-    }
-
-    func results(_ items: [LibraryItem], groups: [KnowledgeCollection], tree: PageTree? = nil) -> [LibraryItem] {
-        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let group = groups.first { $0.id == (base ?? filter) }
-        if let group, !adding {
-            // Copy references are local shortcuts. Do not expose private locators to model filters.
-            let reference = term.hasPrefix("rexy-item#")
-            let members = items.filter { group.contains($0) && (!reference || $0.matches(term)) }
-            let scope = tree ?? PageTree(items.filter { group.contains($0) })
-            guard let query = try? PageQuery.parse(reference ? "" : term, tree: scope, tags: tags, status: status, under: under),
-                  let rows = try? query.apply(members, tree: scope, sort: sort == .title ? "title" : "updated")
-            else { return [] }
-            let visible = rows.filter { item in
-                (!notesOnly || item.isNote) && (!savedOnly || item.saved != nil)
-                    && (project == nil || project == item.project) && (kind == nil || kind == item.kind)
-            }
-            switch sort {
-            case .size: return visible.sorted { $0.text.utf8.count > $1.text.utf8.count }
-            case .created: return visible.sorted { ($0.saved ?? .distantPast) > ($1.saved ?? .distantPast) }
-            default: return visible
-            }
-        }
-        let rows = items.filter { item in
-            if base != nil || filter != nil {
-                guard let group else { return false }
-                if adding {
-                    guard item.saved != nil && !group.contains(item) else { return false }
-                } else if !group.contains(item) { return false }
-            }
-            if let status, item.page?.status.lowercased() != status.lowercased() { return false }
-            if !tags.isEmpty, !tags.isSubset(of: Set(item.page?.tags.map { $0.lowercased() } ?? [])) { return false }
-            return (!notesOnly || item.isNote) && (!savedOnly || item.saved != nil)
-                && (project == nil || project == item.project) && (kind == nil || kind == item.kind)
-                && item.matches(term)
-        }
-        switch sort {
-        case .title: return rows.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        case .size: return rows.sorted { $0.text.utf8.count > $1.text.utf8.count }
-        case .created: return rows.sorted { ($0.saved ?? .distantPast) > ($1.saved ?? .distantPast) }
-        case .recent: return rows.sorted {
-            ($0.modified ?? $0.saved ?? .distantPast) > ($1.modified ?? $1.saved ?? .distantPast)
-        }
-        }
     }
 }
 
@@ -109,12 +85,13 @@ struct BaseControls: View {
     let group: KnowledgeCollection
     @ObservedObject var location: LibraryLocation
     let available: Set<String>
+    let visible: Set<String>
     let backup: () -> Void
     let rename: () -> Void
     let remove: () -> Void
 
     var body: some View {
-        let chosen = location.selection.intersection(available)
+        let chosen = location.selection.intersection(visible)
         let chat = model.activeChat
         let enabled = chat.map { model.enabledCollections(in: $0).contains(group.id) } ?? false
         HStack(spacing: 12) {
@@ -122,15 +99,12 @@ struct BaseControls: View {
                 Text("Choose saved Library items").font(FlightDeck.TypeScale.heading)
                 Spacer()
             } else {
-                Picker("Content", selection: $location.notesOnly) {
+                Picker("Content", selection: $location.filters.notesOnly) {
                     Text("Sources").tag(false)
                     Text("Notes").tag(true)
                 }.labelsHidden().pickerStyle(.segmented).frame(width: 162)
                 Button("Add sources") {
-                    location.clearFilters()
-                    location.notesOnly = false
-                    location.selection = []
-                    location.adding = true
+                    location.visit(.bases, base: group.id, adding: true)
                 }
                 .buttonStyle(ControlStyle())
                 Spacer()
@@ -154,6 +128,10 @@ struct BaseControls: View {
                 } label: { Image(systemName: "ellipsis") }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                     .accessibilityLabel("Knowledge base options")
+                if chosen.count < location.selection.count {
+                    Text("\(location.selection.count - chosen.count) hidden")
+                        .foregroundStyle(FlightDeck.muted).help("Hidden selections are excluded from Ask")
+                }
                 Button(location.selection.isEmpty ? "Ask this base" : "Ask selected (\(chosen.count))") {
                     model.askKnowledgeBase(group, sources: location.selection.isEmpty ? nil : chosen)
                 }.buttonStyle(.borderedProminent)
@@ -163,8 +141,7 @@ struct BaseControls: View {
             }
             if location.adding {
                 Button("Done") {
-                    location.adding = false
-                    location.clearFilters()
+                    location.back()
                 }
             }
         }

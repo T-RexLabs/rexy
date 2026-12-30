@@ -36,6 +36,59 @@ final class LibraryToolTests: XCTestCase {
 
     private func error(_ value: PageResult) -> String? { (value["error"] as? PageResult)?["code"] as? String }
 
+    @MainActor func testCatalogScopeAndBackHistory() throws {
+        let east = try add("East station", "root")
+        let child = try add("Reef", "Pine", parent: east.page?.id, tags: ["field", "routes"])
+        let other = try add("Juniper", "Birch")
+        var second = KnowledgeCollection(name: "South")
+        second.set(child, included: true)
+        let catalog = LibraryCatalog(saved: [child, east, other], groups: [group, second])
+        let location = LibraryLocation()
+        location.selectBase(group.id)
+        location.filters.query = #"tag:field tag:routes status:published under:"East station""#
+        let filtered = catalog.results(location)
+        XCTAssertFalse(filtered.invalid)
+        XCTAssertEqual(filtered.rows.map(\.id), [child.id])
+        location.selection = [child.digest, other.digest]
+        XCTAssertEqual(location.selection.intersection(filtered.visible), [child.digest])
+        location.position.anchor = child.id
+        let previous = location.filters
+        location.visit(.bases)
+        location.filters.query = "Field"
+        location.visit(.bases, base: group.id)
+        location.filters.query = previous.query
+        XCTAssertEqual(catalog.results(location).rows.map(\.id), [child.id])
+        location.follow(child)
+        location.follow(east)
+        location.back()
+        XCTAssertEqual(location.document, child.id)
+        location.back()
+        XCTAssertNil(location.document)
+        location.visit(.bases, base: group.id, adding: true)
+        XCTAssertTrue(catalog.results(location).rows.isEmpty)
+        location.back()
+        XCTAssertFalse(location.adding)
+        XCTAssertEqual(location.filters.query, previous.query)
+        location.back()
+        XCTAssertEqual(location.filters.query, "Field")
+        location.back()
+        XCTAssertEqual(location.filters, previous)
+        XCTAssertEqual(location.position.anchor, child.id)
+        location.filters.query = "missing"
+        XCTAssertTrue(catalog.results(location).visible.isEmpty)
+        location.selectBase(second.id)
+        XCTAssertTrue(location.selection.isEmpty)
+        location.filters.query = previous.query
+        XCTAssertTrue(catalog.results(location).invalid)
+        XCTAssertNil(catalog.scope(second.id)?.tree.pages[try XCTUnwrap(east.page?.id)])
+        location.filters.query = ""
+        XCTAssertEqual(catalog.results(location).rows.map(\.id), [child.id])
+        location.selectBase(nil)
+        XCTAssertEqual(catalog.results(location).rows.count, 3)
+        let expanded = LibraryCatalog(saved: catalog.saved, linked: [child, RexyDesktop.LibraryItem.note("Linked")])
+        XCTAssertEqual(expanded.results(location).rows.count, 4)
+    }
+
     @MainActor func testSharedFiltersAndVisibility() throws {
         let root = try add("East station", "root")
         let parent = try XCTUnwrap(root.page?.id)
@@ -49,10 +102,10 @@ final class LibraryToolTests: XCTestCase {
         var access = grant(excluded: [hidden.digest])
         let library = LibraryLocation()
         library.open(.bases, base: group.id)
-        library.query = leaf.locator
-        XCTAssertEqual(library.results(try store.entries().items, groups: [group]).map(\.id), [leaf.id])
-        library.query = "under:\"East station\" tag:field tag:routes status:published"
-        let rows = library.results(try store.entries().items, groups: [group])
+        library.filters.query = leaf.locator
+        XCTAssertEqual(LibraryCatalog(saved: try store.entries().items, groups: [group]).results(library).rows.map(\.id), [leaf.id])
+        library.filters.query = "under:\"East station\" tag:field tag:routes status:published"
+        let rows = LibraryCatalog(saved: try store.entries().items, groups: [group]).results(library).rows
         XCTAssertEqual(rows.map(\.id), [leaf.id])
         let filter: PageResult = ["under": parent.uuidString, "status": "published",
                                  "tags": ["all": ["field", "ROUTES"], "any": ["routes"], "none": ["inactive"]]]
