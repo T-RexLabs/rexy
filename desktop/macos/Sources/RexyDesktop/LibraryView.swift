@@ -70,6 +70,7 @@ struct LibraryView: View {
     @State private var project: String?
     @State private var savedOnly = false
     @AppStorage("desktop.libraryGrid") private var grid = false
+    @State private var managing = false
     @State private var alphabetical = false
     @State private var linked = [LibraryItem]()
     @State private var saved = [LibraryItem]()
@@ -147,6 +148,9 @@ struct LibraryView: View {
                height: min(620, (NSScreen.main?.visibleFrame.height ?? 760) - 110))
         .foregroundStyle(FlightDeck.text).background(FlightDeck.background)
         .task { await load() }
+        .sheet(isPresented: $managing) {
+            CollectionManager().environmentObject(model)
+        }
     }
 
     private var filters: some View {
@@ -169,6 +173,9 @@ struct LibraryView: View {
                 Button("Reset") { kind = nil; project = nil; savedOnly = false }.buttonStyle(ControlStyle())
             }
             Spacer()
+            Button { managing = true } label: {
+                Label("Collections", systemImage: "folder")
+            }.buttonStyle(ControlStyle()).help("Manage knowledge collections")
             Button { alphabetical.toggle() } label: {
                 Image(systemName: alphabetical ? "clock" : "textformat.abc")
             }.iconControl(alphabetical ? "Show recent first" : "Sort by name")
@@ -254,6 +261,7 @@ struct LibraryView: View {
     private func remove(_ item: LibraryItem) {
         do {
             try model.libraryStore().delete(item)
+            model.refreshKnowledge()
             saved.removeAll { $0.id == item.id }
             staged[item.id] = nil
             order.removeAll { $0 == item.id }

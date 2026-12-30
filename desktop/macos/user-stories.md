@@ -45,6 +45,16 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | 128 | Control what is shared. | Browse in a chat without a project. No provider should receive any material until you send. Reuse an excerpt from another project without granting that project’s file access. |
 | 130 | Keep only the work I choose. | Save an independent copy. Delete the original conversation, reopen and verify that linked items are gone. Delete the saved copy separately. |
 
+## Use knowledge across chats
+
+| ID | I want to… | Task |
+| --- | --- | --- |
+| 124 | Curate reusable sources. | Group two saved items from different conversations. Find the collection again after relaunch. Rename it and remove one member while keeping both originals. |
+| 125 | Choose where knowledge is used. | Ask about a detail in the collection from a fresh chat. Enable the collection for that chat and ask again. Try the same question in a separate chat. |
+| 126 | Check what will leave this Mac. | Type a question with two matching sources. Read the excerpts, leave one out and inspect the sent request. Ask an unrelated question. |
+| 127 | Stop using knowledge. | Turn retrieval off before sending. Return after restart. Remove a saved source or delete the collection. Check earlier messages and the next draft. |
+| 129 | Understand retrieval limits. | Ask about a long passage near the message limit. Try an image and a document containing instructions. Identify what was included and why. |
+
 ## Show and discuss
 
 | ID | I want to… | Task |

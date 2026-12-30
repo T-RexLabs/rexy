@@ -451,7 +451,7 @@ private struct ConversationComposer: View {
     var body: some View {
         let bytes = model.outgoingText.utf8.count
         let canSend = !model.hasUnresolvedFiles && !model.editingWebNote && !model.disconnected &&
-            !model.stopping && (1...4096).contains(bytes)
+            !model.stopping && !model.knowledgeBlocked && (1...4096).contains(bytes)
         func deliveryButton(_ action: DesktopModel.Delivery, _ title: String, help: String) -> some View {
             let primary = action == model.returnAction
             return Button { model.send(delivery: action) } label: {
@@ -472,6 +472,9 @@ private struct ConversationComposer: View {
                     WaitingMessages().id(model.activeChat)
                 }
                 ComposerChips(editingGoal: $model.editingGoal)
+                if model.knowledge.chat != nil && model.knowledge.chat == model.activeChat {
+                    KnowledgeChip().id(model.activeChat)
+                }
                 if !model.review.showingDraft {
                     ComposerAttachments()
                         .disabled(model.editingWebNote)
@@ -835,9 +838,11 @@ struct UserMessage: View {
     }
 
     var body: some View {
-        let compact = Self.compactFiles(text)
-        let terminal = Self.compactTerminal(compact ?? text)
-        let summary = Self.summary(terminal ?? compact ?? text, offline: offline) ?? terminal ?? compact
+        let record = KnowledgeIndex.unpack(text)
+        let knowledge = record?.request
+        let compact = Self.compactFiles(knowledge ?? text)
+        let terminal = Self.compactTerminal(compact ?? knowledge ?? text)
+        let summary = Self.summary(terminal ?? compact ?? knowledge ?? text, offline: offline) ?? terminal ?? compact ?? knowledge
         let first = compact == nil ? nil : sequence.flatMap { SharedExcerpt.parse(text, sequence: $0).first }
         let image = text.hasPrefix("[Image #1]") || text.contains("\n\n[Image #1]")
         VStack(alignment: .leading, spacing: 4) {
@@ -847,10 +852,13 @@ struct UserMessage: View {
                     ForEach(paragraphs.indices, id: \.self) { index in
                         Text(verbatim: paragraphs[index])
                     }
+                    if let record {
+                        KnowledgeSources(sources: record.sources)
+                    }
                     DisclosureGroup {
                         Text(verbatim: text).font(fonts.code)
                     } label: {
-                        Label("Full request", systemImage: terminal != nil ? "terminal" : compact == nil ? "arrow.triangle.branch" : "paperclip")
+                        Label("Full request", systemImage: record != nil ? "text.alignleft" : terminal != nil ? "terminal" : compact == nil ? "arrow.triangle.branch" : "paperclip")
                             .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
                     }
                 }

@@ -142,6 +142,18 @@ struct LibraryStore: Sendable {
 
     private func directory(_ item: LibraryItem) -> URL { folder.appendingPathComponent(item.digest) }
 
+    func entry(_ digest: String) -> LibraryItem? {
+        guard digest.count == 64, digest.allSatisfy(\.isHexDigit) else { return nil }
+        let url = folder.appendingPathComponent(digest)
+        let metadata = url.appendingPathComponent("item.json")
+        guard (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false,
+              (try? metadata.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false,
+              let data = try? Data(contentsOf: metadata),
+              let item = try? JSONDecoder().decode(LibraryItem.self, from: data),
+              item.saved != nil, item.digest == url.lastPathComponent else { return nil }
+        return item
+    }
+
     func entries() throws -> (items: [LibraryItem], incomplete: Bool) {
         let files = FileManager.default
         guard files.fileExists(atPath: folder.path) else { return ([], false) }
@@ -150,12 +162,7 @@ struct LibraryStore: Sendable {
         var incomplete = false
         let items = urls.compactMap { url -> LibraryItem? in
             guard url.lastPathComponent.count == 64, url.lastPathComponent.allSatisfy(\.isHexDigit) else { return nil }
-            let metadata = url.appendingPathComponent("item.json")
-            guard (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false,
-                  (try? metadata.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false,
-                  let data = try? Data(contentsOf: metadata),
-                  let item = try? JSONDecoder().decode(LibraryItem.self, from: data),
-                  item.saved != nil, item.digest == url.lastPathComponent else {
+            guard let item = entry(url.lastPathComponent) else {
                 incomplete = true
                 return nil
             }
@@ -192,6 +199,13 @@ struct LibraryStore: Sendable {
 
     func delete(_ item: LibraryItem) throws {
         guard item.saved != nil else { throw ClientError("Linked items belong to their original conversation.") }
+        let key = item.digest
+        guard entry(key)?.saved == item.saved else { throw ClientError("This saved copy has changed.") }
+        var groups = try collections()
+        if groups.contains(where: { $0.members[key] != nil }) {
+            for i in groups.indices { groups[i].members[key] = nil }
+            try writeCollections(groups)
+        }
         try FileManager.default.removeItem(at: directory(item))
     }
 }

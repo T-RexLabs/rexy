@@ -131,6 +131,11 @@ Use disposable folders, synthetic content and a local page with a stylesheet, a 
 | 123 | Copy an item reference, restart and paste it into Library search. Follow the source link to the exact message. Return to the destination and check the unsent draft. |
 | 128 | Reuse a project excerpt in a standalone chat. Check the message text, image count and absence of project file access. Check that selecting and cancelling sends no request. |
 | 130 | Save a copy, delete its source chat and relaunch. Check that only the saved copy survives and the source is unavailable. Delete that copy. Repeat with two saved items and damage one test record. Verify the other still opens. |
+| 124 | Check duplicate names, search, membership in two collections, persistence and removal without loss of Library copies. |
+| 125 | Use conflicting random codes in separate collections. Before opt-in check the outgoing request. Verify the selected code with a live provider. Check a fresh chat, a connection change and a project move. |
+| 126 | Check names and actual excerpts against Full request. Exclude one source. Check no substitute appears without preview. A blank draft, unrelated words and attachment text alone must retrieve nothing. |
+| 127 | Disable before sending. Reopen, remove a member, delete a saved copy and recreate it. Confirm the old membership cannot silently reactivate. Deleting a collection must preserve saved copies and previously sent context. |
+| 129 | Test a late match, multibyte text, an image and instruction-like material. Preserve the user's draft and attachments. Inspect the size limit, data boundary and unchanged project permissions. |
 
 ## Record the result
 

@@ -36,6 +36,17 @@ Open **Library** in the sidebar, the command palette or **+ → Library**. Type 
 - **Save to Library** keeps a separate local copy. Use the bookmark under a reply to save it or choose one heading. Right-click a heading, code block or diagram to save it directly. Choose the bookmark in a linked preview to keep a copy. Delete saved copies from the item menu. Deleting the source chat removes its links. Saved copies and copies already attached to other messages remain.
 - Choose **Add to draft** for one item or **Select** for several. If a reply is too long, choose the part to attach. Review the draft before sending. You can export the complete item or copy a reference from the item menu. Paste the reference into Library search on the same Mac and connection to locate it. Click the conversation name to open the original message.
 
+### Use knowledge collections
+
+1. Bookmark a reply or save a copy of an item in Library. Open **Collections** from Library, the composer’s **+** menu or the command palette.
+2. Choose **New collection**, give it a name and select saved items. A saved item can belong to several collections. Changes to membership affect every chat that uses the collection.
+3. Turn on **Use in this chat** for each collection you want. New chats start with retrieval off. The choice stays with this chat on this Mac after restart. A new project session or a different provider connection requires its own selection.
+4. Type a question. Open the collection name above the composer to inspect matches or leave out a source. Send shares the selected excerpts in the message. Open **Full request** afterwards to check the text. Use **×** to turn off all collections for this chat.
+
+Rexy matches words in the draft against saved text locally. It skips common English words and words shorter than three characters. It searches up to 4 MiB of source text and selects up to three passages within 1,600 UTF-8 bytes and the remaining message space. Images require manual attachment. Explicit change proposals use their own review context. Collections do not grant file access or search other chats automatically.
+
+Removing a member or deleting a collection keeps the saved items. Deleting a saved copy removes it from its collections. Turning off retrieval stops new excerpts. Previously sent text stays in conversation history and may still inform replies.
+
 ### Use a terminal beside chat
 
 Choose **Terminal** in the workspace picker or **New Terminal Tab** in the command palette. Each tab starts a local login shell in the project folder or, for a standalone chat, your home folder. Your commands run with your Mac account permissions, even when Rexy has read-only project access.

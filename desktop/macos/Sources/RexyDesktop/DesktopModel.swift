@@ -171,7 +171,11 @@ final class DesktopModel: ObservableObject {
         return saved.range
     }
     var searchFocus: SearchFocus?
+    var libraryFocus: SearchFocus?
     @Published var showingLibrary = false
+    @Published var showingCollections = false
+    @Published var knowledge = ChatKnowledge()
+    var knowledgeLoad: Task<Void, Never>?
     @Published var librarySave: LibraryItem?
     @Published var searchMode: SearchMode?
     @Published var editingGoal = false
@@ -313,7 +317,14 @@ final class DesktopModel: ObservableObject {
     var reviewMessage: String { Annotation.message(draft, with: annotations) }
 
     func message(with annotations: [Annotation], draft proposed: String? = nil) -> String {
-        var text = options.applying(to: Annotation.message(proposed ?? draft, with: annotations))
+        let base = baseMessage(with: annotations, draft: proposed)
+        let hits = matches(for: proposed ?? draft, request: base).filter { !knowledge.excluded.contains($0.id) }
+        guard !hits.isEmpty else { return base }
+        return baseMessage(with: annotations, draft: proposed, sources: KnowledgeIndex.context(hits))
+    }
+
+    func baseMessage(with annotations: [Annotation], draft proposed: String? = nil, sources: String = "") -> String {
+        var text = options.applying(to: Annotation.message(proposed ?? draft, with: annotations) + sources)
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "" }
         if includePrevious, !continuation.isEmpty {
             text += EarlierChat.marker + continuation
@@ -978,6 +989,7 @@ final class DesktopModel: ObservableObject {
         catch { self.error = "Unable to load previous messages. " + error.localizedDescription }
         includePrevious = content?.includePrevious ?? historyDefaults.object(forKey: tabKey(id) + ".include") as? Bool ?? true
         sessionID = id
+        refreshKnowledge()
         if let chat = activeChat {
             if work[chat] == .running { progress = "Checking progress" }
             takeOver(chat)
@@ -1406,6 +1418,7 @@ final class DesktopModel: ObservableObject {
             if !images.isEmpty && !canSendImages {
                 throw ClientError("Choose an image-capable ChatGPT or OpenAI model or remove the images.")
             }
+            if proposal == nil { try checkKnowledge() }
             let input = try Prompt(proposal?.text ?? outgoingText, images: images)
             if let pending, pending.text == input.text, pending.images == images {
                 prompt = pending
@@ -1457,6 +1470,7 @@ final class DesktopModel: ObservableObject {
                     review.showingDraft = false
                     draft = ""
                     if proposal == nil { options.plan = false }
+                    excludeSources([])
                     annotations = []
                     checkpointDrafts()
                     for item in tabs.items {
@@ -1766,6 +1780,7 @@ extension DesktopModel {
         savedDrafts[key]?.conversations.removeValue(forKey: id)?.tabs.shutDown()
         restored.conversations[key]?[id] = nil
         projects[visit.url.path]?.forget(id, connection: visit.connection)
+        forgetKnowledge(SidebarChat(url: visit.url, id: id, connection: visit.connection))
         let tab = tabKey(id, project: visit.url.path, connection: visit.connection)
         UserDefaults.standard.removeObject(forKey: tab)
         for suffix in [".goal", ".include", ".hidden"] {
