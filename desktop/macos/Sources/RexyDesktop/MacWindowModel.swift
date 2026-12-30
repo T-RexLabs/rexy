@@ -29,6 +29,7 @@ final class MacWindowModel: AnnotationSurface {
     var controlResult: String?
     @ObservationIgnored private var inspection: Task<Void, Never>?
     var history = SelectionHistory()
+    var needsAccessibility = false
     var issue: String?
     var picking = false {
         didSet { cancelLookup() }
@@ -107,6 +108,7 @@ final class MacWindowModel: AnnotationSurface {
         surfaceID = UUID()
         picking = false
         history = SelectionHistory()
+        needsAccessibility = false
         issue = nil
         if uncertain {
             issue = "Stopped. Check the original window to confirm the final state."
@@ -121,15 +123,13 @@ final class MacWindowModel: AnnotationSurface {
                                MacControl.inspectWindow($0, $1)
                            }) {
         guard !frozen, let source, let frame else { return }
-        guard trusted else {
-            issue = "Allow Rexy in System Settings → Privacy & Security → Accessibility to inspect controls."
-            return
-        }
+        needsAccessibility = !trusted
+        issue = nil
+        guard trusted else { return }
         guard frame.canMatchControls, source.windowID != nil else {
             issue = "Couldn’t identify the window. Choose it again."
             return
         }
-        issue = nil
         controlResult = nil
         inspectingControls = true
         frozen = true
@@ -153,12 +153,12 @@ final class MacWindowModel: AnnotationSurface {
         guard let result, result.generation == source?.generation,
               result.geometry == geometry, result.geometry == latest?.geometry else {
             resume()
-            issue = "Couldn’t verify this window. Check that it’s visible and separate overlapping windows, then inspect again."
+            issue = "Rexy couldn’t match this preview to an accessible window. Inspect again or use Annotate to mark a region."
             return
         }
         guard !result.items.isEmpty else {
             resume()
-            issue = "No supported writable controls found in this window."
+            issue = "No supported controls found. Use Annotate to mark a region."
             return
         }
         observation = result
@@ -193,6 +193,7 @@ final class MacWindowModel: AnnotationSurface {
                     MacControl.snapshot(pid: $0, geometry: $1)
                 }) {
         guard !frozen, let frame, let source else { return }
+        needsAccessibility = false
         frozen = true
         guard trusted, frame.canMatchControls else {
             tool = .region

@@ -68,10 +68,13 @@ final class WindowInspectionTests: XCTestCase {
         emit(.sharing(source()))
         emit(.frame(try sample()))
         model.inspectControls(trusted: false) { _, _ in XCTFail("Untrusted"); return nil }
+        XCTAssertTrue(model.needsAccessibility)
+        XCTAssertTrue(model.active)
         XCTAssertFalse(model.frozen)
         let box = Box(frame: CGRect(x: 20, y: 40, width: 140, height: 24), state: .checkbox(false), available: true)
         model.inspectControls(trusted: true) { WindowInspection(source: $0, geometry: $1, items: [box]) }
         try await waitForResult(model)
+        XCTAssertFalse(model.needsAccessibility)
         let result = try XCTUnwrap(model.observation)
         model.selectControl(box.id)
         XCTAssertEqual(model.selectedItems.first?.summary, "Checkbox · Off · Available")
@@ -86,6 +89,20 @@ final class WindowInspectionTests: XCTestCase {
         XCTAssertNil(model.selectedItems.first)
         XCTAssertFalse(model.frozen)
         XCTAssertTrue(model.active)
+    }
+
+    func testUnsupportedWindowKeepsPreviewForAnnotation() async throws {
+        let model = MacWindowModel(), capture = WindowCapture()
+        model.connect(capture)
+        capture.receive?(.sharing(source()))
+        capture.receive?(.frame(try sample()))
+        model.inspectControls(trusted: true) { WindowInspection(source: $0, geometry: $1, items: []) }
+        try await waitForResult(model)
+        XCTAssertTrue(model.issue?.contains("Annotate") == true)
+        XCTAssertNotNil(model.frame)
+        XCTAssertFalse(model.frozen)
+        XCTAssertNil(model.observation)
+        model.stop()
     }
 
     func testColdAccessibilityTreeRetriesOnlyTheInspection() async throws {
@@ -162,7 +179,7 @@ final class WindowInspectionTests: XCTestCase {
         try await waitForResult(model)
         XCTAssertFalse(model.inspectingControls)
         XCTAssertNil(model.observation)
-        XCTAssertNotNil(model.issue)
+        XCTAssertTrue(model.issue?.contains("Annotate") == true)
         model.inspectControls(trusted: true) { WindowInspection(source: $0, geometry: $1, items: [box]) }
         model.stop()
         await Task.yield()

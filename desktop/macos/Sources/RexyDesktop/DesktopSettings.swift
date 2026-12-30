@@ -111,8 +111,8 @@ struct DesktopSettings: View {
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                     accessibilityGranted = AXIsProcessTrusted()
                 }
-            Button("Open Accessibility Settings") { openPrivacy("Privacy_Accessibility") }
-            Button("Open Screen Recording Settings") { openPrivacy("Privacy_ScreenCapture") }
+            Button("Open Accessibility Settings") { Self.openPrivacy("Privacy_Accessibility") }
+            Button("Open Screen Recording Settings") { Self.openPrivacy("Privacy_ScreenCapture") }
         case "Keyboard Shortcuts":
             Text("⌘ N   New chat       ⌘ K   Search\n⌘ T   New tab      ⇧ ⌘ T   Reopen tab\n⌘ L   Address\nReturn   Send     Shift Return   New line\nV   Move     C   Comment     R   Region\nArrows   Nudge     Shift + arrows   Nudge by 10\nReturn   Add note      Esc   Cancel").lineSpacing(10)
         default:
@@ -127,7 +127,7 @@ struct DesktopSettings: View {
         }
     }
 
-    private func openPrivacy(_ name: String) {
+    static func openPrivacy(_ name: String) {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?" + name) {
             NSWorkspace.shared.open(url)
         }

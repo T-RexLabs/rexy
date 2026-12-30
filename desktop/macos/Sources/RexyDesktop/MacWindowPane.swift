@@ -13,7 +13,9 @@ struct MacWindowPane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let issue = window.issue {
+            if window.needsAccessibility {
+                accessibilityNotice
+            } else if let issue = window.issue {
                 HStack {
                     Text(issue).fixedSize(horizontal: false, vertical: true)
                     Spacer()
@@ -38,9 +40,22 @@ struct MacWindowPane: View {
             } else if !window.choices.isEmpty {
                 windowList
             } else if window.active {
-                ProgressView(window.source == nil ? "Choose an app window…" : "Opening window…")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                Button("Cancel") { window.stop() }.padding()
+                VStack(spacing: 12) {
+                    if window.source == nil, #available(macOS 15.2, *) {
+                        Image(systemName: "macwindow.on.rectangle")
+                            .font(FlightDeck.TypeScale.title)
+                        Text("Choose a window to share")
+                        Text("Switch to the app you want to share. Use the sharing button in its title bar and choose Share This Window.")
+                            .foregroundStyle(FlightDeck.muted)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 340)
+                    } else {
+                        ProgressView(window.source == nil ? "Finding windows…" : "Opening window…")
+                    }
+                    Button("Cancel") { window.stop() }
+                }
+                .padding()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 welcome
             }
@@ -49,6 +64,27 @@ struct MacWindowPane: View {
         .onDisappear {
             if window.inspectingControls { window.resume() }
             if window.active && window.frame == nil { window.stop() }
+        }
+    }
+
+    private var accessibilityNotice: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top) {
+                Text("Allow Rexy to use Accessibility to inspect controls. Your preview can stay open.")
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button { window.needsAccessibility = false } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.plain).help("Dismiss")
+            }
+            Button("Open Accessibility Settings") { DesktopSettings.openPrivacy("Privacy_Accessibility") }
+            Text("If Rexy is already on after a rebuild, remove the old entry and add this copy of Rexy.app.")
+                .font(FlightDeck.TypeScale.caption)
+                .foregroundStyle(FlightDeck.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(12)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if AXIsProcessTrusted() { window.needsAccessibility = false }
         }
     }
 
