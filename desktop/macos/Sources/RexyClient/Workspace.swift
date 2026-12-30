@@ -270,10 +270,17 @@ extension Workspace {
         try await setAccess(.review, in: id)
     }
 
+    public struct ContextUsage: Decodable, Sendable {
+        public let inputTokens: Int?
+        public let memory: Int
+    }
+
+    public func latestContext(_ id: String) async throws -> ContextUsage {
+        try await connection.call("session.context", ["session": id])
+    }
+
     public func contextUsage(_ id: String) async throws -> Int? {
-        struct Usage: Decodable { let inputTokens: Int? }
-        let usage: Usage = try await connection.call("session.context", ["session": id])
-        return usage.inputTokens
+        try await latestContext(id).inputTokens
     }
 }
 
@@ -491,5 +498,24 @@ extension Workspace {
         guard ready.contains(session) else { throw ClientError("Open the conversation first.") }
         return try await connection.call("knowledge.browse",
             Browse(session: session, operation: operation, arguments: arguments))
+    }
+}
+
+extension Workspace {
+    private struct Facts: Encodable {
+        let session: String
+        let action: FactAction
+    }
+
+    public func facts(_ query: FactQuery, in session: String) async throws -> FactPage {
+        guard ready.contains(session) else { throw ClientError("Open the conversation first.") }
+        return try await connection.call("desktop.facts", Facts(session: session, action: FactAction(query)))
+    }
+
+    public func changeFact(_ change: FactChange, in session: String) async throws {
+        struct Receipt: Decodable { let changed: Bool }
+        guard ready.contains(session) else { throw ClientError("Open the conversation first.") }
+        let receipt: Receipt = try await connection.call("desktop.facts", Facts(session: session, action: FactAction(change)))
+        guard receipt.changed else { throw ClientError("Refresh and check this fact.") }
     }
 }

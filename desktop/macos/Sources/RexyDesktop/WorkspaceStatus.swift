@@ -79,7 +79,35 @@ struct WorkspaceStatus: View {
                 .frame(maxWidth: 140, alignment: .leading)
                 .help("\(repo.branch) · \(repo.changed.count) changed paths")
             }
+        }
+        .disabled(model.disconnected || model.busy || model.generating)
+        .menuStyle(.borderlessButton).tint(FlightDeck.muted)
+        .font(FlightDeck.TypeScale.secondary)
+        .confirmationDialog("Switch Git branches?", isPresented: Binding(get: { branch != nil },
+            set: { if !$0 { branch = nil } }), presenting: branch) { name in
+            Button("Switch to " + name) { model.switchBranch(name) }
+        } message: { _ in Text("Git will update files in the working tree. Open source files will reload.") }
+    }
+}
+
+struct RequestUsage: View {
+    @EnvironmentObject private var model: DesktopModel
+
+    var body: some View {
+        HStack(spacing: 8) {
             Spacer(minLength: 0)
+            if model.lastFactCount > 0 {
+                let count = model.lastFactCount
+                let description = count == 1 ? "1 remembered fact" : "\(count) remembered facts"
+                Button {
+                    model.libraryFocus = SearchFocus()
+                    model.factView = .last
+                } label: {
+                    Label(String(count), systemImage: "brain").fixedSize()
+                }.buttonStyle(ControlStyle())
+                    .help("Last request · " + description)
+                    .accessibilityLabel("Review " + description + " from the last request")
+            }
             if let used = model.inputTokens {
                 let usage = used.formatted() + (model.tokenLimit.map { " / " + $0.formatted() } ?? " tokens")
                 ViewThatFits(in: .horizontal) {
@@ -92,11 +120,5 @@ struct WorkspaceStatus: View {
             }
         }
         .disabled(model.disconnected || model.busy || model.generating)
-        .menuStyle(.borderlessButton).tint(FlightDeck.muted)
-        .font(FlightDeck.TypeScale.secondary)
-        .confirmationDialog("Switch Git branches?", isPresented: Binding(get: { branch != nil },
-            set: { if !$0 { branch = nil } }), presenting: branch) { name in
-            Button("Switch to " + name) { model.switchBranch(name) }
-        } message: { _ in Text("Git will update files in the working tree. Open source files will reload.") }
     }
 }

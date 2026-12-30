@@ -35,10 +35,21 @@ struct SearchSheet: View {
     @State var mode: SearchMode
     let archive: Bool
     let open: (Destination) -> Void
+    @State private var showingMemory = false
     @State private var commandQuery = ""
     @State private var initialSearch: ProjectSearch?
 
     var body: some View {
+        // Keep the palette's sheet alive while Accessibility is reading its controls.
+        // Presenting a second sheet during dismissal can cycle the SwiftUI view graph.
+        if showingMemory, let server = model.workspace, let chat = model.activeChat {
+            MemoryView(server: server, chat: chat, tab: .saved)
+        } else {
+            search
+        }
+    }
+
+    private var search: some View {
         Group {
             switch mode {
             case .conversations:
@@ -50,6 +61,10 @@ struct SearchSheet: View {
                 CommandPalette(query: commandQuery) { command in
                     switch command {
                     case .search: mode = .conversations
+                    case .memory:
+                        guard command.info(model).enabled else { return }
+                        model.recordCommand(command)
+                        showingMemory = true
                     case .quickOpen, .findInProject:
                         guard command.info(model).enabled else { return }
                         model.recordCommand(command)

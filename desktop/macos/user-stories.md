@@ -71,14 +71,14 @@ These restore the original knowledge scenarios alongside the saved-copy stories 
 | 138 | Recognize stale material. | Change a note between preview and attachment. Refresh and reselect the passage. Remove access and try again. A draft copy must never change silently. |
 | 139 | Maintain project knowledge. | Save a reply or a decision as a new Markdown note in a writable collection. Check the destination and proposed text before saving. Update a whole note or one section. Reject a draft, recover from concurrent edits and find the decision in another project conversation without granting automatic retrieval. |
 | 140 | Consult authoritative sources across chats. | Enable matching for a registered personal or project note in one project chat. Preview or exclude an excerpt. Follow the sent citation to the exact passage, check for changes and revoke matching. Verify a second chat needs its own opt-in. |
+| 141 | Manage remembered facts. | Save a short fact from a chat without a project or from a project chat. Check its scope, search saved facts, correct a mistake and confirm before forgetting it. Preview matches for a draft. In another chat, check which version the last request included. Verify that changing projects isolates facts and forgetting one leaves earlier requests intact. |
 
 ## Further knowledge and memory work
 
-These scenarios remain planned beyond project note editing.
+These scenarios remain planned beyond remembered facts.
 
 | ID | I want to… | Task |
 | --- | --- | --- |
-| 141 | Manage remembered facts. | Inspect, correct and remove personal or project memories. Verify what is used in the next conversation. |
 | 142 | Manage retained content. | Filter by origin and date, inspect space used and remove an independent copy without losing the original. |
 | 143 | Reuse work from tools. | Save a terminal selection or browser annotation to Library. Find it alongside project files and connected documents with @. |
 

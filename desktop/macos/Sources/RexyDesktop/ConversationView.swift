@@ -115,6 +115,7 @@ struct ConversationView: View {
                     CommandButton(model: model, command: .palette)
                     Divider()
                     CommandButton(model: model, command: .newChat, label: "New Chat")
+                    CommandButton(model: model, command: .memory)
                     Menu("Move to Project") { ProjectChoices() }
                     if !model.offline {
                         Toggle("Suggest Workspace Actions", isOn: $model.suggestActions)
@@ -615,7 +616,8 @@ private struct ConversationComposer: View {
                     .menuStyle(.borderlessButton).tint(FlightDeck.muted)
                     .help(model.hasProject ? "Move conversation to or from a project" : "This chat has no project file access. Choose a project to move it.")
                     if model.hasProject && !model.localDraft { WorkspaceStatus() }
-                    else { Spacer(minLength: 0) }
+                    if model.localDraft { Spacer(minLength: 0) }
+                    else { RequestUsage() }
                 }
                 .lineLimit(1)
                 if bytes >= 3072 {

@@ -84,6 +84,7 @@ struct LibraryView: View {
     @State private var savedOnly = false
     @AppStorage("desktop.libraryGrid") private var grid = false
     @State private var browsingNotes = false
+    @State private var browsingMemory = false
     @State private var managing = false
     @State private var alphabetical = false
     @State private var linked = [LibraryItem]()
@@ -114,7 +115,9 @@ struct LibraryView: View {
 
     var body: some View {
         Group {
-            if browsingNotes {
+            if browsingMemory, let server = model.workspace, let chat = model.activeChat {
+                MemoryView(server: server, chat: chat, tab: .saved, back: { browsingMemory = false })
+            } else if browsingNotes {
                 ProjectNotesView(back: { browsingNotes = false })
             } else {
                 library
@@ -154,6 +157,10 @@ struct LibraryView: View {
             }
             Hairline()
             HStack(spacing: 8) {
+                Button { browsingMemory = true } label: {
+                    Label("Memory", systemImage: "brain")
+                }.buttonStyle(ControlStyle()).help("Manage remembered facts in the current chat’s scope")
+                    .disabled(!order.isEmpty || !DesktopCommand.memory.info(model).enabled)
                 if loading { ProgressView().controlSize(.small) }
                 Text(rows.count == 1 ? "1 item" : "\(rows.count) items")
                 if incomplete { Text("Some items unavailable").foregroundStyle(FlightDeck.warning) }

@@ -188,6 +188,11 @@ struct WorkspaceWindow: View {
         }
         .onChange(of: model.tabs.items.map(\.id) + [model.tabs.active.id]) { model.saveTabs() }
         .onChange(of: model.layout) { model.saveTabs() }
+        .sheet(item: $model.factView, onDismiss: finishLibrary) { tab in
+            if let server = model.workspace, let chat = model.activeChat {
+                MemoryView(server: server, chat: chat, tab: tab).environmentObject(model)
+            }
+        }
         .sheet(isPresented: $model.showingProjectNotes, onDismiss: finishLibrary) {
             ProjectNotesView(requested: model.requestedNote, reply: model.noteReply).environmentObject(model)
         }

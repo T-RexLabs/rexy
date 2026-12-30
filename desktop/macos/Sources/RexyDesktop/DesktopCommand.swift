@@ -9,7 +9,7 @@ enum SearchMode: String, Identifiable {
 // Stable identifiers are the only command history we store. Resolve labels,
 // availability and targets from the live window, including on invocation.
 enum DesktopCommand: String, CaseIterable, Identifiable {
-    case palette, search, library, collections, projectNotes, newChat, rename, move, attach, goal, plan, compose
+    case palette, search, library, collections, memory, projectNotes, newChat, rename, move, attach, goal, plan, compose
     case reconnect, resume, retry, pause
     case openProject, newProject, provider, offline, configuration, files, quickOpen, findInProject, openFile, find, revealFile
     case chatFiles, attachReference, reviewContext, copyContext
@@ -65,6 +65,9 @@ enum DesktopCommand: String, CaseIterable, Identifiable {
         let shift: EventModifiers = [.shift, .command]
         switch self {
         case .palette: return Info(.workspace, "Command Palette", "command", "", .init("p", modifiers: shift))
+        case .memory:
+            return Info(.chat, "Manage Memory", "brain", "remembered facts personal project forget context",
+                        enabled: chat && !model.disconnected && model.workspace != nil)
         case .projectNotes:
             return Info(.project, "Project Notes", "doc.text", "knowledge markdown collections",
                         enabled: project && chat && !model.disconnected)
@@ -190,6 +193,9 @@ extension DesktopModel {
         if remember { recordCommand(command) }
         switch command {
         case .palette: presentSearch(.commands)
+        case .memory:
+            libraryFocus = searchFocus ?? SearchFocus()
+            factView = .saved
         case .projectNotes:
             libraryFocus = searchFocus ?? SearchFocus()
             showingProjectNotes = true

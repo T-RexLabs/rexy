@@ -44,6 +44,14 @@ In a project conversation, open **Library → Project notes** or use **Project N
 
 Desktop reads [user-configured collections scoped to this project](../../docs/rexy.md#named-markdown-knowledge-directories) when loaded by the server, plus the project registration created with the terminal’s `/knowledge init` in the default Rexy state directory. Refresh after registering a project. Reopen the project after changing user configuration. Desktop does not load a project's Lua settings, scan unregistered directories or look up registrations in custom terminal state directories. This feature is unavailable in standalone chats.
 
+### Manage remembered facts
+
+Open **Library → Memory** or choose **Manage Memory** from the conversation menu or command palette. Check the header first. Personal memory applies to chats without a project. Project memory applies to chats in the named project. Each connection has its own local state. Moving a chat does not move its facts. The desktop and terminal use separate state directories by default.
+
+- In **Saved**, add a short fact (up to 4,096 UTF-8 bytes), search, edit or forget it. Shared facts are read-only. Confirming **Forget** stops future retrieval and removes sharing grants. Previous messages and saved requests keep their copies.
+- In **Draft matches**, check which facts match your unsent message. The preview runs locally. Rexy may include matching facts automatically when you send. The configured memory policy controls retrieval and optional capture of messages beginning with `Remember:`. By default, capture is off and up to four facts can match.
+- In **Last request**, inspect the fact versions included in the latest saved model input for this chat. The count beside token usage opens the same view. The input budget can reduce the number of matches. A request already in progress can still contain an older version.
+
 ### Create or update project notes
 
 Use a project chat with **Ask before editing** or **Edit files** and a registered writable collection. The **Ask before editing** option in Project notes changes access for the entire chat after confirmation. A read-only collection stays read-only.

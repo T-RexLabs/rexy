@@ -182,6 +182,8 @@ final class DesktopModel: ObservableObject {
     @Published var showingLibrary = false
     var requestedNote: ConnectedNote?
     var noteReply: String?
+    @Published var factView: FactTab?
+    @Published private(set) var lastFactCount = 0
     @Published var showingProjectNotes = false
     @Published var showingCollections = false
     @Published var knowledge = ChatKnowledge()
@@ -1010,6 +1012,7 @@ final class DesktopModel: ObservableObject {
             takeOver(chat)
         }
         inputTokens = nil
+        lastFactCount = 0
         tokenLimit = nil
         recordHistory()
         refreshGit()
@@ -1085,8 +1088,11 @@ final class DesktopModel: ObservableObject {
                         let refreshed = try? await server.sessions()
                         if !Task.isCancelled, let refreshed { self?.sessions = refreshed }
                         if !Task.isCancelled, self?.offline == false {
-                            let usage = try? await server.contextUsage(id)
-                            if !Task.isCancelled { self?.inputTokens = usage }
+                            let usage = try? await server.latestContext(id)
+                            if !Task.isCancelled {
+                                self?.inputTokens = usage?.inputTokens
+                                self?.lastFactCount = usage?.memory ?? 0
+                            }
                         }
                     }
                     if !page.more {
