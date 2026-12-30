@@ -154,7 +154,12 @@ Use disposable folders, synthetic content and a local page with a stylesheet, a 
 | 146 | Use distinct markers with identical search terms. Ask selected and ask the whole base in separate chats. Compare preview counts, sent sources and answers. Check the previous draft. |
 | 147 | Edit a local note and an imported copy. Undo and redo, navigate away after autosave and inspect the original file. |
 | 148 | Edit a registered test note and change it externally. Confirm refusal, compare latest, merge and verify the saved file on disk. |
-| 149–151 | Planned. Exercise wiki navigation, metadata queries and explicit subtree selection separately. |
+| 149–151, 157 | Create three levels. Move a branch, reject a cycle and follow a link both ways. Test tag and parent filters. Ask one page, then the subtree. Compare the included sources with a sibling, then move the branch and reopen the first chat. |
+| 152 | Open the folder without Rexy. Check UTF-8 Markdown, YAML frontmatter, relative links and assets. Modify a file externally and check reindexing. Preserve unknown fields, malformed YAML and plain Markdown. |
+| 153 | Restore only the portable files on a different path. Check page IDs, hierarchy, content, asset bytes and search results. Report missing originals or broken links. Verify no absolute paths, private chat history, credentials or grants in generated metadata. |
+| 154 | Planned. Compare Library and tool results for the same scope and filters across multiple result pages. Include a tag in prose only, a matching sibling and a matching excluded page. Revoke access between search and read. Check direct ID access and stale revisions. |
+| 155 | Planned. Inspect tool calls for a metadata-only query and a section read. Check that counts and summaries cover only accessible pages. Follow a link outside the selection and confirm access stays restricted. |
+| 156 | Start with the existing JSON store. Simulate an interrupted conversion, duplicate IDs and a changed source. Ensure retries are safe, shared pages remain shared, and rollback leaves the original store intact. |
 
 ## Record the result
 

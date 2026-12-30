@@ -83,9 +83,9 @@ These restore the original knowledge scenarios alongside the saved-copy stories 
 | 147 | Write in my Library. | Create a note inside a base, edit it and undo typing. Switch documents, reopen and restart. Check the saved content and membership. Change a saved copy without altering the original conversation. |
 | 148 | Protect my work. | Change a project note externally while editing. Save, compare the latest text and recover the draft. Revoke access and try again. Never overwrite another revision silently or increase agent permissions. |
 
-## Further knowledge and memory work
+## Portable knowledge bases and planned extensions
 
-These scenarios remain planned beyond remembered facts.
+See the [portable format and query contract](knowledge-contract.md). Agent queries and tool registration remain future work.
 
 | ID | I want to… | Task |
 | --- | --- | --- |
@@ -94,6 +94,12 @@ These scenarios remain planned beyond remembered facts.
 | 149 | Navigate a wiki inside a knowledge base. | Create a page, a child and a grandchild. Navigate with breadcrumbs and child links. Rename and move the parent without breaking references. Reject cycles. Show missing parents and duplicate identifiers. Keep project navigation unchanged. |
 | 150 | Find pages by metadata. | Filter Markdown pages by two tags and a parent. Check exact tag matches against plain prose. Preserve unknown YAML fields and keep ordinary Markdown readable. Handle malformed frontmatter without rewriting the file. |
 | 151 | Control what a page contributes. | Ask about one page, then explicitly include its descendants. Check that unrelated siblings, private metadata and sources outside the base stay out of the request. Opening a page or following a link leaves retrieval permissions unchanged. |
+| 152 | Use my knowledge outside Rexy. | Open the knowledge folder in another editor. Read a Markdown page, follow a relative link and open an image. Change a tag and a paragraph outside Rexy. Reopen the base and find both edits. Keep existing plain Markdown usable without converting it. |
+| 153 | Back up and restore a base. | Copy a base to another location and restore it in a fresh profile with no Rexy database. Recover the page tree, tags, attachments and links. Rebuild search locally. Verify that chat permissions and credentials do not travel with the files. |
+| 154 | Use the same filters in chat and Library. | Select a base and find published pages tagged both runtime and agents under Architecture. Ask Rexy for the same set. Compare page identities and citations. Remove a source from chat access and repeat with a direct request for its ID. |
+| 155 | Explore a base before reading entire pages. | Ask which tags and child pages exist under a section. Inspect one matching paragraph with its source. Verify that the tag counts, titles, snippets and links reveal nothing about excluded pages. |
+| 156 | Move existing work into portable storage safely. | Convert a base with a shared note, a duplicate title and an image. Interrupt the conversion and restart. Verify every original, reference and membership before switching storage. Restore the original version if verification fails. |
+| 157 | Change the structure without changing access. | Move a branch and inspect its old and new parent. Open a backlink and return to the same page. Confirm that existing chats retain their selected sources. |
 
 ## Show and discuss
 

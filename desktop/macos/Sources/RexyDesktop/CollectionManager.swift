@@ -11,11 +11,22 @@ final class LibraryLocation: ObservableObject {
     @Published var page = LibraryPage.all
     @Published var base: UUID?
     @Published var document: String?
+    private var trail = [String]()
+    func follow(_ item: LibraryItem) {
+        if let document, document != item.id { trail.append(document) }
+        document = item.id
+    }
+
+    func back() { document = trail.popLast() }
+
     @Published var anchor: String?
     @Published var query = ""
     @Published var project: String?
     @Published var kind: LibraryItem.Kind?
     @Published var filter: UUID?
+    @Published var tags = Set<String>()
+    @Published var under: UUID?
+    @Published var status: String?
     @Published var savedOnly = false
     @Published var sort = LibrarySort.recent
     @Published var adding = false
@@ -25,6 +36,9 @@ final class LibraryLocation: ObservableObject {
     init(connection: String = "") { self.connection = connection }
 
     func clearFilters() {
+        tags = []
+        status = nil
+        under = nil
         query = ""
         project = nil
         kind = nil
@@ -35,6 +49,7 @@ final class LibraryLocation: ObservableObject {
     func open(_ page: LibraryPage, base: UUID? = nil) {
         self.page = page
         self.base = base
+        trail = []
         document = nil
         anchor = nil
         adding = false
@@ -43,9 +58,13 @@ final class LibraryLocation: ObservableObject {
         clearFilters()
     }
 
-    func results(_ items: [LibraryItem], groups: [KnowledgeCollection]) -> [LibraryItem] {
+    func results(_ items: [LibraryItem], groups: [KnowledgeCollection], tree: PageTree? = nil) -> [LibraryItem] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let group = groups.first { $0.id == (base ?? filter) }
+        let branch = under.map { parent in
+            let scope = tree ?? PageTree(items.filter { group?.contains($0) == true })
+            return scope.branch(parent).subtracting([parent])
+        }
         let rows = items.filter { item in
             if base != nil || filter != nil {
                 guard let group else { return false }
@@ -53,6 +72,11 @@ final class LibraryLocation: ObservableObject {
                     guard item.saved != nil && !group.contains(item) else { return false }
                 } else if !group.contains(item) { return false }
             }
+            if let branch {
+                guard let id = item.page?.id, branch.contains(id) else { return false }
+            }
+            if let status, item.page?.status.lowercased() != status.lowercased() { return false }
+            if !tags.isEmpty, !tags.isSubset(of: Set(item.page?.tags.map { $0.lowercased() } ?? [])) { return false }
             return (!notesOnly || item.isNote) && (!savedOnly || item.saved != nil)
                 && (project == nil || project == item.project) && (kind == nil || kind == item.kind)
                 && item.matches(term)
@@ -74,6 +98,7 @@ struct BaseControls: View {
     let group: KnowledgeCollection
     @ObservedObject var location: LibraryLocation
     let available: Set<String>
+    let backup: () -> Void
     let rename: () -> Void
     let remove: () -> Void
 
@@ -112,6 +137,7 @@ struct BaseControls: View {
                         }
                         Divider()
                     }
+                    Button("Back up base…", action: backup)
                     Button("Rename…", action: rename)
                     Button("Delete knowledge base…", role: .destructive, action: remove)
                 } label: { Image(systemName: "ellipsis") }

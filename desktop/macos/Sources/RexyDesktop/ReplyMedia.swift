@@ -25,10 +25,16 @@ enum ReplyLinks {
     private static let bare = try? NSRegularExpression(
         pattern: #"(?<![\w/@:])(?:https?://[^\s<>"`]+|(?:[\w.-]+/)*[\w-]+\.[\w-]+(?::\d+|#L\d+)?)(?![\w/])"#)
 
-    static func decorate(_ part: inout AttributedString, root: URL?, projectLinks: Bool) {
+    static func decorate(_ part: inout AttributedString, root: URL?, projectLinks: Bool, pageLinks: Bool = false) {
         let original = part
         for run in original.runs {
             if let link = run.link {
+                if pageLinks, let match = link.relativeString.wholeMatch(of: #/(?:\.\/)?([a-fA-F0-9-]{36})\.md(?:#.*)?/#),
+                   let id = UUID(uuidString: String(match.1)) {
+                    part[run.range].link = URL(string: "rexy-page:/" + id.uuidString)
+                    part[run.range].underlineStyle = .single
+                    continue
+                }
                 let routed = route(link.relativeString, root: root, projectLinks: projectLinks)
                 part[run.range].link = routed
                 if routed != nil { part[run.range].underlineStyle = .single }

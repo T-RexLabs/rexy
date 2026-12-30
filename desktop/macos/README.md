@@ -92,6 +92,18 @@ Rexy matches words in the draft against saved text locally. It skips common Engl
 
 Removing a member or deleting a collection keeps the saved items. Deleting a saved copy removes it from its collections. Turning off retrieval stops new excerpts. Previously sent text stays in conversation history and may still inform replies.
 
+### Organize and back up knowledge
+
+Open a page in a base. **Add subpage** creates a child. **Properties** changes the parent, tags, status or description. Choose **No parent** to move a page to the top level. A shared page has one parent across bases. **Filter** combines all selected tags, status and descendants of a parent. **Under** excludes the parent itself.
+
+Use **Copy Markdown link** in the item menu and paste it into another page. Follow the link or use **Backlinks** to return. **Ask → This page** and **Ask → Page and subpages** start a chat with a fixed set of eligible text sources. New children do not join an existing selection automatically. The excerpt limits above still apply.
+
+- Use **Show in Finder** to edit the managed Markdown file. Keep its filename and ID. Use **Refresh Library** to read outside edits. Import a plain Markdown file to create a managed copy. The original stays in place.
+- Choose **Back up base…** in the base menu. Choose a destination and open the new folder's `index.md`. Copy the whole folder to keep links and images together. Backups contain the page text and authored metadata, including custom fields. Check them before sharing. PDF and Office imports include the extracted text only.
+- Open **Knowledge bases → Restore base…** and select the folder containing `index.md`. Rexy gives the restored base a new identity and no chat access. Identical pages already in Library remain shared. A conflicting page ID stops the restore and leaves the existing copy intact.
+
+See the [file format and query contract](knowledge-contract.md) for identity and migration rules.
+
 ### Use a terminal beside chat
 
 Choose **Terminal** in the workspace picker or **New Terminal Tab** in the command palette. Each tab starts a local login shell in the project folder or, for a standalone chat, your home folder. Your commands run with your Mac account permissions, even when Rexy has read-only project access.

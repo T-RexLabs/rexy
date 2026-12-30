@@ -45,6 +45,11 @@ struct LibraryDetail: View {
     let onStage: (FileSnapshot) -> Void
     let onAttach: (FileSnapshot) -> Void
     var leave: (() -> Void)?
+    var navigation: PageNavigation?
+    var edit: (() -> Void)?
+    var groups = [KnowledgeCollection]()
+    var membership: ((KnowledgeCollection, Bool) -> Void)?
+    var openPage: ((UUID) -> Void)? = nil
     @State private var file: FileSnapshot?
     @State private var image: String?
     @State private var error: String?
@@ -58,18 +63,40 @@ struct LibraryDetail: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Label(item.name, systemImage: item.kind.symbol)
-                    .font(FlightDeck.TypeScale.title).lineLimit(2).truncationMode(.middle)
-                Spacer()
+            HStack(alignment: .top) {
+                if let navigation { navigation }
+                else {
+                    Label(item.name, systemImage: item.kind.symbol)
+                        .font(FlightDeck.TypeScale.title).lineLimit(2).truncationMode(.middle)
+                    Spacer()
+                    if let edit, item.saved != nil && item.kind != .image {
+                        Button("Edit", action: edit).buttonStyle(ControlStyle()).disabled(selecting)
+                    }
+                }
                 if item.saved == nil {
                     Button { saving = true } label: { Image(systemName: "bookmark") }
                         .iconControl("Save a copy to Library").disabled(file == nil)
                 }
                 Menu {
+                    if let membership, item.saved != nil {
+                        Menu("Knowledge bases") {
+                            ForEach(groups) { group in
+                                Toggle(group.name, isOn: Binding(get: { group.contains(item) },
+                                    set: { membership(group, $0) }))
+                            }
+                        }.disabled(groups.isEmpty)
+                    }
+                    if let page = item.page {
+                        Button("Show in Finder") {
+                            if let store = try? model.libraryStore() {
+                                NSWorkspace.shared.activateFileViewerSelecting([store.pages.appendingPathComponent(page.filename)])
+                            }
+                        }
+                        if let link = item.pageLink { Button("Copy Markdown link") { copy(link) } }
+                    }
                     Button("Copy reference") { copy(item.locator) }
                     if item.kind != .image { Button("Copy text") { copy(item.text) } }
-                    Button("Export…") { export() }.disabled(file == nil)
+                    Button("Export…") { export() }.disabled(file == nil && (item.page == nil || item.kind == .image))
                     if item.saved != nil {
                         Divider()
                         Button(item.isNote ? "Delete note…" : "Delete saved copy…", role: .destructive) { deleting = true }
@@ -78,27 +105,35 @@ struct LibraryDetail: View {
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                     .accessibilityLabel("Library item actions")
             }
-            HStack {
-                Text(item.isNote ? "On this Mac" : item.saved == nil ? "Linked" : "Saved copy").foregroundStyle(FlightDeck.muted)
-                Text("·")
-                if item.isNote {
-                    Text(item.project == "No project" ? "Library note" : item.project + " · Library note")
-                } else if item.origin.hasPrefix("import/") {
-                    Text(item.kind == .image ? "Imported image" : "Imported text")
-                } else if origin != nil {
-                    Button {
-                        if let leave { leave() } else { dismiss() }
-                        model.revealLibrarySource(item)
-                    } label: {
-                        Label(item.conversation, systemImage: "arrow.up.forward").lineLimit(1)
-                    }.buttonStyle(ControlStyle()).foregroundStyle(FlightDeck.inlineCode)
-                        .help("Open original message")
-                } else {
-                    Text("Original chat unavailable").foregroundStyle(FlightDeck.muted)
-                }
-                Spacer()
-                if copied { Text("Copied").foregroundStyle(FlightDeck.success) }
-            }.font(FlightDeck.TypeScale.secondary)
+            if navigation == nil || !item.isNote || item.page?.description.isEmpty == false || copied {
+                HStack {
+                    if navigation != nil && item.isNote {
+                        if let description = item.page?.description, !description.isEmpty {
+                            Text(verbatim: description).lineLimit(2)
+                        }
+                    } else {
+                        Text(item.isNote ? "On this Mac" : item.saved == nil ? "Linked" : "Saved copy").foregroundStyle(FlightDeck.muted)
+                        Text("·")
+                        if item.isNote {
+                            Text(item.project == "No project" ? "Library note" : item.project + " · Library note")
+                        } else if item.origin.hasPrefix("import/") {
+                            Text(item.kind == .image ? "Imported image" : "Imported text")
+                        } else if origin != nil {
+                            Button {
+                                if let leave { leave() } else { dismiss() }
+                                model.revealLibrarySource(item)
+                            } label: {
+                                Label(item.conversation, systemImage: "arrow.up.forward").lineLimit(1)
+                            }.buttonStyle(ControlStyle()).foregroundStyle(FlightDeck.inlineCode)
+                                .help("Open original message")
+                        } else {
+                            Text("Original chat unavailable").foregroundStyle(FlightDeck.muted)
+                        }
+                    }
+                    Spacer()
+                    if copied { Text("Copied").foregroundStyle(FlightDeck.success) }
+                }.font(FlightDeck.TypeScale.secondary)
+            }
             Hairline()
             if let error { Text(error).foregroundStyle(FlightDeck.error) }
             if item.kind != .image && item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -113,7 +148,7 @@ struct LibraryDetail: View {
                         if let document, file.options.count <= 1 || leave != nil {
                             VStack(alignment: .leading, spacing: fonts.size) {
                                 ReplyBlocks(document: document, fonts: fonts, model: model,
-                                            sequence: 0, allowReview: false, reading: true, library: true)
+                                            sequence: 0, allowReview: false, reading: true, library: true, openPage: openPage)
                                     .equatable()
                             }
                             .textSelection(.enabled).font(fonts.body).lineSpacing(fonts.lineSpacing)
@@ -168,8 +203,8 @@ struct LibraryDetail: View {
                     bitmap = preview
                 }
                 file = snapshot
-                if item.isNote || [.reply, .section, .diagram].contains(item.kind) {
-                    document = ReplyDocument(text: item.text, fonts: fonts, project: nil)
+                if item.page != nil && item.kind == .document || item.isNote || [.reply, .section, .diagram].contains(item.kind) {
+                    document = ReplyDocument(text: item.text, fonts: fonts, project: nil, pageLinks: navigation != nil)
                 }
             } catch { self.error = error.localizedDescription }
         }
@@ -184,6 +219,22 @@ struct LibraryDetail: View {
         let panel = NSSavePanel()
         var data = Data(item.text.utf8)
         var suffix = item.kind == .code || item.kind == .document ? ".txt" : ".md"
+        if let page = item.page, item.kind != .image {
+            do {
+                let store = try model.libraryStore()
+                guard store.entry(item.digest)?.page == page else {
+                    throw ClientError("This page changed. Refresh Library before exporting.")
+                }
+                data = try LibraryStore.read(store.pages.appendingPathComponent(page.filename))
+                guard try MarkdownPage(data).revision == page.revision else {
+                    throw ClientError("This page changed during export.")
+                }
+                suffix = ".md"
+            } catch {
+                self.error = error.localizedDescription
+                return
+            }
+        }
         if let image, let comma = image.firstIndex(of: ",") {
             guard let bytes = Data(base64Encoded: String(image[image.index(after: comma)...])) else {
                 error = "Image data unavailable."
@@ -192,7 +243,8 @@ struct LibraryDetail: View {
             data = bytes
             suffix = image.hasPrefix("data:image/jpeg") ? ".jpg" : image.hasPrefix("data:image/webp") ? ".webp" : ".png"
         }
-        panel.nameFieldStringValue = item.name.replacingOccurrences(of: "/", with: "-") + suffix
+        let name = item.name.replacingOccurrences(of: "/", with: "-")
+        panel.nameFieldStringValue = name.lowercased().hasSuffix(suffix) ? name : name + suffix
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do { try data.write(to: url, options: .atomic) }
         catch { self.error = error.localizedDescription }

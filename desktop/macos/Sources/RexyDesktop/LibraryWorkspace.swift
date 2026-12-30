@@ -7,11 +7,13 @@ struct LibraryWorkspace: View {
     let headerHeight: CGFloat
     let inset: CGFloat
     @AppStorage("desktop.libraryCards") private var grid = false
+    @State private var tree = PageTree([])
     @State private var saved = [LibraryItem]()
     @State private var linked = [LibraryItem]()
     @State private var groups = [KnowledgeCollection]()
     @State private var origins = [String: SidebarChat]()
     @State private var editing: LibraryItem?
+    @State private var properties: LibraryItem?
     @State private var naming: KnowledgeCollection?
     @State private var deleting = false
     @State private var loading = true
@@ -29,6 +31,8 @@ struct LibraryWorkspace: View {
         return saved + linked.filter { !ids.contains($0.id) }
     }
     private var document: LibraryItem? { items.first { $0.id == location.document } }
+
+    private var members: [LibraryItem] { saved.filter { base?.contains($0) == true } }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -81,6 +85,17 @@ struct LibraryWorkspace: View {
         .onChange(of: location.page) { old, page in
             if old == .project || page == .all { revision = UUID() }
         }
+        .onChange(of: location.base) { _, value in
+            tree = PageTree(members)
+            if value != nil { revision = UUID() }
+        }
+        .sheet(item: $properties) { item in
+            if let page = item.page {
+                PagePropertiesEditor(item: item, tree: tree, page: page) { changes in
+                    remember(try model.libraryStore().update(item, title: item.name, text: item.text, properties: changes))
+                }
+            }
+        }
         .sheet(item: $naming) { group in
             CollectionNameEditor(group: group) { changed in
                 try update(changed)
@@ -108,7 +123,7 @@ struct LibraryWorkspace: View {
                 Button {
                     if location.document != nil {
                         editing = nil
-                        location.document = nil
+                        location.back()
                     } else if location.adding {
                         location.adding = false
                         location.clearFilters()
@@ -129,11 +144,12 @@ struct LibraryWorkspace: View {
             }
             if location.document == nil && location.page != .project && !location.adding {
                 if location.page == .bases && base == nil {
+                    Button("Restore base…", action: restore).disabled(!loaded || importing)
                     Button("New base") { naming = KnowledgeCollection(name: "") }.disabled(!loaded)
                 } else {
                     Button("Import…", action: importSource).disabled(!loaded || importing)
                         .help("Import a local text copy or image")
-                    Button(action: create) { Label("New note", systemImage: "plus") }.disabled(!loaded)
+                    Button(action: { create() }) { Label("New note", systemImage: "plus") }.disabled(!loaded)
                 }
             }
             Button { model.showingLibrary = false } label: {
@@ -191,13 +207,19 @@ struct LibraryWorkspace: View {
     }
 
     private var catalog: some View {
-        let rows = location.results(items, groups: groups)
+        let rows = location.results(items, groups: groups, tree: tree)
         return VStack(spacing: 12) {
             if let base {
                 let members = saved.filter { base.contains($0) }
                 let available = Set(members.filter { $0.kind != .image && !$0.text.isEmpty }.map(\.digest))
                 BaseControls(group: base, location: location, available: available,
-                             rename: { naming = base }, remove: { deleting = true })
+                             backup: { backup(base) }, rename: { naming = base }, remove: { deleting = true })
+                if !location.adding {
+                    let problems = tree.issues
+                    if !problems.isEmpty {
+                        Text(problems.sorted().joined(separator: " · ")).foregroundStyle(FlightDeck.warning)
+                    }
+                }
                 if members.count < base.members.count {
                     Text("\(base.members.count - members.count) sources unavailable").foregroundStyle(FlightDeck.warning)
                 }
@@ -222,9 +244,10 @@ struct LibraryWorkspace: View {
             Hairline()
             HStack {
                 Text(rows.count == 1 ? "1 item" : "\(rows.count) items")
-                if incomplete { Text("Some items unavailable").foregroundStyle(FlightDeck.warning) }
+                if incomplete { Text("Check unavailable pages for duplicate IDs or invalid YAML").foregroundStyle(FlightDeck.warning) }
                 Spacer()
-                if location.filter != nil || location.kind != nil || location.project != nil || location.savedOnly {
+                if location.filter != nil || location.kind != nil || location.project != nil || location.savedOnly
+                    || !location.tags.isEmpty || location.status != nil || location.under != nil {
                     Button("Reset filters") { location.clearFilters() }.buttonStyle(ControlStyle())
                 }
                 if !location.selection.isEmpty {
@@ -247,6 +270,7 @@ struct LibraryWorkspace: View {
                 Text("All types").tag(LibraryItem.Kind?.none)
                 ForEach(LibraryItem.Kind.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
             }.labelsHidden().frame(maxWidth: 125)
+            if base != nil && !location.adding { PageFilters(location: location, members: members) }
             if base == nil {
                 Picker("Knowledge base", selection: $location.filter) {
                     Text("All bases").tag(UUID?.none)
@@ -267,6 +291,17 @@ struct LibraryWorkspace: View {
         }.padding(.horizontal, 22)
     }
 
+    private func subtitle(_ item: LibraryItem) -> String {
+        if let page = item.page, tree.pages[page.id] != nil {
+            let path = tree.ancestors(page.id).map(\.name)
+            if !path.isEmpty { return path.joined(separator: " / ") }
+            if page.parent != nil { return "Parent unavailable" }
+            let count = tree.subpages(page.id).count
+            if count > 0 { return count == 1 ? "1 subpage" : "\(count) subpages" }
+        }
+        return item.isNote ? "Library note" : item.project + (item.saved == nil ? " · Linked" : " · Saved")
+    }
+
     private func row(_ item: LibraryItem) -> some View {
         HStack(spacing: 8) {
             if base != nil && !location.adding && item.kind != .image && !item.text.isEmpty {
@@ -284,7 +319,7 @@ struct LibraryWorkspace: View {
                         Image(systemName: item.kind.symbol).foregroundStyle(FlightDeck.inlineCode)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(verbatim: item.name).lineLimit(1).truncationMode(.middle)
-                            Text(verbatim: item.isNote ? "Library note" : item.project + (item.saved == nil ? " · Linked" : " · Saved"))
+                            Text(verbatim: subtitle(item))
                                 .font(FlightDeck.TypeScale.secondary).lineLimit(1).foregroundStyle(FlightDeck.muted)
                         }
                         Spacer()
@@ -307,33 +342,69 @@ struct LibraryWorkspace: View {
         }.padding(12).background(grid ? FlightDeck.field : .clear, in: RoundedRectangle(cornerRadius: 10))
     }
 
+    private func pageNavigation(_ item: LibraryItem) -> PageNavigation? {
+        guard let base, let page = item.page, base.contains(item) else { return nil }
+        return PageNavigation(tree: tree, item: item, page: page, base: base, follow: location.follow,
+                              create: { create(parent: page.id) }, properties: { properties = item },
+                              edit: { edit(item) }, selecting: !order.isEmpty)
+    }
+
     private func detail(_ item: LibraryItem) -> some View {
-        VStack(spacing: 0) {
-            HStack {
-                if item.saved != nil && item.kind != .image {
-                    Button("Edit") { edit(item) }.disabled(!order.isEmpty)
-                }
-                if item.saved != nil {
-                    Menu("Knowledge bases") {
-                        ForEach(groups) { group in
-                            Toggle(group.name, isOn: Binding(get: { group.contains(item) }, set: {
-                                membership(item, in: group, include: $0)
-                            }))
-                        }
-                    }.fixedSize().disabled(groups.isEmpty)
-                }
-                Spacer()
-            }.padding(.horizontal, 22).padding(.vertical, 8)
-            LibraryDetail(item: item, origin: origins[item.origin], stagedFile: staged[item.id],
-                          selecting: !order.isEmpty, destination: model.activeChat, onSave: remember,
-                          onDelete: { remove(item) }, onStage: { stage(item, file: $0) },
-                          onAttach: { attach([$0]) }, leave: { model.showingLibrary = false })
-                .id(item.id)
-        }
+        LibraryDetail(item: item, origin: origins[item.origin], stagedFile: staged[item.id],
+                      selecting: !order.isEmpty, destination: model.activeChat, onSave: remember,
+                      onDelete: { remove(item) }, onStage: { stage(item, file: $0) },
+                      onAttach: { attach([$0]) }, leave: { model.showingLibrary = false },
+                      navigation: pageNavigation(item), edit: { edit(item) }, groups: groups,
+                      membership: { group, include in membership(item, in: group, include: include) },
+                      openPage: { id in
+                          if let target = tree.pages[id] { location.follow(target) }
+                          else { failure = "This page is unavailable in this base." }
+                      })
+            .id(item.id + (item.page?.revision ?? ""))
     }
 
     private func edit(_ item: LibraryItem) {
         editing = item
+    }
+
+    private func backup(_ base: KnowledgeCollection) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Back up here"
+        panel.message = "Create a new folder of Markdown pages and saved images. Imported documents contain extracted text only."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let name = base.name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        let destination = url.appendingPathComponent("Backup - " + name + " - " + String(UUID().uuidString.prefix(6)))
+        importing = true
+        Task {
+            defer { importing = false }
+            do {
+                let store = try model.libraryStore()
+                try await Task.detached { try store.backup(base, to: destination) }.value
+                NSWorkspace.shared.activateFileViewerSelecting([destination])
+            } catch { failure = error.localizedDescription }
+        }
+    }
+
+    private func restore() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.message = "Choose the backup folder containing index.md. This creates a separate base without chat access."
+        panel.prompt = "Restore"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        importing = true
+        Task {
+            defer { importing = false }
+            do {
+                let store = try model.libraryStore()
+                let restored = try await Task.detached { try store.restore(from: url) }.value
+                location.open(.bases, base: restored.id)
+                revision = UUID()
+            } catch { failure = error.localizedDescription }
+        }
     }
 
     private func importSource() {
@@ -352,8 +423,7 @@ struct LibraryWorkspace: View {
                 guard connection == model.connectionKey, model.showingLibrary,
                       location.page == page, location.document == nil, editing == nil,
                       (base ?? groups.first(where: { $0.id == location.filter })) == destination else { return }
-                let item = try LibraryItem.imported(file)
-                let copy = try model.libraryStore().save(item, image: file.fixed?.image)
+                let copy = try model.libraryStore().importFile(file)
                 remember(copy)
                 location.clearFilters()
                 location.notesOnly = false
@@ -362,9 +432,12 @@ struct LibraryWorkspace: View {
         }
     }
 
-    private func create() {
+    private func create(parent: UUID? = nil) {
         do {
-            let item = try model.libraryStore().save(.note("Untitled"), image: nil)
+            var note = LibraryItem.note("Untitled")
+            note.page = PageProperties(parent: parent)
+            let item = try model.libraryStore().save(note, image: nil)
+            if parent != nil { location.follow(item) }
             remember(item)
             if let group = base ?? groups.first(where: { $0.id == location.filter }) {
                 membership(item, in: group, include: true)
@@ -377,6 +450,7 @@ struct LibraryWorkspace: View {
     private func remember(_ item: LibraryItem) {
         saved.removeAll { $0.id == item.id }
         saved.insert(item, at: 0)
+        tree = PageTree(members)
         location.document = item.id
         if let chat = model.activeChat, !model.enabledCollections(in: chat).isEmpty {
             model.refreshKnowledge()
@@ -404,6 +478,7 @@ struct LibraryWorkspace: View {
         guard try store.collections() == groups else { throw ClientError("Knowledge bases changed. Refresh Library.") }
         try store.writeCollections(next)
         groups = next
+        tree = PageTree(members)
         model.refreshKnowledge()
     }
 
@@ -412,12 +487,13 @@ struct LibraryWorkspace: View {
             let store = try model.libraryStore()
             try store.delete(item)
             saved.removeAll { $0.id == item.id }
-            location.document = nil
+            location.back()
             location.selection.remove(item.digest)
             staged[item.id] = nil
             order.removeAll { $0 == item.id }
             model.refreshKnowledge()
             groups = try store.collections()
+            tree = PageTree(members)
         } catch { failure = error.localizedDescription }
     }
 
@@ -450,10 +526,15 @@ struct LibraryWorkspace: View {
             guard !Task.isCancelled else { return }
             groups = catalog
             saved = entries.items
+            tree = PageTree(members)
+            model.refreshKnowledge()
             loaded = true
             incomplete = entries.incomplete
         } catch { failure = error.localizedDescription }
-        guard location.page == .all else { return }
+        if location.page != .all {
+            if document == nil { location.document = nil }
+            return
+        }
         linked = []
         for source in sources {
             if Task.isCancelled { return }

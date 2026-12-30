@@ -39,14 +39,14 @@ final class ReplyDocument {
     private(set) var formatted = [String: AttributedString]()
     let project: URL?
 
-    init(text: String, fonts: FlightDeck.TypeScale.Conversation, project: URL?, streaming: Bool = false) {
+    init(text: String, fonts: FlightDeck.TypeScale.Conversation, project: URL?, streaming: Bool = false, pageLinks: Bool = false) {
         self.project = project
         longReply = !streaming && text.utf8.count >= 900
         let sections = text.components(separatedBy: "```")
         var seen = Set<URL>()
         func prepare(_ value: String) {
             if formatted[value] != nil { return }
-            let part = AssistantText.render(value, fonts: fonts, projectLinks: project != nil, root: project)
+            let part = AssistantText.render(value, fonts: fonts, projectLinks: project != nil, root: project, pageLinks: pageLinks)
             formatted[value] = part
             guard !streaming else { return }
             for run in part.runs {

@@ -237,7 +237,7 @@ struct AssistantText: View {
         }
     }
 
-    static func render(_ text: String, fonts: FlightDeck.TypeScale.Conversation, projectLinks: Bool = true, root: URL? = nil) -> AttributedString {
+    static func render(_ text: String, fonts: FlightDeck.TypeScale.Conversation, projectLinks: Bool = true, root: URL? = nil, pageLinks: Bool = false) -> AttributedString {
         var result = AttributedString()
         for (index, line) in text.components(separatedBy: "\n").enumerated() {
             if index > 0 { result += AttributedString("\n") }
@@ -246,7 +246,7 @@ struct AssistantText: View {
             if body.hasPrefix("- ") || body.hasPrefix("* ") { body = "•  " + body.dropFirst(2) }
             var part = (try? AttributedString(markdown: body,
                 options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(body)
-            ReplyLinks.decorate(&part, root: root, projectLinks: projectLinks)
+            ReplyLinks.decorate(&part, root: root, projectLinks: projectLinks, pageLinks: pageLinks)
             if let heading { part.font = fonts.heading(level: heading) }
             for run in part.runs where run.inlinePresentationIntent?.contains(.code) == true {
                 let value = String(part[run.range].characters)
@@ -278,6 +278,7 @@ struct ReplyBlocks: View, Equatable {
     let allowReview: Bool
     var reading = false
     var library = false
+    var openPage: ((UUID) -> Void)? = nil
     var navigation: ReplyNavigation?
     var selectedHeading: Int?
 
@@ -411,6 +412,10 @@ struct ReplyBlocks: View, Equatable {
             Text(rendered)
                 .tint(FlightDeck.inlineCode)
                 .environment(\.openURL, OpenURLAction { url in
+                    if library, url.scheme == "rexy-page", let id = UUID(uuidString: url.lastPathComponent) {
+                        openPage?(id)
+                        return .handled
+                    }
                     model.follow(url)
                     return .handled
                 })
