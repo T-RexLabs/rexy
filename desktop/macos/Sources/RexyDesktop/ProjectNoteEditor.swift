@@ -16,7 +16,7 @@ struct NoteDraft: Identifiable {
     var creating: Bool { revision == nil }
     var target: String { name + "/" + path + (section.map { " · " + $0 } ?? "") }
     // A selected range may own the blank lines before the next heading.
-    // Restore these before review so Apply writes exactly what was reviewed.
+    // Keep the separator when editing one section.
     var replacement: String {
         guard selector != nil else { return content }
         let ending = String(original.reversed().prefix(while: { $0.isNewline }).reversed())
@@ -72,11 +72,10 @@ struct NoteComparison {
 
 struct ProjectNoteEditor: View {
     @EnvironmentObject private var model: DesktopModel
-    @Environment(\.dismiss) private var dismiss
     let chat: SidebarChat
     let workspace: Workspace
     @State var draft: NoteDraft
-    let saved: (String) -> Void
+    let saved: (String?) -> Void
     @State private var reviewing = false
     @State private var processing = false
     @State private var failure: String?
@@ -87,7 +86,7 @@ struct ProjectNoteEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Label(reviewing ? "Review note" : draft.creating ? "New note" : "Edit note",
+                Label(reviewing ? "Compare changes" : draft.creating ? "New note" : "Edit note",
                       systemImage: "doc.text").font(FlightDeck.TypeScale.title)
                 Spacer()
                 Text(model.projectName).foregroundStyle(FlightDeck.muted)
@@ -102,7 +101,7 @@ struct ProjectNoteEditor: View {
                 Text(verbatim: draft.target).textSelection(.enabled).font(FlightDeck.TypeScale.heading)
             }
             if reviewing {
-                let comparison = NoteComparison(draft.original, draft.content)
+                let comparison = NoteComparison(draft.original, draft.replacement)
                 HStack(spacing: 12) {
                     if !draft.creating {
                         panel("Current", lines: comparison.current, marks: comparison.removed, removing: true)
@@ -120,43 +119,42 @@ struct ProjectNoteEditor: View {
                 Text(message).foregroundStyle(failure == nil ? FlightDeck.muted : FlightDeck.warning)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                Text(reviewing ? "Saving writes to this collection. Matching stays off for the new version." :
-                        "Review your changes before writing to the collection.")
+                Text("Saves to this project without changing chat permissions.")
                     .foregroundStyle(FlightDeck.muted)
             }
             HStack {
                 Button("Cancel") {
-                    if draft.content == draft.original { dismiss() } else { discard = true }
+                    if draft.content == draft.original { saved(nil) } else { discard = true }
                 }.keyboardShortcut(.cancelAction)
                 Button("Copy draft") { _ = copyDraft() }
                 Spacer()
                 if processing { ProgressView().controlSize(.small) }
-                if reviewing {
-                    Button("Back to edit") { reviewing = false; failure = nil }
-                    if compareLatest && draft.selector != nil {
-                        Button("Copy draft and reload") {
-                            if copyDraft() { dismiss() }
-                        }
-                    } else if compareLatest {
-                        Button("Compare latest", action: compare)
-                    } else {
-                        Button(draft.creating ? "Create note" : "Apply changes", action: apply)
-                            .buttonStyle(.borderedProminent).disabled(draft.problem != nil)
+                if !draft.creating && !compareLatest {
+                    Button(reviewing ? "Edit" : "Compare") {
+                        reviewing.toggle()
+                        if !reviewing { failure = nil }
                     }
+                }
+                if compareLatest && draft.selector != nil {
+                    Button("Copy draft and reload") {
+                        if copyDraft() { saved(nil) }
+                    }
+                } else if compareLatest {
+                    Button("Compare latest", action: compare)
                 } else {
-                    Button("Review", action: review)
+                    Button(draft.creating ? "Create note" : "Save", action: apply)
+                        .keyboardShortcut("s", modifiers: .command)
                         .buttonStyle(.borderedProminent).disabled(draft.problem != nil)
                 }
             }
         }
-        .padding(20).frame(width: min(810, (NSScreen.main?.visibleFrame.width ?? 920) - 100),
-                           height: min(540, (NSScreen.main?.visibleFrame.height ?? 700) - 140))
+        .padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundStyle(FlightDeck.text).background(FlightDeck.background)
         .disabled(processing).interactiveDismissDisabled()
         .onAppear { filename = draft.creating }
         .alert("Discard this draft?", isPresented: $discard) {
             Button("Keep editing", role: .cancel) {}
-            Button("Discard", role: .destructive) { dismiss() }
+            Button("Discard", role: .destructive) { saved(nil) }
         } message: { Text("No changes have been written to the note.") }
     }
 
@@ -187,16 +185,9 @@ struct ProjectNoteEditor: View {
         return NSPasteboard.general.setString(draft.content, forType: .string)
     }
 
-    private func review() {
-        guard draft.problem == nil else { return }
-        draft.content = draft.replacement
-        failure = nil
-        reviewing = true
-    }
-
     private func execute(_ action: @escaping (ProjectNotes) async throws -> Void) {
         guard !processing, model.activeChat == chat, model.workspace === workspace,
-              !model.busy, !model.generating, !model.paused, model.review.access != .readOnly else {
+              !model.busy, !model.generating, !model.paused else {
             failure = "Return to the original project and check file access."
             return
         }
@@ -210,18 +201,17 @@ struct ProjectNoteEditor: View {
     }
 
     private func apply() {
-        guard reviewing, draft.problem == nil, !compareLatest else { return }
+        guard draft.problem == nil, !compareLatest else { return }
         execute { reader in
             let result: ProjectNotes.Saved
             do {
                 result = try await reader.apply(directory: draft.directory, name: draft.name,
-                    path: draft.path, revision: draft.revision, selector: draft.selector, content: draft.content)
+                    path: draft.path, revision: draft.revision, selector: draft.selector, content: draft.replacement)
             } catch {
                 compareLatest = !draft.creating
                 throw error
             }
             saved(result.path)
-            dismiss()
         }
     }
 
@@ -234,6 +224,7 @@ struct ProjectNoteEditor: View {
                                                       revision: current.revision)
             draft.original = text
             draft.revision = current.revision
+            reviewing = true
             compareLatest = false
             failure = "Current shows the latest file. Check both versions before replacing it."
         }

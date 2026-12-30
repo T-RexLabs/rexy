@@ -67,11 +67,21 @@ These restore the original knowledge scenarios alongside the saved-copy stories 
 | --- | --- | --- |
 | 135 | Connect existing knowledge. | In a project chat, open a registered Markdown collection from Library. Browse nested documents and headings. Find a phrase without importing the directory. |
 | 136 | Ask about a specific passage. | Review a heading or block, attach it, then ask for the detail and its source. Verify the note, section and text in the request. No adjacent section or absolute directory should be shared. |
-| 137 | Respect project boundaries. | Try the same lookup in an unrelated project and in a standalone chat. Verify that a directory named knowledge alone gives no access. Verify read-only chats and read-only collections have no write controls. |
+| 137 | Respect project boundaries. | Try the same lookup in an unrelated project and in a standalone chat. Verify that a directory named knowledge alone gives no access. Verify a read-only collection only offers a copy. Editing a writable note by hand must leave agent permissions unchanged. |
 | 138 | Recognize stale material. | Change a note between preview and attachment. Refresh and reselect the passage. Remove access and try again. A draft copy must never change silently. |
-| 139 | Maintain project knowledge. | Save a reply or a decision as a new Markdown note in a writable collection. Check the destination and proposed text before saving. Update a whole note or one section. Reject a draft, recover from concurrent edits and find the decision in another project conversation without granting automatic retrieval. |
+| 139 | Maintain project knowledge. | Save a reply or a decision as a new Markdown note in a writable collection. Check the destination in the editor and save with Command-S in a read-only chat. Expect one save with no approval step. Update a whole note or one section. Reject a draft, recover from concurrent edits and find the decision in another project conversation without granting automatic retrieval. |
 | 140 | Consult authoritative sources across chats. | Enable matching for a registered personal or project note in one project chat. Preview or exclude an excerpt. Follow the sent citation to the exact passage, check for changes and revoke matching. Verify a second chat needs its own opt-in. |
 | 141 | Manage remembered facts. | Save a short fact from a chat without a project or from a project chat. Check its scope, search saved facts, correct a mistake and confirm before forgetting it. Preview matches for a draft. In another chat, check which version the last request included. Verify that changing projects isolates facts and forgetting one leaves earlier requests intact. |
+
+## Work in the Library
+
+| ID | I want to… | Task |
+| --- | --- | --- |
+| 144 | Browse without losing my place. | Start with a draft and workspace tabs. Open Library in the window body. Filter by project, type, origin and knowledge base. Switch list and grid, open a document and go back. Check the same results and position. Return to the draft with tabs intact. Use @ for quick attachment. |
+| 145 | Curate a knowledge base. | Create a base, add saved items from two projects, inspect source status, search the contents and remove a member. Check that the original stays available. Rename the base and reopen it. |
+| 146 | Ask about just these sources. | Start a new chat from a base and inspect matching passages. Repeat with selected sources only. A matching detail from another source must stay out of the request. Return to the original draft and verify its retrieval settings did not change. |
+| 147 | Write in my Library. | Create a note inside a base, edit it and undo typing. Switch documents, reopen and restart. Check the saved content and membership. Change a saved copy without altering the original conversation. |
+| 148 | Protect my work. | Change a project note externally while editing. Save, compare the latest text and recover the draft. Revoke access and try again. Never overwrite another revision silently or increase agent permissions. |
 
 ## Further knowledge and memory work
 
@@ -81,6 +91,9 @@ These scenarios remain planned beyond remembered facts.
 | --- | --- | --- |
 | 142 | Manage retained content. | Filter by origin and date, inspect space used and remove an independent copy without losing the original. |
 | 143 | Reuse work from tools. | Save a terminal selection or browser annotation to Library. Find it alongside project files and connected documents with @. |
+| 149 | Navigate a wiki inside a knowledge base. | Create a page, a child and a grandchild. Navigate with breadcrumbs and child links. Rename and move the parent without breaking references. Reject cycles. Show missing parents and duplicate identifiers. Keep project navigation unchanged. |
+| 150 | Find pages by metadata. | Filter Markdown pages by two tags and a parent. Check exact tag matches against plain prose. Preserve unknown YAML fields and keep ordinary Markdown readable. Handle malformed frontmatter without rewriting the file. |
+| 151 | Control what a page contributes. | Ask about one page, then explicitly include its descendants. Check that unrelated siblings, private metadata and sources outside the base stay out of the request. Opening a page or following a link leaves retrieval permissions unchanged. |
 
 ## Show and discuss
 

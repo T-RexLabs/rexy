@@ -126,10 +126,10 @@ final class DesktopModel: ObservableObject {
     }
     @Published var sidebarVisible = true
 
-    var showsSidebar: Bool { sidebarVisible && layout != .workspace }
+    var showsSidebar: Bool { sidebarVisible && (showingLibrary || layout != .workspace) }
 
     func toggleSidebar() {
-        if layout == .workspace {
+        if !showingLibrary && layout == .workspace {
             sidebarVisible = true
             layout = .split
         } else {
@@ -180,12 +180,13 @@ final class DesktopModel: ObservableObject {
     var searchFocus: SearchFocus?
     var libraryFocus: SearchFocus?
     @Published var showingLibrary = false
+    @Published var pickingLibrary = false
+    @Published var libraryEditing = false
+    var libraryLocation = LibraryLocation()
     var requestedNote: ConnectedNote?
     var noteReply: String?
     @Published var factView: FactTab?
     @Published private(set) var lastFactCount = 0
-    @Published var showingProjectNotes = false
-    @Published var showingCollections = false
     @Published var knowledge = ChatKnowledge()
     var knowledgeLoad: Task<Void, Never>?
     var knowledgeSearch: Task<Void, Never>?
@@ -939,6 +940,8 @@ final class DesktopModel: ObservableObject {
     }
 
     func select(_ id: String, showReview: Bool = false) {
+        guard !libraryEditing else { return }
+        showingLibrary = false
         if disconnected {
             reconnect(to: id)
             return
@@ -973,6 +976,7 @@ final class DesktopModel: ObservableObject {
         workspacePicker = nil
         fileImport = nil
         if messageLocation?.session != id || messageLocation?.project != root?.path { messageLocation = nil }
+        showingLibrary = false
         sessionID = nil
         sessions = initial.sessions
         catalog = initial.catalog
@@ -1666,7 +1670,7 @@ extension DesktopModel {
         let saved = checkpointDrafts()
         if !saved && hasUnsentWork {
             guard confirmDiscard(quitting: true, present: present) else { return false }
-        } else if editor != nil || tabs.hasUnfinishedNote || drafts.values.contains(where: { $0.tabs.hasUnfinishedNote })
+        } else if libraryEditing || editor != nil || tabs.hasUnfinishedNote || drafts.values.contains(where: { $0.tabs.hasUnfinishedNote })
                     || savedDrafts.values.contains(where: { $0.conversations.values.contains { $0.tabs.hasUnfinishedNote } }) {
             let alert = NSAlert()
             alert.messageText = "Discard unfinished notes?"

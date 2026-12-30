@@ -111,7 +111,8 @@ extension DesktopModel {
     }
 
     func openHistory(_ url: URL, id: String?) {
-        guard !busy else { return }
+        guard !busy, !libraryEditing else { return }
+        showingLibrary = false
         if let root, Workspace.projectRoot(url) == root,
            projects[url.path] == nil || url == root {
             if let id { select(id) }
@@ -273,7 +274,7 @@ struct ProjectSidebar: View {
         }
         if expanded {
             ForEach(rows) { row in
-                let selected = current && model.sessionID == row.id
+                let selected = !model.showingLibrary && current && model.sessionID == row.id
                 let draft = model.composerDraft(row.id, in: url, connection: item.connectionKey)
                 let title = row.name == "New conversation" ? draft?.sidebarTitle ?? "New chat" : row.name
                 let source = SidebarChat(url: url, id: row.id, connection: item.connectionKey)

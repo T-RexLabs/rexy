@@ -120,15 +120,19 @@ struct WorkspaceWindow: View {
         GeometryReader { proxy in
             let showsSidebar = model.showsSidebar
             let columns = WorkspaceColumns(width: proxy.size.width, showsSidebar: showsSidebar,
-                                           split: model.layout == .split, sidebarWidth: sidebarWidth,
+                                           split: !model.showingLibrary && model.layout == .split, sidebarWidth: sidebarWidth,
                                            chatWidth: chatWidth)
             HStack(spacing: 0) {
                 if showsSidebar {
-                    sidebar.frame(width: columns.sidebar)
+                    sidebar.frame(width: columns.sidebar).disabled(model.libraryEditing)
                     WorkspaceDivider(name: "Sidebar width", width: columns.sidebar, range: columns.sidebarRange,
                                      preference: $sidebarWidth)
                 }
-                if model.layout != .workspace {
+                if model.showingLibrary {
+                    LibraryWorkspace(location: model.libraryLocation, headerHeight: headerHeight,
+                                     inset: showsSidebar ? 0 : windowInset)
+                        .id(model.connectionKey)
+                } else if model.layout != .workspace {
                     ConversationView(headerHeight: headerHeight, headerInset: showsSidebar ? 0 : windowInset)
                         .frame(width: columns.chat)
                     if model.layout == .split {
@@ -136,7 +140,7 @@ struct WorkspaceWindow: View {
                                          preference: $chatWidth)
                     }
                 }
-                if model.layout != .chat {
+                if !model.showingLibrary && model.layout != .chat {
                     InspectorWorkspace(tabs: model.tabs, headerHeight: headerHeight,
                                        headerInset: model.layout == .workspace ? windowInset : 0)
                         .frame(maxWidth: .infinity)
@@ -193,14 +197,11 @@ struct WorkspaceWindow: View {
                 MemoryView(server: server, chat: chat, tab: tab).environmentObject(model)
             }
         }
-        .sheet(isPresented: $model.showingProjectNotes, onDismiss: finishLibrary) {
-            ProjectNotesView(requested: model.requestedNote, reply: model.noteReply).environmentObject(model)
-        }
-        .sheet(isPresented: $model.showingCollections, onDismiss: finishLibrary) {
-            CollectionManager().environmentObject(model)
-        }
-        .sheet(isPresented: $model.showingLibrary, onDismiss: finishLibrary) {
+        .sheet(isPresented: $model.pickingLibrary, onDismiss: finishLibrary) {
             LibraryView().environmentObject(model)
+        }
+        .onChange(of: model.showingLibrary) {
+            if !model.showingLibrary { finishLibrary() }
         }
         .sheet(item: $model.librarySave) { item in
             SaveLibraryItem(item: item, image: nil) { _ in }.environmentObject(model)
@@ -331,6 +332,8 @@ struct WorkspaceWindow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(ControlStyle())
+            .background(model.showingLibrary ? FlightDeck.selection : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .accessibilityAddTraits(model.showingLibrary ? .isSelected : [])
             .padding(.horizontal, 9)
             HStack {
                 Text("Conversations").font(FlightDeck.TypeScale.secondary.weight(.semibold))

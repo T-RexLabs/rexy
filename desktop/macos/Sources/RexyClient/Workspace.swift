@@ -482,7 +482,7 @@ extension Workspace {
             let change: ProjectNotes.Change
         }
         guard ready.contains(session) else { throw ClientError("Open the conversation first.") }
-        return try await connection.call("knowledge.apply",
+        return try await connection.call("desktop.save_note_v1",
             Apply(session: session, request: UUID().uuidString, change: change))
     }
 

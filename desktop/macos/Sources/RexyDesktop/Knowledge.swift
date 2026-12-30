@@ -62,10 +62,12 @@ struct KnowledgeIndex: Sendable {
     private var postings = [String: [Int]]()
     private(set) var semantic: SemanticIndex?
     let groups: [KnowledgeCollection]
+    let selection: Set<String>?
     private(set) var incomplete = false
 
     init(store: LibraryStore, enabled: Set<UUID>, vectors: WordVectors? = nil,
-         notes: [(ConnectedNote, LibraryItem)] = []) throws {
+         notes: [(ConnectedNote, LibraryItem)] = [], selection: Set<String>? = nil) throws {
+        self.selection = selection
         var vocabulary = [Set<String>]()
         groups = try store.collections().filter { enabled.contains($0.id) }
         var seen = Set<String>()
@@ -82,6 +84,7 @@ struct KnowledgeIndex: Sendable {
                 a.value == b.value ? a.key < b.key : a.value > b.value
             }) {
                 try Task.checkCancellation()
+                guard selection?.contains(key) != false else { continue }
                 guard let item = store.entry(key), item.saved == date else { incomplete = true; continue }
                 guard item.kind != .image, seen.insert(key).inserted else { continue }
                 guard item.text.utf8.count <= remaining else { incomplete = true; continue }

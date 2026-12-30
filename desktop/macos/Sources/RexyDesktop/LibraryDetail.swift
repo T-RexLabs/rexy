@@ -44,6 +44,7 @@ struct LibraryDetail: View {
     let onDelete: () -> Void
     let onStage: (FileSnapshot) -> Void
     let onAttach: (FileSnapshot) -> Void
+    var leave: (() -> Void)?
     @State private var file: FileSnapshot?
     @State private var image: String?
     @State private var error: String?
@@ -71,18 +72,22 @@ struct LibraryDetail: View {
                     Button("Export…") { export() }.disabled(file == nil)
                     if item.saved != nil {
                         Divider()
-                        Button("Delete saved copy…", role: .destructive) { deleting = true }
+                        Button(item.isNote ? "Delete note…" : "Delete saved copy…", role: .destructive) { deleting = true }
                     }
                 } label: { Image(systemName: "ellipsis") }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                     .accessibilityLabel("Library item actions")
             }
             HStack {
-                Text(item.saved == nil ? "Linked" : "Saved copy").foregroundStyle(FlightDeck.muted)
+                Text(item.isNote ? "On this Mac" : item.saved == nil ? "Linked" : "Saved copy").foregroundStyle(FlightDeck.muted)
                 Text("·")
-                if origin != nil {
+                if item.isNote {
+                    Text(item.project == "No project" ? "Library note" : item.project + " · Library note")
+                } else if item.origin.hasPrefix("import/") {
+                    Text(item.kind == .image ? "Imported image" : "Imported text")
+                } else if origin != nil {
                     Button {
-                        dismiss()
+                        if let leave { leave() } else { dismiss() }
                         model.revealLibrarySource(item)
                     } label: {
                         Label(item.conversation, systemImage: "arrow.up.forward").lineLimit(1)
@@ -96,13 +101,16 @@ struct LibraryDetail: View {
             }.font(FlightDeck.TypeScale.secondary)
             Hairline()
             if let error { Text(error).foregroundStyle(FlightDeck.error) }
-            if let file {
+            if item.kind != .image && item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                ContentUnavailableView("Empty note", systemImage: "doc.text",
+                    description: Text("Choose Edit to write in this note."))
+            } else if let file {
                 if let bitmap {
                     Image(nsImage: bitmap).resizable().scaledToFit()
                         .frame(maxWidth: .infinity, maxHeight: .infinity).accessibilityLabel(item.name)
                 } else {
                     ScrollView {
-                        if let document, file.options.count <= 1 {
+                        if let document, file.options.count <= 1 || leave != nil {
                             VStack(alignment: .leading, spacing: fonts.size) {
                                 ReplyBlocks(document: document, fonts: fonts, model: model,
                                             sequence: 0, allowReview: false, reading: true, library: true)
@@ -111,7 +119,7 @@ struct LibraryDetail: View {
                             .textSelection(.enabled).font(fonts.body).lineSpacing(fonts.lineSpacing)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         } else {
-                            Text(verbatim: file.preview)
+                            Text(verbatim: leave == nil ? file.preview : item.text)
                                 .font(item.kind == .code ? FlightDeck.TypeScale.code : FlightDeck.TypeScale.interface)
                                 .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
                         }
@@ -140,12 +148,13 @@ struct LibraryDetail: View {
         .padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(FlightDeck.field)
         .sheet(isPresented: $saving) { SaveLibraryItem(item: item, image: image, saved: onSave) }
-        .alert("Delete saved copy?", isPresented: $deleting) {
+        .alert(item.isNote ? "Delete note?" : "Delete saved copy?", isPresented: $deleting) {
             Button("Cancel", role: .cancel) {}
             Button("Delete", role: .destructive, action: onDelete)
-        } message: { Text("This permanently deletes the Library copy. Any original message stays in its conversation.") }
+        } message: { Text(item.isNote ? "This permanently deletes this note from Library and all knowledge bases." : "This permanently deletes the Library copy. The original stays unchanged.") }
         .task(id: item.id) {
             do {
+                guard item.kind == .image || !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
                 let snapshot: FileSnapshot
                 if let stagedFile {
                     snapshot = stagedFile
@@ -159,7 +168,7 @@ struct LibraryDetail: View {
                     bitmap = preview
                 }
                 file = snapshot
-                if [.reply, .section, .diagram].contains(item.kind) {
+                if item.isNote || [.reply, .section, .diagram].contains(item.kind) {
                     document = ReplyDocument(text: item.text, fonts: fonts, project: nil)
                 }
             } catch { self.error = error.localizedDescription }

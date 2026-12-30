@@ -65,13 +65,13 @@ public struct ProjectNotes: Sendable {
 
     public struct Collection: Decodable, Sendable {
         public let name: String
-        // Only supplied for writable registrations in sessions that permit editing.
+        // Only supplied for registered destinations that permit manual edits.
         public let directory: String?
     }
 
     public func catalog() async throws -> [Collection] {
         struct Catalog: Decodable { let items: [Collection] }
-        let catalog: Catalog = try await workspace.browse(session, "discover", Arguments())
+        let catalog: Catalog = try await workspace.browse(session, "destinations", Arguments())
         return catalog.items
     }
 

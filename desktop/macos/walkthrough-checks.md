@@ -144,11 +144,17 @@ Use disposable folders, synthetic content and a local page with a stylesheet, a 
 | 136 | Place distinct codes in adjacent sections. Attach one, then check Full request and a live answer for the selected code and attribution. Try a long part and a draft near the limit. |
 | 137 | Check a different workspace, a plain knowledge/ directory, a projectless server, unknown session and unregistered alias. Reject traversal and all writes through the browse endpoint. |
 | 138 | Change a previewed note on disk, then attach. Check that the draft stays intact. Reload and retry. Remove access before attaching and confirm refusal. |
-| 139 | Start in Read only, then use Ask before editing. Save a live reply in a writable registration. Fill an empty Markdown file and check that only the saved text can be attached. Cancel a review, test a duplicate path and change one section. Modify the file externally before Apply. Preserve both the draft and external content. Check neighboring sections, registration revocation, project isolation, retrieval opt-in and reopening in another chat. |
+| 139 | Stay in Read only. Check the agent permissions again after Command-S. Save a live reply in a writable registration. Fill an empty Markdown file and check that only the saved text can be attached. Cancel a draft, test a duplicate path and change one section. Modify the file externally before saving. Preserve both the draft and external content. Check neighboring sections, registration revocation, project isolation, retrieval opt-in and reopening in another chat. |
 | 140 | Choose a note revision in one chat. Compare a second chat, a cold restart and a saved Library collection. Check the preview and live answer against two distinct passages. Exclude one match. Change or revoke a source before sending and after sending. Check the draft, sent citation, revision status and opt-out. |
 | 141 | Open Manage Memory from the palette in a standalone chat with Accessibility active. Repeat with a project. Check that the header stays fixed between empty and populated lists. Save a synthetic fact, reopen and search by its text. Correct it and try a stale edit. Compare draft matches with the saved model request in another chat. Reopen it from the memory count after relaunch. Check project and no-project isolation. Cancel and then confirm Forget. Check a fresh chat and the original request separately. Check disabled retrieval and shared read-only facts. |
 | 142 | Planned. Check storage totals and filtering before and after removing a saved copy. |
 | 143 | Planned. Review selections from two tools and verify @ search respects project access. |
+| 144 | Open Library from the sidebar and use list and grid. Search for text inside a note, open it and go back. Verify the search and position, switch conversations and cancel the @ picker. |
+| 145 | Create a base, import a test file, add an existing item, remove it and add it again. Verify membership, name and available sources after restart. |
+| 146 | Use distinct markers with identical search terms. Ask selected and ask the whole base in separate chats. Compare preview counts, sent sources and answers. Check the previous draft. |
+| 147 | Edit a local note and an imported copy. Undo and redo, navigate away after autosave and inspect the original file. |
+| 148 | Edit a registered test note and change it externally. Confirm refusal, compare latest, merge and verify the saved file on disk. |
+| 149–151 | Planned. Exercise wiki navigation, metadata queries and explicit subtree selection separately. |
 
 ## Record the result
 

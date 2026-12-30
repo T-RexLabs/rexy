@@ -60,19 +60,16 @@ private extension ProjectNotes.Entry {
 
 struct ProjectNotesView: View {
     @EnvironmentObject private var model: DesktopModel
-    @Environment(\.dismiss) private var dismiss
-    var back: (() -> Void)?
     var requested: ConnectedNote? = nil
     var reply: String? = nil
     @State private var replyUsed = false
-    @State private var confirmReview = false
     @State private var editing: NoteDraft?
     @State private var directories = [String: String]()
     @State private var notice: String?
     @State private var savedPath: String?
 
     private var seed: String? { replyUsed ? nil : reply }
-    private var writable: Bool { directories[alias] != nil && model.review.access != .readOnly }
+    private var writable: Bool { directories[alias] != nil }
     private var canStart: Bool {
         destination == model.activeChat && workspace === model.workspace &&
             !model.busy && !model.generating && !model.paused && job == nil
@@ -81,7 +78,6 @@ struct ProjectNotesView: View {
     private var guidance: String {
         if let notice { return notice }
         if aliases.isEmpty { return "Notes stay local until you share a passage." }
-        if model.review.access == .readOnly { return "Read only · Choose Ask before editing to review note changes." }
         if !writable { return "This collection is read only or unavailable." }
         if model.generating || model.paused { return "Finish the current request before editing notes." }
         if seed != nil { return "Create a note or select a destination for this reply." }
@@ -113,13 +109,39 @@ struct ProjectNotesView: View {
     }
 
     var body: some View {
+        Group {
+            if let editing, let destination, let workspace {
+                ProjectNoteEditor(chat: destination, workspace: workspace, draft: editing) { path in
+                    savedPath = path
+                    self.editing = nil
+                    finishEditor()
+                }
+            } else {
+                browserBody
+            }
+        }
+        .onChange(of: editing?.id) { model.libraryEditing = editing != nil }
+        .onDisappear {
+            job?.cancel()
+            model.libraryEditing = false
+        }
+        .onAppear {
+            guard let chat = model.activeChat, model.hasProject, let workspace = model.workspace else {
+                error = "Open a project chat to browse notes."
+                return
+            }
+            destination = chat
+            self.workspace = workspace
+            reader = workspace.projectNotes(in: chat.id)
+            discover(requested)
+        }
+    }
+
+    private var browserBody: some View {
         let overflow = sizeWarning
         let warning = error ?? (seed == nil ? overflow : nil)
         return VStack(spacing: 0) {
             HStack(spacing: 12) {
-                if let back {
-                    Button(action: back) { Image(systemName: "chevron.left") }.iconControl("Back to Library")
-                }
                 Label("Project notes", systemImage: "doc.text").font(FlightDeck.TypeScale.title)
                 Text(model.projectName).foregroundStyle(FlightDeck.muted).lineLimit(1)
                 Spacer()
@@ -129,7 +151,6 @@ struct ProjectNotesView: View {
                 }
                 if job != nil { ProgressView().controlSize(.small) }
                 Button(action: { discover() }) { Image(systemName: "arrow.clockwise") }.iconControl("Refresh collections")
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }.padding(16)
             Hairline()
             if aliases.isEmpty && job != nil {
@@ -151,19 +172,19 @@ struct ProjectNotesView: View {
             }
             Hairline()
             HStack {
-                Text(warning ?? guidance)
+                Text(warning ?? guidance).lineLimit(3)
                     .foregroundStyle(warning == nil ? FlightDeck.muted : FlightDeck.warning)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer()
-                if model.review.access == .readOnly && !aliases.isEmpty {
-                    Button("Ask before editing…") { confirmReview = true }.disabled(!canStart)
-                }
                 if writable, let note = selected, !revision.isEmpty {
                     Button(seed != nil ? "Append reply" : preview?.selector == nil ? "Edit note" : "Edit selection") {
                         edit(note)
                     }.disabled(!canStart || preview == nil)
                 }
                 if seed == nil {
+                    Button("Save a copy", action: saveCopy)
+                        .disabled(preview?.file == nil || job != nil)
+                        .help("Save the selected passage to Library as an independent note")
                     Button("Add to draft", action: attach)
                         .buttonStyle(.borderedProminent)
                         .disabled(preview?.file == nil || overflow != nil || job != nil ||
@@ -171,36 +192,8 @@ struct ProjectNotesView: View {
                 }
             }.padding(14)
         }
-        .frame(width: min(940, (NSScreen.main?.visibleFrame.width ?? 1060) - 70),
-               height: min(620, (NSScreen.main?.visibleFrame.height ?? 760) - 110))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundStyle(FlightDeck.text).background(FlightDeck.background)
-        .onAppear {
-            guard let chat = model.activeChat, model.hasProject, let workspace = model.workspace else {
-                error = "Open a project chat to browse notes."
-                return
-            }
-            destination = chat
-            self.workspace = workspace
-            reader = workspace.projectNotes(in: chat.id)
-            discover(requested)
-        }
-        .onDisappear { job?.cancel() }
-        .alert("Change this chat’s file access?", isPresented: $confirmReview) {
-            Button("Cancel", role: .cancel) {}
-            Button("Ask before editing") { model.changeAccess(.review) }
-        } message: {
-            Text("This allows proposed edits across this project for future requests. You review each change before it is applied.")
-        }
-        .onChange(of: model.review.access) { _, _ in
-            discover()
-        }
-        .sheet(item: $editing, onDismiss: finishEditor) { draft in
-            if let destination, let workspace {
-                ProjectNoteEditor(chat: destination, workspace: workspace, draft: draft) { path in
-                    savedPath = path
-                }
-            }
-        }
     }
 
     private func create() {
@@ -452,6 +445,24 @@ struct ProjectNotesView: View {
         }
     }
 
+    private func saveCopy() {
+        guard let preview, let destination else { return }
+        run { reader in
+            _ = try await preview.checkedCopy(reader)
+            let content = try await NotePreview.contents(reader, name: preview.name, path: preview.path,
+                                                         revision: preview.revision, selector: preview.selector)
+            guard model.activeChat == destination, model.workspace === workspace else {
+                throw ClientError("Return to the original project and reopen this note.")
+            }
+            let name = String((preview.path as NSString).lastPathComponent.prefix(100))
+            var item = LibraryItem.note(name, text: content)
+            item.project = model.projectName
+            let copy = try model.libraryStore().save(item, image: nil)
+            model.libraryLocation.open(.all)
+            model.libraryLocation.document = copy.id
+        }
+    }
+
     private func attach() {
         guard let destination, let preview else { return }
         run { reader in
@@ -469,7 +480,7 @@ struct ProjectNotesView: View {
                 throw ClientError("Return to the original project and reopen this note.")
             }
             try model.commitImport([file], for: destination)
-            dismiss()
+            model.showingLibrary = false
             model.composerRequest = UUID()
         }
     }

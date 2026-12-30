@@ -34,6 +34,9 @@ struct KnowledgeChip: View {
                         noteSettings(state)
                     }
                     if let index = state.index {
+                        if let selection = index.selection {
+                            Text("Only selected sources (\(selection.count))").foregroundStyle(FlightDeck.muted)
+                        }
                         if index.semantic != nil {
                             Text("Keywords + meaning · On this Mac")
                             if index.partialEmbeddings {
@@ -76,7 +79,7 @@ struct KnowledgeChip: View {
                         }.frame(maxHeight: 290)
                     }
                     HStack {
-                        Button("Collections…") {
+                        Button("Knowledge bases…") {
                             reviewing = false
                             model.runCommand(.collections)
                         }

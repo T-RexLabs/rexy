@@ -252,6 +252,28 @@ final class KnowledgeTests: XCTestCase {
         model.setCollections([group.id], in: original)
         try await wait { !model.knowledgeBlocked }
         try model.checkKnowledge()
+        let other = try store.save(.note("Schedule", text: "Orchid ships in October"), image: nil)
+        group.set(other, included: true)
+        try store.writeCollections([group])
+        let draft = model.draft
+        model.runCommand(.library)
+        XCTAssertTrue(model.showingLibrary)
+        model.askKnowledgeBase(group, sources: [item.digest])
+        try await wait { !model.busy && model.activeChat != original && !model.knowledgeBlocked }
+        XCTAssertFalse(model.showingLibrary)
+        let scoped = try XCTUnwrap(model.activeChat)
+        XCTAssertEqual(model.selectedSources(in: scoped), [item.digest])
+        model.draft = "When does Orchid ship?"
+        try await wait { !model.knowledgeBlocked }
+        XCTAssertTrue(model.message.contains("April 27"))
+        XCTAssertFalse(model.message.contains("October"))
+        try model.checkKnowledge()
+        model.select(original.id)
+        try await wait { !model.busy && model.activeChat == original && !model.knowledgeBlocked }
+        XCTAssertEqual(model.draft, draft)
+        XCTAssertNil(model.selectedSources(in: original))
+        XCTAssertTrue(model.message.contains("October"))
+        try store.delete(other)
         try store.delete(item)
         XCTAssertThrowsError(try model.checkKnowledge())
         try await wait { !model.knowledgeBlocked }
@@ -335,5 +357,38 @@ extension KnowledgeTests {
         model.forgetKnowledge(chat)
         XCTAssertTrue(model.citations(for: "one").isEmpty)
         await model.workspace?.close()
+    }
+}
+
+extension KnowledgeTests {
+    @MainActor
+    func testLibraryFiltersAndRevisionsPreserveExplicitMembership() throws {
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let store = LibraryStore(sessions: temp, connection: "test")
+        let prior = try store.save(.note("Walks", text: "Tamarind route 17"), image: nil)
+        let other = try store.save(source.item(2, .reply, "Routes", "Tamarind route 29"), image: nil)
+        var group = KnowledgeCollection(name: "Travel")
+        group.set(prior, included: true)
+        group.set(other, included: true)
+        try store.writeCollections([group])
+        let updated = try store.update(prior, title: "Trails", text: "Tamarind route 42")
+        XCTAssertTrue(group.contains(updated))
+        XCTAssertThrowsError(try store.update(prior, title: "Lost", text: "Stale edit"))
+        XCTAssertThrowsError(try store.delete(prior))
+        let reopened = try store.entries().items
+        let browser = LibraryLocation()
+        browser.filter = group.id
+        browser.kind = .document
+        browser.query = "Tamarind"
+        browser.project = "No project"
+        XCTAssertEqual(browser.results(reopened, groups: [group]).map(\.text), ["Tamarind route 42"])
+        browser.open(.bases, base: group.id)
+        browser.notesOnly = true
+        XCTAssertEqual(browser.results(reopened, groups: [group]).map(\.name), ["Trails"])
+        let scoped = try KnowledgeIndex(store: store, enabled: [group.id], selection: [prior.digest])
+        XCTAssertEqual(scoped.matches("Tamarind route", budget: 4096).map(\.excerpt), ["Tamarind route 42"])
+        let empty = try KnowledgeIndex(store: store, enabled: [group.id], selection: [])
+        XCTAssertTrue(empty.matches("Tamarind route", budget: 4096).isEmpty)
     }
 }

@@ -8,7 +8,6 @@ struct SaveLibraryItem: View {
     let image: String?
     let saved: (LibraryItem) -> Void
     @State private var name = ""
-    @State private var toNotes = false
     @State private var sections = [LibraryPassages.Passage]()
     @State private var section: Int?
 
@@ -23,11 +22,7 @@ struct SaveLibraryItem: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        if toNotes {
-            ProjectNotesView(back: { toNotes = false }, reply: selected.text)
-        } else {
-            saveBody
-        }
+        saveBody
     }
 
     private var saveBody: some View {
@@ -45,7 +40,11 @@ struct SaveLibraryItem: View {
             Text("This copy stays on this Mac even if you delete the conversation.")
                 .foregroundStyle(FlightDeck.muted).fixedSize(horizontal: false, vertical: true)
             if model.hasProject && item.kind != .image && item.origin == model.activeChat?.reference {
-                Button("Save to Project Notes…") { toNotes = true }
+                Button("Save to Project Notes…") {
+                    model.noteReply = selected.text
+                    dismiss()
+                    model.runCommand(.projectNotes)
+                }
                     .disabled(!DesktopCommand.projectNotes.info(model).enabled)
             }
             if let error { Text(error).foregroundStyle(FlightDeck.error) }
@@ -83,9 +82,6 @@ struct LibraryView: View {
     @State private var project: String?
     @State private var savedOnly = false
     @AppStorage("desktop.libraryGrid") private var grid = false
-    @State private var browsingNotes = false
-    @State private var browsingMemory = false
-    @State private var managing = false
     @State private var alphabetical = false
     @State private var linked = [LibraryItem]()
     @State private var saved = [LibraryItem]()
@@ -115,13 +111,7 @@ struct LibraryView: View {
 
     var body: some View {
         Group {
-            if browsingMemory, let server = model.workspace, let chat = model.activeChat {
-                MemoryView(server: server, chat: chat, tab: .saved, back: { browsingMemory = false })
-            } else if browsingNotes {
-                ProjectNotesView(back: { browsingNotes = false })
-            } else {
-                library
-            }
+            library
         }.task { await load() }
     }
 
@@ -157,10 +147,6 @@ struct LibraryView: View {
             }
             Hairline()
             HStack(spacing: 8) {
-                Button { browsingMemory = true } label: {
-                    Label("Memory", systemImage: "brain")
-                }.buttonStyle(ControlStyle()).help("Manage remembered facts in the current chat’s scope")
-                    .disabled(!order.isEmpty || !DesktopCommand.memory.info(model).enabled)
                 if loading { ProgressView().controlSize(.small) }
                 Text(rows.count == 1 ? "1 item" : "\(rows.count) items")
                 if incomplete { Text("Some items unavailable").foregroundStyle(FlightDeck.warning) }
@@ -178,9 +164,6 @@ struct LibraryView: View {
         .frame(width: min(940, (NSScreen.main?.visibleFrame.width ?? 1060) - 70),
                height: min(620, (NSScreen.main?.visibleFrame.height ?? 760) - 110))
         .foregroundStyle(FlightDeck.text).background(FlightDeck.background)
-        .sheet(isPresented: $managing) {
-            CollectionManager().environmentObject(model)
-        }
     }
 
     private var filters: some View {
@@ -203,15 +186,6 @@ struct LibraryView: View {
                 Button("Reset") { kind = nil; project = nil; savedOnly = false }.buttonStyle(ControlStyle())
             }
             Spacer()
-            if model.hasProject {
-                Button { browsingNotes = true } label: {
-                    Label("Project notes", systemImage: "doc.text")
-                }.buttonStyle(ControlStyle()).help("Browse registered Markdown collections")
-                    .disabled(!order.isEmpty || !DesktopCommand.projectNotes.info(model).enabled)
-            }
-            Button { managing = true } label: {
-                Label("Collections", systemImage: "folder")
-            }.buttonStyle(ControlStyle()).help("Manage knowledge collections")
             Button { alphabetical.toggle() } label: {
                 Image(systemName: alphabetical ? "clock" : "textformat.abc")
             }.iconControl(alphabetical ? "Show recent first" : "Sort by name")

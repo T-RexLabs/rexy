@@ -1,212 +1,141 @@
 import SwiftUI
 import RexyClient
 
-struct CollectionManager: View {
-    @EnvironmentObject private var model: DesktopModel
-    @Environment(\.dismiss) private var dismiss
-    @State private var chat: SidebarChat?
-    @State private var groups = [KnowledgeCollection]()
-    @State private var saved = [LibraryItem]()
-    @State private var selected: UUID?
-    @State private var enabled = Set<UUID>()
-    @State private var editing: KnowledgeCollection?
-    @State private var deleting = false
-    @State private var query = ""
-    @State private var meanings = false
-    @State private var membersOnly = false
-    @State private var loaded = false
-    @State private var error: String?
+enum LibraryPage { case all, bases, project }
+enum LibrarySort: String, CaseIterable { case recent = "Modified", created = "Created", title = "Name", size = "Text size" }
 
-    private var current: KnowledgeCollection? { groups.first { $0.id == selected } }
+/// Keep view state for one connection. A filter never grants access to a project.
+@MainActor
+final class LibraryLocation: ObservableObject {
+    let connection: String
+    @Published var page = LibraryPage.all
+    @Published var base: UUID?
+    @Published var document: String?
+    @Published var anchor: String?
+    @Published var query = ""
+    @Published var project: String?
+    @Published var kind: LibraryItem.Kind?
+    @Published var filter: UUID?
+    @Published var savedOnly = false
+    @Published var sort = LibrarySort.recent
+    @Published var adding = false
+    @Published var notesOnly = false
+    @Published var selection = Set<String>()
 
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Label("Knowledge collections", systemImage: "books.vertical").font(FlightDeck.TypeScale.title)
-                Spacer()
-                if let chat {
-                    Picker("Chat matching", selection: Binding(get: { meanings }, set: { value in
-                        meanings = value
-                        model.setMeanings(value, in: chat)
-                    })) {
-                        Text("Keywords + meaning").tag(true)
-                        Text("Keywords only").tag(false)
-                    }.fixedSize().disabled(chat != model.activeChat || model.busy)
-                        .help("Applies to all collections enabled in this chat")
-                }
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
-            }.padding(16)
-            Hairline()
-            HStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Button { editing = KnowledgeCollection(name: "") } label: {
-                        Label("New collection", systemImage: "plus")
-                    }.buttonStyle(ControlStyle()).foregroundStyle(FlightDeck.accent).disabled(!loaded)
-                        .padding(.leading, 8).padding(.vertical, 6)
-                    ScrollView {
-                        LazyVStack(spacing: 4) {
-                            ForEach(groups) { group in
-                                Button {
-                                    selected = group.id
-                                    query = ""
-                                    membersOnly = false
-                                } label: {
-                                    HStack {
-                                        Image(systemName: "folder")
-                                        Text(verbatim: group.name).lineLimit(1)
-                                        Spacer()
-                                        if enabled.contains(group.id) {
-                                            Image(systemName: "checkmark.circle.fill").foregroundStyle(FlightDeck.accent)
-                                                .accessibilityLabel("In use")
-                                        }
-                                        Text("\(group.members.count)").foregroundStyle(FlightDeck.muted)
-                                    }.padding(9).contentShape(Rectangle())
-                                        .background(group.id == selected ? FlightDeck.selection : .clear,
-                                                    in: RoundedRectangle(cornerRadius: 8))
-                                }.buttonStyle(ControlStyle()).help(group.name)
-                            }
-                        }
-                    }
-                }.padding(10).frame(width: 212)
-                Rectangle().fill(FlightDeck.rule).frame(width: 1)
-                if let current { details(current) }
-                else if !loaded && error == nil { ProgressView().frame(maxWidth: .infinity) }
-                else {
-                    ContentUnavailableView("Collect saved work", systemImage: "folder.badge.plus",
-                        description: Text("Create a collection, then choose saved Library items. Each chat starts with retrieval off."))
-                }
-            }
-            if let error {
-                Hairline()
-                Text(error).foregroundStyle(FlightDeck.warning).padding(10)
-            }
-        }
-        .frame(width: min(810, (NSScreen.main?.visibleFrame.width ?? 940) - 80),
-               height: min(536, (NSScreen.main?.visibleFrame.height ?? 700) - 112))
-        .foregroundStyle(FlightDeck.text).background(FlightDeck.background)
-        .task {
-            chat = model.activeChat
-            if let chat {
-                enabled = model.enabledCollections(in: chat)
-                meanings = model.usesMeanings(in: chat)
-            }
-            do {
-                let store = try model.libraryStore()
-                let (catalog, entries) = try await Task.detached { try (store.collections(), store.entries()) }.value
-                groups = catalog
-                selected = groups.first(where: { enabled.contains($0.id) })?.id ?? groups.first?.id
-                saved = entries.items
-                loaded = true
-                if entries.incomplete { error = "Some saved items are unavailable." }
-            } catch { self.error = error.localizedDescription }
-        }
-        .sheet(item: $editing) { group in
-            CollectionNameEditor(group: group) { changed in
-                try update(changed)
-                selected = changed.id
-                query = ""
-                membersOnly = false
-            }
-        }
-        .alert("Delete collection?", isPresented: $deleting) {
-            Button("Cancel", role: .cancel) {}
-            Button("Delete", role: .destructive) {
-                guard let current else { return }
-                do {
-                    try commit(groups.filter { $0.id != current.id })
-                    selected = groups.first?.id
-                    query = ""
-                    membersOnly = false
-                } catch { self.error = error.localizedDescription }
-            }
-        } message: { Text("All chats will stop using this collection. Saved items and sent messages stay on this Mac.") }
+    init(connection: String = "") { self.connection = connection }
+
+    func clearFilters() {
+        query = ""
+        project = nil
+        kind = nil
+        filter = nil
+        savedOnly = false
     }
 
-    private func details(_ group: KnowledgeCollection) -> some View {
+    func open(_ page: LibraryPage, base: UUID? = nil) {
+        self.page = page
+        self.base = base
+        document = nil
+        anchor = nil
+        adding = false
+        notesOnly = false
+        selection = []
+        clearFilters()
+    }
+
+    func results(_ items: [LibraryItem], groups: [KnowledgeCollection]) -> [LibraryItem] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let rows = saved.filter { (!membersOnly || group.contains($0)) && $0.matches(term) }
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(verbatim: group.name).font(FlightDeck.TypeScale.heading).lineLimit(1)
-                Spacer()
-                Menu {
-                    Button("Rename…") { editing = group }
-                    Button("Delete collection…", role: .destructive) { deleting = true }
-                } label: { Image(systemName: "ellipsis") }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                    .accessibilityLabel("Collection actions")
+        let group = groups.first { $0.id == (base ?? filter) }
+        let rows = items.filter { item in
+            if base != nil || filter != nil {
+                guard let group else { return false }
+                if adding {
+                    guard item.saved != nil && !group.contains(item) else { return false }
+                } else if !group.contains(item) { return false }
             }
-            Toggle("Use in this chat", isOn: Binding(get: { enabled.contains(group.id) }, set: { on in
-                guard let chat, chat == model.activeChat else { return }
-                if on { enabled.insert(group.id) } else { enabled.remove(group.id) }
-                model.setCollections(enabled, in: chat)
-            })).toggleStyle(.switch).disabled(chat == nil || chat != model.activeChat || model.busy)
-            Text(meanings
-                 ? "Rexy checks keywords and related English words on this Mac. Review matching excerpts in the composer before sending."
-                 : "Rexy checks keywords on this Mac. Review matching excerpts in the composer before sending.")
-                .fixedSize(horizontal: false, vertical: true).foregroundStyle(FlightDeck.muted)
-            Hairline()
-            HStack {
-                TextField("Search saved items", text: $query)
-                Picker("Show", selection: $membersOnly) {
-                    Text("All saved").tag(false)
-                    Text("In collection").tag(true)
-                }.labelsHidden().pickerStyle(.segmented).frame(width: 205)
-            }
-            if rows.isEmpty {
-                ContentUnavailableView(saved.isEmpty ? "No saved items" : "No matching items", systemImage: "bookmark",
-                    description: Text(saved.isEmpty ? "Bookmark a reply or save a copy in Library first." :
-                                        "Try All saved or clear your search."))
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 4) {
-                        ForEach(rows) { item in
-                            Toggle(isOn: Binding(get: { group.contains(item) }, set: { include in
-                                var changed = group
-                                changed.set(item, included: include)
-                                do { try update(changed) } catch { self.error = error.localizedDescription }
-                            })) {
-                                HStack(spacing: 10) {
-                                    Image(systemName: item.kind.symbol).frame(width: 22)
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(verbatim: item.name).lineLimit(1)
-                                        Text(verbatim: item.project + " · " + item.conversation)
-                                            .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted).lineLimit(1)
-                                    }
-                                    Spacer()
-                                }.contentShape(Rectangle())
-                            }.toggleStyle(.checkbox).padding(.vertical, 5)
-                                .help(item.kind == .image ? "Manual attachment only" : String(item.text.prefix(450)))
-                        }
-                    }
-                }
-            }
-            Text("Membership changes apply to all chats using this collection.")
-                .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
-        }.padding(18).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(FlightDeck.field)
-    }
-
-    private func update(_ changed: KnowledgeCollection) throws {
-        var next = groups
-        if let i = next.firstIndex(where: { $0.id == changed.id }) { next[i] = changed }
-        else { next.append(changed) }
-        try commit(next)
-    }
-
-    private func commit(_ next: [KnowledgeCollection]) throws {
-        guard model.activeChat == chat else { throw ClientError("Reopen collections in the current chat.") }
-        let store = try model.libraryStore()
-        guard try store.collections() == groups else { throw ClientError("Collections changed. Reopen to refresh.") }
-        try store.writeCollections(next)
-        groups = next
-        enabled.formIntersection(next.map(\.id))
-        if let chat { model.setCollections(enabled, in: chat) }
-        error = nil
+            return (!notesOnly || item.isNote) && (!savedOnly || item.saved != nil)
+                && (project == nil || project == item.project) && (kind == nil || kind == item.kind)
+                && item.matches(term)
+        }
+        switch sort {
+        case .title: return rows.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        case .size: return rows.sorted { $0.text.utf8.count > $1.text.utf8.count }
+        case .created: return rows.sorted { ($0.saved ?? .distantPast) > ($1.saved ?? .distantPast) }
+        case .recent: return rows.sorted {
+            ($0.modified ?? $0.saved ?? .distantPast) > ($1.modified ?? $1.saved ?? .distantPast)
+        }
+        }
     }
 }
 
-private struct CollectionNameEditor: View {
+/// Keep session scope and catalog membership independent. Removing a member never deletes its copy.
+struct BaseControls: View {
+    @EnvironmentObject private var model: DesktopModel
+    let group: KnowledgeCollection
+    @ObservedObject var location: LibraryLocation
+    let available: Set<String>
+    let rename: () -> Void
+    let remove: () -> Void
+
+    var body: some View {
+        let chosen = location.selection.intersection(available)
+        let chat = model.activeChat
+        let enabled = chat.map { model.enabledCollections(in: $0).contains(group.id) } ?? false
+        HStack(spacing: 12) {
+            if location.adding {
+                Text("Choose saved Library items").font(FlightDeck.TypeScale.heading)
+                Spacer()
+            } else {
+                Picker("Content", selection: $location.notesOnly) {
+                    Text("Sources").tag(false)
+                    Text("Notes").tag(true)
+                }.labelsHidden().pickerStyle(.segmented).frame(width: 162)
+                Button("Add sources") {
+                    location.clearFilters()
+                    location.notesOnly = false
+                    location.selection = []
+                    location.adding = true
+                }
+                .buttonStyle(ControlStyle())
+                Spacer()
+                Menu {
+                    if let chat {
+                        Toggle("Use in this chat", isOn: Binding(get: { enabled }, set: { on in
+                            var ids = model.enabledCollections(in: chat)
+                            if on { ids.insert(group.id) } else { ids.remove(group.id) }
+                            model.setCollections(ids, in: chat)
+                        })).disabled(model.busy || (!enabled && model.selectedSources(in: chat) != nil))
+                        Picker("Chat matching", selection: Binding(get: { model.usesMeanings(in: chat) },
+                            set: { model.setMeanings($0, in: chat) })) {
+                            Text("Keywords + meaning").tag(true)
+                            Text("Keywords only").tag(false)
+                        }
+                        Divider()
+                    }
+                    Button("Rename…", action: rename)
+                    Button("Delete knowledge base…", role: .destructive, action: remove)
+                } label: { Image(systemName: "ellipsis") }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .accessibilityLabel("Knowledge base options")
+                Button(location.selection.isEmpty ? "Ask this base" : "Ask selected (\(chosen.count))") {
+                    model.askKnowledgeBase(group, sources: location.selection.isEmpty ? nil : chosen)
+                }.buttonStyle(.borderedProminent)
+                    .help("Start a new chat with matching text from these sources")
+                    .disabled(chat == nil || model.busy || model.localDraft || model.disconnected ||
+                              (location.selection.isEmpty ? available.isEmpty : chosen.isEmpty))
+            }
+            if location.adding {
+                Button("Done") {
+                    location.adding = false
+                    location.clearFilters()
+                }
+            }
+        }
+        .padding(.horizontal, 22).padding(.top, 14)
+    }
+}
+
+struct CollectionNameEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State var group: KnowledgeCollection
     let save: (KnowledgeCollection) throws -> Void
@@ -215,7 +144,7 @@ private struct CollectionNameEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Collection name").font(FlightDeck.TypeScale.heading)
+            Text("Knowledge base name").font(FlightDeck.TypeScale.heading)
             TextField("Name", text: $group.name).focused($focused)
             if let error { Text(error).foregroundStyle(FlightDeck.warning) }
             HStack {

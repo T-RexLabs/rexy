@@ -71,7 +71,7 @@ enum DesktopCommand: String, CaseIterable, Identifiable {
         case .projectNotes:
             return Info(.project, "Project Notes", "doc.text", "knowledge markdown collections",
                         enabled: project && chat && !model.disconnected)
-        case .collections: return Info(.chat, "Knowledge Collections", "books.vertical", "library sources retrieval", enabled: ready)
+        case .collections: return Info(.chat, "Knowledge Bases", "books.vertical", "library sources retrieval", enabled: ready)
         case .library: return Info(.chat, "Library", "books.vertical", "saved references diagrams images attachments", enabled: ready)
         case .search: return Info(.chat, "Search Conversations", "magnifyingglass", "find chat history drafts", .init("k"))
         case .newChat: return Info(.chat, "New Conversation", "square.and.pencil", "new chat", .init("n"), enabled: ready)
@@ -190,18 +190,29 @@ extension DesktopModel {
 
     func runCommand(_ command: DesktopCommand, remember: Bool = false) {
         guard command.info(self).enabled else { return }
+        if showingLibrary {
+            if libraryEditing && command != .sidebar { return }
+            switch command {
+            case .sidebar, .library, .collections, .projectNotes, .palette, .search, .memory: break
+            default: showingLibrary = false
+            }
+        }
         if remember { recordCommand(command) }
         switch command {
         case .palette: presentSearch(.commands)
         case .memory:
             libraryFocus = searchFocus ?? SearchFocus()
             factView = .saved
-        case .projectNotes:
-            libraryFocus = searchFocus ?? SearchFocus()
-            showingProjectNotes = true
-        case .library, .collections:
-            libraryFocus = searchFocus ?? SearchFocus()
-            if command == .library { showingLibrary = true } else { showingCollections = true }
+        case .projectNotes, .library, .collections:
+            if libraryLocation.connection != connectionKey {
+                libraryLocation = LibraryLocation(connection: connectionKey)
+            }
+            if command == .projectNotes { libraryLocation.open(.project) }
+            if command == .library && (showingLibrary || (libraryLocation.page == .project && !hasProject)) {
+                libraryLocation.open(.all)
+            }
+            if command == .collections { libraryLocation.open(.bases) }
+            showingLibrary = true
         case .search: presentSearch(.conversations)
         case .quickOpen: presentSearch(.files)
         case .findInProject: presentSearch(.projectText)

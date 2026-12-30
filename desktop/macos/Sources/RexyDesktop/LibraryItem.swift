@@ -24,11 +24,33 @@ struct LibraryItem: Identifiable, Codable, Sendable {
     let sequence: Int64
     let part: Int
     let kind: Kind
-    let project: String
+    var project: String
     let conversation: String
     var name: String
-    let text: String
+    var text: String
     var saved: Date?
+    var modified: Date?
+    var isNote: Bool { origin.hasPrefix("local-note/") }
+
+    static func note(_ name: String, text: String = "") -> Self {
+        Self(origin: "local-note/" + UUID().uuidString, sequence: 0, part: 0,
+             kind: .document, project: "No project", conversation: "Library", name: name, text: text)
+    }
+
+    static func imported(_ file: FileSnapshot) throws -> Self {
+        guard file.kind != "ZIP" else { throw ClientError("Extract the files you want to add first.") }
+        let image = file.fixed?.image != nil
+        let text: String
+        if image { text = "" }
+        else if file.options.first?.title == "All text" { text = file.options[0].text }
+        else {
+            text = file.options.map(\.text).joined(separator: file.kind == "Text" ? "" : "\n")
+        }
+        guard text.utf8.count <= FileSnapshot.textLimit else { throw ClientError("Choose up to 1 MiB of text.") }
+        return LibraryItem(origin: "import/" + UUID().uuidString, sequence: 0, part: 0,
+                           kind: image ? .image : .document, project: "No project", conversation: "Imported",
+                           name: String(file.name.prefix(100)), text: text)
+    }
 
     var reference: String { "\(origin)/\(sequence)" }
     var id: String { "\(reference)/\(kind.rawValue)/\(part)" }
@@ -197,10 +219,40 @@ struct LibraryStore: Sendable {
         return try String(contentsOf: url, encoding: .utf8)
     }
 
+    // Membership pins the creation date. Revisions track edits without detaching the copy.
+    func update(_ item: LibraryItem, title: String, text: String) throws -> LibraryItem {
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.count <= 100, !name.contains(where: \.isNewline),
+              item.kind != .image, text.utf8.count <= FileSnapshot.textLimit else {
+            throw ClientError("Use a title of 1–100 characters and up to 1 MiB of text.")
+        }
+        let url = directory(item).appendingPathComponent("item.json")
+        var coordinationError: NSError?
+        var result: Result<LibraryItem, Error>?
+        NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: &coordinationError) { target in
+            result = Result {
+                guard let current = entry(item.digest), current.saved == item.saved,
+                      current.modified == item.modified, current.name == item.name,
+                      current.text.utf8.elementsEqual(item.text.utf8) else {
+                    throw ClientError("This document changed. Save a separate copy to keep your edits.")
+                }
+                var updated = item
+                updated.name = name
+                updated.text = text
+                updated.modified = Date()
+                try JSONEncoder().encode(updated).write(to: target, options: .atomic)
+                return updated
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let result else { throw ClientError("Unable to save the Library document.") }
+        return try result.get()
+    }
+
     func delete(_ item: LibraryItem) throws {
         guard item.saved != nil else { throw ClientError("Linked items belong to their original conversation.") }
         let key = item.digest
-        guard entry(key)?.saved == item.saved else { throw ClientError("This saved copy has changed.") }
+        guard let current = entry(key), current.saved == item.saved, current.modified == item.modified else { throw ClientError("This saved copy has changed.") }
         var groups = try collections()
         if groups.contains(where: { $0.members[key] != nil }) {
             for i in groups.indices { groups[i].members[key] = nil }

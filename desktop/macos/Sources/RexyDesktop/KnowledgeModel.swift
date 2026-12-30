@@ -30,14 +30,33 @@ extension DesktopModel {
         refreshKnowledge()
     }
 
+    func selectedSources(in chat: SidebarChat) -> Set<String>? {
+        historyDefaults.stringArray(forKey: knowledgeKey(chat) + ".selection").map(Set.init)
+    }
+
+    // Create a separate session before activating retrieval. Never repurpose the current draft.
+    func askKnowledgeBase(_ group: KnowledgeCollection, sources: Set<String>?) {
+        guard let chat = activeChat, !busy, !disconnected, !localDraft else { return }
+        let target = SidebarChat(url: chat.url, id: UUID().uuidString, connection: chat.connection)
+        let key = knowledgeKey(target)
+        if let sources { historyDefaults.set(Array(sources), forKey: key + ".selection") }
+        historyDefaults.set(true, forKey: key + ".semantic")
+        historyDefaults.set([group.id.uuidString], forKey: key)
+        select(target.id)
+    }
+
     func setCollections(_ ids: Set<UUID>, in chat: SidebarChat) {
         guard activeChat == chat else { return }
+        if ids.isEmpty || ids != enabledCollections(in: chat) {
+            historyDefaults.removeObject(forKey: knowledgeKey(chat) + ".selection")
+        }
         historyDefaults.set(usesMeanings(in: chat), forKey: knowledgeKey(chat) + ".semantic")
         historyDefaults.set(ids.isEmpty ? nil : ids.map(\.uuidString), forKey: knowledgeKey(chat))
         refreshKnowledge()
     }
 
     func forgetKnowledge(_ chat: SidebarChat) {
+        historyDefaults.removeObject(forKey: knowledgeKey(chat) + ".selection")
         historyDefaults.removeObject(forKey: knowledgeKey(chat) + ".notes")
         historyDefaults.removeObject(forKey: knowledgeKey(chat) + ".citations")
         historyDefaults.removeObject(forKey: knowledgeKey(chat))
@@ -58,6 +77,7 @@ extension DesktopModel {
         knowledge = ChatKnowledge()
         guard let chat = activeChat else { return }
         let ids = enabledCollections(in: chat)
+        let selection = selectedSources(in: chat)
         let notes = connectedNotes(in: chat)
         guard !ids.isEmpty || !notes.isEmpty else { return }
         let excluded = Set(historyDefaults.stringArray(forKey: knowledgeKey(chat) + ".excluded") ?? [])
@@ -83,7 +103,7 @@ extension DesktopModel {
                     }
                     try Task.checkCancellation()
                     let index = try KnowledgeIndex(store: store, enabled: ids, vectors: meanings ? .english() : nil,
-                                                   notes: documents)
+                                                   notes: documents, selection: selection)
                     return (index, unavailable)
                 }
                 let (index, unavailable) = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
@@ -166,7 +186,7 @@ extension DesktopModel {
         let store = try libraryStore()
         let enabled = enabledCollections(in: chat)
         let current = try store.collections().filter { enabled.contains($0.id) }
-        guard current == index.groups, matches.allSatisfy({ match in
+        guard current == index.groups, selectedSources(in: chat) == index.selection, matches.allSatisfy({ match in
             guard let item = store.entry(match.id) else { return false }
             return item.saved == match.item.saved && item.text == match.item.text && item.name == match.item.name
         }) else {

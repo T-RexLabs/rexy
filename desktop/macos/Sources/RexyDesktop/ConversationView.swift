@@ -496,7 +496,7 @@ private struct ConversationComposer: View {
                               let editor = NSApp.keyWindow?.firstResponder as? NSTextView,
                               editor.string == new, !editor.hasMarkedText() else { return }
                         model.draft = old
-                        model.runCommand(.library)
+                        model.pickingLibrary = true
                     }
                     .onKeyPress(keys: [.return], phases: [.down, .repeat]) { key in
                         guard composing, key.modifiers.intersection([.command, .control, .option]).isEmpty,

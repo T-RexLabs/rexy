@@ -155,6 +155,8 @@ struct ConversationSearchScope: Equatable {
 
 extension DesktopModel {
     func openSearchResult(_ result: ConversationResult) {
+        guard !libraryEditing else { return }
+        showingLibrary = false
         let chat = result.id
         guard !busy, let project = projects[chat.url.path], project.connectionKey == chat.connection,
               project.rows.contains(where: { $0.id == chat.id }), !project.hidden.contains(chat.id),

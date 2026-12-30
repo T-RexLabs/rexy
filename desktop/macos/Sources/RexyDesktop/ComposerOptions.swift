@@ -52,7 +52,7 @@ struct ComposerAddMenu: NSViewRepresentable {
         }
 
         @objc func attach() { owner.model.pickAttachments() }
-        @objc func library() { owner.model.runCommand(.library) }
+        @objc func library() { owner.model.pickingLibrary = true }
         @objc func collections() { owner.model.runCommand(.collections) }
         @objc func goal() { owner.editingGoal = true }
         @objc func plan() { owner.model.options.plan.toggle() }
@@ -86,7 +86,7 @@ struct ComposerAddMenu: NSViewRepresentable {
         add("Files", "paperclip", #selector(Commands.attach))
         add("Library", "books.vertical", #selector(Commands.library))
         menu.addItem(.separator())
-        add("Collections", "folder.badge.gearshape", #selector(Commands.collections))
+        add("Knowledge bases", "folder.badge.gearshape", #selector(Commands.collections))
         add("Goal", "target", #selector(Commands.goal))
         add("Plan", "list.number", #selector(Commands.plan))
         return menu

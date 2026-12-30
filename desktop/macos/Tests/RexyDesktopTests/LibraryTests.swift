@@ -7,6 +7,20 @@ final class LibraryTests: XCTestCase {
     let source = LibraryOrigin(chat: SidebarChat(url: URL(fileURLWithPath: "/sample"), id: "session", connection: "offline"),
                                project: "Sample", title: "Test conversation")
 
+    func testLibraryImportsTheTextOnceAndKeepsTheOriginalSeparate() throws {
+        let pages = [DocumentPart("One", "Rose"), DocumentPart("Two", "Dahlia")]
+        let short = try FileSnapshot("field.pdf", kind: "PDF text", parts: pages)
+        XCTAssertEqual(try LibraryItem.imported(short).text, "[One]\nRose\n\n[Two]\nDahlia")
+        let long = String(repeating: "åb", count: 4200)
+        let file = try FileSnapshot("test.md", kind: "Text", parts: [DocumentPart("Text", long)])
+        let copy = try LibraryItem.imported(file)
+        XCTAssertEqual(copy.text, long)
+        XCTAssertFalse(copy.isNote)
+        XCTAssertNotEqual(copy.id, try LibraryItem.imported(file).id)
+        let archive = try FileSnapshot("sample.zip", kind: "ZIP", parts: pages, archive: true)
+        XCTAssertThrowsError(try LibraryItem.imported(archive))
+    }
+
     func testLibraryUsesOnlyAdmittedImagesAndCompletedFences() throws {
         func items(_ kind: String, _ text: String, count: Int? = nil) throws -> [RexyDesktop.LibraryItem] {
             var object: [String: Any] = ["sequence": 21, "kind": kind, "text": text]

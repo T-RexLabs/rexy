@@ -30,7 +30,13 @@ The default ad hoc signature changes when you rebuild the executable. If macOS l
 
 ### Reuse work in another conversation
 
-Open **Library** in the sidebar, the command palette or **+ → Library**. Type `@` at the start of the composer or after a space to open the picker. Search by name, chat, shared text or Mermaid source. Filter by type, project or **Saved**. Use ↑ and ↓ or Control-P and Control-N to preview matches. Return selects an item for a batch. Escape cancels.
+Open **Library** from the sidebar or command palette. Search across the current connection and filter by project, type, knowledge base and saved status. Open an item to read it in the main window. Go back to return to the results or select a conversation to return to chat.
+
+Choose **Import** for a local copy of a supported image or extracted text from a text file, PDF or modern Office document. Extract ZIP entries separately before importing. In Project notes, **Save a copy** keeps the selected passage in Library. Subsequent changes to a copy leave the source file unchanged.
+
+Choose **New note** to write in Library. Edits to local notes and saved text copies save automatically. Use Command-Z to undo typing. Editing a saved copy leaves the original message intact.
+
+Use **+ → Library** or type `@` at the start of the composer or after a space to open the attachment picker. Use ↑ and ↓ or Control-P and Control-N to preview matches. Return selects an item for a batch. Escape cancels.
 
 - **Linked** items come from visible conversations on the current connection. These include sent images, document excerpts and diagrams. Rexy uses the submitted content. It does not reopen paths, fetch remote images or give the destination chat access to another project.
 - **Save to Library** keeps a separate local copy. Use the bookmark under a reply to save it or choose one heading. Right-click a heading, code block or diagram to save it directly. Choose the bookmark in a linked preview to keep a copy. Delete saved copies from the item menu. Deleting the source chat removes its links. Saved copies and copies already attached to other messages remain.
@@ -46,7 +52,7 @@ Desktop reads [user-configured collections scoped to this project](../../docs/re
 
 ### Manage remembered facts
 
-Open **Library → Memory** or choose **Manage Memory** from the conversation menu or command palette. Check the header first. Personal memory applies to chats without a project. Project memory applies to chats in the named project. Each connection has its own local state. Moving a chat does not move its facts. The desktop and terminal use separate state directories by default.
+Choose **Manage Memory** from the conversation menu or command palette. Check the header first. Personal memory applies to chats without a project. Project memory applies to chats in the named project. Each connection has its own local state. Moving a chat does not move its facts. The desktop and terminal use separate state directories by default.
 
 - In **Saved**, add a short fact (up to 4,096 UTF-8 bytes), search, edit or forget it. Shared facts are read-only. Confirming **Forget** stops future retrieval and removes sharing grants. Previous messages and saved requests keep their copies.
 - In **Draft matches**, check which facts match your unsent message. The preview runs locally. Rexy may include matching facts automatically when you send. The configured memory policy controls retrieval and optional capture of messages beginning with `Remember:`. By default, capture is off and up to four facts can match.
@@ -54,11 +60,11 @@ Open **Library → Memory** or choose **Manage Memory** from the conversation me
 
 ### Create or update project notes
 
-Use a project chat with **Ask before editing** or **Edit files** and a registered writable collection. The **Ask before editing** option in Project notes changes access for the entire chat after confirmation. A read-only collection stays read-only.
+Choose a registered writable directory in the project. You can edit notes by hand even when Rexy has read-only access. A read-only directory stays read-only.
 
 - To keep a decision from chat, right-click the reply and choose **Save to Project Notes**. The bookmark menu also lets you choose a single section of a reply. Choose **New from reply** or select an existing note and choose **Append reply**.
 - To write directly, open **Library → Project notes**. Choose **New note** and enter a relative path such as `decisions/dispatch.md`. To revise a note, choose **Edit note** or select a heading or block and choose **Edit selection**.
-- Choose **Review**. Check the project, collection, path and text. **Back to edit** keeps the draft. **Cancel** lets you discard it. Only **Create note** or **Apply changes** writes the content. Saving does not enable matching for the new revision.
+- Use Command-S to save directly. **Compare** is optional. Saving leaves the agent’s file permissions unchanged and does not enable matching for the new revision.
 
 Each new note or replacement can contain up to 16 KiB of Markdown. For longer notes, select a smaller section in a file of up to 256 KiB. Editing covers the selected range even if it spans multiple attachment previews. If the file changed during review, **Compare latest** shows the current file beside your draft. Merge external changes before applying. For a changed section, use **Copy draft and reload**, select the section again and review the new edit.
 
@@ -70,12 +76,12 @@ Open the source name above the composer to see which passages will go with the n
 
 The server checks each matching note again before sending. If the note changes, open **Check project notes**, review its new contents and enable the new revision. Rexy skips unavailable versions. Select the relative path on a sent message to see its exact passage and check the current revision. The original passage stays in history even when the source changes or access ends.
 
-### Use knowledge collections
+### Use knowledge bases
 
-1. Bookmark a reply or save a copy of an item in Library. Open **Collections** from Library, the composer’s **+** menu or the command palette.
-2. Choose **New collection**, give it a name and select saved items. A saved item can belong to several collections. Changes to membership affect every chat that uses the collection.
-3. Turn on **Use in this chat** for each collection you want. New chats start with retrieval off. The choice stays with this chat on this Mac after restart. A new project session or a different provider connection requires its own selection.
-4. Choose **Chat matching** for all enabled collections in this chat. **Keywords + meaning** also checks related English words. Chats that already had retrieval on keep **Keywords only** until you change it.
+1. Open **Knowledge bases** in Library. Choose **New base** and give it a name. Existing collections appear here.
+2. Use **Add sources** to include saved items or **New note** to write in the base. Removing a member keeps the original. Images require manual attachment.
+3. Choose **Ask this base** for a fresh conversation or check individual sources and choose **Ask selected**. The previous conversation keeps its draft and settings.
+4. To keep working in the current conversation, use **Use in this chat** in the base menu. Choose **Chat matching** for this conversation. **Keywords + meaning** also checks related English words. Ordinary new chats start with retrieval off.
 5. Type a question. Open the collection name above the composer to inspect matches or leave out a source. Send shares the selected excerpts in the message. Open **Full request** afterwards to check the text. Use **×** to turn off all retrieval for this chat.
 
 For example, “Where can I park my bike?” can find a note about bicycle storage. The preview shows the related words. Related terms can have different meanings. Check the excerpt or switch to **Keywords only** if the match is wrong.
