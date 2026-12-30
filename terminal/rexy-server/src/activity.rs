@@ -210,6 +210,8 @@ fn call_label(store: &Store, event: &Event, name: &str) -> Result<Option<String>
         "workspace.list"
             | "workspace.read"
             | "workspace.search"
+            | "library.query"
+            | "library.write"
             | "knowledge.discover"
             | "knowledge.init"
             | "knowledge.list"
@@ -247,6 +249,21 @@ fn argument_label(name: &str, args: &Value) -> Option<String> {
     let path = || args["path"].as_str().map(short_text);
     let collection = || args["name"].as_str().map(short_text);
     match name {
+        "library.query" | "library.write" => Some(
+            match args["operation"].as_str()? {
+                "discover" => "List enabled knowledge bases",
+                "tags" => "Count page tags",
+                "links" => "Check page links",
+                "outline" => "List subpages",
+                "read" => "Read Library page",
+                "save" => "Create Library page",
+                "move" => "Move Library page",
+                "metadata" => "Update page properties",
+                "edit" => "Edit Library page",
+                _ => "Search Library pages",
+            }
+            .into(),
+        ),
         "knowledge.discover" => Some("Discover knowledge directories".into()),
         "knowledge.init" => Some("Workspace knowledge setup".into()),
         "knowledge.list" => Some(format!("List knowledge in {}", collection()?)),

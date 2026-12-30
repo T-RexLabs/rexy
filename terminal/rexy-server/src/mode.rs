@@ -108,7 +108,9 @@ pub(crate) fn desktop_access(mode: WorkspaceMode) -> bool {
 }
 
 fn desktop_common(name: &str) -> bool {
-    matches!(name, "web.search" | "web.fetch") || crate::window_control::is_control(name)
+    crate::library::PINS.iter().any(|pin| pin.name == name)
+        || matches!(name, "web.search" | "web.fetch")
+        || crate::window_control::is_control(name)
 }
 
 pub(crate) fn chat_tool_allowed(store: &Store, session: &str, name: &str) -> bool {

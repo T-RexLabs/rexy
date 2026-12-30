@@ -93,6 +93,7 @@ pub(crate) struct Server {
 }
 
 pub(crate) struct WorkspaceContext {
+    pub(crate) library: Option<crate::library::Bridge>,
     pub(crate) controls: Option<crate::window_control::Bridge>,
     pub(crate) delegation: crate::delegation::Policy,
     pub(crate) memory: MemoryStore,
@@ -417,6 +418,39 @@ impl Server {
                 }
                 self.worker.unpark();
                 Ok(json!({"added": true}))
+            }
+            Call::SendLibrary {
+                session,
+                message_id,
+                text,
+                write,
+                images,
+            } => {
+                self.require_review_session(&session)?;
+                let bridge = self
+                    .workspace
+                    .library
+                    .clone()
+                    .ok_or_else(|| rpc_error(-32601, "Library unavailable"))?;
+                self.store
+                    .pin_owned_session_tools(ACTOR, &crate::library::PINS)
+                    .map_err(|error| store_error(&error))?;
+                bridge.admit(&session, &message_id, write, || {
+                    self.send(&session, &message_id, &text, false, &images)
+                })
+            }
+            Call::Library {
+                session,
+                message_id,
+                action,
+                result,
+            } => {
+                self.require_review_session(&session)?;
+                let accepted =
+                    self.workspace.library.as_ref().is_some_and(|b| {
+                        b.reply(&session, &message_id, &action, result.as_deref())
+                    });
+                Ok(serde_json::json!({"accepted":accepted}))
             }
             Call::SendControls {
                 session,
@@ -1964,6 +1998,14 @@ impl Server {
             let page = self.conversation_events(session, after, limit)?;
             let more = page.len() >= limit as usize;
             let mut value = encode(self.event_page(session, after, page, more)?)?;
+            if let Some(request) = self
+                .workspace
+                .library
+                .as_ref()
+                .and_then(|b| b.proposal(session))
+            {
+                value["library"] = request;
+            }
             if let Some((key, proposal)) = self
                 .workspace
                 .controls

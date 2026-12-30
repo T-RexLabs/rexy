@@ -630,3 +630,7 @@ A fact edit or removal compares the complete reviewed row inside the same immedi
 ## Manual desktop note saves
 
 The desktop editor uses a separate owner action for a manual save. Chat mode controls agent writes. A direct save also works in a Plan chat within a desktop project. It checks the current registration, writable directory identity, owner, idle session and expected revision. It gives the model no new tool. The existing reviewed write still requires Review or Edit Files.
+
+### Portable Library authority
+
+Desktop owns portable files and applies the same page query to Library and model calls. The private server binds each tool to the sending owner message and routes requests over the existing connection. It receives no filesystem handle. Each message starts with excerpt access alone. Page search and mutation require separate, explicit choices. Never infer these grants from project file access or the terminal knowledge directory registration.

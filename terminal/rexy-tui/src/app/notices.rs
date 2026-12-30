@@ -202,6 +202,8 @@ impl App {
             | Call::KnowledgeBrowse { .. }
             | Call::KnowledgeApply { .. }
             | Call::DesktopSaveNote { .. }
+            | Call::SendLibrary { .. }
+            | Call::Library { .. }
             | Call::SendControls { .. }
             | Call::Control { .. }
             | Call::SendCheckbox { .. }

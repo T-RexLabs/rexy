@@ -603,6 +603,33 @@ pub enum Call {
         /// User's decision.
         text: String,
     },
+    /// Enable portable Library operations for one owner turn.
+    #[serde(rename = "desktop.send_library_v1")]
+    SendLibrary {
+        /// Owned conversation.
+        session: String,
+        /// Unique owner message.
+        message_id: String,
+        /// User instruction.
+        text: String,
+        /// Whether Library mutations are permitted.
+        write: bool,
+        /// Optional image attachments.
+        #[serde(default)]
+        images: Vec<String>,
+    },
+    /// Claim or resolve a pending private Library operation.
+    #[serde(rename = "desktop.library_v1")]
+    Library {
+        /// Owned conversation.
+        session: String,
+        /// Original grant.
+        message_id: String,
+        /// Exact pending tool call.
+        action: String,
+        /// Absent to claim, otherwise the serialized result.
+        result: Option<String>,
+    },
     /// Offer a bounded set of selected controls to a single owner message.
     #[serde(rename = "desktop.send_controls_v1")]
     SendControls {

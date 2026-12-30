@@ -15,6 +15,7 @@ mod goals;
 mod implementation;
 mod improvements;
 mod knowledge;
+mod library;
 mod lua_check;
 mod mode;
 mod models;
@@ -310,6 +311,8 @@ fn serve_workspace(
     let worker_access = access.clone();
     let drafts = Arc::new(app::Drafts::default());
     let worker_drafts = drafts.clone();
+    let library = (private_desktop && !config.offline).then(|| library::Bridge::new(stop.clone()));
+    let worker_library = library.clone();
     let controls = (config.listen.is_none()
         && !config.offline
         && std::env::var_os("REXY_DESKTOP").is_some_and(|v| v == "1")
@@ -416,6 +419,13 @@ fn serve_workspace(
                 .map_err(|error| error.to_string())?;
             knowledge::register(&mut gateway, &workspace, &worker_knowledge)
                 .map_err(|error| error.to_string())?;
+            if let Some(bridge) = &worker_library {
+                for pin in library::PINS {
+                    gateway
+                        .register_turn_tool(bridge.tool(pin))
+                        .map_err(|error| error.to_string())?;
+                }
+            }
             let control = worker_control.is_some();
             if let Some(bridge) = worker_control.clone() {
                 gateway
@@ -611,6 +621,7 @@ fn serve_workspace(
             goals,
             improvements,
             local_improvement_review: local_operator,
+            library,
             controls,
         },
     )));

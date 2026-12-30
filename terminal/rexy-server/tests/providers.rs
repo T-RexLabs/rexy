@@ -23,6 +23,8 @@ mod coding_checks;
 mod delegation;
 #[path = "providers/knowledge.rs"]
 mod knowledge;
+#[path = "providers/library.rs"]
+mod library;
 #[path = "providers/native.rs"]
 mod native;
 #[path = "providers/openai_responses.rs"]
