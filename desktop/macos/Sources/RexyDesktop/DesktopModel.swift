@@ -181,6 +181,7 @@ final class DesktopModel: ObservableObject {
     var libraryFocus: SearchFocus?
     @Published var showingLibrary = false
     var requestedNote: ConnectedNote?
+    var noteReply: String?
     @Published var showingProjectNotes = false
     @Published var showingCollections = false
     @Published var knowledge = ChatKnowledge()

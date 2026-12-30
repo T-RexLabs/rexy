@@ -189,7 +189,7 @@ struct WorkspaceWindow: View {
         .onChange(of: model.tabs.items.map(\.id) + [model.tabs.active.id]) { model.saveTabs() }
         .onChange(of: model.layout) { model.saveTabs() }
         .sheet(isPresented: $model.showingProjectNotes, onDismiss: finishLibrary) {
-            ProjectNotesView(requested: model.requestedNote).environmentObject(model)
+            ProjectNotesView(requested: model.requestedNote, reply: model.noteReply).environmentObject(model)
         }
         .sheet(isPresented: $model.showingCollections, onDismiss: finishLibrary) {
             CollectionManager().environmentObject(model)
@@ -253,6 +253,7 @@ struct WorkspaceWindow: View {
     // Let the search sheet close before presenting a command's picker or editor.
     private func finishLibrary() {
         model.requestedNote = nil
+        model.noteReply = nil
         defer { model.libraryFocus = nil }
         guard !model.busy, !model.editingWebNote, model.layout != .workspace else { return }
         if model.libraryFocus?.restore() != true { model.composerRequest = UUID() }

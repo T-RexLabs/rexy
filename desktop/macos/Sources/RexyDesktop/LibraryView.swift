@@ -8,6 +8,7 @@ struct SaveLibraryItem: View {
     let image: String?
     let saved: (LibraryItem) -> Void
     @State private var name = ""
+    @State private var toNotes = false
     @State private var sections = [LibraryPassages.Passage]()
     @State private var section: Int?
 
@@ -22,6 +23,14 @@ struct SaveLibraryItem: View {
     @FocusState private var focused: Bool
 
     var body: some View {
+        if toNotes {
+            ProjectNotesView(back: { toNotes = false }, reply: selected.text)
+        } else {
+            saveBody
+        }
+    }
+
+    private var saveBody: some View {
         VStack(alignment: .leading, spacing: 16) {
             Label("Save to Library", systemImage: "bookmark").font(FlightDeck.TypeScale.title)
             if !sections.isEmpty {
@@ -35,6 +44,10 @@ struct SaveLibraryItem: View {
             TextField("Name", text: $name).focused($focused)
             Text("This copy stays on this Mac even if you delete the conversation.")
                 .foregroundStyle(FlightDeck.muted).fixedSize(horizontal: false, vertical: true)
+            if model.hasProject && item.kind != .image && item.origin == model.activeChat?.reference {
+                Button("Save to Project Notes…") { toNotes = true }
+                    .disabled(!DesktopCommand.projectNotes.info(model).enabled)
+            }
             if let error { Text(error).foregroundStyle(FlightDeck.error) }
             HStack {
                 Spacer()

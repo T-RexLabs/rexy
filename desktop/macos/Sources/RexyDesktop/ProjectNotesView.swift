@@ -7,13 +7,19 @@ struct NotePreview {
     let path: String
     let revision: String
     let selector: String?
-    var file: FileSnapshot
+    // Blank Markdown files are editable, but have no passage to attach to a chat.
+    var file: FileSnapshot?
+
+    static func attachment(_ name: String, title: String, text: String) throws -> FileSnapshot? {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return try FileSnapshot(name, kind: "Markdown", parts: [DocumentPart(title, text)])
+    }
 
     static func load(_ reader: ProjectNotes, name: String, path: String,
                      revision: String, entry: ProjectNotes.Entry?) async throws -> Self {
         let text = try await contents(reader, name: name, path: path, revision: revision, selector: entry?.selector)
         let title = entry?.label ?? "Whole note"
-        let file = try FileSnapshot("\(name)/\(path)", kind: "Markdown", parts: [DocumentPart(title, text)])
+        let file = try attachment("\(name)/\(path)", title: title, text: text)
         return Self(name: name, path: path, revision: revision, selector: entry?.selector, file: file)
     }
 
@@ -37,6 +43,7 @@ struct NotePreview {
     }
 
     func checkedCopy(_ reader: ProjectNotes) async throws -> FileSnapshot {
+        guard let file else { throw ClientError("This note has no text to attach.") }
         _ = try await reader.read(name, path: path, revision: revision, selector: selector)
         try Task.checkCancellation()
         return file
@@ -56,6 +63,30 @@ struct ProjectNotesView: View {
     @Environment(\.dismiss) private var dismiss
     var back: (() -> Void)?
     var requested: ConnectedNote? = nil
+    var reply: String? = nil
+    @State private var replyUsed = false
+    @State private var confirmReview = false
+    @State private var editing: NoteDraft?
+    @State private var directories = [String: String]()
+    @State private var notice: String?
+    @State private var savedPath: String?
+
+    private var seed: String? { replyUsed ? nil : reply }
+    private var writable: Bool { directories[alias] != nil && model.review.access != .readOnly }
+    private var canStart: Bool {
+        destination == model.activeChat && workspace === model.workspace &&
+            !model.busy && !model.generating && !model.paused && job == nil
+    }
+
+    private var guidance: String {
+        if let notice { return notice }
+        if aliases.isEmpty { return "Notes stay local until you share a passage." }
+        if model.review.access == .readOnly { return "Read only · Choose Ask before editing to review note changes." }
+        if !writable { return "This collection is read only or unavailable." }
+        if model.generating || model.paused { return "Finish the current request before editing notes." }
+        if seed != nil { return "Create a note or select a destination for this reply." }
+        return "Add to draft shares a copy only when you send."
+    }
     @State private var destination: SidebarChat?
     @State private var reader: ProjectNotes?
     @State private var workspace: Workspace?
@@ -83,7 +114,7 @@ struct ProjectNotesView: View {
 
     var body: some View {
         let overflow = sizeWarning
-        let warning = error ?? overflow
+        let warning = error ?? (seed == nil ? overflow : nil)
         return VStack(spacing: 0) {
             HStack(spacing: 12) {
                 if let back {
@@ -92,6 +123,10 @@ struct ProjectNotesView: View {
                 Label("Project notes", systemImage: "doc.text").font(FlightDeck.TypeScale.title)
                 Text(model.projectName).foregroundStyle(FlightDeck.muted).lineLimit(1)
                 Spacer()
+                if writable {
+                    Button(seed == nil ? "New note" : "New from reply", action: create)
+                        .disabled(!canStart)
+                }
                 if job != nil { ProgressView().controlSize(.small) }
                 Button(action: { discover() }) { Image(systemName: "arrow.clockwise") }.iconControl("Refresh collections")
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -116,14 +151,24 @@ struct ProjectNotesView: View {
             }
             Hairline()
             HStack {
-                Text(warning ?? "Read only · Adding a copy to the draft keeps it local until you send.")
+                Text(warning ?? guidance)
                     .foregroundStyle(warning == nil ? FlightDeck.muted : FlightDeck.warning)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer()
-                Button("Add to draft", action: attach)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(preview == nil || overflow != nil || job != nil ||
-                              destination != model.activeChat || model.busy || model.editingWebNote)
+                if model.review.access == .readOnly && !aliases.isEmpty {
+                    Button("Ask before editing…") { confirmReview = true }.disabled(!canStart)
+                }
+                if writable, let note = selected, !revision.isEmpty {
+                    Button(seed != nil ? "Append reply" : preview?.selector == nil ? "Edit note" : "Edit selection") {
+                        edit(note)
+                    }.disabled(!canStart || preview == nil)
+                }
+                if seed == nil {
+                    Button("Add to draft", action: attach)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(preview?.file == nil || overflow != nil || job != nil ||
+                                  destination != model.activeChat || model.busy || model.editingWebNote)
+                }
             }.padding(14)
         }
         .frame(width: min(940, (NSScreen.main?.visibleFrame.width ?? 1060) - 70),
@@ -140,11 +185,68 @@ struct ProjectNotesView: View {
             discover(requested)
         }
         .onDisappear { job?.cancel() }
+        .alert("Change this chat’s file access?", isPresented: $confirmReview) {
+            Button("Cancel", role: .cancel) {}
+            Button("Ask before editing") { model.changeAccess(.review) }
+        } message: {
+            Text("This allows proposed edits across this project for future requests. You review each change before it is applied.")
+        }
+        .onChange(of: model.review.access) { _, _ in
+            discover()
+        }
+        .sheet(item: $editing, onDismiss: finishEditor) { draft in
+            if let destination, let workspace {
+                ProjectNoteEditor(chat: destination, workspace: workspace, draft: draft) { path in
+                    savedPath = path
+                }
+            }
+        }
+    }
+
+    private func create() {
+        guard let directory = directories[alias], canStart else { return }
+        editing = NoteDraft(directory: directory, name: alias, path: "", revision: nil,
+                            selector: nil, section: nil, original: "", content: seed ?? "")
+    }
+
+    private func edit(_ note: ProjectNotes.Note) {
+        guard let directory = directories[alias], canStart, let preview else { return }
+        run { reader in
+            let text = try await NotePreview.contents(reader, name: alias, path: note.path,
+                                                       revision: revision, selector: preview.selector)
+            try Task.checkCancellation()
+            guard text.utf8.count <= 16 * 1024 else {
+                throw ClientError("Choose a section or block up to 16 KiB to edit.")
+            }
+            let section = entries.first(where: { $0.selector == preview.selector })?.label
+            editing = NoteDraft(directory: directory, name: alias, path: note.path, revision: revision,
+                                selector: preview.selector, section: section, original: text,
+                                content: NoteDraft.appending(seed, to: text))
+        }
+    }
+
+    private func finishEditor() {
+        notice = nil
+        guard let path = savedPath else {
+            if let selected {
+                if selected.line != nil { search(reopening: selected) }
+                else { open(.document(at: selected.path)) }
+            }
+            return
+        }
+        savedPath = nil
+        replyUsed = true
+        notice = "Saved " + alias + "/" + path
+        model.refreshKnowledge()
+        model.refreshGit()
+        query = ""
+        search(opening: path)
     }
 
     private var browser: some View {
         VStack(alignment: .leading, spacing: 10) {
             Picker("Collection", selection: Binding(get: { alias }, set: { choice in
+                notice = nil
                 alias = choice
                 query = ""
                 search()
@@ -153,7 +255,9 @@ struct ProjectNotesView: View {
             }
             HStack {
                 TextField("Search text · case sensitive", text: $query)
-                    .onChange(of: query) { _, _ in search() }
+                    .onChange(of: query) { _, value in
+                        if !value.isEmpty || notice == nil { notice = nil; search() }
+                    }
                 if !query.isEmpty {
                     Button { query = "" } label: { Image(systemName: "xmark") }.iconControl("Clear search")
                 }
@@ -164,7 +268,7 @@ struct ProjectNotesView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 5) {
                     ForEach(notes) { note in
-                        Button { open(note) } label: {
+                        Button { notice = nil; open(note) } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(verbatim: note.metadata?.title ?? note.path).lineLimit(1).truncationMode(.middle)
                                 if note.metadata?.title != nil {
@@ -202,6 +306,7 @@ struct ProjectNotesView: View {
                         .help("Include relevant passages from this version in future messages in this chat.")
                 }
                 Button("Reload note") {
+                    notice = nil
                     if note.line != nil { search(reopening: note) }
                     else { open(note) }
                 }
@@ -223,23 +328,25 @@ struct ProjectNotesView: View {
                     Text(preview?.selector.flatMap { id in entries.first { $0.id == id }?.label } ?? "Whole note")
                         .lineLimit(1)
                 }.accessibilityLabel("Note section").disabled(revision.isEmpty || job != nil)
-                if let preview, preview.file.options.count > 1 {
-                    Picker("Part", selection: Binding(get: { preview.file.selected },
-                        set: { self.preview?.file.selected = $0 })) {
-                        ForEach(preview.file.options.indices, id: \.self) { i in
-                            Text(preview.file.options[i].title).tag(i)
+                if let file = preview?.file, file.options.count > 1 {
+                    Picker("Part", selection: Binding(get: { file.selected },
+                        set: { self.preview?.file?.selected = $0 })) {
+                        ForEach(file.options.indices, id: \.self) { i in
+                            Text(file.options[i].title).tag(i)
                         }
                     }.labelsHidden().frame(maxWidth: 200)
                 }
             }
             ScrollView {
-                if let preview {
-                    Text(verbatim: preview.file.preview).textSelection(.enabled).lineSpacing(4)
+                if let file = preview?.file {
+                    Text(verbatim: file.preview).textSelection(.enabled).lineSpacing(4)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(14)
+                } else if preview != nil {
+                    Text("This note is empty.").foregroundStyle(FlightDeck.muted).padding(14)
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: 8))
-                .id(preview.map { "\($0.file.id)-\($0.file.selected)" })
+                .id(preview?.file.map { "\($0.id)-\($0.selected)" })
         }.padding(16)
     }
 
@@ -262,8 +369,12 @@ struct ProjectNotesView: View {
         selected = nil
         preview = nil
         run { reader in
-            let names = try await reader.collections()
+            let catalog = try await reader.catalog()
+            let names = catalog.map(\.name)
             try Task.checkCancellation()
+            directories = Dictionary(uniqueKeysWithValues: catalog.compactMap { item in
+                item.directory.map { (item.name, $0) }
+            })
             aliases = names
             let preferred = requested?.name ?? alias
             alias = names.contains(preferred) ? preferred : names.first ?? ""

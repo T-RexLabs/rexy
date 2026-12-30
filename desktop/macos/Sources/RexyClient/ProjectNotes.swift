@@ -1,6 +1,6 @@
 import Foundation
 
-/// A viewer of the active project's registered Markdown sources. No path is opened by the client.
+/// Registered Markdown sources in the active project. Only the server opens paths.
 public struct ProjectNotes: Sendable {
     let session: String
     let workspace: Workspace
@@ -63,13 +63,43 @@ public struct ProjectNotes: Sendable {
         var at_byte: Int?
     }
 
-    public func collections() async throws -> [String] {
-        struct Catalog: Decodable {
-            struct Alias: Decodable { let name: String }
-            let items: [Alias]
-        }
+    public struct Collection: Decodable, Sendable {
+        public let name: String
+        // Only supplied for writable registrations in sessions that permit editing.
+        public let directory: String?
+    }
+
+    public func catalog() async throws -> [Collection] {
+        struct Catalog: Decodable { let items: [Collection] }
         let catalog: Catalog = try await workspace.browse(session, "discover", Arguments())
-        return catalog.items.map(\.name)
+        return catalog.items
+    }
+
+    public func collections() async throws -> [String] {
+        try await catalog().map(\.name)
+    }
+
+    struct Change: Encodable, Sendable {
+        let directory: String
+        let name: String
+        let path: String
+        let revision: String?
+        let selector: String?
+        let content: String
+    }
+
+    public struct Saved: Decodable, Sendable {
+        public let path: String
+        public let revision: String
+        public let created: Bool
+    }
+
+    /// Missing revision means create only. An existing file always needs the reviewed revision.
+    public func apply(directory: String, name: String, path: String, revision: String?,
+                      selector: String?, content: String) async throws -> Saved {
+        let change = Change(directory: directory, name: name, path: path, revision: revision,
+                            selector: selector, content: content)
+        return try await workspace.applyNote(session, change: change)
     }
 
     public func results(_ name: String, query: String, after: String? = nil) async throws -> Results {

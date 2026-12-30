@@ -42,7 +42,17 @@ In a project conversation, open **Library → Project notes** or use **Project N
 
 **Add to draft** checks the source revision again and copies only the displayed text with the collection name, relative path and selection label. If the note changes, reload it and review the new selection. An attachment stays as a snapshot after that point. Review the draft before sending. Browsing does not give the model access to the collection.
 
-Desktop reads [user-configured collections scoped to this project](../../docs/rexy.md#named-markdown-knowledge-directories) when loaded by the server, plus the project registration created with the terminal’s `/knowledge init` in the default Rexy state directory. Refresh after registering a project. Reopen the project after changing user configuration. Desktop does not load a project's Lua settings, scan unregistered directories or look up registrations in custom terminal state directories. This feature is unavailable in standalone chats. Changes to notes must be made outside this viewer.
+Desktop reads [user-configured collections scoped to this project](../../docs/rexy.md#named-markdown-knowledge-directories) when loaded by the server, plus the project registration created with the terminal’s `/knowledge init` in the default Rexy state directory. Refresh after registering a project. Reopen the project after changing user configuration. Desktop does not load a project's Lua settings, scan unregistered directories or look up registrations in custom terminal state directories. This feature is unavailable in standalone chats.
+
+### Create or update project notes
+
+Use a project chat with **Ask before editing** or **Edit files** and a registered writable collection. The **Ask before editing** option in Project notes changes access for the entire chat after confirmation. A read-only collection stays read-only.
+
+- To keep a decision from chat, right-click the reply and choose **Save to Project Notes**. The bookmark menu also lets you choose a single section of a reply. Choose **New from reply** or select an existing note and choose **Append reply**.
+- To write directly, open **Library → Project notes**. Choose **New note** and enter a relative path such as `decisions/dispatch.md`. To revise a note, choose **Edit note** or select a heading or block and choose **Edit selection**.
+- Choose **Review**. Check the project, collection, path and text. **Back to edit** keeps the draft. **Cancel** lets you discard it. Only **Create note** or **Apply changes** writes the content. Saving does not enable matching for the new revision.
+
+Each new note or replacement can contain up to 16 KiB of Markdown. For longer notes, select a smaller section in a file of up to 256 KiB. Editing covers the selected range even if it spans multiple attachment previews. If the file changed during review, **Compare latest** shows the current file beside your draft. Merge external changes before applying. For a changed section, use **Copy draft and reload**, select the section again and review the new edit.
 
 ### Match project notes in a chat
 

@@ -468,6 +468,17 @@ extension Workspace {
         ProjectNotes(session: session, workspace: self)
     }
 
+    func applyNote(_ session: String, change: ProjectNotes.Change) async throws -> ProjectNotes.Saved {
+        struct Apply: Encodable {
+            let session: String
+            let request: String
+            let change: ProjectNotes.Change
+        }
+        guard ready.contains(session) else { throw ClientError("Open the conversation first.") }
+        return try await connection.call("knowledge.apply",
+            Apply(session: session, request: UUID().uuidString, change: change))
+    }
+
     private struct Browse: Encodable {
         let session: String
         let operation: String

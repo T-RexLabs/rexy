@@ -434,6 +434,12 @@ struct ConversationView: View {
     @ViewBuilder private func copyMessage(_ event: Event) -> some View {
         if event.kind == "assistant", event.text?.isEmpty == false {
             Button("Open in Reading View") { model.readReply(event.sequence) }
+            if model.hasProject {
+                Button("Save to Project Notes…") {
+                    model.noteReply = event.text
+                    model.runCommand(.projectNotes)
+                }.disabled(!DesktopCommand.projectNotes.info(model).enabled)
+            }
         }
         Button("Copy Context") { model.copyContext(event: event.sequence) }
             .help("Copy diagnostics and a reference to this message")
