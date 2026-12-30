@@ -125,6 +125,8 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | 41 | See what changed. | Make two refinements without preparing a screenshot. Compare the latest result with the original and with the previous version. Return to the live page. |
 | 42 | Check another screen size. | Check the heading and link on a phone and return to desktop. Tell which viewport a comparison represents and whether the two views line up. |
 | 43 | Recover an outdated preview. | Type in a form before a change. See why the page stayed open. Decide when to reload. Recover from a broken server without applying the change twice. |
+| 110 | Follow a development build. | Change a heading while the server still shows the previous version. See when the page catches up. Compare the result without losing my place. |
+| 111 | Keep control during a rebuild. | Keep working while a preview updates. Stop waiting, correct a failed build or check again without repeating the edit. |
 | 27 | Understand the combined result. | After several refinements, explain what this chat changed overall and find the intermediate wording. |
 | 28 | Undo a refinement. | Go back one version, bring the newer one back and check it tomorrow. |
 | 36 | Undo one whole request. | Take back the last request that changed both wording and styling. Keep your earlier changes. |

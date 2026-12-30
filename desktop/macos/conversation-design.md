@@ -262,3 +262,35 @@ The tab holds a bounded set of viewport images. History advances on observed
 applications. Edits received together can share one comparison. This check
 used a static local HTTP server. It does not establish when a framework has
 finished an asynchronous rebuild or whether an HTTP 200 page is correct.
+
+## Development builds and visual comparison
+
+Checked stories 110 and 111 in an isolated signed copy of the macOS app
+with ChatGPT gpt-6.3-astra. The disposable project used Vite 8.3.8 on
+loopback. Checked the files, server events and visible page independently.
+
+- **Delayed output.** With 47e4965 the server returned “North crossing”
+  2.15 seconds before publishing “Cedar summit”. Rexy offered Compare
+  while still showing the old heading. On the candidate, the first two
+  responses still contained “Cedar summit”. The next contained “Granite
+  ridge”. Compare showed those two headings at 727 × 737 and the page
+  stayed at 49.74% scroll.
+- **Client reload.** Fast redo initially lost the reference and reported no
+  visible update. Undo with a draft erased the input. After gating the
+  page's own reload, redo kept the comparison and undo kept the draft.
+  Cancel kept the old page. Explicit reload brought back the saved heading.
+  A live follow-up compared “Granite ridge” with “Fern pass”.
+- **CSS replacement.** The fixture removed the client script after load.
+  Checking only the script tag caused a redundant reload. Checking the
+  loaded resource as well kept the same document load marker through undo,
+  a live heading color edit and redo. The comparison showed cream and mint
+  at 43.62% scroll. Undo with the heading offscreen gave a single retry
+  action. Dismissing the notice kept that action in the footer.
+- **Recovery.** Stop ended observation without a second write. Native
+  WebKit tests covered HTTP 500, an HTTP 200 error overlay, unchanged
+  output, a late publication, navigation during a check and a real POST.
+
+This uses a bounded observation of the rendered viewport and document title.
+There is no universal completion signal across development servers. A stable
+intermediate screen can still precede the final render. Animations can also
+prevent the samples from matching. The file edit remains a separate event.

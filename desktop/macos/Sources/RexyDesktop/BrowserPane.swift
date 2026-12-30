@@ -59,7 +59,12 @@ struct BrowserPane: View {
                         .accessibilityHidden(browser.annotating)
                 }
                 if !browser.pageLoaded {
-                    if browser.loading {
+                    if browser.loading, let held = browser.heldPreview {
+                        Image(nsImage: held).resizable().scaledToFit()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(FlightDeck.field)
+                            .accessibilityLabel("Previous preview")
+                    } else if browser.loading {
                         VStack {
                             ProgressView("Opening page…")
                             if savedNote != nil { cancelRecovery }
@@ -154,7 +159,9 @@ struct BrowserPane: View {
             HStack {
                 Label(notice, systemImage: "arrow.clockwise")
                 Spacer()
-                if browser.needsRefresh, browser.canUpdatePreview {
+                if browser.buildNotice != nil {
+                    Button("Check again") { browser.checkBuildAgain() }.buttonStyle(.bordered)
+                } else if browser.needsRefresh, browser.canUpdatePreview {
                     Button("Reload") { browser.reload() }
                         .buttonStyle(.bordered)
                 }
@@ -184,7 +191,7 @@ struct BrowserPane: View {
                 if browser.loading { browser.stopLoading() }
                 else { browser.reload() }
             } label: { Image(systemName: browser.loading ? "xmark" : "arrow.clockwise").frame(width: 27, height: 30) }
-                .disabled(!browser.loading && !browser.pageLoaded)
+                .disabled(!browser.loading && (!browser.pageLoaded || browser.updatingPreview))
                 .iconControl(browser.loading ? "Stop loading" : "Reload")
             HStack {
                 // Reserve the same width as the actions menu to center the origin.
@@ -302,11 +309,21 @@ struct BrowserPane: View {
     @ViewBuilder private var previewControls: some View {
         if browser.updatingPreview {
             ProgressView().controlSize(.small).accessibilityLabel("Updating preview")
+            Text("Checking preview…").lineLimit(1)
+            if !browser.loading {
+                Button { browser.stopBuildCheck() } label: { Image(systemName: "stop.fill") }
+                    .iconControl("Stop checking preview")
+            }
+        } else if let notice = browser.buildNotice, browser.refreshNotice == nil {
+            Button("Check again") { browser.checkBuildAgain() }
+                .buttonStyle(.plain)
+                .foregroundStyle(FlightDeck.warning)
+                .help(notice)
         } else if browser.needsRefresh && browser.pageLoaded {
             Button("Out of date") { browser.reload() }
                 .foregroundStyle(FlightDeck.warning)
                 .buttonStyle(.plain)
-        } else if browser.pageLoaded {
+        } else if browser.pageLoaded, browser.buildNotice == nil {
             if browser.comparison != nil {
                 Button { compare = true } label: {
                     Label("Compare", systemImage: "rectangle.split.2x1")

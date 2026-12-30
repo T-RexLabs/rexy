@@ -34,10 +34,16 @@ final class PreviewTests: XCTestCase {
                     self.rfile.read(int(self.headers['Content-Length']))
                     self.page('Submitted')
                 def do_GET(self):
+                    if self.path == '/@vite/client':
+                        self.send_response(200)
+                        self.send_header('Content-Type', 'text/javascript')
+                        self.end_headers()
+                        return
                     self.page(pathlib.Path(sys.argv[1]).read_text())
                 def page(self, title):
+                    overlay = '<vite-error-overlay></vite-error-overlay>' if title == 'overlay' else ''
                     data = (f'<!doctype html><title>{title}</title><body style="height:280vh">'
-                            '<form method="post" action="/submit"><input name="q" value="test"></form>').encode()
+                            f'{overlay}<form method="post" action="/submit"><input name="q" value="test"></form>').encode()
                     self.send_response(500 if title == 'broken' else 200)
                     self.send_header('Content-Type', 'text/html')
                     self.send_header('Content-Length', str(len(data)))
@@ -144,6 +150,139 @@ final class PreviewTests: XCTestCase {
             XCTAssertFalse(browser.confirmRefresh)
             XCTAssertFalse(browser.updatingPreview)
             XCTAssertTrue(browser.refreshNotice?.contains("resubmitting") == true)
+        }
+    }
+
+    func testLateBuildOnlyAdvancesHistoryOnce() async throws {
+        try await withPage { browser, file in
+            browser.prepareComparison()
+            browser.refreshAfterEdit()
+            try await waitFor { browser.heldPreview != nil && browser.pageLoaded }
+            try await Task.sleep(for: .milliseconds(500))
+            XCTAssertNil(browser.historyImages.latest)
+            try "Published".write(to: file, atomically: true, encoding: .utf8)
+            try await waitFor { !browser.updatingPreview }
+            let history = browser.historyImages
+            XCTAssertEqual(history.original?.id, history.previous?.id)
+            XCTAssertEqual(history.previous?.sample?.title, "First")
+            XCTAssertEqual(history.latest?.sample?.title, "Published")
+            XCTAssertEqual(history.latest?.position.scroll.y, 320)
+            XCTAssertNil(browser.buildNotice)
+        }
+    }
+
+    func testErrorOverlayAndUnchangedOutputKeepReferenceForRetry() async throws {
+        try await withPage { browser, file in
+            browser.prepareComparison()
+            try "overlay".write(to: file, atomically: true, encoding: .utf8)
+            browser.refreshAfterEdit()
+            try await waitFor { !browser.updatingPreview }
+            XCTAssertTrue(browser.buildNotice?.contains("error") == true)
+            XCTAssertNil(browser.historyImages.latest)
+            try "First".write(to: file, atomically: true, encoding: .utf8)
+            browser.checkBuildAgain()
+            try await waitFor { !browser.updatingPreview }
+            XCTAssertTrue(browser.buildNotice?.contains("No visible") == true)
+            XCTAssertNil(browser.historyImages.latest)
+            try "Ready".write(to: file, atomically: true, encoding: .utf8)
+            browser.checkBuildAgain()
+            try await waitFor { !browser.updatingPreview }
+            XCTAssertEqual(browser.historyImages.previous?.sample?.title, "First")
+            XCTAssertEqual(browser.historyImages.latest?.sample?.title, "Ready")
+        }
+    }
+
+    func testWaitingStopsOnInputAndNeverResumesAfterNavigation() async throws {
+        try await withPage { browser, file in
+            browser.refreshAfterEdit()
+            try await waitFor { browser.heldPreview != nil && browser.pageLoaded }
+            try await Task.sleep(for: .milliseconds(150))
+            _ = try await browser.webView.evaluateJavaScript("""
+                const field = document.querySelector('input')
+                field.value = 'unsaved'
+                field.dispatchEvent(new Event('input'))
+                """)
+            try "Second".write(to: file, atomically: true, encoding: .utf8)
+            try await waitFor { !browser.updatingPreview }
+            XCTAssertTrue(browser.needsRefresh)
+            let value = try await browser.webView.evaluateJavaScript("document.querySelector('input').value")
+            XCTAssertEqual(value as? String, "unsaved")
+            browser.reloadDeferred()
+            try await waitFor { !browser.updatingPreview && !browser.needsRefresh }
+            browser.refreshAfterEdit()
+            try await waitFor { browser.heldPreview != nil && browser.pageLoaded }
+            browser.stopBuildCheck()
+            XCTAssertFalse(browser.updatingPreview)
+            XCTAssertNotNil(browser.buildNotice)
+            browser.checkBuildAgain()
+            try await waitFor { browser.heldPreview != nil && browser.pageLoaded }
+            browser.address += "/other"
+            browser.navigate()
+            try await waitFor { browser.pageLoaded && browser.webView.url?.path == "/page/other" }
+            try await Task.sleep(for: .milliseconds(1200))
+            XCTAssertNil(browser.historyImages.latest)
+            XCTAssertNil(browser.buildNotice)
+            XCTAssertFalse(browser.updatingPreview)
+        }
+    }
+
+    func testClientReloadProtectsDraftBeforeTheEditEvent() async throws {
+        try await withPage { browser, file in
+            _ = try await browser.webView.evaluateJavaScript("""
+                const field = document.querySelector('input')
+                field.value = 'draft'
+                field.dispatchEvent(new Event('input'))
+                """)
+            browser.prepareComparison()
+            try "Published".write(to: file, atomically: true, encoding: .utf8)
+            _ = try await browser.webView.evaluateJavaScript("location.reload()")
+            try await waitFor { browser.needsRefresh || browser.webView.title == "Published" }
+            browser.refreshAfterEdit()
+            try await waitFor { !browser.updatingPreview }
+            let value = try await browser.webView.evaluateJavaScript("document.querySelector('input').value")
+            XCTAssertEqual(value as? String, "draft")
+            XCTAssertTrue(browser.needsRefresh)
+            browser.reloadDeferred()
+            try await waitFor { !browser.needsRefresh && !browser.updatingPreview }
+            XCTAssertEqual(browser.webView.title, "Published")
+        }
+    }
+
+    func testClientReloadRacingAnEditKeepsTheOriginalImage() async throws {
+        try await withPage { browser, file in
+            browser.prepareComparison()
+            try "Published".write(to: file, atomically: true, encoding: .utf8)
+            _ = try await browser.webView.evaluateJavaScript("location.reload()")
+            browser.refreshAfterEdit()
+            try await waitFor { browser.pageLoaded && browser.webView.title == "Published" && !browser.updatingPreview }
+            XCTAssertNil(browser.buildNotice)
+            XCTAssertEqual(browser.historyImages.previous?.sample?.title, "First")
+            XCTAssertEqual(browser.historyImages.latest?.sample?.title, "Published")
+        }
+    }
+
+    func testLiveClientCSSChangeDoesNotReloadPage() async throws {
+        try await withPage { browser, _ in
+            _ = try await browser.webView.callAsyncJavaScript("""
+                const client = document.createElement('script')
+                client.src = '/@vite/client'
+                await new Promise(resolve => {
+                    client.onload = client.onerror = resolve
+                    document.head.append(client)
+                })
+                client.remove()
+                """, arguments: [:], in: nil, contentWorld: .page)
+            let live = await PreviewBuild.hasLiveClient(browser.webView)
+            XCTAssertTrue(live)
+            browser.prepareComparison()
+            browser.refreshAfterEdit()
+            try await waitFor { browser.heldPreview != nil }
+            _ = try await browser.webView.evaluateJavaScript("document.body.style.background = 'orange'")
+            try await waitFor { !browser.updatingPreview }
+            let history = browser.historyImages
+            XCTAssertNotNil(history.latest)
+            XCTAssertNotEqual(history.original?.sample, history.latest?.sample)
+            XCTAssertEqual(history.latest?.position.scroll.y, 320)
         }
     }
 

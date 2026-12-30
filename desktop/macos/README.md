@@ -181,6 +181,18 @@ to restore the scroll position. A saved local address without a query or
 fragment can resume this link after you open it. Leaving the page or changing
 projects clears the association.
 
+While **Checking preview…** is visible, Rexy waits for a changed viewport
+or page title and two matching samples. It lets recognized live clients such
+as Vite update the page. For static output, Rexy can repeat the initial
+reload twice if the same view is still open, unchanged and safe to reload.
+Use the stop button to stop checking. It leaves the edit on disk.
+
+If the view stays the same, keeps changing or shows a recognized build
+error, Rexy keeps the earlier comparison. Check the build output and the
+affected part of the page. Use **Check again** to retry without resending
+the request. The check observes the page, so it cannot certify that a build
+succeeded. Offscreen changes, animations and custom error pages can affect it.
+
 Choose **Compare** below the page to see the last change side by side. After
 another edit, switch between **Last change** and **Original**. When the size,
 zoom and scroll position match, choose **Divider** and drag it or use the

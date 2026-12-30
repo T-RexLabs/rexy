@@ -35,6 +35,7 @@ struct PreviewPosition: Equatable {
 struct PreviewFrame: Identifiable {
     let id = UUID()
     let image: NSImage
+    let sample: PreviewSample?
     let position: PreviewPosition
 
     @MainActor static func capture(_ web: WKWebView, automatic: Bool) async -> Self? {
@@ -48,7 +49,7 @@ struct PreviewFrame: Identifiable {
         guard let image = try? await web.takeSnapshot(configuration: configuration),
               !Task.isCancelled, let end = await PreviewPosition.read(web),
               position.aligns(with: end), !automatic || !end.protected else { return nil }
-        return Self(image: image, position: position)
+        return Self(image: image, sample: PreviewSample(image, title: web.title ?? ""), position: position)
     }
 }
 
@@ -67,10 +68,14 @@ final class PreviewHistory {
         pending = Task { await PreviewFrame.capture(web, automatic: true) }
     }
 
+    func finishPreparation() async {
+        _ = await pending?.value
+    }
+
     func beforeReload(_ web: WKWebView, position: PreviewPosition) async -> PreviewFrame? {
-        let task = pending
-        pending = nil
-        if let frame = await task?.value, frame.position.aligns(with: position) { return frame }
+        // A live reload can interrupt measurement between the file write and
+        // the application event. Keep this frame until observation starts.
+        if let frame = await pending?.value, frame.position.aligns(with: position) { return frame }
         return await PreviewFrame.capture(web, automatic: true)
     }
 

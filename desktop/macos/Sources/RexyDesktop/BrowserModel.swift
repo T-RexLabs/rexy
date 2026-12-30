@@ -34,15 +34,26 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     private var navigationGeneration: UUID?
     private var getPage = false
     private struct Refresh {
-        let navigation: WKNavigation
+        var navigation: WKNavigation?
+        var attempt = 0
         let url: URL
         let scroll: CGPoint
         let before: PreviewFrame?
         let generation: UUID
+        var live = false
     }
     private var refresh: Refresh?
     private var retry: Refresh?
     private var responseError: Int?
+    private var clientReload: URL?
+    private var watchingProject = false
+    @ObservationIgnored private var buildTask: Task<Void, Never>?
+    private(set) var buildNotice: String? {
+        didSet { refreshNotice = buildNotice }
+    }
+    private var retryReference: PreviewFrame?
+    var heldPreview: NSImage? { refresh?.before?.image }
+
     private(set) var updatingPreview = false
     private(set) var needsRefresh = false
     var canRetryPreview: Bool { retry != nil && retry?.url.absoluteString == address }
@@ -84,6 +95,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
 
     func clearComparison() {
         captureID = UUID()
+        retryReference = nil
         historyImages.clear()
     }
 
@@ -101,6 +113,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
         resetRefresh()
         clearComparison()
         localPreview = nil
+        watchingProject = false
         refreshNotice = nil
         previewRequests.removeAll()
     }
@@ -297,6 +310,10 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     /// can reuse the previous stylesheet even after it fetches fresh HTML.
     func reload() {
         guard !updatingPreview else { return }
+        if buildNotice != nil {
+            checkBuildAgain()
+            return
+        }
         if needsRefresh {
             if canUpdatePreview { confirmRefresh = true }
             else if !getPage { refreshNotice = "Open the page again to avoid resubmitting a form." }
@@ -318,22 +335,32 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     // Begin before a write so a development server that replaces CSS in place
     // cannot erase the reference. Only a confirmed application advances history.
     func prepareComparison() {
+        watchingProject = true
         guard safeToRefresh, !needsRefresh, !updatingPreview else { return }
+        retryReference = nil
         historyImages.prepare(webView)
     }
 
     private func deferRefresh(_ message: String) {
-        refreshID = UUID()
-        updatingPreview = false
-        refreshAgain = false
-        historyImages.cancelPreparation()
+        resetRefresh()
         needsRefresh = true
         refreshNotice = message
     }
 
     func refreshAfterEdit(hasNotes: Bool = false) {
-        if updatingPreview && (refresh != nil || !hasNotes) {
-            refreshAgain = true
+        watchingProject = true
+        if clientReload != nil {
+            if hasNotes {
+                deferRefresh("Files changed. Reload was paused to protect your annotations.")
+                return
+            }
+            refreshAgain = refresh == nil
+            return
+        }
+        if updatingPreview && (loading || !hasNotes) {
+            // A live client delivers the newest state to the active observation.
+            // A second pass would compare that result against itself.
+            refreshAgain = refresh?.live == false
             return
         }
         guard let url = webView.url, Self.isLoopback(url), pageLoaded, !closed else { return }
@@ -350,6 +377,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
             return
         }
         let token = UUID()
+        buildNotice = nil
         refreshID = token
         let generation = historyImages.generation
         updatingPreview = true
@@ -360,24 +388,42 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
                 deferRefresh("Files changed. This page may have unsaved input.")
                 return
             }
-            let before = await historyImages.beforeReload(webView, position: position)
+            let before: PreviewFrame?
+            if let retryReference, retryReference.position.aligns(with: position) {
+                before = retryReference
+            } else {
+                before = await historyImages.beforeReload(webView, position: position)
+            }
+            let live = await PreviewBuild.hasLiveClient(webView)
             let current = await PreviewPosition.read(webView)
             guard refreshID == token, webView.url == url else { return }
+            if clientReload != nil {
+                refreshAgain = true
+                return
+            }
             guard safeToRefresh, let current, !current.protected, current.aligns(with: position) else {
                 deferRefresh("Files changed. The page was in use during the update.")
                 return
             }
-            startRefresh(url, scroll: current.scroll, before: before, generation: generation)
+            historyImages.cancelPreparation()
+            if live, before != nil {
+                let prior = Refresh(navigation: nil, url: url, scroll: current.scroll,
+                                    before: before, generation: generation)
+                observeBuild(prior, restoreScroll: false, live: true)
+            } else {
+                startRefresh(url, scroll: current.scroll, before: before, generation: generation)
+            }
         }
     }
 
-    private func startRefresh(_ url: URL, scroll: CGPoint, before: PreviewFrame?, generation: UUID) {
+    private func startRefresh(_ url: URL, scroll: CGPoint, before: PreviewFrame?, generation: UUID, attempt: Int = 0) {
         guard let navigation = webView.reloadFromOrigin() else {
             deferRefresh("Files changed. Reload the page to see the result.")
             return
         }
         updatingPreview = true
-        refresh = Refresh(navigation: navigation, url: url, scroll: scroll, before: before, generation: generation)
+        refresh = Refresh(navigation: navigation, attempt: attempt, url: url, scroll: scroll,
+                          before: before, generation: generation)
     }
 
     var canUpdatePreview: Bool { getPage && canReloadPreview && !picking && !updatingPreview }
@@ -402,6 +448,11 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     }
 
     private func resetRefresh() {
+        buildTask?.cancel()
+        buildTask = nil
+        clientReload = nil
+        retryReference = nil
+        buildNotice = nil
         confirmRefresh = false
         refreshID = UUID()
         refresh = nil
@@ -413,24 +464,79 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
         refreshNotice = nil
     }
 
-    private func restorePreview(_ prior: Refresh) {
+    func stopBuildCheck() {
+        guard updatingPreview, !loading else { return }
+        let reference = refresh?.before
+        resetRefresh()
+        retryReference = reference
+        buildNotice = "Preview check stopped."
+    }
+
+    func checkBuildAgain() {
+        guard buildNotice != nil, !updatingPreview else { return }
+        refreshAfterEdit()
+    }
+
+    private func observeBuild(_ prior: Refresh, restoreScroll: Bool, live: Bool = false) {
+        buildTask?.cancel()
+        refresh = prior
+        refresh?.navigation = nil
+        refresh?.live = live
         let token = refreshID
-        Task { [weak self, webView] in
+        buildTask = Task { [weak self, webView] in
             guard self?.refreshID == token, webView.url == prior.url else { return }
-            let script = "scrollTo({left: x, top: y, behavior: 'instant'})"
-            _ = try? await webView.callAsyncJavaScript(script,
-                arguments: ["x": prior.scroll.x, "y": prior.scroll.y], in: nil, contentWorld: .defaultClient)
-            guard let self, refreshID == token, webView.url == prior.url else { return }
-            let after = await PreviewFrame.capture(webView, automatic: true)
+            if restoreScroll {
+                let script = "scrollTo({left: x, top: y, behavior: 'instant'})"
+                _ = try? await webView.callAsyncJavaScript(script,
+                    arguments: ["x": prior.scroll.x, "y": prior.scroll.y], in: nil, contentWorld: .defaultClient)
+            }
+            // Live clients replace the page themselves. For static output, space out
+            // two revalidations so we do not continuously reload an unchanged page.
+            let checks = live ? 15 : (prior.attempt == 1 ? 6 : 3)
+            let result = await PreviewBuild.observe(webView, before: prior.before, checks: checks) {
+                self?.refreshID == token && self?.safeToRefresh == true && webView.url == prior.url
+            }
+            guard !Task.isCancelled, let self, refreshID == token, webView.url == prior.url else { return }
+            await finishBuildCheck(result, prior: prior, live: live, token: token)
+        }
+    }
+
+    private func finishBuildCheck(_ result: PreviewBuild, prior: Refresh, live: Bool, token: UUID) async {
+        if case .unchanged = result, !live, prior.attempt < 2 {
+            let position = await PreviewPosition.read(webView)
             guard refreshID == token, webView.url == prior.url else { return }
+            guard safeToRefresh, let position, !position.protected,
+                  prior.before?.position.aligns(with: position) == true else {
+                deferRefresh("Files changed. The page was in use during the update.")
+                return
+            }
+            startRefresh(prior.url, scroll: prior.scroll, before: prior.before,
+                         generation: prior.generation, attempt: prior.attempt + 1)
+            return
+        }
+
+        refresh = nil
+        updatingPreview = false
+        buildTask = nil
+        retryReference = prior.before
+        switch result {
+        case .settled(let after):
+            retryReference = nil
             if historyImages.generation == prior.generation {
                 historyImages.record(before: prior.before, after: after)
             }
-            updatingPreview = false
-            if refreshAgain {
-                refreshAgain = false
-                refreshAfterEdit()
-            }
+        case .errorOverlay:
+            buildNotice = "The page shows a development error. Fix the build and check again."
+        case .unchanged:
+            buildNotice = "No visible update yet. The build may still be running or the change may be elsewhere."
+        case .unsettled:
+            buildNotice = "The page is still changing. Check again when it settles."
+        case .interrupted:
+            deferRefresh("Files changed. The page was in use during the update.")
+        }
+        if refreshAgain {
+            refreshAgain = false
+            refreshAfterEdit()
         }
     }
 
@@ -467,8 +573,39 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
                 openLink?(url)
             }
         } else {
-            if action.targetFrame?.isMainFrame == true { getPage = action.request.httpMethod == "GET" }
+            if action.targetFrame?.isMainFrame == true {
+                let get = action.request.httpMethod == "GET"
+                if get, getPage, action.navigationType == .reload, url == webView.url,
+                   Self.isLoopback(url), refresh?.navigation == nil, watchingProject {
+                    decideClientReload(url, decisionHandler)
+                    return
+                }
+                getPage = get
+                clientReload = nil
+            }
             decisionHandler(.allow)
+        }
+    }
+
+    // A development server can request a full reload before Rexy receives the
+    // edit event. Finish capturing the old document before letting WebKit replace it.
+    private func decideClientReload(_ url: URL, _ decide: @escaping (WKNavigationActionPolicy) -> Void) {
+        let token = refreshID
+        clientReload = url
+        Task { [weak self, webView, historyImages] in
+            await historyImages.finishPreparation()
+            let position = await PreviewPosition.read(webView)
+            guard let self, !closed, refreshID == token, webView.url == url else {
+                decide(.cancel)
+                return
+            }
+            guard address == url.absoluteString, !picking, !needsRefresh, noteEditor == nil,
+                  let position, !position.protected else {
+                deferRefresh("Automatic reload paused to protect your work.")
+                decide(.cancel)
+                return
+            }
+            decide(.allow)
         }
     }
 
@@ -484,7 +621,14 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
         responseError = nil
         refreshID = UUID()
         if navigation == nil || refresh?.navigation !== navigation {
-            forgetPage()
+            if clientReload != nil {
+                buildTask?.cancel()
+                refresh?.live = true
+                refresh?.navigation = navigation
+                if updatingPreview { refreshAgain = refresh == nil }
+            } else {
+                forgetPage()
+            }
         }
         refreshNotice = nil
         navigationGeneration = recentSites.generation
@@ -497,6 +641,9 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if let clientReload, clientReload != webView.url { forgetPage() }
+        let reloaded = clientReload != nil
+        clientReload = nil
         if let prior = refresh, prior.navigation === navigation {
             if let responseError {
                 failed(ClientError("Preview server returned HTTP \(responseError)."))
@@ -506,7 +653,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
             retry = nil
             needsRefresh = false
             if webView.url == prior.url {
-                restorePreview(prior)
+                observeBuild(prior, restoreScroll: true, live: prior.live)
             } else {
                 forgetPage()
             }
@@ -522,6 +669,11 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
         loading = false
         canGoBack = webView.canGoBack
         canGoForward = webView.canGoForward
+        if reloaded, refresh == nil, refreshAgain {
+            refreshAgain = false
+            updatingPreview = false
+            refreshAfterEdit()
+        }
     }
 
     private func loadIcon(_ url: URL) {
@@ -564,6 +716,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
             if !webView.isLoading { loading = false }
             return
         }
+        clientReload = nil
         retry = refresh
         refresh = nil
         refreshAgain = false
@@ -584,6 +737,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     private func forgetPage() {
         clearComparison()
         resetRefresh()
+        watchingProject = false
         pageID = UUID()
         previewRequests.removeAll()
     }
