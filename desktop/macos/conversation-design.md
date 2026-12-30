@@ -13,10 +13,10 @@ The request and the App Window have different scopes. Stopping window control en
 In the harness example, a reader looking for the run command had to scroll through a diagram, a table and an entire program. Most headings had the same size as the body. The original source already had enough structure to navigate it.
 
 - [W3C heading guidance](https://www.w3.org/WAI/tutorials/page-structure/headings/) uses headings to expose structure and support navigation. Give real headings space, a stronger type scale and native heading semantics. Keep the current body size.
-- [GOV.UK accordion guidance](https://design-system.service.gov.uk/components/accordion/) warns that hidden content can be missed. Keep steps, warnings and results readable in sequence. Offer direct jumps from either end. Keep transient output stable while streaming.
+- [GOV.UK accordion guidance](https://design-system.service.gov.uk/components/accordion/) warns that hidden content can be missed. Keep steps, warnings and results readable in sequence. Keep jumps available as the reader moves through the answer. Keep transient output stable while streaming.
 - [ChatGPT writing and code blocks](https://help.openai.com/en/articles/20001246-working-with-writing-blocks-and-code-blocks-in-chatgpt) provide actions beside reusable content. [Claude artifacts](https://support.claude.com/en/articles/17153992-what-are-artifacts-and-how-do-i-use-them) give independent work a surface beside the conversation. These are product references from documentation. They do not establish which layout Rexy users prefer.
 
-Rexy builds the Sections menu from completed Markdown replies with at least three headings and 900 UTF-8 bytes. This is a starting threshold for testing. A code comment inside a fence never creates an entry. Repeated titles target distinct blocks. Keep short replies simple. Copy uses the model's original text. Navigation needs no provider request or extra generated summary.
+Rexy builds the Sections menu from completed Markdown replies with at least two headings and 900 UTF-8 bytes. A code comment inside a fence never creates an entry. Repeated titles target distinct blocks. Keep short replies simple. Copy uses the model's original text. Navigation needs no provider request or extra generated summary.
 
 ## Desktop evaluation
 
@@ -61,9 +61,9 @@ All 96 message IDs stayed in order. With cells wrapping, the document grew from 
 
 ## Reading view
 
-A long answer can become a reference while the conversation continues. Keep the answer inline and offer **Reading view** at either end of a completed reply of at least 900 UTF-8 bytes. The message menu works for shorter answers. A new answer never replaces an open reference. A tab belongs to one reply in the current conversation. It resolves that reply from the transcript and shares its formatting cache. Workspace actions appear as text. Opening a reader makes no provider request and grants no file access.
+A long answer can become a reference while the conversation continues. Keep the answer inline. Put **Reading view** beside Copy on every completed reply and in the header when reading a long answer. A new answer never replaces an open reference. A tab belongs to one reply in the current conversation. It resolves that reply from the transcript and shares its formatting cache. Workspace actions appear as text. Opening a reader makes no provider request and grants no file access.
 
-Use **Contents** in a narrow pane and a persistent outline when there are multiple headings and at least 880 points of workspace width. A program with no headings needs neither. Restore the top visible block when returning to the tab. A long code fence counts as one block, so restoration does not track individual lines. The saved tab contains the event number and block index. Moving a conversation to another project drops these references because the new session can reuse event numbers.
+Use **Sections** in a narrow pane and a persistent outline when there are multiple headings and at least 880 points of workspace width. A program with no headings needs neither. Restore the top visible block when returning to the tab. A long code fence counts as one block, so restoration does not track individual lines. The saved tab contains the event number and block index. Moving a conversation to another project drops these references because the new session can reuse event numbers.
 
 ### Native checks for stories 89 and 90
 
@@ -135,3 +135,37 @@ debug builds. Across three passes the median display step was 4.73–4.83 ms
 on 2354480 and 4.23–4.28 ms with previews. Each had one step over 16.67 ms
 in 360 steps. Both retained the requested position and transcript height
 during scrolling. These measurements cover application work on one display.
+
+## Sections and Reading view (101–103)
+
+Previously, both navigation rows could be offscreen in the middle of a guide.
+The header now follows the passage near the top of chat. The section menu
+marks the active heading. Indentation and occurrence numbers distinguish
+subsections and repeated titles without changing the Markdown. The header
+opens a structured answer at that section. The book beside Copy opens the
+specific answer and preserves its existing reader position.
+
+Used a separate signed macOS debug app with ChatGPT and gpt-6.3-astra.
+
+| Story | Counterexample and observed result |
+| --- | --- |
+| 101 | The saved harness guide exposed Run it from the middle of the reply. A new hiking guide had two Checklist headings. Selecting the second initially left Equipment checked because both shared the last scroll offset. Keeping the explicit target until manual scrolling fixed the selection. |
+| 102 | Opening the first Checklist initially moved chat back to Route as the window split. Anchoring the jump through reflow kept both panes on the first Checklist. The model identified the fourth table item as a whistle. The short answer opened separately. Switching back preserved the guide position and the unsent draft. |
+| 103 | The compact reader and wide outline retained the selected checklist. Show in chat returned to the selected heading, including Return at the bottom of the guide. Manual chat scrolling left the reader in place. |
+
+A second live answer, a sketching guide with just two headings, initially
+lost its menu when the entire answer fit below the question. The first
+visible section now supplies navigation in that case. Reopening the hiking
+chat also restored the inactive short answer's label from the transcript
+without persisting its text in tab history. At 320 points the chat header
+used compact icons and kept the selected heading in view.
+
+The tests use saved and live responses. They do not establish which design
+readers prefer. Position is a section in chat and a block in the reader.
+
+With the offline debug fixture at 468 × 800 points, 16 answers with four
+sections each gave median steps of 2.83–2.88 ms. None of the 360 steps took
+more than 16.67 ms. The existing rich fixture gave medians of 1.55–1.56 ms
+and one step over 16.67 ms. Both passed the position and restoration checks.
+Set `REXY_SCROLL_SECTIONS=1` with `REXY_SCROLL_BENCHMARK=1` to exercise the
+section fixture.

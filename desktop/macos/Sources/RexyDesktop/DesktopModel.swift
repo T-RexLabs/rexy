@@ -1001,6 +1001,13 @@ final class DesktopModel: ObservableObject {
                     if self?.transcript.cursor != page.through || self?.transcript.draft != page.draft {
                         self?.transcript.receive(page)
                     }
+                    if restoredHistory, let self {
+                        for tab in self.tabs.items {
+                            if case .reading(let location) = tab.content {
+                                location.restoreTitle(from: self.transcript.rows)
+                            }
+                        }
+                    }
                     if restoredHistory || (!replaying && page.events.contains(where: { $0.kind == "user" })) {
                         self?.recordHistory()
                     }

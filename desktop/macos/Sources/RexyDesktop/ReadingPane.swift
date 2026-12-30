@@ -9,11 +9,34 @@ final class ReadingLocation {
     let sequence: Int64
     @ObservationIgnored var block: Int?
     var title: String
+    private(set) var jumpID = UUID()
+
+    func jump(to block: Int) {
+        self.block = block
+        jumpID = UUID()
+    }
 
     init(_ sequence: Int64, block: Int? = nil) {
         self.sequence = sequence
         self.block = block
         self.title = "Reply \(sequence)"
+    }
+
+    // Restored tabs store no title. A bounded excerpt gives inactive tabs
+    // a name without loading every complete reply into the formatting cache.
+    func restoreTitle(from rows: [ConversationRow]) {
+        guard let text = reply(in: rows)?.text else { return }
+        let fonts = FlightDeck.TypeScale.Conversation(size: FlightDeck.TypeScale.Conversation.defaultSize)
+        updateTitle(from: ReplyDocument(text: String(text.prefix(1024)), fonts: fonts, project: nil))
+    }
+
+    func updateTitle(from document: ReplyDocument) {
+        if let heading = document.headings.first {
+            title = String(heading.title.prefix(72))
+        } else if case .paragraph(let value) = document.blocks.first,
+                  let paragraph = document.formatted[value] {
+            title = String(paragraph.characters.prefix(60).prefix { !$0.isNewline })
+        }
     }
 
     func reply(in rows: [ConversationRow]) -> (text: String, operations: [Event])? {
@@ -25,9 +48,17 @@ final class ReadingLocation {
 }
 
 extension DesktopModel {
-    func readReply(_ sequence: Int64) {
-        let location = ReadingLocation(sequence)
+    func showPassage(_ sequence: Int64, section: Int?) {
+        guard let chat = activeChat else { return }
+        messageLocation = .init(session: chat.id, sequence: sequence, project: chat.url.path,
+                                target: .reading(section: section))
+    }
+
+    func readReply(_ sequence: Int64, block: Int? = nil) {
+        let location = ReadingLocation(sequence, block: block)
         guard location.reply(in: transcript.rows) != nil else { return }
+        // Preserve the passage while splitting the window reflows the chat.
+        if layout == .chat, let block { showPassage(sequence, section: block) }
         tabs.show(.reading(location))
         revealWorkspace()
     }
@@ -79,7 +110,7 @@ private struct ReadingPage: View {
                         FlightDeck.rule.frame(width: 1)
                     }
                     ScrollViewReader { reader in
-                        page.task {
+                        page.task(id: location.jumpID) {
                             // Cross-project replay can mount the pane before it has a viewport.
                             // Ignore the initial top block until the saved target has been laid out.
                             let saved = location.block
@@ -96,34 +127,24 @@ private struct ReadingPage: View {
             }
         }
         .background(FlightDeck.background)
-        .onAppear {
-            if let heading = document.headings.first {
-                location.title = String(heading.title.prefix(72))
-            }
-        }
+        .onAppear { location.updateTitle(from: document) }
     }
 
     private func toolbar(wide: Bool) -> some View {
         HStack(spacing: 16) {
-            if !wide && !document.headings.isEmpty {
-                Menu {
-                    Button("Top") { top = 0 }
-                    Divider()
-                    ForEach(document.headings) { heading in
-                        Button { top = heading.id } label: { Text(verbatim: heading.title) }
-                    }
-                } label: {
-                    Label("Contents", systemImage: "list.bullet.indent")
+            if !wide && document.headings.count > 1 {
+                let menu = SectionsMenu(document: document, current: current, showsTitle: true) { top = $0 }
+                ViewThatFits(in: .horizontal) {
+                    menu.fixedSize()
+                    menu
                 }
-                .menuStyle(.borderlessButton).fixedSize()
+                .layoutPriority(-1)
             } else {
                 Text("Reading view").font(FlightDeck.TypeScale.label)
             }
             Spacer(minLength: 0)
             Button {
-                guard let session = model.sessionID, let root = model.root else { return }
-                model.messageLocation = .init(session: session, sequence: location.sequence,
-                                              project: root.path, target: .reading(section: current))
+                model.showPassage(location.sequence, section: current)
                 model.revealConversation()
             } label: { Label("Show in chat", systemImage: "bubble.left") }
             .help("Show the original reply in chat")
@@ -152,14 +173,15 @@ private struct ReadingPage: View {
     private var outline: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 4) {
-                Button("Contents") { top = 0 }
+                Button("Sections") { top = 0 }
                     .font(FlightDeck.TypeScale.label)
                     .padding(8)
                     .help("Back to top")
                 ForEach(document.headings) { heading in
                     let selected = current == heading.id
                     Button { top = heading.id } label: {
-                        Text(verbatim: heading.title)
+                        Text(verbatim: heading.label)
+                            .padding(.leading, heading.nested ? 12 : 0)
                             .multilineTextAlignment(.leading)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)

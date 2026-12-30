@@ -20,13 +20,17 @@ struct ConversationView: View {
     @State private var atBottom = true
     @State private var reading = false
     @State private var geometry = TranscriptGeometry()
+    @State private var navigation = ReplyNavigation()
     @State private var contentHeight: CGFloat?
     @AppStorage("desktop.bodySize") private var bodySize = FlightDeck.TypeScale.Conversation.defaultSize
     private var fonts: FlightDeck.TypeScale.Conversation { .init(size: bodySize) }
 
     var body: some View {
         VStack(spacing: 0) {
-            header
+            GeometryReader { frame in
+                header(width: frame.size.width)
+            }
+            .frame(height: headerHeight)
             Hairline()
             if model.connecting {
                 ProgressView("Opening workspace…").frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -92,7 +96,7 @@ struct ConversationView: View {
         !model.generating && !model.paused && !model.disconnected && model.review.pending == 0
     }
 
-    private var header: some View {
+    private func header(width: CGFloat) -> some View {
         let hasConversation = model.sessionID != nil && !model.connecting
         return HStack(spacing: 10) {
             if !model.showsSidebar {
@@ -103,6 +107,10 @@ struct ConversationView: View {
             }
             Spacer(minLength: 0)
             if hasConversation {
+                if !model.review.showingDraft && !model.loadingTranscript {
+                    ReplyHeaderActions(navigation: navigation, width: width - (model.showsSidebar ? 0 : headerInset + 38))
+                        .font(FlightDeck.TypeScale.secondary)
+                }
                 Menu {
                     CommandButton(model: model, command: .palette)
                     Divider()
@@ -162,10 +170,10 @@ struct ConversationView: View {
                     if recent > 0 || !model.previous.isEmpty {
                         LazyVStack(alignment: .leading, spacing: 18) {
                             PreviousConversation(fonts: fonts)
-                            messages(rows, in: 0..<recent, reader: reader)
+                            messages(rows, in: 0..<recent)
                         }
                     }
-                    messages(rows, in: recent..<rows.count, reader: reader)
+                    messages(rows, in: recent..<rows.count)
                     if let progress = model.progress {
                         VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
                             if rows.last?.first.kind != "tool" { RexyWordmark() }
@@ -221,6 +229,10 @@ struct ConversationView: View {
                     } else {
                         next = TranscriptPosition.followsLatest(following, previous: geometry.last,
                                                                 frame: frame, viewport: viewport.height)
+                        if let previous = geometry.last, previous.size == frame.size, previous.minY != frame.minY,
+                           NSApp.currentEvent?.type == .scrollWheel, case .reading = model.messageLocation?.target {
+                            model.messageLocation = nil
+                        }
                         geometry.last = frame
                     }
                     if next != following { following = next }
@@ -272,10 +284,12 @@ struct ConversationView: View {
                     case .reading(let section):
                         following = false
                         // A heading in lazy history exists only after its row appears.
-                        reader.scrollTo(target.sequence, anchor: .top)
-                        if let section {
+                        if section == nil || navigation.current?.anchor.message != target.sequence {
+                            reader.scrollTo(target.sequence, anchor: .top)
                             await Task.yield()
                             guard !Task.isCancelled else { return }
+                        }
+                        if let section {
                             reader.scrollTo(ReplyAnchor(message: target.sequence, block: section), anchor: .top)
                         }
                     }
@@ -286,14 +300,14 @@ struct ConversationView: View {
         }
     }
 
-    private func messages(_ rows: [ConversationRow], in range: Range<Int>, reader: ScrollViewProxy) -> some View {
+    private func messages(_ rows: [ConversationRow], in range: Range<Int>) -> some View {
         ForEach(range.map { (index: $0, row: rows[$0]) }, id: \.row.id) { index, row in
             VStack(alignment: .leading, spacing: 18) {
                 let request = ConversationRow.reviewRequest(at: index, in: rows)
                 Group {
                     if row.first.kind == "assistant" {
                         let operations = index > 0 ? rows[index - 1].operations : []
-                        reply(row.first, operations: operations, request: request, latest: index == rows.count - 1, reader: reader)
+                        reply(row.first, operations: operations, request: request, latest: index == rows.count - 1)
                     } else if !row.operations.isEmpty {
                         VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
                             RexyWordmark()
@@ -312,7 +326,8 @@ struct ConversationView: View {
                     }
                 }
                 .background {
-                    if model.messageLocation?.session == model.sessionID, model.messageLocation?.sequence == row.id {
+                    if model.messageLocation?.session == model.sessionID, model.messageLocation?.sequence == row.id,
+                       model.messageLocation?.target == .message {
                         RoundedRectangle(cornerRadius: FlightDeck.Radius.row)
                             .fill(FlightDeck.accent.opacity(0.10)).padding(-5)
                     }
@@ -372,16 +387,12 @@ struct ConversationView: View {
         }
     }
 
-    private func reply(_ event: Event, operations: [Event], request: Event?, latest: Bool, reader: ScrollViewProxy) -> some View {
+    private func reply(_ event: Event, operations: [Event], request: Event?, latest: Bool) -> some View {
         VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
             if operations.isEmpty { RexyWordmark().foregroundStyle(FlightDeck.text) }
             AssistantText(text: event.text ?? "", fonts: fonts, operations: operations,
                           hasReview: request.map { !model.review.linkedEdits(for: $0.sequence).isEmpty } ?? false,
-                          sequence: event.sequence) { target in
-                following = false
-                model.messageLocation = nil
-                reader.scrollTo(target, anchor: .top)
-            }
+                          sequence: event.sequence, navigation: navigation)
             .id(model.activeChat)
             HStack(spacing: 12) {
                 Button { copyText(event) } label: { Image(systemName: "square.on.square") }
@@ -389,6 +400,7 @@ struct ConversationView: View {
                     .buttonStyle(ControlStyle())
                     .accessibilityLabel("Copy response")
                     .help("Copy response. Right-click for Copy Context.")
+                if event.text?.isEmpty == false { ReadingButton(sequence: event.sequence) }
                 if !event.replyMetrics.isEmpty {
                     ViewThatFits(in: .horizontal) {
                         Text(verbatim: event.replyMetrics.joined(separator: "  ·  ")).fixedSize()

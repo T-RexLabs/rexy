@@ -366,6 +366,10 @@ final class WorkspaceTabs {
             default: false
             }
         }
+        if let existing, case .reading(let location) = existing.content,
+           case .reading(let request) = content, let block = request.block, location !== request {
+            location.jump(to: block)
+        }
         let tab = existing ?? WorkspaceTab(content: content)
         if existing == nil { items.append(tab) }
         select(tab)

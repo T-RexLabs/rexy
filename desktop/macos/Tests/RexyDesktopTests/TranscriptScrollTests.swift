@@ -188,7 +188,12 @@ final class TranscriptScrollTests: XCTestCase {
     }
 
     private static func question(_ turn: Int) -> String {
-        """
+        if ProcessInfo.processInfo.environment["REXY_SCROLL_SECTIONS"] == "1" {
+            return (1...4).map { part in
+                "## Release \(turn) step \(part)\n\n" + String(repeating: "Check the notes before publishing. ", count: 8)
+            }.joined(separator: "\n\n")
+        }
+        return """
         **Release \(turn)**
 
         | Page | Purpose | Runs |

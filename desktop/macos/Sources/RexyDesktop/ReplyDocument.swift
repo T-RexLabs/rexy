@@ -13,6 +13,9 @@ final class ReplyDocument {
     struct Heading: Identifiable {
         let id: Int
         let title: String
+        let level: Int
+        var label: String
+        var nested = false
     }
 
     enum Block {
@@ -29,7 +32,8 @@ final class ReplyDocument {
 
     private(set) var blocks = [Block]()
     private(set) var headings = [Heading]()
-    var offersNavigation: Bool { headings.count >= 3 && longReply }
+    var offersNavigation: Bool { headings.count >= 2 && longReply }
+    private(set) var sections = [Range<Int>]()
     let longReply: Bool
     private(set) var sources = [ReplyLinks.Source]()
     private(set) var formatted = [String: AttributedString]()
@@ -58,10 +62,10 @@ final class ReplyDocument {
                     case .text(let value):
                         // A Markdown heading can directly precede text without a blank line.
                         for part in TranscriptProse.splitHeadings(value) {
-                            if TranscriptProse.headingLevel(part) != nil {
+                            if let level = TranscriptProse.headingLevel(part) {
                                 prepare(part)
                                 let title = formatted[part].map { String($0.characters) } ?? part
-                                headings.append(Heading(id: blocks.count, title: title))
+                                headings.append(Heading(id: blocks.count, title: title, level: level, label: title))
                                 blocks.append(.heading(part))
                             } else if let items = TranscriptProse.list(part) {
                                 for item in items { prepare(item.text) }
@@ -94,6 +98,25 @@ final class ReplyDocument {
                 blocks.append(.plainCode(section))
             }
         }
+        // Short replies can still open in the reader, which uses the same labels.
+        if !streaming && (longReply || headings.count > 1) { indexSections() }
+    }
+
+    private func indexSections() {
+        let counts = Dictionary(grouping: headings, by: \.title).mapValues(\.count)
+        var occurrences = [String: Int]()
+        let level = headings.map(\.level).min()
+        for i in headings.indices {
+            let heading = headings[i]
+            if counts[heading.title, default: 0] > 1 {
+                occurrences[heading.title, default: 0] += 1
+                headings[i].label = "\(heading.title) (\(occurrences[heading.title, default: 0]))"
+            }
+            headings[i].nested = heading.level > (level ?? 1)
+        }
+        guard longReply else { return }
+        let starts = [0] + headings.map(\.id).filter { $0 > 0 }
+        sections = zip(starts, starts.dropFirst() + [blocks.count]).map { $0..<$1 }
     }
 }
 

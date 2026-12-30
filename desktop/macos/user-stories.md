@@ -101,6 +101,9 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | 87 | Find my place in a long answer. | Skim the steps in a guide. Jump from the end to the implementation, then find how to run it. Read and copy the full answer without opening every step. |
 | 89 | Read a guide while asking questions. | Open an answer beside chat. Find the run command, ask a follow-up and keep the original example in view. Copy the full answer or only one example. |
 | 90 | Return to the same part of a reply. | Expand a guide, switch tabs and chats, then come back. Find the original message and continue the draft. |
+| 101 | Navigate as I read. | Start halfway down a long answer. Find my current section and jump to another without scrolling to either end. Distinguish repeated headings and return to the start. |
+| 102 | Keep one answer beside chat. | Open the section I am reading alongside the conversation. Follow up, open a short answer too and return to the guide without losing my place. |
+| 103 | Keep my bearings in a split window. | Narrow the reader, expand it again and find the same section. Return to that passage in chat. Check that the chat controls follow the answer I scroll to. |
 | 38 | Correct the current task. | Halfway through a redesign, tell Rexy to use the existing component instead. Know which action changes the current task and what Return will do before pressing it. |
 | 39 | Set aside a follow-up. | Ask for a check after the redesign finishes. Edit it while the task is paused. Cancel a second follow-up. Keep my place in the conversation. |
 | 33 | Pause after a partial change. | Stop work after the first change. See what already changed and steer the rest without losing the completed edit. |

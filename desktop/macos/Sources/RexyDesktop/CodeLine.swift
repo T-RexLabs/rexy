@@ -198,48 +198,25 @@ struct AssistantText: View {
     var hasReview = false
     var streaming = false
     var sequence: Int64 = 0
-    var jump: ((ReplyAnchor) -> Void)?
+    var navigation: ReplyNavigation?
+
+    private var selectedHeading: Int? {
+        guard let target = model.messageLocation, target.sequence == sequence,
+              case .reading(let block) = target.target else { return nil }
+        return block
+    }
 
     var body: some View {
         let document = streaming
             ? ReplyDocument(text: text, fonts: fonts, project: nil, streaming: true)
             : model.replyCache.document(text, fonts: fonts, project: model.hasProject ? model.root : nil)
-        if document.longReply, let jump { navigation(document, jump: jump) }
         ReplyBlocks(document: document, fonts: fonts, model: model, sequence: sequence,
-                    allowReview: !hasReview && model.proposalIssue == nil)
+                    allowReview: !hasReview && model.proposalIssue == nil, navigation: navigation,
+                    selectedHeading: selectedHeading)
             .equatable()
         if !document.sources.isEmpty {
             ReplySources(sources: document.sources, operations: operations)
         }
-        if document.longReply, let jump { navigation(document, jump: jump) }
-    }
-
-    private func navigation(_ document: ReplyDocument, jump: @escaping (ReplyAnchor) -> Void) -> some View {
-        HStack(spacing: 16) {
-            if document.offersNavigation { sections(document, jump: jump) }
-            Button { model.readReply(sequence) } label: {
-                Label("Reading view", systemImage: "book")
-            }
-            .buttonStyle(.plain)
-            .help("Read this answer alongside chat")
-        }
-        .font(FlightDeck.TypeScale.secondary)
-        .foregroundStyle(FlightDeck.muted)
-    }
-
-    private func sections(_ document: ReplyDocument, jump: @escaping (ReplyAnchor) -> Void) -> some View {
-        Menu {
-            ForEach(document.headings) { heading in
-                Button { jump(ReplyAnchor(message: sequence, block: heading.id)) } label: {
-                    Text(verbatim: heading.title)
-                }
-            }
-        } label: {
-            Label("Sections", systemImage: "list.bullet.indent")
-        }
-        .font(FlightDeck.TypeScale.secondary)
-        .menuStyle(.borderlessButton).fixedSize().tint(FlightDeck.muted)
-        .help("Jump to a section in this reply")
     }
 
     static func checkLinks(in paragraph: AttributedString, available: Set<URL>) -> AttributedString {
@@ -300,10 +277,13 @@ struct ReplyBlocks: View, Equatable {
     let sequence: Int64
     let allowReview: Bool
     var reading = false
+    var navigation: ReplyNavigation?
+    var selectedHeading: Int?
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.document === rhs.document && lhs.sequence == rhs.sequence &&
-            lhs.model === rhs.model && lhs.allowReview == rhs.allowReview && lhs.reading == rhs.reading
+            lhs.model === rhs.model && lhs.allowReview == rhs.allowReview && lhs.reading == rhs.reading &&
+            lhs.navigation === rhs.navigation && lhs.selectedHeading == rhs.selectedHeading
     }
 
     var body: some View {
@@ -318,10 +298,27 @@ struct ReplyBlocks: View, Equatable {
                 }
             }
             .scrollTargetLayout()
+        } else if let navigation, document.longReply, let chat = model.activeChat {
+            let spacing = max(10, fonts.size * 0.8)
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(document.sections, id: \.lowerBound) { range in
+                    let anchor = ReplyAnchor(message: sequence, block: range.lowerBound)
+                    VStack(alignment: .leading, spacing: spacing) {
+                        ForEach(range, id: \.self) { i in block(i) }
+                    }
+                    .padding(.bottom, range.upperBound == document.blocks.count ? 0 : spacing)
+                    .id(anchor)
+                    .modifier(TrackSection(navigation: navigation, chat: chat, document: document, anchor: anchor))
+                }
+            }
         } else {
             VStack(alignment: .leading, spacing: max(10, fonts.size * 0.8)) {
                 ForEach(document.blocks.indices, id: \.self) { i in
-                    block(i)
+                    if case .heading = document.blocks[i] {
+                        block(i).id(ReplyAnchor(message: sequence, block: i))
+                    } else {
+                        block(i)
+                    }
                 }
             }
         }
@@ -333,8 +330,12 @@ struct ReplyBlocks: View, Equatable {
         case .heading(let value):
             paragraph(value)
                 .accessibilityAddTraits(.isHeader)
+                .overlay(alignment: .leading) {
+                    if selectedHeading == i {
+                        Capsule().fill(FlightDeck.accent).frame(width: 3).offset(x: -9)
+                    }
+                }
                 .padding(.top, i == 0 ? 0 : fonts.size)
-                .id(ReplyAnchor(message: sequence, block: i))
         case .paragraph(let value): paragraph(value)
         case .table(let rows): ReplyTable(rows: rows, bodySize: fonts.size) { paragraph($0) }
         case .image(let alt, let url): ReplyImage(url: url, alt: alt).id(url)
