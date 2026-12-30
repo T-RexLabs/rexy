@@ -120,6 +120,10 @@ The bundled Tree-sitter helper highlights Swift, Rust, Go, JavaScript/JSX, TypeS
 
 **Inspect** freezes a live preview and highlights supported checkboxes. Select one to see its state at the time of inspection and whether the app exposes a press action. This read-only check runs on the Mac. It does not press the checkbox, attach a note or send data to a provider. **Done** returns to the live preview. Moving or resizing the window, switching tabs or waiting 30 seconds clears the inspection. **Stop Sharing** ends the preview.
 
+To request a change, select a highlighted checkbox and type an instruction in **App Window**. **Ask Rexy** sends the instruction and the observed on or off state to the current conversation. The control request excludes screen images, field contents, titles and labels. It leaves the chat draft intact.
+
+Check the highlighted target and proposed state before choosing **Allow once**. Rexy checks the window and control again, presses at most once and reads the state back. Verify any other effects in the original app. **Take over** or **Stop** cancels the request. Switching tabs or conversations also cancels it. Requests expire after one minute. If a press was already in progress, check the window before requesting another change.
+
 To inspect without screen sharing, expand **Inspect without sharing a window**. Use **Choose App** to read the controls of one app’s main window through Accessibility. Select a row to review its role and window-relative geometry before attaching a note. Choose the app again to refresh the list. You can also start a timed sample and point at a control in another app. This captures one role and a frame in screen coordinates.
 
 ## Iterate in chat

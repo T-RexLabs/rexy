@@ -1,12 +1,30 @@
 # Computer use in Rexy Desktop
 
-[App Window](README.md#annotate-a-running-mac-app) supports the first local, read-only inspection step. The provider has no computer-use tool. The grant, protocol, execution and recovery stages below are planned.
+[App Window](README.md#annotate-a-running-mac-app) supports local inspection and one model-requested checkbox state per approval. The provider cannot choose a window, specify coordinates, type, click other controls or request a screenshot through this tool.
 
-## Current local check
+## Current behavior
 
-Choose **Inspect** in a live window to freeze a frame. The inspector compares the captured window number, running process instance, bundle and geometry with a single Accessibility window before and after the read. It discards the live references after inspection. Only the positions, binary states and press support of up to 32 checkboxes enter the local overlay. No text, titles or field contents enter this observation. A selection identifies a frozen observation only. Execution will require a new identity check and a separate grant.
+**Inspect** freezes a frame for 30 seconds. Rexy matches the capture, process instance and geometry to one Accessibility window before and after the read. The overlay contains up to 32 checkboxes, their bounds, binary states and press support. The original window and control references stay local for identity checks. Secure fields and overlapping checkboxes cannot be selected.
 
-Run `bash desktop/macos/Fixtures/test-filter.sh` on macOS. The optional native test starts its own AppKit window with a filter, a result list and a secure field. It supplies the fixture geometry directly to the preview model, reads the actual Accessibility tree twice and checks the independent action count. It skips the live read if the test host lacks Accessibility. It does not exercise the system sharing picker or grant new access.
+**Ask Rexy** sends the user's instruction and selected state as a separate message in the current chat. Normal conversation history and provider settings apply. The private desktop connection enables the versioned request only for a live provider. The worker checks the owner message and model turn before publishing the proposal in the session event page. It waits on a channel without holding a lock or database transaction. A request expires after at most 60 seconds.
+
+**Allow once** claims that exact action. Rexy resolves the selected control again, compares its identity, bounds, state and available action and presses at most once. If the requested state is already present, it only reads. After dispatch, Rexy can repeat the read but never repeats the press. The provider receives the verified checkbox state or a failure or uncertainty result. It cannot infer the contents of the filtered list from this observation.
+
+**Stop** and **Take over** release the grant and resume the preview. Stop Sharing also ends the preview. Closing the tab, switching conversations or losing the connection cancels the local task. A press that already reached the app cannot be recalled. Resume requires fresh inspection and approval. The server stores the normal conversation and tool history. Grants and control identities are transient.
+
+## Reproduce the checks
+
+Run `bash desktop/macos/Fixtures/test-filter.sh` on macOS. The fixture supplies its own geometry, uses real Accessibility controls and records its result list and independent press count. The native check skips if the test host lacks Accessibility. It does not open the system picker or change permissions.
+
+With a signed-in Rexy ChatGPT account, opt into two live requests in isolated history. Set `REXY_CHECKBOX_PROJECT=1` to repeat in a temporary project. The preview uses the fixture's own rendered view.
+
+```sh
+cargo build -p rexy-server
+REXY_TEST_SERVER="$PWD/target/debug/rexy-server" REXY_LIVE_CHECKBOX=1 \
+  bash desktop/macos/Fixtures/test-filter.sh --filter WindowInspectionTests.testLiveDesktopCheckbox
+```
+
+On macOS 27.2.1, the first live standalone request with ChatGPT (gpt-6.3-astra) changed the filter from off to on. The fixture reported Oak and Spruce, with one press. Switching tabs while the reverse action awaited approval left the count at one. A separate desktop build reproduced the forward action using the visible controls. The saved model inputs omitted the fixture label, secure value, application name, result list and image data. A repeat run exposed a refusal based on the workspace Plan setting. After the server described checkbox approval independently of file access, both Chats and a read-only project passed the forward and cancellation checks. The project run also preserved an unsent chat draft. The system capture picker, permission revocation and arbitrary third-party apps were outside these checks.
 
 ## First user journey
 
@@ -14,7 +32,7 @@ A user wants Rexy to check how a filter works in a running development app. They
 
 Start with a local test app that exposes a checkbox and a list through Accessibility. Prove that the selected checkbox changes exactly once and the matching list updates. If the result cannot be observed, say which part is unverified. Keep general app automation out of this first test.
 
-## What the user sees
+## Target experience for multi-step tasks
 
 | State | Visible behavior | Authority |
 |---|---|---|
@@ -27,7 +45,7 @@ Start with a local test app that exposes a checkbox and a list through Accessibi
 
 Do not add another permanent composer mode. Put **Inspect** and **Control** in App Window. Show the chat indicator only for an active request. Explain missing macOS access only when the user chooses the feature. Remember operating system access separately from the one-task grant. Changing project file access must never enable computer control.
 
-## Implementation order
+## Implementation sequence
 
 1. **Bind one window locally.** Extend [WindowCapture](Sources/RexyDesktop/WindowCapture.swift) to retain the selected window ID, process instance and capture generation. Bind a unique Accessibility window in [MacControl](Sources/RexyDesktop/MacControl.swift). Keep the live reference local. Revalidate it against the window, process, role and generation before each operation. Reject ambiguous matches and changed targets. Do not use global hit testing or fall back to the focused window. Preserve the existing [single-window picker](https://developer.apple.com/documentation/screencapturekit/sccontentsharingpickermode/singlewindow?language=objc) and older macOS selection path.
 2. **Prove inspection before execution.** Separate the annotation snapshot from a short-lived control registry. Generate opaque identifiers per observation. Return bounded roles, allowed state, approved labels and supported actions. Exclude secure controls, free-form values, clipboard data and raw window titles. Demonstrate a dry run that highlights the intended control and performs zero writes. Treat displayed text as untrusted content. Keep screenshots outside the first release.
@@ -36,7 +54,7 @@ Do not add another permanent composer mode. Put **Inspect** and **Control** in A
 5. **Add bounded iteration.** After the first operation passes, add scrolling and editing a selected non-secure field only where the app exposes a [writable attribute](https://developer.apple.com/documentation/applicationservices/1459972-axuielementisattributesettable). Require explicit review for sending, publishing, deleting or changing account settings. Hand back authentication, secrets, unknown effects and unsupported controls. Keep the grant scoped to the approved action set and step limit. Stop on repeated observations without progress.
 6. **Prove interruption and recovery.** Revoke locally before any server round trip in [MacWindowModel](Sources/RexyDesktop/MacWindowModel.swift). Cancel pending work on Stop Sharing, window replacement, app exit, permission loss, chat or project switch, closed workspace, server disconnect or grant expiry. Pause control when the preview tab is hidden or frozen for annotation. An in-flight operation may have completed. Record that uncertainty and inspect before continuing. Save a minimal action history without live handles, grants, field contents or screen captures.
 
-## Acceptance checks
+## Acceptance checks for each expansion
 
 | Scenario | Required observation |
 |---|---|

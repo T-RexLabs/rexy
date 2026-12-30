@@ -173,8 +173,12 @@ struct ConversationView: View {
                             }
                             if model.stopping || model.transcript.draft?.isEmpty != false {
                                 HStack(spacing: 8) {
-                                    ProgressView().controlSize(.small).accessibilityHidden(true)
-                                    Text(model.stopping ? "Pausing…" : progress)
+                                    if let request = model.tabs.appWindow.control, request.proposal != nil, !request.executing {
+                                        Label("Review in App Window", systemImage: "macwindow")
+                                    } else {
+                                        ProgressView().controlSize(.small).accessibilityHidden(true)
+                                        Text(model.stopping ? "Pausing…" : model.tabs.appWindow.control?.status ?? progress)
+                                    }
                                 }
                                 .foregroundStyle(FlightDeck.muted)
                                 .font(FlightDeck.TypeScale.secondary)

@@ -14,6 +14,7 @@ extension EventPage {
         case "writing_reply": return "Writing reply"
         case "tool":
             switch work.name {
+            case "desktop.set_checkbox": return "Checking the selected checkbox"
             case "web.search": return "Searching the web"
             case "web.fetch": return "Reading a web page"
             case "workspace.read": return "Reading a file"
@@ -51,6 +52,11 @@ extension Event {
         }
         if let toolLabel, !toolLabel.isEmpty { return toolLabel }
         switch name {
+        case "desktop.set_checkbox":
+            if outcome == "succeeded" { return "Verified checkbox state" }
+            if toolSummary == "checkbox cancelled" { return "Checkbox request cancelled" }
+            if toolSummary == "checkbox target changed" { return "Checkbox changed before approval" }
+            return outcome == "failed" ? "Checkbox request stopped" : "Checkbox state unconfirmed"
         case "web.search": return "Searched the web"
         case "web.fetch": return "Read web page"
         case "workspace.read": return "Read file"
@@ -67,6 +73,7 @@ struct ActivityRow: View {
     let events: [Event]
 
     static func summary(_ events: [Event]) -> String {
+        if events.count == 1, events[0].name == "desktop.set_checkbox" { return events[0].operationTitle }
         let skipped = events.filter(\.superseded).count
         if skipped > 0 && skipped == events.count { return "Skipped after your correction" }
         let failures = events.filter { $0.outcome == "failed" }.count - skipped
@@ -88,6 +95,15 @@ struct ActivityRow: View {
     }
 
     var body: some View {
+        if events.count == 1, let event = events.first, event.name == "desktop.set_checkbox" {
+            Label(event.operationTitle, systemImage: event.outcome == "succeeded" ? "checkmark.square" : "macwindow")
+                .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
+        } else {
+            details
+        }
+    }
+
+    private var details: some View {
         DisclosureGroup {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(events) { event in

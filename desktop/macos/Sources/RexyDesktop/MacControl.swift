@@ -145,8 +145,13 @@ enum MacControl {
 }
 
 extension MacControl {
-    /// Local dry run. Read only the state of a checkbox belonging to this AX
-    /// window. No control references survive the second identity check.
+    // Retain immutable AX identities for comparison only. All reads and the
+    // press use newly resolved elements on the same background task.
+    struct Target: @unchecked Sendable {
+        let window: AXUIElement
+        let box: AXUIElement
+    }
+
     static func checkboxes(_ source: WindowSource, _ geometry: WindowGeometry) -> WindowInspection? {
         let deadline = ContinuousClock.now.advanced(by: .seconds(2))
         guard source.matchesCapture(geometry),
@@ -165,11 +170,44 @@ extension MacControl {
             let canPress = enabled && AXUIElementCopyActionNames(node, &actions) == .success
                 && (actions as? [String])?.contains(kAXPressAction) == true
             let local = rect.offsetBy(dx: -geometry.screen.minX, dy: -geometry.screen.minY)
-            boxes.append(.init(frame: local, checked: value.boolValue, canPress: canPress))
+            boxes.append(.init(frame: local, checked: value.boolValue, canPress: canPress,
+                               target: Target(window: window, box: node)))
         }
         guard !Task.isCancelled, ContinuousClock.now < deadline,
               let verified = uniqueWindow(source.pid, geometry, deadline, strict: true),
               CFEqual(verified, window), source.matchesCapture(geometry) else { return nil }
         return WindowInspection(source: source, geometry: geometry, boxes: boxes)
+    }
+}
+
+extension MacControl {
+    static func setCheckbox(_ box: WindowInspection.Checkbox, checked: Bool, source: WindowSource,
+                            geometry: WindowGeometry, until deadline: ContinuousClock.Instant) async -> Workspace.CheckboxStep {
+        guard let original = box.target, box.canPress else { return .stale }
+        func resolve() -> WindowInspection.Checkbox? {
+            guard !Task.isCancelled, ContinuousClock.now < deadline,
+                  let match = checkboxes(source, geometry)?.boxes.first(where: { $0.frame == box.frame }),
+                  let fresh = match.target, CFEqual(original.window, fresh.window),
+                  CFEqual(original.box, fresh.box), ContinuousClock.now < deadline else { return nil }
+            return match
+        }
+        guard let fresh = resolve(), fresh.canPress, fresh.checked == box.checked,
+              let node = fresh.target?.box else { return .stale }
+        let success: Workspace.CheckboxStep = checked ? .on : .off
+        if fresh.checked == checked { return success }
+        guard AXIsProcessTrusted(), source.matchesCapture(geometry),
+              role(of: node) == kAXCheckBoxRole,
+              let owner = attribute(node, kAXWindowAttribute), CFEqual(original.window, owner),
+              frame(of: node) == box.frame.offsetBy(dx: geometry.screen.minX, dy: geometry.screen.minY),
+              attribute(node, kAXEnabledAttribute) as? Bool == true,
+              attribute(node, kAXValueAttribute) as? NSNumber == NSNumber(value: box.checked),
+              !Task.isCancelled, ContinuousClock.now < deadline else { return .stale }
+        // A timeout may mean the app received the press. Retry only the read.
+        AXUIElementPerformAction(node, kAXPressAction as CFString)
+        for _ in 0..<4 {
+            if let result = resolve(), result.checked == checked { return success }
+            do { try await Task.sleep(for: .milliseconds(80)) } catch { break }
+        }
+        return .uncertain
     }
 }

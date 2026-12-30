@@ -34,6 +34,9 @@ final class Connection: @unchecked Sendable {
         }
         if !offline { env["REXY_EMBEDDED_SETUP"] = "1" }
         env["REXY_DESKTOP"] = "1"
+        #if os(macOS)
+        env["REXY_DESKTOP_CONTROL"] = offline ? nil : "1"
+        #endif
         env["REXY_CHAT_ONLY"] = chatOnly ? "1" : nil
         child.environment = env
         child.standardError = FileHandle.nullDevice

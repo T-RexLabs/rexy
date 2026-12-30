@@ -964,6 +964,7 @@ final class DesktopModel: ObservableObject {
                     guard FileAccess(rawValue: page.mode ?? "") != nil else {
                         throw ClientError("Unknown file access for this conversation.")
                     }
+                    self?.tabs.appWindow.receiveControl(page, session: id)
                     if !replaying, let chat = self?.activeChat {
                         self?.receiveReplies(page.events, in: chat)
                     }
@@ -1172,7 +1173,42 @@ final class DesktopModel: ObservableObject {
         }
     }
 
+    var canRequestCheckbox: Bool {
+        !offline && !localDraft && !disconnected && !busy && !generating && !paused && !stopping
+            && catalog != nil && sessionID != nil && !tabs.hasUnfinishedNote
+    }
+
+    func requestCheckbox(_ text: String) {
+        let window = tabs.appWindow
+        guard canRequestCheckbox, let workspace, let sessionID, window.control == nil,
+              let box = window.selectedBox, box.canPress, box.target != nil,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let state = box.checked ? "on" : "off"
+        guard let prompt = try? Prompt("\(text)\n\nApp Window · Selected checkbox is \(state).") else {
+            window.issue = "Shorten the request and try again."
+            return
+        }
+        let request = CheckboxRequest(workspace: workspace, session: sessionID, prompt: prompt, box: box,
+                                      surface: window.surfaceID)
+        window.begin(request)
+        sending = true
+        Task {
+            defer { sending = false }
+            do {
+                guard window.control === request else { return }
+                try await workspace.requestCheckbox(prompt, in: sessionID)
+                guard window.control === request else { request.cancel(); return }
+                progress = progress ?? "Waiting for Rexy"
+            } catch {
+                guard window.control === request else { return }
+                window.resume()
+                window.issue = error.localizedDescription
+            }
+        }
+    }
+
     func stopGeneration() {
+        if tabs.appWindow.control != nil { tabs.appWindow.resume() }
         guard !disconnected, generating, !stopping, let workspace, let sessionID else { return }
         stopping = true
         Task {
@@ -1272,6 +1308,7 @@ final class DesktopModel: ObservableObject {
         }
 
         let original = previous?.messageId ?? revision.flatMap { sourceRequest(for: $0) }
+        if tabs.appWindow.control != nil { tabs.appWindow.resume() }
         messageLocation = nil
         pending = prompt
         sending = true

@@ -55,6 +55,12 @@ public struct Event: Decodable, Identifiable, Sendable {
 }
 
 public struct EventPage: Decodable, Sendable {
+    public struct Checkbox: Decodable, Sendable {
+        public let message: String
+        public let action: String
+        public let checked: Bool
+    }
+    public let checkbox: Checkbox?
     public struct Conversation: Decodable, Sendable { public let waiting: Int }
     public let conversation: Conversation?
     public struct Activity: Decodable, Sendable {

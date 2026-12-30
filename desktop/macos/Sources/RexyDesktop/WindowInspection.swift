@@ -18,14 +18,14 @@ extension WindowSource {
     }
 }
 
-/// A non-persistent, read-only observation. IDs are local to one frozen
-/// snapshot and cannot be used as input to any AX operation.
+/// Local observation. Only the original state enters a control message.
 struct WindowInspection: Sendable {
     struct Checkbox: Identifiable, Sendable {
         let id = UUID()
         let frame: CGRect
         let checked: Bool
         let canPress: Bool
+        var target: MacControl.Target? = nil
 
         func scaled(from size: CGSize, to viewport: CGSize) -> CGRect {
             let x = viewport.width / size.width, y = viewport.height / size.height
@@ -35,7 +35,7 @@ struct WindowInspection: Sendable {
 
         var summary: String {
             let state = checked ? "On" : "Off"
-            let action = canPress ? (checked ? "Would turn off" : "Would turn on") : "Unavailable"
+            let action = canPress ? "Available" : "Unavailable"
             return "Checkbox · \(state) · \(action)"
         }
     }

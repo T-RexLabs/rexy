@@ -24,6 +24,7 @@ final class MacWindowModel: AnnotationSurface {
     private(set) var controls: WindowControls?
     private(set) var inspectingCheckboxes = false
     private(set) var observation: WindowInspection?
+    var control: CheckboxRequest?
     private(set) var selectedBox: WindowInspection.Checkbox?
     @ObservationIgnored private var inspection: Task<Void, Never>?
     var history = SelectionHistory()
@@ -88,6 +89,9 @@ final class MacWindowModel: AnnotationSurface {
     }
 
     func resume() {
+        let uncertain = control?.executing == true
+        control?.cancel()
+        control = nil
         inspection?.cancel()
         inspection = nil
         inspecting = false
@@ -100,7 +104,7 @@ final class MacWindowModel: AnnotationSurface {
         surfaceID = UUID()
         picking = false
         history = SelectionHistory()
-        issue = nil
+        issue = uncertain ? "Stopped. Check the original window to confirm the final state." : nil
         tool = .select
     }
 
@@ -123,7 +127,13 @@ final class MacWindowModel: AnnotationSurface {
         let id = surfaceID
         let geometry = frame.geometry
         inspection = Task.detached(priority: .userInitiated) { [weak self] in
-            let result = read(source, geometry)
+            var result = read(source, geometry)
+            // AppKit can time out while the target builds its first AX tree.
+            // Retry observation only. A second ambiguous result still fails closed.
+            if result == nil && !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+                result = read(source, geometry)
+            }
             guard !Task.isCancelled else { return }
             await self?.finishCheck(result, for: id)
         }
@@ -134,7 +144,7 @@ final class MacWindowModel: AnnotationSurface {
         guard let result, result.generation == source?.generation,
               result.geometry == geometry, result.geometry == latest?.geometry else {
             resume()
-            issue = "Couldn’t verify one window. Separate overlapping windows and inspect again."
+            issue = "Couldn’t verify this window. Check that it’s visible and separate overlapping windows, then inspect again."
             return
         }
         guard !result.boxes.isEmpty else {
@@ -145,14 +155,14 @@ final class MacWindowModel: AnnotationSurface {
         observation = result
         inspection = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(30)) } catch { return }
-            guard let self, self.inspectingCheckboxes, self.surfaceID == id else { return }
+            guard let self, self.control == nil, self.inspectingCheckboxes, self.surfaceID == id else { return }
             self.resume()
             self.issue = "Inspection expired. Inspect again to refresh the controls."
         }
     }
 
     func selectCheckbox(_ id: UUID) {
-        guard inspectingCheckboxes, let observation, observation.generation == source?.generation else { return }
+        guard control == nil, inspectingCheckboxes, let observation, observation.generation == source?.generation else { return }
         selectedBox = observation.boxes.first { $0.id == id }
     }
 

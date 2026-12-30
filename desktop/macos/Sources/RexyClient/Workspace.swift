@@ -395,3 +395,31 @@ extension Workspace {
         return parts.url
     }
 }
+
+
+extension Workspace {
+    public struct CheckboxStatus: Decodable, Sendable {
+        public let active: Bool
+        public let action: String?
+        public let checked: Bool?
+        public let remaining: Int?
+    }
+
+    public enum CheckboxStep: String, Sendable {
+        case claim, cancel, stale, on, off, uncertain
+    }
+
+    public func requestCheckbox(_ prompt: Prompt, in session: String) async throws {
+        guard ready.contains(session), prompt.images.isEmpty else { throw ClientError("Open the conversation first.") }
+        let receipt: Admission = try await connection.call("desktop.send_checkbox_v1",
+            ["session": session, "message_id": prompt.id, "text": prompt.text])
+        guard receipt.messageId == prompt.id else { throw ClientError("Couldn’t confirm the request.") }
+    }
+
+    public func checkbox(_ step: CheckboxStep, in session: String, message: String,
+                         action: String? = nil) async throws -> CheckboxStatus {
+        var request = ["session": session, "message_id": message, "step": step.rawValue]
+        request["action"] = action
+        return try await connection.call("desktop.checkbox_v1", request)
+    }
+}

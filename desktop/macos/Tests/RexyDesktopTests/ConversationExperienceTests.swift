@@ -39,6 +39,21 @@ final class ConversationExperienceTests: XCTestCase {
         XCTAssertEqual(ActivityRow.summary(operations), "3 actions · 1 skipped · 1 failed")
     }
 
+    @MainActor
+    func testControlHistoryDistinguishesApprovalFromCancellation() throws {
+        var transcript = Transcript()
+        transcript.receive(try page("""
+        {"through":2,"more":false,"events":[
+          {"sequence":1,"kind":"tool","name":"desktop.set_checkbox","outcome":"succeeded"},
+          {"sequence":2,"kind":"tool","name":"desktop.set_checkbox","outcome":"failed"}],
+         "activity":{"records":[
+          {"sequence":2,"kind":"tool","name":"desktop.set_checkbox","outcome":"failed","summary":"checkbox cancelled"}]}}
+        """))
+        let operations = try XCTUnwrap(transcript.rows.first?.operations)
+        XCTAssertEqual(ActivityRow.summary([operations[0]]), "Verified checkbox state")
+        XCTAssertEqual(ActivityRow.summary([operations[1]]), "Checkbox request cancelled")
+    }
+
     func testBackgroundActivityDistinguishesWaitingPausedFailedReviewAndFinished() throws {
         let waiting = try page(#"{"through":2,"more":false,"events":[],"conversation":{"waiting":1}}"#)
         XCTAssertEqual(ChatWork.status(waiting, failure: false), .running)

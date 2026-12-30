@@ -12,6 +12,16 @@ final class Filter: NSObject {
 
     func render(_ active: Bool) {
         output.stringValue = (active ? "Oak, Spruce" : "Oak, Spruce, Pine") + " · Changes \(count)"
+        // Render only this fixture's own view for isolated desktop walkthroughs.
+        if let file = ProcessInfo.processInfo.environment["REXY_FILTER_PREVIEW"],
+           let view = output.window?.contentView?.superview {
+            view.layoutSubtreeIfNeeded()
+            if let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                view.cacheDisplay(in: view.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: file), options: .atomic)
+            }
+        }
+        if count > 0 { print(output.stringValue) }
         print("changes=\(count)")
         fflush(stdout)
     }
