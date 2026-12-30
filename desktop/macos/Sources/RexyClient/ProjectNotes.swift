@@ -17,6 +17,10 @@ public struct ProjectNotes: Sendable {
         public let line: Int?
         public let revision: String?
         public let matchOffset: Int?
+
+        public static func document(at path: String) -> Self {
+            Self(path: path, metadata: nil, text: nil, line: nil, revision: nil, matchOffset: nil)
+        }
     }
 
     public struct Results: Decodable, Sendable {

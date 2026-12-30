@@ -348,7 +348,7 @@ struct ConversationView: View {
         switch event.kind {
         case "user":
             let visible = event.text.map { EarlierChat.visibleText($0, prior: model.previous) }
-            UserMessage(text: visible ?? "", offline: model.offline, fonts: fonts, sequence: event.sequence)
+            UserMessage(text: visible ?? "", offline: model.offline, fonts: fonts, sequence: event.sequence, messageID: event.messageId)
                 .contextMenu { copyMessage(event) }
             if let text = visible, let request = DesktopAction.pageRequest(in: text) {
                 let url = request.url
@@ -784,6 +784,7 @@ struct UserMessage: View {
     let fonts: FlightDeck.TypeScale.Conversation
 
     var sequence: Int64? = nil
+    var messageID: String? = nil
     @EnvironmentObject private var model: DesktopModel
 
     static func summary(_ text: String, offline: Bool) -> String? {
@@ -853,7 +854,7 @@ struct UserMessage: View {
                         Text(verbatim: paragraphs[index])
                     }
                     if let record {
-                        KnowledgeSources(sources: record.sources)
+                        KnowledgeSources(sources: record.sources, citations: model.citations(for: messageID))
                     }
                     DisclosureGroup {
                         Text(verbatim: text).font(fonts.code)

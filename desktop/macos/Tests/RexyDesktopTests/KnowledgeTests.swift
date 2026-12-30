@@ -259,3 +259,81 @@ final class KnowledgeTests: XCTestCase {
         await model.workspace?.close()
     }
 }
+
+extension KnowledgeTests {
+    func testConnectedNoteKeepsExactUTF8PositionAndSeparateSections() throws {
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let store = LibraryStore(sessions: temp, connection: "isolated")
+        let prefix = "# Ångström\r\n## North\r\nPrivate value MAPLE-697\r\n"
+        let south = "## South\r\nReturn PEAR-721"
+        let item = source.item(1, .document, "trails/guide.md", prefix + south)
+        let note = ConnectedNote(name: "project", path: item.name, revision: "LOCAL-REVISION")
+        let saved = try store.save(source.item(2, .document, "trails/guide.md", "South orchard"), image: nil)
+        var group = KnowledgeCollection(name: note.name)
+        group.set(saved, included: true)
+        try store.writeCollections([group])
+        let index = try KnowledgeIndex(store: store, enabled: [group.id], notes: [(note, item)])
+        let hits = index.matches("South PEAR 721", budget: 4096)
+        XCTAssertEqual(hits.count, 2)
+        XCTAssertEqual(hits.first?.citation?.offset, prefix.utf8.count)
+        XCTAssertEqual(hits.first?.excerpt, south)
+        XCTAssertNil(hits.last?.citation)
+        let context = KnowledgeIndex.context(hits)
+        XCTAssertFalse(context.contains("MAPLE"))
+        XCTAssertFalse(context.contains(note.revision))
+        XCTAssertEqual(KnowledgeIndex.unpack(context)?.sources.first?.text, south)
+        XCTAssertTrue(index.matches("Pear", budget: 99).isEmpty)
+    }
+
+    @MainActor
+    func testNoteScopeCitationsAndOptOutAreIndependent() async throws {
+        guard let binary = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else {
+            throw XCTSkip("Set REXY_TEST_SERVER to the matching executable.")
+        }
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        let project = temp.appendingPathComponent("Sample")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: temp)
+        }
+        let model = DesktopModel(server: URL(fileURLWithPath: binary),
+                                 sessionsDirectory: temp.appendingPathComponent("Sessions"), historyDefaults: defaults)
+        let end = ContinuousClock.now + .seconds(15)
+        func wait(_ ready: () -> Bool) async throws {
+            while !ready() {
+                if ContinuousClock.now > end { throw ClientError("Note test timed out") }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        model.openProject(project, offline: true)
+        try await wait { !model.busy }
+        let chat = try XCTUnwrap(model.activeChat)
+        let note = ConnectedNote(name: "project", path: "guide.md", revision: "one")
+        let citation = NoteCitation(note: note, offset: 2, sourceRow: 1)
+        XCTAssertTrue(model.connectedNotes(in: chat).isEmpty)
+        model.draft = "Orchid request"
+        model.setNote(note, enabled: true, in: chat)
+        try await wait { !model.knowledgeBlocked }
+        XCTAssertEqual(model.knowledge.unavailable, [note.id])
+        XCTAssertEqual(model.message, model.draft)
+        model.saveCitations([citation], message: "one", chat: chat)
+        model.startInCurrentProject()
+        try await wait { !model.busy && model.activeChat != chat }
+        XCTAssertTrue(model.connectedNotes(in: try XCTUnwrap(model.activeChat)).isEmpty)
+        XCTAssertTrue(model.citations(for: "one").isEmpty)
+        model.select(chat.id)
+        try await wait { model.activeChat == chat && !model.busy && !model.knowledgeBlocked }
+        XCTAssertEqual(model.connectedNotes(in: chat), [note])
+        model.disableKnowledge(in: chat)
+        XCTAssertNil(model.knowledge.index)
+        XCTAssertTrue(model.connectedNotes(in: chat).isEmpty)
+        XCTAssertEqual(model.citations(for: "one"), [citation])
+        model.forgetKnowledge(chat)
+        XCTAssertTrue(model.citations(for: "one").isEmpty)
+        await model.workspace?.close()
+    }
+}

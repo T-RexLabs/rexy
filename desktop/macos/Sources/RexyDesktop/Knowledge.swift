@@ -42,13 +42,14 @@ extension LibraryStore {
     }
 }
 
-/// A local word index of the enabled saved text only. Never read project paths or fetch remote content.
+/// A local word index of enabled saved copies and revision-checked project notes.
 struct KnowledgeIndex: Sendable {
     struct Match: Identifiable, Sendable {
         let id: String
         let collection: String
         let item: LibraryItem
         let excerpt: String
+        var citation: NoteCitation?
         var related: SemanticIndex.Evidence?
         var line: String {
             let fields = [collection, item.name, excerpt]
@@ -63,11 +64,19 @@ struct KnowledgeIndex: Sendable {
     let groups: [KnowledgeCollection]
     private(set) var incomplete = false
 
-    init(store: LibraryStore, enabled: Set<UUID>, vectors: WordVectors? = nil) throws {
+    init(store: LibraryStore, enabled: Set<UUID>, vectors: WordVectors? = nil,
+         notes: [(ConnectedNote, LibraryItem)] = []) throws {
         var vocabulary = [Set<String>]()
         groups = try store.collections().filter { enabled.contains($0.id) }
         var seen = Set<String>()
         var remaining = 4 * 1024 * 1024
+        for (note, item) in notes {
+            try Task.checkCancellation()
+            guard item.text.utf8.count <= remaining else { incomplete = true; continue }
+            remaining -= item.text.utf8.count
+            append(item, key: note.id, collection: note.name, note: note,
+                   embed: vectors != nil, vocabulary: &vocabulary)
+        }
         for group in groups {
             for (key, date) in group.members.sorted(by: { a, b in
                 a.value == b.value ? a.key < b.key : a.value > b.value
@@ -77,17 +86,35 @@ struct KnowledgeIndex: Sendable {
                 guard item.kind != .image, seen.insert(key).inserted else { continue }
                 guard item.text.utf8.count <= remaining else { incomplete = true; continue }
                 remaining -= item.text.utf8.count
-                for text in Self.split(item.text) {
-                    let words = Self.terms(text)
-                    guard !words.isEmpty else { continue }
-                    let match = Match(id: key, collection: group.name, item: item, excerpt: text)
-                    for word in words { postings[word, default: []].append(passages.count) }
-                    if vectors != nil && vocabulary.count < SemanticIndex.passageLimit { vocabulary.append(words) }
-                    passages.append(match)
-                }
+                append(item, key: key, collection: group.name, note: nil,
+                       embed: vectors != nil, vocabulary: &vocabulary)
             }
         }
         semantic = try SemanticIndex(terms: vocabulary, vectors: vectors)
+    }
+
+    private mutating func append(_ item: LibraryItem, key: String, collection: String, note: ConnectedNote?,
+                                 embed: Bool, vocabulary: inout [Set<String>]) {
+        var cursor = item.text.startIndex
+        let chunks = note == nil ? Self.split(item.text) : Self.notePassages(item.text)
+        for text in chunks {
+            if Task.isCancelled { return }
+            let words = Self.terms(text)
+            guard !words.isEmpty else { continue }
+            var match = Match(id: key, collection: collection, item: item, excerpt: text)
+            if let note {
+                guard let range = item.text.range(of: text, options: .literal, range: cursor..<item.text.endIndex) else {
+                    incomplete = true
+                    continue
+                }
+                let offset = item.text.utf8.distance(from: item.text.startIndex, to: range.lowerBound)
+                match.citation = NoteCitation(note: note, offset: offset)
+                cursor = range.upperBound
+            }
+            for word in words { postings[word, default: []].append(passages.count) }
+            if embed && vocabulary.count < SemanticIndex.passageLimit { vocabulary.append(words) }
+            passages.append(match)
+        }
     }
 
     var partialEmbeddings: Bool { semantic?.limited == true || (semantic != nil && passages.count > SemanticIndex.passageLimit) }
@@ -103,6 +130,20 @@ struct KnowledgeIndex: Sendable {
         let words: [Substring] = text.lowercased().split { !$0.isLetter && !$0.isNumber }
         return Set(words
             .filter { $0.count >= 3 && $0.count <= 80 }.map(String.init)).subtracting(common)
+    }
+
+    // A heading starts a new passage even if the author omitted the blank line.
+    private static func notePassages(_ text: String) -> [String] {
+        let sections = text.ranges(of: #/(?m)^ {0,3}#{1,6}[ \t]+/#)
+        var start = text.startIndex
+        var output = [String]()
+        for boundary in sections.map(\.lowerBound) + [text.endIndex] {
+            if Task.isCancelled { return [] }
+            let section = text[start..<boundary].trimmingCharacters(in: .newlines)
+            if !section.isEmpty { output += split(section) }
+            start = boundary
+        }
+        return output
     }
 
     private static func split(_ text: String) -> [String] {

@@ -145,7 +145,7 @@ Use disposable folders, synthetic content and a local page with a stylesheet, a 
 | 137 | Check a different workspace, a plain knowledge/ directory, a projectless server, unknown session and unregistered alias. Reject traversal and all write operations. |
 | 138 | Change a previewed note on disk, then attach. Check that the draft stays intact. Reload and retry. Remove access before attaching and confirm refusal. |
 | 139 | Planned. Compare approved and rejected updates. Reject a stale revision. |
-| 140 | Planned. Test scope, source navigation, revocation and changed citations across projects. |
+| 140 | Choose a note revision in one chat. Compare a second chat, a cold restart and a saved Library collection. Check the preview and live answer against two distinct passages. Exclude one match. Change or revoke a source before sending and after sending. Check the draft, sent citation, revision status and opt-out. |
 | 141 | Planned. Correct and forget one remembered fact. Check another scope is unchanged. |
 | 142 | Planned. Check storage totals and filtering before and after removing a saved copy. |
 | 143 | Planned. Review selections from two tools and verify @ search respects project access. |

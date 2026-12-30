@@ -11,12 +11,20 @@ struct NotePreview {
 
     static func load(_ reader: ProjectNotes, name: String, path: String,
                      revision: String, entry: ProjectNotes.Entry?) async throws -> Self {
+        let text = try await contents(reader, name: name, path: path, revision: revision, selector: entry?.selector)
+        let title = entry?.label ?? "Whole note"
+        let file = try FileSnapshot("\(name)/\(path)", kind: "Markdown", parts: [DocumentPart(title, text)])
+        return Self(name: name, path: path, revision: revision, selector: entry?.selector, file: file)
+    }
+
+    static func contents(_ reader: ProjectNotes, name: String, path: String,
+                         revision: String, selector: String? = nil) async throws -> String {
         var text = ""
         var offset = 0
         while true {
             try Task.checkCancellation()
             let page = try await reader.read(name, path: path, revision: revision,
-                                             selector: entry?.selector, offset: offset)
+                                             selector: selector, offset: offset)
             guard text.utf8.count + page.content.utf8.count <= FileSnapshot.textLimit else {
                 throw ClientError("Choose a smaller section of this note.")
             }
@@ -25,9 +33,7 @@ struct NotePreview {
             guard next > offset, next == text.utf8.count else { throw ClientError("Incomplete note. Reload it.") }
             offset = next
         }
-        let title = entry?.label ?? "Whole note"
-        let file = try FileSnapshot("\(name)/\(path)", kind: "Markdown", parts: [DocumentPart(title, text)])
-        return Self(name: name, path: path, revision: revision, selector: entry?.selector, file: file)
+        return text
     }
 
     func checkedCopy(_ reader: ProjectNotes) async throws -> FileSnapshot {
@@ -49,6 +55,7 @@ struct ProjectNotesView: View {
     @EnvironmentObject private var model: DesktopModel
     @Environment(\.dismiss) private var dismiss
     var back: (() -> Void)?
+    var requested: ConnectedNote? = nil
     @State private var destination: SidebarChat?
     @State private var reader: ProjectNotes?
     @State private var workspace: Workspace?
@@ -86,7 +93,7 @@ struct ProjectNotesView: View {
                 Text(model.projectName).foregroundStyle(FlightDeck.muted).lineLimit(1)
                 Spacer()
                 if job != nil { ProgressView().controlSize(.small) }
-                Button(action: discover) { Image(systemName: "arrow.clockwise") }.iconControl("Refresh collections")
+                Button(action: { discover() }) { Image(systemName: "arrow.clockwise") }.iconControl("Refresh collections")
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }.padding(16)
             Hairline()
@@ -130,7 +137,7 @@ struct ProjectNotesView: View {
             destination = chat
             self.workspace = workspace
             reader = workspace.projectNotes(in: chat.id)
-            discover()
+            discover(requested)
         }
         .onDisappear { job?.cancel() }
     }
@@ -186,11 +193,22 @@ struct ProjectNotesView: View {
             HStack {
                 Text(verbatim: note.path).font(FlightDeck.TypeScale.heading).lineLimit(1).truncationMode(.middle)
                 Spacer()
+                if let chat = destination, !revision.isEmpty {
+                    let source = ConnectedNote(name: alias, path: note.path, revision: revision)
+                    let enabled = model.knowledge.notes.contains(source)
+                    Toggle("Match whole note", isOn: Binding(get: { enabled }, set: {
+                        model.setNote(source, enabled: $0, in: chat)
+                    })).toggleStyle(.switch).disabled(model.busy || job != nil)
+                        .help("Include relevant passages from this version in future messages in this chat.")
+                }
                 Button("Reload note") {
                     if note.line != nil { search(reopening: note) }
                     else { open(note) }
                 }
             }
+            Text("Matching includes relevant passages in this chat. Review or exclude them before sending.")
+                .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
+                .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Menu {
                     Button("Whole note") { read(note, entry: nil) }
@@ -240,20 +258,24 @@ struct ProjectNotesView: View {
         }
     }
 
-    private func discover() {
+    private func discover(_ requested: ConnectedNote? = nil) {
         selected = nil
         preview = nil
         run { reader in
             let names = try await reader.collections()
             try Task.checkCancellation()
             aliases = names
-            let choice = names.contains(alias) ? alias : names.first ?? ""
-            alias = choice
-            search()
+            let preferred = requested?.name ?? alias
+            alias = names.contains(preferred) ? preferred : names.first ?? ""
+            if let requested, requested.name != alias {
+                error = "This collection is no longer available."
+                return
+            }
+            search(opening: requested?.path)
         }
     }
 
-    private func search(after cursor: String? = nil, reopening note: ProjectNotes.Note? = nil) {
+    private func search(after cursor: String? = nil, reopening note: ProjectNotes.Note? = nil, opening path: String? = nil) {
         if cursor == nil {
             notes = []
             after = nil
@@ -270,7 +292,9 @@ struct ProjectNotesView: View {
             notes += result.items
             after = result.nextAfter
             limited = result.truncated || result.incomplete == true
-            if let note {
+            if let path {
+                open(.document(at: path))
+            } else if let note {
                 if let current = notes.first(where: { $0.id == note.id }) {
                     open(current)
                 } else {

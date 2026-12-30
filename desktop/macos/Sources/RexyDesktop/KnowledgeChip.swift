@@ -6,10 +6,11 @@ struct KnowledgeChip: View {
 
     var body: some View {
         let state = model.knowledge
-        let names = state.index?.groups.map(\.name).joined(separator: ", ") ?? ""
+        let groups = state.index?.groups.map(\.name) ?? []
+        let names = (groups + state.notes.map(\.path)).joined(separator: ", ")
         let matches = model.draftMatches
         let count = matches.filter { !state.excluded.contains($0.id) }.count
-        let status = state.loading ? "Loading collections…" : state.failure ?? names
+        let status = state.loading ? "Loading sources…" : state.failure ?? (state.unavailable.isEmpty ? names : "Check project notes")
         return HStack(spacing: 5) {
             Button { reviewing.toggle() } label: {
                 HStack(spacing: 5) {
@@ -20,13 +21,18 @@ struct KnowledgeChip: View {
                     } else if state.index != nil && !model.draft.isEmpty {
                         Text(count == 1 ? "· 1 excerpt" : "· \(count) excerpts").fixedSize()
                     }
-                    if state.index?.incomplete == true { Image(systemName: "exclamationmark.triangle") }
+                    if state.index?.incomplete == true || !state.unavailable.isEmpty { Image(systemName: "exclamationmark.triangle") }
                     Image(systemName: "chevron.down")
                 }
             }.help("Review knowledge excerpts").popover(isPresented: $reviewing) {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Collection context").font(FlightDeck.TypeScale.heading)
-                    Text(verbatim: status).foregroundStyle(FlightDeck.muted)
+                    Text("Chat sources").font(FlightDeck.TypeScale.heading)
+                    if !groups.isEmpty {
+                        Text(verbatim: groups.joined(separator: ", ")).lineLimit(2).foregroundStyle(FlightDeck.muted)
+                    }
+                    if !state.notes.isEmpty {
+                        noteSettings(state)
+                    }
                     if let index = state.index {
                         if index.semantic != nil {
                             Text("Keywords + meaning · On this Mac")
@@ -42,9 +48,9 @@ struct KnowledgeChip: View {
                         Text("Some items are unavailable or exceed the local search limit.").foregroundStyle(FlightDeck.warning)
                     }
                     if model.matchingDraft {
-                        Text("Checking saved text on this Mac…")
+                        Text("Checking sources on this Mac…")
                     } else if matches.isEmpty {
-                        Text("No excerpts selected. Rexy searches saved text as you type and includes only matches that fit.")
+                        Text("No excerpts selected. Rexy searches enabled text as you type and includes only matches that fit.")
                             .fixedSize(horizontal: false, vertical: true)
                     } else {
                         Text("Include with this message").font(FlightDeck.TypeScale.label)
@@ -70,9 +76,15 @@ struct KnowledgeChip: View {
                         }.frame(maxHeight: 290)
                     }
                     HStack {
-                        Button("Manage collections…") {
+                        Button("Collections…") {
                             reviewing = false
                             model.runCommand(.collections)
+                        }
+                        if model.hasProject {
+                            Button("Project notes…") {
+                                reviewing = false
+                                model.runCommand(.projectNotes)
+                            }
                         }
                         Spacer()
                         Button("Turn off", action: turnOff)
@@ -81,22 +93,64 @@ struct KnowledgeChip: View {
                     .padding(16).frame(width: 380).background(FlightDeck.field)
             }
             Button(action: turnOff) { Image(systemName: "xmark").frame(width: 22, height: 22) }
-                .help("Turn off collections in this chat").accessibilityLabel("Turn off collections in this chat")
+                .help("Turn off retrieval in this chat").accessibilityLabel("Turn off retrieval in this chat")
         }
         .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.inlineCode)
         .buttonStyle(ControlStyle()).disabled(model.busy)
     }
 
+    private func noteSettings(_ state: ChatKnowledge) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Menu("Enabled notes · \(state.notes.count)") {
+                ForEach(state.notes) { note in
+                    Button("Review \(note.label)") { review(note) }
+                    Button("Stop matching \(note.label)") {
+                        if let chat = state.chat { model.setNote(note, enabled: false, in: chat) }
+                    }
+                }
+            }
+            if !state.unavailable.isEmpty {
+                let paths = state.notes.filter { state.unavailable.contains($0.id) }.map(\.path)
+                Text(verbatim: "Skipped changed, unavailable or oversized notes · " + paths.joined(separator: ", "))
+                    .lineLimit(2).foregroundStyle(FlightDeck.warning)
+                if let first = state.notes.first(where: { state.unavailable.contains($0.id) }) {
+                    Button("Review \(first.path)") { review(first) }.lineLimit(1)
+                }
+            }
+        }
+    }
+
+    private func review(_ note: ConnectedNote) {
+        reviewing = false
+        model.requestedNote = note
+        model.runCommand(.projectNotes)
+    }
+
     private func turnOff() {
         reviewing = false
-        if let chat = model.activeChat { model.setCollections([], in: chat) }
+        if let chat = model.activeChat { model.disableKnowledge(in: chat) }
     }
 }
 
 struct KnowledgeSources: View {
     let sources: [KnowledgeIndex.Source]
+    let citations: [NoteCitation]
 
     var body: some View {
+        let linked = citations.filter { citation in
+            sources.indices.contains(citation.row) &&
+                sources[citation.row].collection == citation.note.name && sources[citation.row].name == citation.note.path
+        }
+        let saved = sources.enumerated().compactMap { row, source in
+            linked.contains { $0.row == row } ? nil : source
+        }
+        ForEach(linked, id: \.note.id) { citation in
+            CitationButton(citation: citation, excerpt: sources[citation.row].text)
+        }
+        if !saved.isEmpty { librarySources(saved) }
+    }
+
+    private func librarySources(_ sources: [KnowledgeIndex.Source]) -> some View {
         DisclosureGroup {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(sources.indices, id: \.self) { i in
@@ -112,5 +166,55 @@ struct KnowledgeSources: View {
             Label(sources.count == 1 ? "1 Library source" : "\(sources.count) Library sources",
                   systemImage: "books.vertical").foregroundStyle(FlightDeck.inlineCode)
         }.font(FlightDeck.TypeScale.secondary)
+    }
+}
+
+private struct CitationButton: View {
+    @EnvironmentObject private var model: DesktopModel
+    let citation: NoteCitation
+    let excerpt: String
+    @State private var showing = false
+    @State private var location: String?
+    @State private var warning: String?
+
+    var body: some View {
+        Button { showing = true } label: {
+            Label(citation.note.label, systemImage: "doc.text")
+                .lineLimit(1).truncationMode(.middle).foregroundStyle(FlightDeck.inlineCode)
+        }
+        .buttonStyle(ControlStyle(size: .compact))
+        .help("View cited passage and check the current revision")
+        .popover(isPresented: $showing) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(verbatim: citation.note.label).font(FlightDeck.TypeScale.heading)
+                if let warning {
+                    Text(warning).foregroundStyle(FlightDeck.warning)
+                } else if let location {
+                    if !location.isEmpty { Text(verbatim: location).foregroundStyle(FlightDeck.inlineCode) }
+                    Text("Matches the current note").foregroundStyle(FlightDeck.muted)
+                } else {
+                    Text("Checking the current note…")
+                }
+                Hairline()
+                Text("Sent passage").font(FlightDeck.TypeScale.label)
+                Text(verbatim: excerpt).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+            .foregroundStyle(FlightDeck.text)
+            .padding(16).frame(width: 380).background(FlightDeck.field)
+            .task {
+                location = nil
+                warning = nil
+                guard let workspace = model.workspace, let chat = model.activeChat else {
+                    warning = "Reconnect to check the current note."
+                    return
+                }
+                do {
+                    let result = try await citation.location(workspace.projectNotes(in: chat.id), excerpt: excerpt)
+                    if !Task.isCancelled { location = result }
+                } catch {
+                    if !Task.isCancelled { warning = error.localizedDescription }
+                }
+            }
+        }
     }
 }

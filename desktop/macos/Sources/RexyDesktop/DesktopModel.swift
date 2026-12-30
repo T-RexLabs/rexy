@@ -180,6 +180,7 @@ final class DesktopModel: ObservableObject {
     var searchFocus: SearchFocus?
     var libraryFocus: SearchFocus?
     @Published var showingLibrary = false
+    var requestedNote: ConnectedNote?
     @Published var showingProjectNotes = false
     @Published var showingCollections = false
     @Published var knowledge = ChatKnowledge()
@@ -331,7 +332,7 @@ final class DesktopModel: ObservableObject {
 
     func message(with annotations: [Annotation], draft proposed: String? = nil) -> String {
         let base = baseMessage(with: annotations, draft: proposed)
-        let hits = matches(for: proposed ?? draft, request: base).filter { !knowledge.excluded.contains($0.id) }
+        let hits = matches(for: proposed ?? draft, request: base, attachments: annotations).filter { !knowledge.excluded.contains($0.id) }
         guard !hits.isEmpty else { return base }
         return baseMessage(with: annotations, draft: proposed, sources: KnowledgeIndex.context(hits))
     }
@@ -1443,6 +1444,8 @@ final class DesktopModel: ObservableObject {
             return
         }
 
+        let citations = proposal == nil ? includedCitations : []
+        let destination = activeChat
         let original = previous?.messageId ?? revision.flatMap { sourceRequest(for: $0) }
         if tabs.appWindow.control != nil { tabs.appWindow.resume() }
         // Editing or queueing a follow-up must not move a reader to the bottom.
@@ -1463,10 +1466,21 @@ final class DesktopModel: ObservableObject {
                 if proposal == nil && self.sessionID == sessionID { composerRequest = UUID() }
             }
             do {
+                if !citations.isEmpty {
+                    guard let destination else { throw ClientError("Reopen the project chat.") }
+                    try await validateNotes(citations, chat: destination, reader: workspace.projectNotes(in: sessionID))
+                    try checkKnowledge()
+                    guard outgoingText == prompt.text, includedCitations == citations else {
+                        throw ClientError("The draft changed. Review it before sending again.")
+                    }
+                }
                 if interruptReply {
                     try await pauseReply(on: workspace, session: sessionID, after: cursor)
                 }
                 try await workspace.send(prompt, to: sessionID, propose: proposal != nil, afterCurrent: delivery == .later)
+                if let destination {
+                    saveCitations(citations, message: prompt.id, chat: destination)
+                }
                 if !redirect { progress = progress ?? "Waiting to start" }
                 tabs.rememberImages(submitted, message: prompt.id)
                 tabs.rememberPreview(prompt.id, annotations: submitted, revising: original)

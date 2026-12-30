@@ -44,19 +44,27 @@ In a project conversation, open **Library → Project notes** or use **Project N
 
 Desktop reads [user-configured collections scoped to this project](../../docs/rexy.md#named-markdown-knowledge-directories) when loaded by the server, plus the project registration created with the terminal’s `/knowledge init` in the default Rexy state directory. Refresh after registering a project. Reopen the project after changing user configuration. Desktop does not load a project's Lua settings, scan unregistered directories or look up registrations in custom terminal state directories. This feature is unavailable in standalone chats. Changes to notes must be made outside this viewer.
 
+### Match project notes in a chat
+
+Open **Project notes** and choose a document. Turn on **Match whole note** to include relevant passages from this revision in this chat. The switch covers the full note even when the preview shows one section. Each project chat and connection needs its own selection. The index stays in memory. Only the relative reference, revision and citation position are saved locally for matching and source checks.
+
+Open the source name above the composer to see which passages will go with the next message. Uncheck a passage to leave it out. A manual attachment from the same note takes priority. Use **Enabled notes** to review or stop matching one document. Use **×** to turn off all retrieval in this chat.
+
+The server checks each matching note again before sending. If the note changes, open **Check project notes**, review its new contents and enable the new revision. Rexy skips unavailable versions. Select the relative path on a sent message to see its exact passage and check the current revision. The original passage stays in history even when the source changes or access ends.
+
 ### Use knowledge collections
 
 1. Bookmark a reply or save a copy of an item in Library. Open **Collections** from Library, the composer’s **+** menu or the command palette.
 2. Choose **New collection**, give it a name and select saved items. A saved item can belong to several collections. Changes to membership affect every chat that uses the collection.
 3. Turn on **Use in this chat** for each collection you want. New chats start with retrieval off. The choice stays with this chat on this Mac after restart. A new project session or a different provider connection requires its own selection.
 4. Choose **Chat matching** for all enabled collections in this chat. **Keywords + meaning** also checks related English words. Chats that already had retrieval on keep **Keywords only** until you change it.
-5. Type a question. Open the collection name above the composer to inspect matches or leave out a source. Send shares the selected excerpts in the message. Open **Full request** afterwards to check the text. Use **×** to turn off all collections for this chat.
+5. Type a question. Open the collection name above the composer to inspect matches or leave out a source. Send shares the selected excerpts in the message. Open **Full request** afterwards to check the text. Use **×** to turn off all retrieval for this chat.
 
 For example, “Where can I park my bike?” can find a note about bicycle storage. The preview shows the related words. Related terms can have different meanings. Check the excerpt or switch to **Keywords only** if the match is wrong.
 
 Rexy uses the English word embeddings on this Mac to compare words and the average vectors for passages and questions. It keeps the index in memory for the active chat. It does not send drafts or saved text to an embedding service. The index covers up to 8,192 passages and 8,192 known words. A lookup compares up to 24 distinct draft terms by meaning. Keyword matching still uses the complete draft. If a vector is unavailable or the index reaches its limit, keyword search still works. Exact matches take priority, including terms with numbers.
 
-Rexy matches words in the draft against saved text locally. It skips common English words and words shorter than three characters. It searches up to 4 MiB of source text and selects up to three passages within 1,600 UTF-8 bytes and the remaining message space. Images require manual attachment. Explicit change proposals use their own review context. Collections do not grant file access or search other chats automatically.
+Rexy matches words in the draft against saved text locally. It skips common English words and words shorter than three characters. It searches up to 4 MiB across enabled notes and saved copies, with project notes first, and selects up to three passages within 1,600 UTF-8 bytes and the remaining message space. Images require manual attachment. Explicit change proposals use their own review context. Collections do not grant file access or search other chats automatically.
 
 Removing a member or deleting a collection keeps the saved items. Deleting a saved copy removes it from its collections. Turning off retrieval stops new excerpts. Previously sent text stays in conversation history and may still inform replies.
 

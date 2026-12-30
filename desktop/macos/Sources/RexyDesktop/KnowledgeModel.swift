@@ -8,10 +8,12 @@ struct ChatKnowledge {
     var loading = false
     var failure: String?
     var meanings = false
+    var notes = [ConnectedNote]()
+    var unavailable = Set<String>()
 }
 
 extension DesktopModel {
-    private func knowledgeKey(_ chat: SidebarChat) -> String { "desktop.knowledge." + chat.reference }
+    func knowledgeKey(_ chat: SidebarChat) -> String { "desktop.knowledge." + chat.reference }
 
     func enabledCollections(in chat: SidebarChat) -> Set<UUID> {
         Set((historyDefaults.stringArray(forKey: knowledgeKey(chat)) ?? []).compactMap(UUID.init))
@@ -36,6 +38,8 @@ extension DesktopModel {
     }
 
     func forgetKnowledge(_ chat: SidebarChat) {
+        historyDefaults.removeObject(forKey: knowledgeKey(chat) + ".notes")
+        historyDefaults.removeObject(forKey: knowledgeKey(chat) + ".citations")
         historyDefaults.removeObject(forKey: knowledgeKey(chat))
         historyDefaults.removeObject(forKey: knowledgeKey(chat) + ".semantic")
         historyDefaults.removeObject(forKey: knowledgeKey(chat) + ".excluded")
@@ -54,29 +58,47 @@ extension DesktopModel {
         knowledge = ChatKnowledge()
         guard let chat = activeChat else { return }
         let ids = enabledCollections(in: chat)
-        guard !ids.isEmpty else { return }
+        let notes = connectedNotes(in: chat)
+        guard !ids.isEmpty || !notes.isEmpty else { return }
         let excluded = Set(historyDefaults.stringArray(forKey: knowledgeKey(chat) + ".excluded") ?? [])
         let meanings = usesMeanings(in: chat)
-        knowledge = ChatKnowledge(chat: chat, excluded: excluded, loading: true, meanings: meanings)
+        knowledge = ChatKnowledge(chat: chat, excluded: excluded, loading: true, meanings: meanings, notes: notes)
         knowledgeLoad = Task {
             do {
                 let store = try libraryStore()
+                let reader = workspace?.projectNotes(in: chat.id)
                 let worker = Task.detached(priority: .userInitiated) {
+                    var documents = [(ConnectedNote, LibraryItem)]()
+                    var unavailable = Set<String>()
+                    var remaining = 4 * 1024 * 1024
+                    for note in notes {
+                        try Task.checkCancellation()
+                        guard remaining > 0, let reader, let item = try? await note.document(reader),
+                              item.text.utf8.count <= remaining else {
+                            unavailable.insert(note.id)
+                            continue
+                        }
+                        documents.append((note, item))
+                        remaining -= item.text.utf8.count
+                    }
                     try Task.checkCancellation()
-                    return try KnowledgeIndex(store: store, enabled: ids, vectors: meanings ? .english() : nil)
+                    let index = try KnowledgeIndex(store: store, enabled: ids, vectors: meanings ? .english() : nil,
+                                                   notes: documents)
+                    return (index, unavailable)
                 }
-                let index = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+                let (index, unavailable) = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
                 guard !Task.isCancelled, chat == activeChat else { return }
                 let available = Set(index.groups.map(\.id))
                 if available != ids {
                     historyDefaults.set(available.map(\.uuidString), forKey: knowledgeKey(chat))
                 }
-                knowledge = available.isEmpty ? ChatKnowledge() :
-                    ChatKnowledge(chat: chat, index: index, excluded: excluded, meanings: meanings)
+                knowledge = available.isEmpty && notes.isEmpty ? ChatKnowledge() :
+                    ChatKnowledge(chat: chat, index: index, excluded: excluded, meanings: meanings,
+                                  notes: notes, unavailable: unavailable)
                 rankDraft()
             } catch {
                 guard !Task.isCancelled, chat == activeChat else { return }
-                knowledge = ChatKnowledge(chat: chat, failure: "Couldn’t load collections")
+                knowledge = ChatKnowledge(chat: chat, failure: "Couldn’t load collections", notes: notes)
             }
         }
     }
@@ -108,22 +130,38 @@ extension DesktopModel {
         knowledge.chat == activeChat && (knowledge.loading || matchingDraft || knowledge.failure != nil)
     }
 
-    func matches(for text: String, request: String) -> [KnowledgeIndex.Match] {
+    func matches(for text: String, request: String, attachments: [Annotation]) -> [KnowledgeIndex.Match] {
         guard knowledge.chat == activeChat, let index = knowledge.index else { return [] }
         let budget = 4096 - request.utf8.count
-        guard text == draft else { return index.matches(text, budget: budget) }
-        return index.pick(knowledgeRank ?? [], budget: budget)
+        let hits = text == draft ? index.pick(knowledgeRank ?? [], budget: budget) : index.matches(text, budget: budget)
+        // A manually selected passage takes precedence over automatic matching in the same note.
+        return hits.filter { hit in
+            guard let label = hit.citation?.note.label else { return true }
+            return !attachments.contains { $0.context.hasPrefix("Attached file: " + label + " · ") }
+        }
     }
 
     var draftMatches: [KnowledgeIndex.Match] {
-        matches(for: draft, request: baseMessage(with: annotations))
+        matches(for: draft, request: baseMessage(with: annotations), attachments: annotations)
+    }
+
+    var includedMatches: [KnowledgeIndex.Match] {
+        draftMatches.filter { !knowledge.excluded.contains($0.id) }
+    }
+
+    var includedCitations: [NoteCitation] {
+        includedMatches.enumerated().compactMap { row, match in
+            guard var citation = match.citation else { return nil }
+            citation.sourceRow = row
+            return citation
+        }
     }
 
     /// Reject changes between preview and send. Never silently substitute another passage.
     func checkKnowledge() throws {
         guard !knowledgeBlocked else { throw ClientError("Wait for collections to load or turn them off.") }
         guard let chat = activeChat, chat == knowledge.chat, let index = knowledge.index else { return }
-        let matches = draftMatches.filter { !knowledge.excluded.contains($0.id) }
+        let matches = includedMatches.filter { $0.citation == nil }
         guard !matches.isEmpty else { return }
         let store = try libraryStore()
         let enabled = enabledCollections(in: chat)

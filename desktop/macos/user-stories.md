@@ -69,15 +69,15 @@ These restore the original knowledge scenarios alongside the saved-copy stories 
 | 136 | Ask about a specific passage. | Review a heading or block, attach it, then ask for the detail and its source. Verify the note, section and text in the request. No adjacent section or absolute directory should be shared. |
 | 137 | Respect project boundaries. | Try the same lookup in an unrelated project and in a standalone chat. Verify that a directory named knowledge alone gives no access. Check that even writable roots have no edit controls here. |
 | 138 | Recognize stale material. | Change a note between preview and attachment. Refresh and reselect the passage. Remove access and try again. A draft copy must never change silently. |
+| 140 | Consult authoritative sources across chats. | Enable matching for a registered personal or project note in one project chat. Preview or exclude an excerpt. Follow the sent citation to the exact passage, check for changes and revoke matching. Verify a second chat needs its own opt-in. |
 
 ## Further knowledge and memory work
 
-These scenarios remain planned beyond read-only access.
+These scenarios remain planned beyond read-only retrieval.
 
 | ID | I want to… | Task |
 | --- | --- | --- |
 | 139 | Maintain project knowledge. | Save a decision to a writable collection for future project conversations. Review a proposed update and handle concurrent changes. |
-| 140 | Consult authoritative sources across chats. | Choose personal or project knowledge for retrieval. Follow a citation to the exact passage and check for revisions since sending. Revoke the scope. |
 | 141 | Manage remembered facts. | Inspect, correct and remove personal or project memories. Verify what is used in the next conversation. |
 | 142 | Manage retained content. | Filter by origin and date, inspect space used and remove an independent copy without losing the original. |
 | 143 | Reuse work from tools. | Save a terminal selection or browser annotation to Library. Find it alongside project files and connected documents with @. |
