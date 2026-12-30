@@ -93,10 +93,10 @@ pub(crate) fn browse(
     registration: &std::path::Path,
     operation: &str,
     arguments: &Value,
-    allow_review: bool,
+    include_destinations: bool,
 ) -> Result<Value, &'static str> {
     let operation = match operation {
-        "discover" => Operation::Discover,
+        "discover" | "destinations" => Operation::Discover,
         "list" => Operation::List,
         "find" => Operation::Search,
         "outline" => Operation::Outline,
@@ -118,7 +118,7 @@ pub(crate) fn browse(
         for item in result["items"].as_array().ok_or(INVALID)? {
             let name = item["name"].as_str().ok_or(INVALID)?;
             let mut entry = json!({"name": name});
-            if allow_review && item["writable"] == true {
+            if include_destinations && item["writable"] == true {
                 if let Ok(identity) = reader
                     .collection(name, &stop)
                     .and_then(|c| c.identity(name))

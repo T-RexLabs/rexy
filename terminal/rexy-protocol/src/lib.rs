@@ -511,10 +511,20 @@ pub enum Call {
     KnowledgeBrowse {
         /// Owner session in the current project.
         session: String,
-        /// One of discover, list, find, outline or read.
+        /// One of discover, destinations, list, find, outline or read.
         operation: String,
         /// Operation-specific parameters validated by the knowledge reader.
         arguments: Value,
+    },
+    /// Save a manual edit from the private desktop editor, independent of model permissions.
+    #[serde(rename = "desktop.save_note_v1")]
+    DesktopSaveNote {
+        /// Owner session in the current project.
+        session: String,
+        /// Unique identifier for this save.
+        request: String,
+        /// User-selected destination, revision and text.
+        change: Box<NoteChange>,
     },
     /// Apply a reviewed note from a local desktop project session.
     #[serde(rename = "knowledge.apply")]

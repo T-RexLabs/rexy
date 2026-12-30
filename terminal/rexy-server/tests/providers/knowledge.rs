@@ -1245,10 +1245,9 @@ fn desktop_notes_apply_only_reviewed_revisions_in_writable_collections() -> Resu
     call("session.open", json!({"session":"editor"}))?;
     let mode = |value: &str| json!({"session":"editor","mode":value});
     call("session.mode", mode("plan"))?;
-    call("session.mode", mode("review"))?;
     let catalog = call(
         "knowledge.browse",
-        json!({"session":"editor","operation":"discover","arguments":{}}),
+        json!({"session":"editor","operation":"destinations","arguments":{}}),
     )?;
     assert_eq!(catalog["items"][0], json!({"name":"reference"}));
     let identity = catalog["items"][1]["directory"]
@@ -1269,6 +1268,7 @@ fn desktop_notes_apply_only_reviewed_revisions_in_writable_collections() -> Resu
     ] {
         let mut bad = create.clone();
         bad["change"][field] = invalid;
+        assert!(call("desktop.save_note_v1", bad.clone()).is_err());
         assert!(call("knowledge.apply", bad).is_err());
     }
     assert!(!file.exists());
@@ -1276,6 +1276,16 @@ fn desktop_notes_apply_only_reviewed_revisions_in_writable_collections() -> Resu
     call("session.mode", mode("plan"))?;
     assert!(call("knowledge.apply", create.clone()).is_err());
     assert!(!file.exists());
+    let mut manual = create.clone();
+    manual["change"]["path"] = json!("manual.md");
+    let written = call("desktop.save_note_v1", manual.clone())?;
+    assert_eq!(fs::read_to_string(notes.join("manual.md"))?, text);
+    manual["change"]["revision"] = written["revision"].clone();
+    manual["change"]["content"] = json!("My edit");
+    assert!(call("knowledge.apply", manual.clone()).is_err());
+    call("desktop.save_note_v1", manual.clone())?;
+    assert!(call("desktop.save_note_v1", manual).is_err());
+    assert_eq!(fs::read_to_string(notes.join("manual.md"))?, "My edit");
     call("session.mode", mode("review"))?;
     let saved = call("knowledge.apply", create.clone())?;
     assert_eq!(saved["created"], true);

@@ -626,3 +626,7 @@ Only explicit creation and replacement are supported. The desktop reviews the co
 The private desktop server resolves the authenticated actor, workspace and memory policy. Personal facts belong to the standalone chats workspace for the current connection. Project facts belong to the current project on that connection. A grant from another workspace allows reading only. Desktop creates no new grants. The model receives reference data and has no new write tool.
 
 A fact edit or removal compares the complete reviewed row inside the same immediate SQLite transaction as the write. This catches a stale revision and a key recreated with different content or provenance. Forgetting removes the owned row and its grants. Saved model inputs remain historical records. A draft preview uses the worker's matching loop with capture disabled. The last-request view reads the recorded input because the context budget can trim matches before dispatch.
+
+## Manual desktop note saves
+
+The desktop editor uses a separate owner action for a manual save. Chat mode controls agent writes. A direct save also works in a Plan chat within a desktop project. It checks the current registration, writable directory identity, owner, idle session and expected revision. It gives the model no new tool. The existing reviewed write still requires Review or Edit Files.

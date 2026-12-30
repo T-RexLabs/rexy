@@ -561,7 +561,12 @@ impl Server {
                 session,
                 request,
                 change,
-            } => self.apply_note(&session, &request, *change),
+            } => self.apply_note(&session, &request, *change, false),
+            Call::DesktopSaveNote {
+                session,
+                request,
+                change,
+            } => self.apply_note(&session, &request, *change, true),
             Call::KnowledgeBrowse {
                 session,
                 operation,
@@ -1709,6 +1714,7 @@ impl Server {
         session: &str,
         request: &str,
         change: rexy_protocol::NoteChange,
+        manual: bool,
     ) -> Result<Value, RemoteError> {
         self.require_review_session(session)?;
         require_id(request)?;
@@ -1718,10 +1724,8 @@ impl Server {
             .notes
             .as_deref()
             .filter(|_| {
-                matches!(
-                    mode,
-                    rexy_protocol::WorkspaceMode::Review | rexy_protocol::WorkspaceMode::EditFiles
-                )
+                crate::mode::desktop_access(mode)
+                    && (manual || mode != rexy_protocol::WorkspaceMode::Plan)
             })
             .ok_or_else(|| {
                 rpc_error(
@@ -1795,7 +1799,7 @@ impl Server {
             registration,
             operation,
             arguments,
-            mode != rexy_protocol::WorkspaceMode::Plan,
+            operation == "destinations" || mode != rexy_protocol::WorkspaceMode::Plan,
         )
         .map_err(|code| {
             let message = match code {

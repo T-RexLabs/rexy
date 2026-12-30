@@ -201,6 +201,7 @@ impl App {
             Call::DesktopFacts { .. }
             | Call::KnowledgeBrowse { .. }
             | Call::KnowledgeApply { .. }
+            | Call::DesktopSaveNote { .. }
             | Call::SendControls { .. }
             | Call::Control { .. }
             | Call::SendCheckbox { .. }
