@@ -25,7 +25,7 @@ final class CommandPaletteTests: XCTestCase {
         let ids = PaletteRow.rows(model, query: "").map(\.id)
         XCTAssertEqual(ids.count, Set(ids).count)
         XCTAssertEqual(ids.first, .openProject)
-        XCTAssertTrue(Set(ids).isDisjoint(with: [.palette, .changes, .files, .openFile, .find, .reopen,
+        XCTAssertTrue(Set(ids).isDisjoint(with: [.palette, .changes, .files, .projectNotes, .openFile, .find, .reopen,
                                                  .annotate, .pause, .resume, .retry]))
         XCTAssertEqual(PaletteRow.rows(model, query: "  brws ").first?.id, .browser)
         XCTAssertEqual(PaletteRow.rows(model, query: "open WEB").first?.id, .browser)

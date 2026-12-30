@@ -180,6 +180,7 @@ final class DesktopModel: ObservableObject {
     var searchFocus: SearchFocus?
     var libraryFocus: SearchFocus?
     @Published var showingLibrary = false
+    @Published var showingProjectNotes = false
     @Published var showingCollections = false
     @Published var knowledge = ChatKnowledge()
     var knowledgeLoad: Task<Void, Never>?

@@ -462,3 +462,23 @@ extension Workspace {
             Reply(session: session, message_id: message, action: action, index: index, step: step.rawValue))
     }
 }
+
+extension Workspace {
+    public nonisolated func projectNotes(in session: String) -> ProjectNotes {
+        ProjectNotes(session: session, workspace: self)
+    }
+
+    private struct Browse: Encodable {
+        let session: String
+        let operation: String
+        let arguments: ProjectNotes.Arguments
+    }
+
+    func browse<Result: Decodable & Sendable>(
+        _ session: String, _ operation: String, _ arguments: ProjectNotes.Arguments
+    ) async throws -> Result {
+        guard ready.contains(session) else { throw ClientError("Open the conversation first.") }
+        return try await connection.call("knowledge.browse",
+            Browse(session: session, operation: operation, arguments: arguments))
+    }
+}

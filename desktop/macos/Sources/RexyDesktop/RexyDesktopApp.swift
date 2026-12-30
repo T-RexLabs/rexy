@@ -182,6 +182,9 @@ struct WorkspaceWindow: View {
         }
         .onChange(of: model.tabs.items.map(\.id) + [model.tabs.active.id]) { model.saveTabs() }
         .onChange(of: model.layout) { model.saveTabs() }
+        .sheet(isPresented: $model.showingProjectNotes, onDismiss: finishLibrary) {
+            ProjectNotesView().environmentObject(model)
+        }
         .sheet(isPresented: $model.showingCollections, onDismiss: finishLibrary) {
             CollectionManager().environmentObject(model)
         }

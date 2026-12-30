@@ -140,6 +140,15 @@ Use disposable folders, synthetic content and a local page with a stylesheet, a 
 | 132 | Compare an exact identifier with semantically similar text. Try blank input, unsupported words and an unrelated question. Check deterministic ranking and message limits. |
 | 133 | Check existing keyword permissions, opt-in and exclusion after restart. Switch modes and conversations rapidly. Check drafts for stale excerpts. Remove the saved copy before sending. |
 | 134 | Simulate missing or invalid vectors. Check that keyword matches, preview, exclusion and sending still work without contacting an embedding service. Check that the local index is discarded on opt-out. |
+| 135 | Use a project with an existing TUI registration. Browse and search for a phrase in a nested note. Try an empty collection and a search with no results. Verify browsing made no provider call. |
+| 136 | Place distinct codes in adjacent sections. Attach one, then check Full request and a live answer for the selected code and attribution. Try a long part and a draft near the limit. |
+| 137 | Check a different workspace, a plain knowledge/ directory, a projectless server, unknown session and unregistered alias. Reject traversal and all write operations. |
+| 138 | Change a previewed note on disk, then attach. Check that the draft stays intact. Reload and retry. Remove access before attaching and confirm refusal. |
+| 139 | Planned. Compare approved and rejected updates. Reject a stale revision. |
+| 140 | Planned. Test scope, source navigation, revocation and changed citations across projects. |
+| 141 | Planned. Correct and forget one remembered fact. Check another scope is unchanged. |
+| 142 | Planned. Check storage totals and filtering before and after removing a saved copy. |
+| 143 | Planned. Review selections from two tools and verify @ search respects project access. |
 
 ## Record the result
 

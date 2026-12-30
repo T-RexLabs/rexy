@@ -36,6 +36,14 @@ Open **Library** in the sidebar, the command palette or **+ → Library**. Type 
 - **Save to Library** keeps a separate local copy. Use the bookmark under a reply to save it or choose one heading. Right-click a heading, code block or diagram to save it directly. Choose the bookmark in a linked preview to keep a copy. Delete saved copies from the item menu. Deleting the source chat removes its links. Saved copies and copies already attached to other messages remain.
 - Choose **Add to draft** for one item or **Select** for several. If a reply is too long, choose the part to attach. Review the draft before sending. You can export the complete item or copy a reference from the item menu. Paste the reference into Library search on the same Mac and connection to locate it. Click the conversation name to open the original message.
 
+### Read registered Markdown notes
+
+In a project conversation, open **Library → Project notes** or use **Project Notes** in the command palette. Choose a registered collection and browse its documents or search their text. The search matches exact text, including case. A match opens the closest enclosing section. Use the menu above the preview to select a section, a block or the whole note. Long selections have a second menu for choosing the part to attach.
+
+**Add to draft** checks the source revision again and copies only the displayed text with the collection name, relative path and selection label. If the note changes, reload it and review the new selection. An attachment stays as a snapshot after that point. Review the draft before sending. Browsing does not give the model access to the collection.
+
+Desktop reads [user-configured collections scoped to this project](../../docs/rexy.md#named-markdown-knowledge-directories) when loaded by the server, plus the project registration created with the terminal’s `/knowledge init` in the default Rexy state directory. Refresh after registering a project. Reopen the project after changing user configuration. Desktop does not load a project's Lua settings, scan unregistered directories or look up registrations in custom terminal state directories. This feature is unavailable in standalone chats. Changes to notes must be made outside this viewer.
+
 ### Use knowledge collections
 
 1. Bookmark a reply or save a copy of an item in Library. Open **Collections** from Library, the composer’s **+** menu or the command palette.

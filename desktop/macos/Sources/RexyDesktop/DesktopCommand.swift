@@ -9,7 +9,7 @@ enum SearchMode: String, Identifiable {
 // Stable identifiers are the only command history we store. Resolve labels,
 // availability and targets from the live window, including on invocation.
 enum DesktopCommand: String, CaseIterable, Identifiable {
-    case palette, search, library, collections, newChat, rename, move, attach, goal, plan, compose
+    case palette, search, library, collections, projectNotes, newChat, rename, move, attach, goal, plan, compose
     case reconnect, resume, retry, pause
     case openProject, newProject, provider, offline, configuration, files, quickOpen, findInProject, openFile, find, revealFile
     case chatFiles, attachReference, reviewContext, copyContext
@@ -65,6 +65,9 @@ enum DesktopCommand: String, CaseIterable, Identifiable {
         let shift: EventModifiers = [.shift, .command]
         switch self {
         case .palette: return Info(.workspace, "Command Palette", "command", "", .init("p", modifiers: shift))
+        case .projectNotes:
+            return Info(.project, "Project Notes", "doc.text", "knowledge markdown collections",
+                        enabled: project && chat && !model.disconnected)
         case .collections: return Info(.chat, "Knowledge Collections", "books.vertical", "library sources retrieval", enabled: ready)
         case .library: return Info(.chat, "Library", "books.vertical", "saved references diagrams images attachments", enabled: ready)
         case .search: return Info(.chat, "Search Conversations", "magnifyingglass", "find chat history drafts", .init("k"))
@@ -187,6 +190,9 @@ extension DesktopModel {
         if remember { recordCommand(command) }
         switch command {
         case .palette: presentSearch(.commands)
+        case .projectNotes:
+            libraryFocus = searchFocus ?? SearchFocus()
+            showingProjectNotes = true
         case .library, .collections:
             libraryFocus = searchFocus ?? SearchFocus()
             if command == .library { showingLibrary = true } else { showingCollections = true }

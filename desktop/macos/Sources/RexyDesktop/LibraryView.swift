@@ -70,6 +70,7 @@ struct LibraryView: View {
     @State private var project: String?
     @State private var savedOnly = false
     @AppStorage("desktop.libraryGrid") private var grid = false
+    @State private var browsingNotes = false
     @State private var managing = false
     @State private var alphabetical = false
     @State private var linked = [LibraryItem]()
@@ -99,9 +100,19 @@ struct LibraryView: View {
     }
 
     var body: some View {
+        Group {
+            if browsingNotes {
+                ProjectNotesView(back: { browsingNotes = false })
+            } else {
+                library
+            }
+        }.task { await load() }
+    }
+
+    private var library: some View {
         let rows = results
         let current = rows.first { $0.id == selection } ?? rows.first
-        VStack(spacing: 0) {
+        return VStack(spacing: 0) {
             SearchField(prompt: "Search Library", icon: "books.vertical", query: $query,
                         focused: $focused, navigate: navigate)
             filters
@@ -147,7 +158,6 @@ struct LibraryView: View {
         .frame(width: min(940, (NSScreen.main?.visibleFrame.width ?? 1060) - 70),
                height: min(620, (NSScreen.main?.visibleFrame.height ?? 760) - 110))
         .foregroundStyle(FlightDeck.text).background(FlightDeck.background)
-        .task { await load() }
         .sheet(isPresented: $managing) {
             CollectionManager().environmentObject(model)
         }
@@ -173,6 +183,12 @@ struct LibraryView: View {
                 Button("Reset") { kind = nil; project = nil; savedOnly = false }.buttonStyle(ControlStyle())
             }
             Spacer()
+            if model.hasProject {
+                Button { browsingNotes = true } label: {
+                    Label("Project notes", systemImage: "doc.text")
+                }.buttonStyle(ControlStyle()).help("Browse registered Markdown collections")
+                    .disabled(!order.isEmpty || !DesktopCommand.projectNotes.info(model).enabled)
+            }
             Button { managing = true } label: {
                 Label("Collections", systemImage: "folder")
             }.buttonStyle(ControlStyle()).help("Manage knowledge collections")

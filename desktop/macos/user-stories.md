@@ -59,6 +59,29 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | 133 | Control how Rexy finds context. | Switch matching modes with a draft open. Exclude a related source, switch chats and return. Reopen Rexy and check what is enabled. |
 | 134 | Keep working without an embedding model. | Check which matching mode is available. Find an exact term, then disable the collection and verify no saved text goes into the next message. |
 
+## Connected Markdown knowledge
+
+These restore the original knowledge scenarios alongside the saved-copy stories above. Project notes are live sources. A draft attachment is a copy of the selected text.
+
+| ID | I want to… | Task |
+| --- | --- | --- |
+| 135 | Connect existing knowledge. | In a project chat, open a registered Markdown collection from Library. Browse nested documents and headings. Find a phrase without importing the directory. |
+| 136 | Ask about a specific passage. | Review a heading or block, attach it, then ask for the detail and its source. Verify the note, section and text in the request. No adjacent section or absolute directory should be shared. |
+| 137 | Respect project boundaries. | Try the same lookup in an unrelated project and in a standalone chat. Verify that a directory named knowledge alone gives no access. Check that even writable roots have no edit controls here. |
+| 138 | Recognize stale material. | Change a note between preview and attachment. Refresh and reselect the passage. Remove access and try again. A draft copy must never change silently. |
+
+## Further knowledge and memory work
+
+These scenarios remain planned beyond read-only access.
+
+| ID | I want to… | Task |
+| --- | --- | --- |
+| 139 | Maintain project knowledge. | Save a decision to a writable collection for future project conversations. Review a proposed update and handle concurrent changes. |
+| 140 | Consult authoritative sources across chats. | Choose personal or project knowledge for retrieval. Follow a citation to the exact passage and check for revisions since sending. Revoke the scope. |
+| 141 | Manage remembered facts. | Inspect, correct and remove personal or project memories. Verify what is used in the next conversation. |
+| 142 | Manage retained content. | Filter by origin and date, inspect space used and remove an independent copy without losing the original. |
+| 143 | Reuse work from tools. | Save a terminal selection or browser annotation to Library. Find it alongside project files and connected documents with @. |
+
 ## Show and discuss
 
 | ID | I want to… | Task |
