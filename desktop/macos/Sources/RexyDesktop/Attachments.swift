@@ -249,8 +249,8 @@ extension DesktopModel {
             tabs.showFile(file, lines: pin.lines)
             return
         }
-        revealWorkspace()
         guard let tab = tabs.items.first(where: { $0.id == pin.tabID }) else { editor = pin; return }
+        revealWorkspace()
         tabs.select(tab)
         guard let selection = pin.selection else { editor = pin; return }
         switch tab.content {

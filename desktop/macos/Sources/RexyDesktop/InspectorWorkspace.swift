@@ -6,6 +6,7 @@ struct InspectorWorkspace: View {
     let headerHeight: CGFloat
     let headerInset: CGFloat
     @State private var hovered: UUID?
+    @State private var picker: WorkspacePicker?
     @State private var leading = 0
     @GestureState private var dragging: (id: UUID, offset: CGFloat)?
 
@@ -19,13 +20,18 @@ struct InspectorWorkspace: View {
                     .frame(maxWidth: CGFloat(tabs.items.count) * (TabWindow.maximum + TabWindow.spacing) - TabWindow.spacing, maxHeight: 35)
                     .layoutPriority(1)
                 }
-                Menu {
-                    WorkspaceTools()
-                } label: { Image(systemName: "plus") }
-                .menuStyle(.borderlessButton).tint(FlightDeck.muted)
-                .menuIndicator(.hidden)
-                .fixedSize()
+                Button { picker = WorkspacePicker(tabs) } label: {
+                    Image(systemName: "plus")
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(FlightDeck.muted)
+                .accessibilityLabel("Open in workspace")
                 .help("Open in workspace")
+                .popover(item: $picker, arrowEdge: .bottom) { picker in
+                    WorkspaceTools(picker: picker)
+                }
                 .layoutPriority(2)
                 Spacer(minLength: 0)
                 PanelButton(icon: model.layout == .workspace
@@ -39,12 +45,7 @@ struct InspectorWorkspace: View {
             .padding(.trailing, 14)
             .frame(height: headerHeight).background(TitleDragArea())
             Hairline()
-            if tabs.items.isEmpty {
-                VStack(spacing: 16) {
-                    WorkspaceTools()
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
+            if !tabs.items.isEmpty {
                 content.id(tabs.active.id)
                 .overlay(alignment: .trailing) {
                     if model.layout == .workspace && model.review.showingDraft {

@@ -170,7 +170,7 @@ struct BrowserPane: View {
                     .focused($addressFocused)
                     .foregroundStyle(addressFocused ? FlightDeck.text : Color.clear)
                     .overlay {
-                        if !addressFocused {
+                        if !addressFocused && !browser.displayAddress.isEmpty {
                             HStack(spacing: 7) {
                                 Image(systemName: browser.webView.hasOnlySecureContent &&
                                       browser.webView.url?.scheme == "https" && browser.address == browser.webView.url?.absoluteString

@@ -79,6 +79,20 @@ struct SearchSheet: View {
     }
 }
 
+enum ListNavigation {
+    static let keys: Set<KeyEquivalent> = [.upArrow, .downArrow, "p", "n", .return]
+
+    static func action(_ key: KeyEquivalent, modifiers: EventModifiers) -> KeyEquivalent? {
+        let flags = modifiers.intersection([.command, .shift, .control, .option])
+        if flags == .control {
+            if key == "p" { return .upArrow }
+            if key == "n" { return .downArrow }
+        }
+        guard flags.isEmpty, key == .upArrow || key == .downArrow || key == .return else { return nil }
+        return key
+    }
+}
+
 struct SearchField: View {
     @Environment(\.dismiss) private var dismiss
     let prompt: String
@@ -105,11 +119,11 @@ struct SearchField: View {
                     await Task.yield()
                     if !Task.isCancelled { focused.wrappedValue = true }
                 }
-                .onKeyPress(keys: [.upArrow, .downArrow, .return]) { key in
-                    guard key.modifiers.intersection([.command, .shift, .control, .option]).isEmpty,
+                .onKeyPress(keys: ListNavigation.keys) { key in
+                    guard let action = ListNavigation.action(key.key, modifiers: key.modifiers),
                           let editor = NSApp.keyWindow?.firstResponder as? NSTextView,
                           !editor.hasMarkedText() else { return .ignored }
-                    navigate(key.key)
+                    navigate(action)
                     return .handled
                 }
             if !query.isEmpty {

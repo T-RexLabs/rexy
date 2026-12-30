@@ -102,15 +102,10 @@ struct ConversationView: View {
                 Text(model.title == "New conversation" ? "New chat" : model.title).font(FlightDeck.TypeScale.heading).foregroundStyle(FlightDeck.text).lineLimit(1)
             }
             Spacer(minLength: 0)
-            Menu {
-                CommandButton(model: model, command: .palette)
-                Divider()
-                WorkspaceTools()
-            } label: { Label("Tools", systemImage: "square.grid.2x2") }
-            .menuStyle(.borderlessButton).tint(FlightDeck.muted).menuIndicator(.hidden).fixedSize()
-            .font(FlightDeck.TypeScale.secondary)
             if hasConversation {
                 Menu {
+                    CommandButton(model: model, command: .palette)
+                    Divider()
                     CommandButton(model: model, command: .newChat, label: "New Chat")
                     Menu("Move to Project") { ProjectChoices() }
                     if !model.offline {
@@ -131,6 +126,9 @@ struct ConversationView: View {
             }
             PanelButton(icon: "sidebar.right", title: model.layout == .chat ? "Show workspace" : "Hide workspace",
                         action: model.toggleWorkspace)
+                .popover(item: $model.workspacePicker, arrowEdge: .bottom) { picker in
+                    WorkspaceTools(picker: picker)
+                }
         }
         .foregroundStyle(FlightDeck.muted)
         .padding(.leading, model.showsSidebar ? 20 : headerInset)

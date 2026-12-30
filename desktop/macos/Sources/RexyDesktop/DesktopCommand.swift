@@ -130,11 +130,12 @@ enum DesktopCommand: String, CaseIterable, Identifiable {
             return Info(.workspace, model.showsSidebar ? "Hide Sidebar" : "Show Sidebar", "sidebar.left",
                         "toggle navigation", .init("s", modifiers: [.control, .command]))
         case .workspace:
-            return Info(.workspace, model.layout == .chat ? "Show Workspace" : "Hide Workspace", "sidebar.right",
-                        "toggle panel", .init("b", modifiers: [.option, .command]))
+            let open = model.tabs.items.isEmpty ? "Open in Workspace…" : "Show Workspace"
+            return Info(.workspace, model.layout == .chat ? open : "Hide Workspace", "sidebar.right",
+                        "toggle panel tools", .init("b", modifiers: [.option, .command]))
         case .expand:
             return Info(.workspace, model.layout == .workspace ? "Restore Panels" : "Expand Workspace",
-                        "arrow.up.left.and.arrow.down.right", "focus maximize", enabled: model.layout != .chat)
+                        "arrow.up.left.and.arrow.down.right", "focus maximize", enabled: model.layout != .chat && !model.tabs.items.isEmpty)
         case .reopen: return Info(.workspace, "Reopen Closed Tab", "arrow.uturn.backward", "restore tab",
                                   .init("t", modifiers: shift), enabled: model.tabs.canReopen)
         case .close: return Info(.workspace, "Close Workspace Tab", "xmark", "", .init("w", modifiers: shift),

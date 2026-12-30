@@ -26,12 +26,13 @@ extension DesktopModel {
             if !browser.picking { browser.picking = true }
             browser.locate("select", value: selector)
         case .move(let x, let y):
-            revealWorkspace()
             let delta = CGSize(width: x, height: y)
             switch tabs.active.content {
             case .browser(let browser) where browser.picking && browser.history.current?.isRegion == false:
+                revealWorkspace()
                 browser.nudge(delta)
             case .app where tabs.appWindow.picking && tabs.appWindow.history.current?.isRegion == false:
+                revealWorkspace()
                 tabs.appWindow.nudge(delta)
             default: error = "Pick a page element or frozen control to move first."
             }

@@ -76,3 +76,13 @@ Used the separate signed Rexy Review debug app on macOS, with ChatGPT and gpt-6.
 | 90 | Returning from a project chat initially selected section three in the outline but showed the top of the guide. After restoring the block once the pane is mounted, the reader returned to the same scroll fraction for sections two and three and the end of the guide. A separate local fixture checked duplicate tabs, reference-only storage and removal of references on project moves. |
 | 75, 89 | A new live ChatGPT checklist included a sortable table and branching diagram. At 467 points the columns wrapped and the diagram expanded. While a 432-token follow-up streamed, scrolling up held position and the table stayed sorted. Jump to latest returned to the end. Switching chats restored the unsent draft and the reader position. |
 | 90 | Show in chat left Jump to latest at the end of the transcript. After checking the actual distance to the end, the button appeared for an earlier section and cleared at the bottom. Top in the reader previously left 28 points above the first heading out of view. After the fix, Top and relaunch both reached scroll position zero. |
+
+### Native checks for stories 91 and 92
+
+Used a separate Rexy Workspace debug build on macOS with a standalone draft and the offline TrailDemo project. These are developer checks. No request went to a provider.
+
+| Story | Observation |
+| --- | --- |
+| 91 | The old empty panel resized chat before a tool was chosen. The header, Workspace menu and ⌥⌘B now show a picker in place. The first build selected the whole draft on dismissal and could leave focus in chat after opening Browser. After the fix, typing after Escape inserted a character before the last letter of the draft. Return opened Browser with its address field focused. Clicking outside the tab picker also preserved the address caret. |
+| 91 | A standalone chat offered Browser and App Window. The project added Project Files, Changes and Quick Open. Control-N originally stayed on the first Quick Open result. After the fix it selected the second file and Control-P returned to the first. The same keys worked in the command palette. |
+| 92 | Relaunch restored the file and Changes tabs with Changes selected. Focus and restore preserved the hidden sidebar and 467-point chat width. Closing the last browser tab from focus returned to chat. Reopen Closed Tab recovered the unfinished address. |

@@ -107,6 +107,7 @@ final class DesktopModel: ObservableObject {
     @Published var proposing = false
     @Published var tabs = WorkspaceTabs()
     @Published var layout = LayoutMode.chat
+    @Published var workspacePicker: WorkspacePicker?
     @Published private(set) var localDraft = false
     @Published var previous: [EarlierChat] = []
     @Published var includePrevious = true
@@ -129,6 +130,10 @@ final class DesktopModel: ObservableObject {
     }
 
     func toggleWorkspace() {
+        if layout == .chat && tabs.items.isEmpty {
+            workspacePicker = workspacePicker == nil ? WorkspacePicker(tabs) : nil
+            return
+        }
         layout = layout == .chat ? .split : .chat
     }
 
@@ -136,6 +141,7 @@ final class DesktopModel: ObservableObject {
     private var expandedSelection: (session: String, range: NSRange)?
 
     func toggleWorkspaceFocus() {
+        guard !tabs.items.isEmpty else { return }
         if layout != .workspace {
             expandedSelection = nil
             if let sessionID, let editor = NSApp.keyWindow?.firstResponder as? NSTextView,
@@ -343,6 +349,7 @@ final class DesktopModel: ObservableObject {
     }
 
     func revealWorkspace() {
+        if workspacePicker != nil { workspacePicker = nil }
         if layout == .chat { layout = .split }
     }
 
@@ -921,6 +928,7 @@ final class DesktopModel: ObservableObject {
         queueVersion = UUID()
         cancelModelRefresh()
         let id = initial.session
+        workspacePicker = nil
         if messageLocation?.session != id || messageLocation?.project != root?.path { messageLocation = nil }
         sessionID = nil
         sessions = initial.sessions

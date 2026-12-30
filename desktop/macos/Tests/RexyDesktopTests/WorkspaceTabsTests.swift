@@ -271,6 +271,13 @@ final class WorkspaceTabsTests: XCTestCase {
         let model = DesktopModel()
         await model.resume(server, root: project)
         let first = try XCTUnwrap(model.sessionID)
+        XCTAssertTrue(model.workspaceTools.contains(.files))
+        XCTAssertTrue(model.workspaceTools.contains(.changes))
+        XCTAssertTrue(model.workspaceTools.contains(.quickOpen))
+        model.execute(.move(12, 8))
+        XCTAssertTrue(model.tabs.items.isEmpty)
+        XCTAssertEqual(model.layout, .chat)
+        model.error = nil
         try Data("a\nb\nc".utf8).write(to: project.appendingPathComponent("first.md"))
         model.openSource("first.md", at: 3)
         XCTAssertEqual(model.tabs.lineRequest?.lines, 3...3)
@@ -1052,6 +1059,44 @@ extension WorkspaceTabsTests {
         browser.picking = false
         XCTAssertNil(model.pendingWebSelection)
         XCTAssertEqual(model.annotations.first?.selection, region)
+    }
+
+    @MainActor
+    func testEmptyWorkspaceRoutesToPickerWithoutChangingTheDraftOrLayout() throws {
+        _ = NSApplication.shared
+        let model = DesktopModel(server: URL(fileURLWithPath: "/unused"))
+        defer { model.tabs.shutDown() }
+        model.draft = "Keep my place"
+        model.runCommand(.workspace)
+        XCTAssertEqual(model.layout, .chat)
+        XCTAssertTrue(model.tabs.items.isEmpty)
+        XCTAssertEqual(model.workspaceTools, [.browser, .appWindow])
+        XCTAssertFalse(DesktopCommand.expand.info(model).enabled)
+        let picker = try XCTUnwrap(model.workspacePicker)
+        model.runCommand(.workspace)
+        XCTAssertNil(model.workspacePicker)
+        picker.finish(nil, in: model)
+        XCTAssertEqual(model.layout, .chat)
+        XCTAssertEqual(model.draft, "Keep my place")
+
+        model.toggleWorkspace()
+        let current = try XCTUnwrap(model.workspacePicker)
+        model.workspacePicker = nil
+        current.finish(.browser, in: model)
+        XCTAssertEqual(model.layout, .split)
+        let page = try XCTUnwrap(model.commandBrowser)
+        page.address = "localhost:3000/draft"
+        model.runCommand(.workspace)
+        XCTAssertNil(model.workspacePicker)
+        XCTAssertEqual(model.layout, .chat)
+        model.runCommand(.workspace)
+        XCTAssertTrue(page === model.commandBrowser)
+        XCTAssertEqual(model.commandBrowser?.address, "localhost:3000/draft")
+        XCTAssertEqual(model.draft, "Keep my place")
+
+        // A late dismissal cannot open a tool over a different conversation.
+        picker.finish(.appWindow, in: model)
+        XCTAssertEqual(model.tabs.items.count, 1)
     }
 
     @MainActor

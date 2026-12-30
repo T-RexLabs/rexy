@@ -1,8 +1,19 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import RexyDesktop
 
 final class CommandPaletteTests: XCTestCase {
+    func testListNavigationLeavesTypingAndOtherShortcutsAlone() {
+        XCTAssertEqual(ListNavigation.action("p", modifiers: .control), .upArrow)
+        XCTAssertEqual(ListNavigation.action("n", modifiers: .control), .downArrow)
+        XCTAssertEqual(ListNavigation.action(.return, modifiers: []), .return)
+        XCTAssertEqual(ListNavigation.action(.downArrow, modifiers: .numericPad), .downArrow)
+        XCTAssertNil(ListNavigation.action("n", modifiers: []))
+        XCTAssertNil(ListNavigation.action("p", modifiers: [.control, .shift]))
+        XCTAssertNil(ListNavigation.action("n", modifiers: .command))
+    }
+
     @MainActor
     func testPaletteFiltersUnavailableCommandsAndMatchesIntent() throws {
         _ = NSApplication.shared

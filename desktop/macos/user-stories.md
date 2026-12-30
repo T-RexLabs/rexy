@@ -23,6 +23,8 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | ID | I want to… | Task |
 | --- | --- | --- |
 | 47 | Find an action by intent. | You remember closing a preview but cannot remember the name of the action that brings it back. Find it and recover the tab. |
+| 91 | Explore tools without rearranging my window. | Start with a draft in a standalone chat. See what you can open, change your mind and continue typing. Compare the choices in a project. |
+| 92 | Make room without closing my work. | Open a browser, start entering an address and open another tool. Hide both and bring them back. Focus one tool, restore the previous layout, then close the last tab and recover it. |
 | 48 | Stay on the keyboard. | With the sidebar hidden and a reply half written, look up a conversation, then look for an action instead. Cancel, check the draft and open a browser tab without using the mouse. |
 | 49 | See what I can do here. | Compare the actions in a standalone chat, a project with an edit awaiting review and a loaded page. Find the pending edit without approving it. |
 | 50 | Repeat an action. | Open a tool, leave it and find it again without typing its name. Reopen Rexy and try again in a different context. |
