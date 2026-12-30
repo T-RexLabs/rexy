@@ -580,7 +580,7 @@ The worker imports available results before it checks the outstanding waits. It 
 
 Desktop uses a private session directory and bundled server. A new project starts in Plan (Read only). An explicit file access choice sets the default for new chats in that folder, bound to its directory identity. Each existing chat retains its server permission across restarts. Standalone chats cannot request file access. Moving a conversation starts a new session without inheriting edit authority.
 
-The desktop operator can switch an idle project chat between Plan, Review (Ask before editing) and EditFiles (Edit files). The store checks for leased, paused, queued and unfinished work in the transaction that changes the preference. The terminal Review restriction remains in force. Command execution, publication and implementation require Work. The gateway restricts both desktop edit modes to workspace list, read, search and three edit tools at selection and dispatch.
+The desktop operator can switch an idle project chat between Plan, Review (Ask before editing) and EditFiles (Edit files). The store checks for leased, paused, queued and unfinished work in the transaction that changes the preference. The terminal Review restriction remains in force. Command execution, publication and implementation require Work. The gateway restricts desktop project access in both edit modes to workspace list, read, search and three edit tools at selection and dispatch.
 
 Review stages every edit. EditFiles permits immediate writes through the same ledger, protected paths, checkout and revision checks when preview is false. A preview or any file deletion keeps the whole patch pending. Switching access or replaying an action never authorizes an existing proposal. Plan permits inspection and rejection only.
 
@@ -595,7 +595,7 @@ Two branches can have identical file contents. The edit ledger therefore stores 
 
 ## Desktop conversation scope
 
-A user can start with or without a project and can change that choice. A standalone conversation uses a private directory for server identity. The desktop sets `REXY_CHAT_ONLY=1` on that server. Its gateway excludes all model tools from discovery and dispatch. Project servers remove the flag. Changing the visible folder alone cannot grant file access to a running session.
+A user can start with or without a project and can change that choice. A standalone conversation uses a private directory for server identity. The desktop sets `REXY_CHAT_ONLY=1` on that server. Its gateway allows only the configured built-in public web tools in Plan at discovery and dispatch. Project servers remove the flag. Changing the visible folder alone cannot grant file access to a running session.
 
 Moving a chat opens a new session with the same connection in the destination. Desktop saves earlier user and assistant text locally, with a bounded excerpt visible before the next ordinary send. The source ledger retains tool calls, file revisions, edit IDs and decisions. Older proposals can only be reviewed against the original project and connection. The source remains available if opening the destination fails. The source session retains its permission and verification contract.
 
@@ -604,3 +604,9 @@ Moving a chat opens a new session with the same connection in the destination. D
 Only an explicit local deletion can remove an entire idle conversation. The desktop asks for confirmation, then supplies its project and earlier visits on the same connection to a dedicated helper. The helper checks the registered workspace, owner and desktop mode. It stages each visit with its edit ledger before committing. A refusal during staging rolls back all visits. Separate project databases cannot guarantee atomic recovery from a crash between commits.
 
 Schema 49 keeps ordinary history operations append-only. A single deletion statement consumes its input and releases records used only by the selected conversation. Shared payloads and snapshot chunks remain. A goal, a fork, running work or unresolved tool execution prevents deletion. Approval and verification rules for goals stay unchanged. Deletion grants no model capability and never edits project files.
+
+## Public web research in Desktop
+
+A question about current information can start in any chat. The desktop server permits the existing `web.search` and `web.fetch` capabilities independently of project file access. Registration still requires an online connection and respects the configured web settings. The public reader enforces its existing URL, redirect and response limits. Standalone chats do not gain access to workspace tools, commands, other extensions or browser cookies. Terminal modes are unchanged.
+
+Only a user action can start the desktop image helper. It uses the public reader with HTTPS, same-origin redirects and a 2 MiB limit. It does not expose a new model tool or send the image to the model.

@@ -79,3 +79,14 @@ enum Helper {
         }
     }
 }
+
+public enum SourceImage {
+    public static func load(_ url: URL, server: URL) async throws -> Data {
+        guard url.scheme == "https", url.absoluteString.utf8.count <= 2048 else {
+            throw ClientError("Unsupported image address.")
+        }
+        return try await Helper.run(server, arguments: ["desktop-image"], environment: [:],
+                                    input: Data(url.absoluteString.utf8), timeout: 20,
+                                    failure: "Couldn’t load this image.")
+    }
+}

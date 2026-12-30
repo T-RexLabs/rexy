@@ -435,3 +435,16 @@ fn clipping_before_trailing_whitespace_cannot_hide_omitted_sections() -> TestRes
         .contains("More details"));
     Ok(())
 }
+
+#[test]
+fn desktop_image_refuses_local_insecure_and_credentialed_sources() {
+    for url in [
+        "https://127.0.0.1/p.png",
+        "https://a.local/p.png",
+        "http://example.org/p.png",
+        "https://user@example.org/p.png",
+        "file:///tmp/p.png",
+    ] {
+        assert_eq!(super::http::image(url), Err("invalid_web_url"));
+    }
+}

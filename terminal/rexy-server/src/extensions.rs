@@ -3,6 +3,7 @@ pub(crate) mod lua;
 mod mcp;
 mod skills;
 mod web;
+pub(crate) use web::desktop_image;
 
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::{

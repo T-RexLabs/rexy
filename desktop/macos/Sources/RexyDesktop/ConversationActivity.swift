@@ -14,6 +14,8 @@ extension EventPage {
         case "writing_reply": return "Writing reply"
         case "tool":
             switch work.name {
+            case "web.search": return "Searching the web"
+            case "web.fetch": return "Reading a web page"
             case "workspace.read": return "Reading a file"
             case "workspace.search": return "Searching the project"
             case "workspace.list": return "Listing files"
@@ -49,6 +51,8 @@ extension Event {
         }
         if let toolLabel, !toolLabel.isEmpty { return toolLabel }
         switch name {
+        case "web.search": return "Searched the web"
+        case "web.fetch": return "Read web page"
         case "workspace.read": return "Read file"
         case "workspace.search": return "Search project"
         case "workspace.list": return "List files"

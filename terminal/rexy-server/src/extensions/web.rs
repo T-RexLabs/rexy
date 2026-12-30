@@ -252,3 +252,14 @@ impl ConcurrentRead for Tool {
         }
     }
 }
+
+// Keep user-initiated image previews out of the model tool catalog.
+pub(crate) fn desktop_image() -> Result<(), crate::Failure> {
+    use std::io::{Read, Write};
+
+    let mut address = String::new();
+    std::io::stdin().take(2049).read_to_string(&mut address)?;
+    let bytes = http::image(&address)?;
+    std::io::stdout().write_all(&bytes)?;
+    Ok(())
+}

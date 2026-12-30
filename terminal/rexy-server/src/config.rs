@@ -96,6 +96,8 @@ pub(crate) enum Command {
     SetupModels(setup::ModelOptions),
     #[command(hide = true)]
     Supervise(crate::supervise::Options),
+    #[command(hide = true)]
+    DesktopImage,
     /// Delete the supplied desktop conversation without loading a provider.
     #[command(hide = true)]
     DesktopDelete {

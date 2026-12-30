@@ -107,10 +107,20 @@ pub(crate) fn desktop_access(mode: WorkspaceMode) -> bool {
     )
 }
 
+fn public_web(name: &str) -> bool {
+    matches!(name, "web.search" | "web.fetch")
+}
+
+pub(crate) fn chat_tool_allowed(store: &Store, session: &str, name: &str) -> bool {
+    public_web(name) && matches!(get(store, session), Ok(WorkspaceMode::Plan))
+}
+
 pub(crate) fn desktop_tool_allowed(store: &Store, session: &str, name: &str) -> bool {
     match get(store, session) {
-        Ok(WorkspaceMode::Plan) => file_tool(name, false),
-        Ok(WorkspaceMode::Review | WorkspaceMode::EditFiles) => file_tool(name, true),
+        Ok(WorkspaceMode::Plan) => public_web(name) || file_tool(name, false),
+        Ok(WorkspaceMode::Review | WorkspaceMode::EditFiles) => {
+            public_web(name) || file_tool(name, true)
+        }
         _ => false,
     }
 }

@@ -4,16 +4,30 @@ const PAGE: &str = "https://hermes-agent.nousresearch.com/docs/user-guide/tui";
 
 #[test]
 fn ordinary_session_offers_native_web_tools_without_workspace_config() -> Result<(), Failure> {
-    compare(false)
+    compare(false, None)
 }
 
 #[test]
 #[ignore = "contacts public search and documentation sites; no model account is used"]
 fn live_builtin_web_search_and_fetch() -> Result<(), Failure> {
-    compare(true)
+    compare(true, None)
 }
 
-fn compare(live: bool) -> Result<(), Failure> {
+#[test]
+#[ignore = "contacts public search and documentation sites; no model account is used"]
+fn live_desktop_chat_search_and_fetch() -> Result<(), Failure> {
+    compare(true, Some("chat"))
+}
+
+#[test]
+fn desktop_research_respects_project_boundaries() -> Result<(), Failure> {
+    for mode in ["chat", "plan", "review", "edit_files"] {
+        compare(false, Some(mode))?;
+    }
+    Ok(())
+}
+
+fn compare(live: bool, desktop: Option<&'static str>) -> Result<(), Failure> {
     let root = tempfile::tempdir()?;
     let workspace = root.path().join("project");
     fs::create_dir(&workspace)?;
@@ -37,15 +51,28 @@ fn compare(live: bool) -> Result<(), Failure> {
     drop(call);
     drop(server);
     fs::write(&config, base)?;
-    let (_server, mut call) = connect_configured(root.path(), &workspace, &config, false, |_| {})?;
+    let (_server, mut call) =
+        connect_configured(root.path(), &workspace, &config, false, |command| {
+            if let Some(mode) = desktop {
+                command
+                    .env("REXY_DESKTOP", "1")
+                    .env("REXY_CHAT_ONLY", if mode == "chat" { "1" } else { "0" });
+            }
+        })?;
     call("initialize", json!({"version":VERSION}))?;
     call("session.open", json!({"session":"shared"}))?;
+    if let Some(mode) = desktop {
+        call("session.mode", json!({"session":"shared","mode":"plan"}))?;
+        if matches!(mode, "review" | "edit_files") {
+            call("session.mode", json!({"session":"shared","mode":mode}))?;
+        }
+    }
     let catalog = call("extensions.list", Value::Null)?;
     assert!(catalog.as_array().is_some_and(|rows| rows
         .iter()
         .any(|row| row["kind"] == "builtin" && row["name"] == "web")));
 
-    let model = thread::spawn(move || serve_comparison(&provider, live));
+    let model = thread::spawn(move || serve_comparison(&provider, live, desktop));
     call(
         "session.send",
         json!({
@@ -69,20 +96,34 @@ fn compare(live: bool) -> Result<(), Failure> {
     Ok(())
 }
 
-fn serve_comparison(listener: &TcpListener, live: bool) -> Result<(), Failure> {
+fn serve_comparison(
+    listener: &TcpListener,
+    live: bool,
+    desktop: Option<&str>,
+) -> Result<(), Failure> {
     let (connection, _, body) = read_provider_request(listener)?;
     let input = model_projection(&body)?;
-    for name in ["web.search", "web.fetch", "session.search_context"] {
-        assert!(
-            input["turn_tools"]
-                .as_array()
-                .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == name)),
-            "{name} missing"
-        );
-    }
-    assert!(body["messages"][0]["content"]
+    let tools = input["turn_tools"].as_array().ok_or("missing tools")?;
+    let has = |name: &str| tools.iter().any(|tool| tool["name"] == name);
+    assert!(has("web.search") && has("web.fetch"), "{tools:?}");
+    let prompt = body["messages"][0]["content"]
         .as_str()
-        .is_some_and(|text| text.contains("Never present an unresearched external comparison")));
+        .ok_or("missing prompt")?;
+    if let Some(mode) = desktop {
+        assert_eq!(has("workspace.read"), mode != "chat");
+        assert_eq!(
+            has("workspace.edit"),
+            matches!(mode, "review" | "edit_files")
+        );
+        assert!(!has("workspace.command"));
+        if mode == "chat" {
+            assert_eq!(tools.len(), 2);
+            assert!(prompt.contains("public web"));
+        }
+    } else {
+        assert!(has("session.search_context"));
+        assert!(prompt.contains("Never present an unresearched external comparison"));
+    }
     if !live {
         write_openai_stream(
             connection,

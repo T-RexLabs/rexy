@@ -76,6 +76,7 @@ fn main() -> ExitCode {
             config::Command::Configure(options) => config::configure(&options),
             config::Command::SetupModels(options) => config::setup_models(&options),
             config::Command::Supervise(options) => supervise::run(&options),
+            config::Command::DesktopImage => extensions::desktop_image(),
             config::Command::DesktopDelete { state, offline } => {
                 workspace_history::delete_conversation(&state, offline)
             }
@@ -399,7 +400,7 @@ fn serve_workspace(
             let chat_only = std::env::var_os("REXY_CHAT_ONLY").is_some_and(|value| value == "1");
             let desktop = std::env::var_os("REXY_DESKTOP").is_some_and(|value| value == "1");
             if chat_only {
-                gateway.set_session_tool_filter(|_, _, _| false);
+                gateway.set_session_tool_filter(crate::mode::chat_tool_allowed);
             } else if desktop {
                 gateway.set_session_tool_filter(crate::mode::desktop_tool_allowed);
             } else {
