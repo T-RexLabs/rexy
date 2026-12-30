@@ -92,6 +92,81 @@ final class KnowledgeTests: XCTestCase {
         XCTAssertEqual(try store.entries().items.count, 2)
     }
 
+    func testMeaningAndIdentifierRankingWithInvalidVectors() throws {
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let store = LibraryStore(sessions: temp, connection: "one")
+        var group = KnowledgeCollection(name: "Transport")
+        for (i, text) in ["Bicycles in basement", "Blue circle", "Permit 4826", "Bike parking"].enumerated() {
+            group.set(try store.save(source.item(Int64(i + 1), .reply, "Note", text), image: nil), included: true)
+        }
+        try store.writeCollections([group])
+        let vectors = WordVectors(dimension: 2) { word in
+            switch word {
+            case "bike": [1, 0]
+            case "bicycles": [8, 1]
+            case "circle": [0, 5]
+            case "invalid": [1]
+            case "zero": [0, 0]
+            case "broken": [.nan, 1]
+            default: nil
+            }
+        }
+        let index = try KnowledgeIndex(store: store, enabled: [group.id], vectors: vectors)
+        let rows = index.rank("Bike parking 4826", vectors: vectors)
+        let hits = index.pick(rows, budget: 4096)
+        XCTAssertEqual(hits.map(\.excerpt), ["Permit 4826", "Bike parking", "Bicycles in basement"])
+        XCTAssertNil(hits.first?.related)
+        XCTAssertEqual(hits.last?.related?.source, "bicycles")
+        XCTAssertTrue(index.pick(rows, budget: 100).isEmpty)
+        XCTAssertEqual(index.pick(index.rank("bike"), budget: 4096).map(\.excerpt), ["Bike parking"])
+        for word in ["unknown", "invalid", "zero", "broken", ""] {
+            XCTAssertTrue(index.rank(word, vectors: vectors).isEmpty)
+        }
+        let invalid = WordVectors(dimension: 2) { _ in [.infinity, 1] }
+        let fallback = try KnowledgeIndex(store: store, enabled: [group.id], vectors: invalid)
+        XCTAssertNil(fallback.semantic)
+        XCTAssertEqual(fallback.matches("circle", budget: 4096).map(\.excerpt), ["Blue circle"])
+    }
+
+    func testWeakMatchesNeedDistinctQueryWordsAndPassageAgreement() throws {
+        let vectors = WordVectors(dimension: 3) { word in
+            switch word {
+            case "puppy": [1, 0, 0]
+            case "outdoor": [0, 1, 0]
+            case "dogs": [0.65, 0, 0.76]
+            case "pets": [0.59, 0, 0.81]
+            case "terrace": [0, 0.56, -0.83]
+            default: nil
+            }
+        }
+        let index = try XCTUnwrap(SemanticIndex(terms: [["dogs", "pets"], ["dogs", "terrace"]], vectors: vectors))
+        XCTAssertTrue(index.related(to: ["puppy"], vectors: vectors).isEmpty)
+        let hits = index.related(to: ["puppy", "outdoor"], vectors: vectors)
+        XCTAssertEqual(Array(hits.keys), [1])
+    }
+
+    func testNativeEnglishParaphraseAgainstShortDistractor() throws {
+        guard let vectors = WordVectors.english() else { throw XCTSkip("No local English word vectors") }
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let store = LibraryStore(sessions: temp, connection: "one")
+        var group = KnowledgeCollection(name: "Notes")
+        let detail = "Bicycles may be stored in the basement. Use access number FERN-4826."
+        group.set(try store.save(source.item(1, .reply, "Policy", detail), image: nil), included: true)
+        group.set(try store.save(source.item(2, .section, "Shape", "Blue circle"), image: nil), included: true)
+        try store.writeCollections([group])
+        let prompt = "Where can I park my bike?"
+        let keywords = try KnowledgeIndex(store: store, enabled: [group.id])
+        XCTAssertTrue(keywords.matches(prompt, budget: 4096).isEmpty)
+        let hybrid = try KnowledgeIndex(store: store, enabled: [group.id], vectors: vectors)
+        let hits = hybrid.matches(prompt, budget: 4096)
+        XCTAssertEqual(hits.map(\.excerpt), [detail])
+        XCTAssertEqual(hits.first?.related?.query, "bike")
+        XCTAssertTrue(hybrid.matches("What is the capital of Sweden?", budget: 4096).isEmpty)
+        XCTAssertFalse(KnowledgeIndex.context(hits).contains("bike"))
+    }
+
     @MainActor
     func testChatOptInExclusionReactivationAndSendBoundary() async throws {
         guard let binary = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else {
@@ -124,12 +199,32 @@ final class KnowledgeTests: XCTestCase {
         var group = KnowledgeCollection(name: "Shipping")
         group.set(item, included: true)
         try store.writeCollections([group])
+        defaults.set([group.id.uuidString], forKey: "desktop.knowledge." + original.reference)
+        XCTAssertFalse(model.usesMeanings(in: original))
+        defaults.removeObject(forKey: "desktop.knowledge." + original.reference)
+        XCTAssertTrue(model.usesMeanings(in: original))
         model.draft = "When does Orchid ship?"
         XCTAssertEqual(model.message, model.draft)
         model.setCollections([group.id], in: original)
-        try await wait { !model.knowledge.loading }
+        try await wait { !model.knowledgeBlocked }
         XCTAssertTrue(model.message.contains("April 27"))
         XCTAssertFalse(model.reviewMessage.contains("April 27"))
+        XCTAssertTrue(model.knowledge.meanings)
+        model.draft = "Schedule"
+        model.draft = "Orchid"
+        model.draft = "What is the capital of Sweden?"
+        XCTAssertTrue(model.knowledgeBlocked)
+        XCTAssertTrue(model.draftMatches.isEmpty)
+        XCTAssertThrowsError(try model.checkKnowledge())
+        try await wait { !model.knowledgeBlocked }
+        XCTAssertEqual(model.message, model.draft)
+        model.draft = "When does Orchid ship?"
+        model.setMeanings(false, in: original)
+        model.setMeanings(true, in: original)
+        model.setMeanings(false, in: original)
+        try await wait { !model.knowledgeBlocked }
+        XCTAssertNil(model.knowledge.index?.semantic)
+        XCTAssertTrue(model.message.contains("April 27"))
         let nearLimit = "Orchid " + String(repeating: "ä", count: 2030)
         XCTAssertEqual(model.message(with: [], draft: nearLimit), nearLimit)
         XCTAssertFalse(model.message(with: [Annotation(tabID: UUID(), control: "Orchid")],
@@ -138,21 +233,28 @@ final class KnowledgeTests: XCTestCase {
         XCTAssertEqual(model.message, model.draft)
         model.startInCurrentProject()
         try await wait { !model.busy && model.activeChat != original }
+        XCTAssertTrue(model.usesMeanings(in: try XCTUnwrap(model.activeChat)))
         model.draft = "Orchid"
         XCTAssertEqual(model.message, "Orchid")
         model.select(original.id)
-        try await wait { !model.busy && model.activeChat == original && !model.knowledge.loading }
+        try await wait { !model.busy && model.activeChat == original && !model.knowledgeBlocked }
+        XCTAssertEqual(model.message, model.draft)
+        XCTAssertFalse(model.usesMeanings(in: original))
+        model.setMeanings(true, in: original)
+        try await wait { !model.knowledgeBlocked }
         XCTAssertEqual(model.message, model.draft)
         model.excludeSources([])
         XCTAssertTrue(model.message.contains("April 27"))
         model.setCollections([], in: original)
+        XCTAssertNil(model.knowledge.index)
+        XCTAssertNil(model.knowledgeRank)
         XCTAssertEqual(model.message, model.draft)
         model.setCollections([group.id], in: original)
-        try await wait { !model.knowledge.loading }
+        try await wait { !model.knowledgeBlocked }
         try model.checkKnowledge()
         try store.delete(item)
         XCTAssertThrowsError(try model.checkKnowledge())
-        try await wait { !model.knowledge.loading }
+        try await wait { !model.knowledgeBlocked }
         XCTAssertEqual(model.message, model.draft)
         await model.workspace?.close()
     }

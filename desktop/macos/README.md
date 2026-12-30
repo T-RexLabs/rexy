@@ -41,7 +41,12 @@ Open **Library** in the sidebar, the command palette or **+ → Library**. Type 
 1. Bookmark a reply or save a copy of an item in Library. Open **Collections** from Library, the composer’s **+** menu or the command palette.
 2. Choose **New collection**, give it a name and select saved items. A saved item can belong to several collections. Changes to membership affect every chat that uses the collection.
 3. Turn on **Use in this chat** for each collection you want. New chats start with retrieval off. The choice stays with this chat on this Mac after restart. A new project session or a different provider connection requires its own selection.
-4. Type a question. Open the collection name above the composer to inspect matches or leave out a source. Send shares the selected excerpts in the message. Open **Full request** afterwards to check the text. Use **×** to turn off all collections for this chat.
+4. Choose **Chat matching** for all enabled collections in this chat. **Keywords + meaning** also checks related English words. Chats that already had retrieval on keep **Keywords only** until you change it.
+5. Type a question. Open the collection name above the composer to inspect matches or leave out a source. Send shares the selected excerpts in the message. Open **Full request** afterwards to check the text. Use **×** to turn off all collections for this chat.
+
+For example, “Where can I park my bike?” can find a note about bicycle storage. The preview shows the related words. Related terms can have different meanings. Check the excerpt or switch to **Keywords only** if the match is wrong.
+
+Rexy uses the English word embeddings on this Mac to compare words and the average vectors for passages and questions. It keeps the index in memory for the active chat. It does not send drafts or saved text to an embedding service. The index covers up to 8,192 passages and 8,192 known words. A lookup compares up to 24 distinct draft terms by meaning. Keyword matching still uses the complete draft. If a vector is unavailable or the index reaches its limit, keyword search still works. Exact matches take priority, including terms with numbers.
 
 Rexy matches words in the draft against saved text locally. It skips common English words and words shorter than three characters. It searches up to 4 MiB of source text and selects up to three passages within 1,600 UTF-8 bytes and the remaining message space. Images require manual attachment. Explicit change proposals use their own review context. Collections do not grant file access or search other chats automatically.
 

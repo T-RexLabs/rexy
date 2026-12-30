@@ -12,6 +12,7 @@ struct CollectionManager: View {
     @State private var editing: KnowledgeCollection?
     @State private var deleting = false
     @State private var query = ""
+    @State private var meanings = false
     @State private var membersOnly = false
     @State private var loaded = false
     @State private var error: String?
@@ -23,6 +24,16 @@ struct CollectionManager: View {
             HStack {
                 Label("Knowledge collections", systemImage: "books.vertical").font(FlightDeck.TypeScale.title)
                 Spacer()
+                if let chat {
+                    Picker("Chat matching", selection: Binding(get: { meanings }, set: { value in
+                        meanings = value
+                        model.setMeanings(value, in: chat)
+                    })) {
+                        Text("Keywords + meaning").tag(true)
+                        Text("Keywords only").tag(false)
+                    }.fixedSize().disabled(chat != model.activeChat || model.busy)
+                        .help("Applies to all collections enabled in this chat")
+                }
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }.padding(16)
             Hairline()
@@ -75,7 +86,10 @@ struct CollectionManager: View {
         .foregroundStyle(FlightDeck.text).background(FlightDeck.background)
         .task {
             chat = model.activeChat
-            if let chat { enabled = model.enabledCollections(in: chat) }
+            if let chat {
+                enabled = model.enabledCollections(in: chat)
+                meanings = model.usesMeanings(in: chat)
+            }
             do {
                 let store = try model.libraryStore()
                 let (catalog, entries) = try await Task.detached { try (store.collections(), store.entries()) }.value
@@ -127,7 +141,9 @@ struct CollectionManager: View {
                 if on { enabled.insert(group.id) } else { enabled.remove(group.id) }
                 model.setCollections(enabled, in: chat)
             })).toggleStyle(.switch).disabled(chat == nil || chat != model.activeChat || model.busy)
-            Text("Matching text goes with each message until you turn this off. Review excerpts in the composer. Attach images manually.")
+            Text(meanings
+                 ? "Rexy checks keywords and related English words on this Mac. Review matching excerpts in the composer before sending."
+                 : "Rexy checks keywords on this Mac. Review matching excerpts in the composer before sending.")
                 .fixedSize(horizontal: false, vertical: true).foregroundStyle(FlightDeck.muted)
             Hairline()
             HStack {

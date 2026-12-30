@@ -4,7 +4,10 @@ import RexyClient
 import SwiftUI
 
 @Observable
-private final class ComposerInput { var text = "" }
+private final class ComposerInput {
+    var text = ""
+    var ranking: [KnowledgeIndex.Ranked]?
+}
 
 @MainActor
 final class DesktopModel: ObservableObject {
@@ -77,7 +80,11 @@ final class DesktopModel: ObservableObject {
     private let input = ComposerInput()
     var draft: String {
         get { input.text }
-        set { input.text = newValue }
+        set {
+            guard newValue != input.text else { return }
+            input.text = newValue
+            rankDraft()
+        }
     }
     @Published private(set) var waiting: [Workspace.WaitingMessage] = []
     var readingChat: SidebarChat?
@@ -176,6 +183,11 @@ final class DesktopModel: ObservableObject {
     @Published var showingCollections = false
     @Published var knowledge = ChatKnowledge()
     var knowledgeLoad: Task<Void, Never>?
+    var knowledgeSearch: Task<Void, Never>?
+    var knowledgeRank: [KnowledgeIndex.Ranked]? {
+        get { input.ranking }
+        set { input.ranking = newValue }
+    }
     @Published var librarySave: LibraryItem?
     @Published var searchMode: SearchMode?
     @Published var editingGoal = false

@@ -54,6 +54,10 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | 126 | Check what will leave this Mac. | Type a question with two matching sources. Read the excerpts, leave one out and inspect the sent request. Ask an unrelated question. |
 | 127 | Stop using knowledge. | Turn retrieval off before sending. Return after restart. Remove a saved source or delete the collection. Check earlier messages and the next draft. |
 | 129 | Understand retrieval limits. | Ask about a long passage near the message limit. Try an image and a document containing instructions. Identify what was included and why. |
+| 131 | Find an answer when I use different words. | Save a bicycle storage note. Ask where to park a bike. Compare keyword search with related meanings and inspect why a source matched. |
+| 132 | Keep precise questions precise. | Look up a code shared by two similar notes. Check which source comes first. Ask about an unrelated topic and check the draft. |
+| 133 | Control how Rexy finds context. | Switch matching modes with a draft open. Exclude a related source, switch chats and return. Reopen Rexy and check what is enabled. |
+| 134 | Keep working without an embedding model. | Check which matching mode is available. Find an exact term, then disable the collection and verify no saved text goes into the next message. |
 
 ## Show and discuss
 

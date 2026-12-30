@@ -136,6 +136,10 @@ Use disposable folders, synthetic content and a local page with a stylesheet, a 
 | 126 | Check names and actual excerpts against Full request. Exclude one source. Check no substitute appears without preview. A blank draft, unrelated words and attachment text alone must retrieve nothing. |
 | 127 | Disable before sending. Reopen, remove a member, delete a saved copy and recreate it. Confirm the old membership cannot silently reactivate. Deleting a collection must preserve saved copies and previously sent context. |
 | 129 | Test a late match, multibyte text, an image and instruction-like material. Preserve the user's draft and attachments. Inspect the size limit, data boundary and unchanged project permissions. |
+| 131 | Use a random detail in a saved note. Check a paraphrase with zero shared search terms and an unrelated distractor. Compare the preview with Full request and the live answer in a fresh chat. |
+| 132 | Compare an exact identifier with semantically similar text. Try blank input, unsupported words and an unrelated question. Check deterministic ranking and message limits. |
+| 133 | Check existing keyword permissions, opt-in and exclusion after restart. Switch modes and conversations rapidly. Check drafts for stale excerpts. Remove the saved copy before sending. |
+| 134 | Simulate missing or invalid vectors. Check that keyword matches, preview, exclusion and sending still work without contacting an embedding service. Check that the local index is discarded on opt-out. |
 
 ## Record the result
 

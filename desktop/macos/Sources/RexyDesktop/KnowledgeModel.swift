@@ -7,6 +7,7 @@ struct ChatKnowledge {
     var excluded = Set<String>()
     var loading = false
     var failure: String?
+    var meanings = false
 }
 
 extension DesktopModel {
@@ -16,14 +17,27 @@ extension DesktopModel {
         Set((historyDefaults.stringArray(forKey: knowledgeKey(chat)) ?? []).compactMap(UUID.init))
     }
 
+    func usesMeanings(in chat: SidebarChat) -> Bool {
+        // Keep the original keyword scope for collections enabled before this preference existed.
+        historyDefaults.object(forKey: knowledgeKey(chat) + ".semantic") as? Bool ?? enabledCollections(in: chat).isEmpty
+    }
+
+    func setMeanings(_ enabled: Bool, in chat: SidebarChat) {
+        guard activeChat == chat else { return }
+        historyDefaults.set(enabled, forKey: knowledgeKey(chat) + ".semantic")
+        refreshKnowledge()
+    }
+
     func setCollections(_ ids: Set<UUID>, in chat: SidebarChat) {
         guard activeChat == chat else { return }
+        historyDefaults.set(usesMeanings(in: chat), forKey: knowledgeKey(chat) + ".semantic")
         historyDefaults.set(ids.isEmpty ? nil : ids.map(\.uuidString), forKey: knowledgeKey(chat))
         refreshKnowledge()
     }
 
     func forgetKnowledge(_ chat: SidebarChat) {
         historyDefaults.removeObject(forKey: knowledgeKey(chat))
+        historyDefaults.removeObject(forKey: knowledgeKey(chat) + ".semantic")
         historyDefaults.removeObject(forKey: knowledgeKey(chat) + ".excluded")
     }
 
@@ -35,23 +49,31 @@ extension DesktopModel {
 
     func refreshKnowledge() {
         knowledgeLoad?.cancel()
+        knowledgeSearch?.cancel()
+        knowledgeRank = nil
         knowledge = ChatKnowledge()
         guard let chat = activeChat else { return }
         let ids = enabledCollections(in: chat)
         guard !ids.isEmpty else { return }
         let excluded = Set(historyDefaults.stringArray(forKey: knowledgeKey(chat) + ".excluded") ?? [])
-        knowledge = ChatKnowledge(chat: chat, excluded: excluded, loading: true)
+        let meanings = usesMeanings(in: chat)
+        knowledge = ChatKnowledge(chat: chat, excluded: excluded, loading: true, meanings: meanings)
         knowledgeLoad = Task {
             do {
                 let store = try libraryStore()
-                let worker = Task.detached(priority: .userInitiated) { try KnowledgeIndex(store: store, enabled: ids) }
+                let worker = Task.detached(priority: .userInitiated) {
+                    try Task.checkCancellation()
+                    return try KnowledgeIndex(store: store, enabled: ids, vectors: meanings ? .english() : nil)
+                }
                 let index = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
                 guard !Task.isCancelled, chat == activeChat else { return }
                 let available = Set(index.groups.map(\.id))
                 if available != ids {
                     historyDefaults.set(available.map(\.uuidString), forKey: knowledgeKey(chat))
                 }
-                knowledge = available.isEmpty ? ChatKnowledge() : ChatKnowledge(chat: chat, index: index, excluded: excluded)
+                knowledge = available.isEmpty ? ChatKnowledge() :
+                    ChatKnowledge(chat: chat, index: index, excluded: excluded, meanings: meanings)
+                rankDraft()
             } catch {
                 guard !Task.isCancelled, chat == activeChat else { return }
                 knowledge = ChatKnowledge(chat: chat, failure: "Couldn’t load collections")
@@ -59,13 +81,38 @@ extension DesktopModel {
         }
     }
 
+    // Only the composer observes ranking changes. Never reuse results for a previous draft or chat.
+    func rankDraft() {
+        knowledgeSearch?.cancel()
+        knowledgeRank = nil
+        guard let index = knowledge.index, knowledge.chat == activeChat else { return }
+        let query = draft
+        guard !query.isEmpty, query.utf8.count <= 4096 else {
+            knowledgeRank = []
+            return
+        }
+        knowledgeSearch = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let worker = Task.detached(priority: .userInitiated) {
+                index.rank(query, vectors: index.semantic == nil ? nil : .english())
+            }
+            let rows = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            guard !Task.isCancelled else { return }
+            self?.knowledgeRank = rows
+        }
+    }
+
+    var matchingDraft: Bool { knowledge.index != nil && knowledgeRank == nil }
+
     var knowledgeBlocked: Bool {
-        knowledge.chat == activeChat && (knowledge.loading || knowledge.failure != nil)
+        knowledge.chat == activeChat && (knowledge.loading || matchingDraft || knowledge.failure != nil)
     }
 
     func matches(for text: String, request: String) -> [KnowledgeIndex.Match] {
         guard knowledge.chat == activeChat, let index = knowledge.index else { return [] }
-        return index.matches(text, budget: 4096 - request.utf8.count)
+        let budget = 4096 - request.utf8.count
+        guard text == draft else { return index.matches(text, budget: budget) }
+        return index.pick(knowledgeRank ?? [], budget: budget)
     }
 
     var draftMatches: [KnowledgeIndex.Match] {

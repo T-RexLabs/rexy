@@ -49,6 +49,7 @@ struct KnowledgeIndex: Sendable {
         let collection: String
         let item: LibraryItem
         let excerpt: String
+        var related: SemanticIndex.Evidence?
         var line: String {
             let fields = [collection, item.name, excerpt]
             let data = try? JSONEncoder().encode(fields)
@@ -58,15 +59,19 @@ struct KnowledgeIndex: Sendable {
 
     private var passages = [Match]()
     private var postings = [String: [Int]]()
+    private(set) var semantic: SemanticIndex?
     let groups: [KnowledgeCollection]
     private(set) var incomplete = false
 
-    init(store: LibraryStore, enabled: Set<UUID>) throws {
+    init(store: LibraryStore, enabled: Set<UUID>, vectors: WordVectors? = nil) throws {
+        var vocabulary = [Set<String>]()
         groups = try store.collections().filter { enabled.contains($0.id) }
         var seen = Set<String>()
         var remaining = 4 * 1024 * 1024
         for group in groups {
-            for (key, date) in group.members.sorted(by: { $0.value > $1.value }) {
+            for (key, date) in group.members.sorted(by: { a, b in
+                a.value == b.value ? a.key < b.key : a.value > b.value
+            }) {
                 try Task.checkCancellation()
                 guard let item = store.entry(key), item.saved == date else { incomplete = true; continue }
                 guard item.kind != .image, seen.insert(key).inserted else { continue }
@@ -77,11 +82,15 @@ struct KnowledgeIndex: Sendable {
                     guard !words.isEmpty else { continue }
                     let match = Match(id: key, collection: group.name, item: item, excerpt: text)
                     for word in words { postings[word, default: []].append(passages.count) }
+                    if vectors != nil && vocabulary.count < SemanticIndex.passageLimit { vocabulary.append(words) }
                     passages.append(match)
                 }
             }
         }
+        semantic = try SemanticIndex(terms: vocabulary, vectors: vectors)
     }
+
+    var partialEmbeddings: Bool { semantic?.limited == true || (semantic != nil && passages.count > SemanticIndex.passageLimit) }
 
     private static let common: Set<String> = [
         "the", "and", "for", "from", "with", "what", "which", "who", "where", "why", "how", "when",
@@ -121,18 +130,51 @@ struct KnowledgeIndex: Sendable {
         return chunks
     }
 
-    func matches(_ query: String, budget: Int) -> [Match] {
+    struct Ranked {
+        let position: Int
+        let exact: Int
+        let identifier: Bool
+        let evidence: SemanticIndex.Evidence?
+    }
+
+    func rank(_ query: String, vectors: WordVectors? = nil) -> [Ranked] {
         guard !query.isEmpty, query.utf8.count <= 4096 else { return [] }
         let terms = Self.terms(query)
         var scores = [Int: Int]()
+        var identifiers = Set<Int>()
         for term in terms {
-            for index in postings[term] ?? [] { scores[index, default: 0] += 1 }
+            if Task.isCancelled { return [] }
+            let identifier = term.contains(where: \.isNumber)
+            for index in postings[term] ?? [] {
+                scores[index, default: 0] += 1
+                if identifier { identifiers.insert(index) }
+            }
         }
-        let ranked = scores.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }
+        let related = semantic?.related(to: terms, vectors: vectors) ?? [:]
+        if Task.isCancelled { return [] }
+        let candidates = Set(scores.keys).union(related.keys)
+        return candidates.map {
+            Ranked(position: $0, exact: scores[$0, default: 0], identifier: identifiers.contains($0),
+                   evidence: related[$0])
+        }.sorted { a, b in
+            if a.identifier != b.identifier { return a.identifier }
+            if a.exact != b.exact { return a.exact > b.exact }
+            let left = a.evidence?.score ?? 0, right = b.evidence?.score ?? 0
+            return left == right ? a.position < b.position : left > right
+        }
+    }
+
+    func matches(_ query: String, budget: Int) -> [Match] {
+        pick(rank(query, vectors: semantic == nil ? nil : .english()), budget: budget)
+    }
+
+    func pick(_ ranked: [Ranked], budget: Int) -> [Match] {
         var result = [Match]()
         var remaining = min(1600, budget) - Self.header.utf8.count
-        for (index, _) in ranked {
-            let match = passages[index]
+        for candidate in ranked {
+            guard remaining > 0 else { break }
+            var match = passages[candidate.position]
+            if candidate.exact == 0 { match.related = candidate.evidence }
             guard !result.contains(where: { $0.id == match.id }) else { continue }
             let cost = match.line.utf8.count + 1
             guard cost <= remaining else { continue }

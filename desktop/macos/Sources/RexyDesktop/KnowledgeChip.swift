@@ -15,7 +15,9 @@ struct KnowledgeChip: View {
                 HStack(spacing: 5) {
                     Image(systemName: "books.vertical")
                     Text(verbatim: status).lineLimit(1).truncationMode(.tail)
-                    if state.index != nil && !model.draft.isEmpty {
+                    if model.matchingDraft {
+                        Text("· Matching…").fixedSize()
+                    } else if state.index != nil && !model.draft.isEmpty {
                         Text(count == 1 ? "· 1 excerpt" : "· \(count) excerpts").fixedSize()
                     }
                     if state.index?.incomplete == true { Image(systemName: "exclamationmark.triangle") }
@@ -25,10 +27,23 @@ struct KnowledgeChip: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Collection context").font(FlightDeck.TypeScale.heading)
                     Text(verbatim: status).foregroundStyle(FlightDeck.muted)
+                    if let index = state.index {
+                        if index.semantic != nil {
+                            Text("Keywords + meaning · On this Mac")
+                            if index.partialEmbeddings {
+                                Text("Some text exceeds the limit for related words. Keyword search still applies.")
+                                    .foregroundStyle(FlightDeck.warning)
+                            }
+                        } else {
+                            Text(state.meanings ? "Keywords only · No local embeddings for this text" : "Keywords only")
+                        }
+                    }
                     if state.index?.incomplete == true {
                         Text("Some items are unavailable or exceed the local search limit.").foregroundStyle(FlightDeck.warning)
                     }
-                    if matches.isEmpty {
+                    if model.matchingDraft {
+                        Text("Checking saved text on this Mac…")
+                    } else if matches.isEmpty {
                         Text("No excerpts selected. Rexy searches saved text as you type and includes only matches that fit.")
                             .fixedSize(horizontal: false, vertical: true)
                     } else {
@@ -43,6 +58,10 @@ struct KnowledgeChip: View {
                                             model.excludeSources(keys)
                                         })) { Text(verbatim: hit.collection + " · " + hit.item.name) }
                                         Text(verbatim: hit.item.conversation).foregroundStyle(FlightDeck.muted)
+                                        if let related = hit.related {
+                                            Text(verbatim: "Related words · \(related.query) → \(related.source)")
+                                                .foregroundStyle(FlightDeck.inlineCode)
+                                        }
                                         Text(verbatim: hit.excerpt).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                                     }
                                     Hairline()
