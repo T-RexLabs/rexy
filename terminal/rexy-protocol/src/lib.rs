@@ -449,6 +449,16 @@ pub enum Call {
         /// Requested server access mode.
         mode: WorkspaceMode,
     },
+    /// Inspect registered notes from a private desktop project session.
+    #[serde(rename = "knowledge.browse")]
+    KnowledgeBrowse {
+        /// Owner session in the current project.
+        session: String,
+        /// One of discover, list, find, outline or read.
+        operation: String,
+        /// Operation-specific parameters validated by the knowledge reader.
+        arguments: Value,
+    },
     /// Explicitly initialize the workspace knowledge directory in Work mode.
     #[serde(rename = "knowledge.init")]
     KnowledgeInit {

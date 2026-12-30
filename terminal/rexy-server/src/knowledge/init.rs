@@ -60,6 +60,16 @@ impl Knowledge {
         knowledge
     }
 
+    // Desktop has its own session database. Consult the default TUI registration only
+    // for an explicit browse, rechecking directory identity even between previews.
+    pub(super) fn desktop_view(&self, registration: &Path) -> Self {
+        Self::open(
+            self.workspace.clone(),
+            self.configured.clone(),
+            registration,
+        )
+    }
+
     pub(super) fn roots(&self) -> impl Iterator<Item = (&str, &Root)> {
         self.configured
             .0

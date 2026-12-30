@@ -16,9 +16,10 @@ pub(crate) struct Declaration {
     writable: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Roots(pub(super) BTreeMap<String, Root>);
 
+#[derive(Clone)]
 pub(super) struct Root {
     pub(super) path: PathBuf,
     pub(super) writable: bool,

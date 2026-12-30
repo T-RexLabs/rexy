@@ -99,6 +99,7 @@ pub(crate) struct WorkspaceContext {
     pub(crate) identity: String,
     pub(crate) files: Arc<Workspace>,
     pub(crate) knowledge: Arc<crate::knowledge::Knowledge>,
+    pub(crate) notes: Option<std::path::PathBuf>,
     pub(crate) readiness: Arc<crate::sandbox::Readiness>,
     pub(crate) access: Arc<crate::access::Access>,
     pub(crate) extensions: Arc<Registry>,
@@ -553,6 +554,11 @@ impl Server {
                 workspace,
                 enabled,
             } => self.memory_share(&key, &workspace, enabled),
+            Call::KnowledgeBrowse {
+                session,
+                operation,
+                arguments,
+            } => self.browse_notes(&session, &operation, &arguments),
             call @ (Call::AccessDecide { .. }
             | Call::SessionMode { .. }
             | Call::KnowledgeInit { .. }
@@ -1688,6 +1694,47 @@ impl Server {
         } else {
             Err(rpc_error(-32002, "Session is unavailable"))
         }
+    }
+
+    fn browse_notes(
+        &self,
+        session: &str,
+        operation: &str,
+        arguments: &Value,
+    ) -> Result<Value, RemoteError> {
+        self.require_review_session(session)?;
+        let mode = crate::mode::get(&self.store, session).map_err(|error| store_error(&error))?;
+        let registration = self
+            .workspace
+            .notes
+            .as_deref()
+            .filter(|_| crate::mode::desktop_access(mode))
+            .ok_or_else(|| {
+                rpc_error(
+                    -32006,
+                    "Open a desktop project conversation to browse notes.",
+                )
+            })?;
+        crate::knowledge::browse(
+            &self.workspace.files,
+            &self.workspace.knowledge,
+            registration,
+            operation,
+            arguments,
+        )
+        .map_err(|code| {
+            let message = match code {
+                "knowledge_revision_changed" => {
+                    "This note changed. Reload the note and select the passage again."
+                }
+                "knowledge_unknown_name" => {
+                    "This collection is unavailable. Refresh the collection list."
+                }
+                "knowledge_interrupted" => "The search timed out. Try a more specific query.",
+                _ => "Cannot read this note or collection. Check its registration and access.",
+            };
+            rpc_error(-32006, message)
+        })
     }
 
     fn require_review_session(&self, session: &str) -> Result<(), RemoteError> {

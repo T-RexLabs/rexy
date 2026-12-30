@@ -86,6 +86,44 @@ pub(crate) fn register(
     Ok(())
 }
 
+/// Owner-initiated reads only. Never dispatch a write or change the model tool list.
+pub(crate) fn browse(
+    workspace: &Arc<Workspace>,
+    knowledge: &Knowledge,
+    registration: &std::path::Path,
+    operation: &str,
+    arguments: &Value,
+) -> Result<Value, &'static str> {
+    let operation = match operation {
+        "discover" => Operation::Discover,
+        "list" => Operation::List,
+        "find" => Operation::Search,
+        "outline" => Operation::Outline,
+        "read" => Operation::Read,
+        _ => return Err(INVALID),
+    };
+    let reader = Tool {
+        workspace: workspace.clone(),
+        knowledge: Arc::new(knowledge.desktop_view(registration)),
+        documents: Arc::new(Documents::default()),
+        operation,
+    };
+    reader.validate(arguments)?;
+    let start = std::time::Instant::now();
+    let mut result = reader.read_operation(arguments, &|| start.elapsed().as_secs() >= 5)?;
+    if operation == Operation::Discover {
+        // Desktop only offers reads. Do not advertise Work mode setup or write access.
+        let items: Vec<_> = result["items"]
+            .as_array()
+            .ok_or(INVALID)?
+            .iter()
+            .map(|item| json!({"name": item["name"]}))
+            .collect();
+        result = json!({"items":items});
+    }
+    Ok(result)
+}
+
 struct Retired(&'static str);
 
 impl TurnTool for Retired {

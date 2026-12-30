@@ -226,6 +226,16 @@ fn serve_workspace(
         config.knowledge_roots,
         &knowledge_state,
     ));
+    let notes = if config.listen.is_none()
+        && std::env::var_os("REXY_DESKTOP").is_some_and(|v| v == "1")
+        && std::env::var_os("REXY_CHAT_ONLY").is_none_or(|v| v != "1")
+    {
+        config::default_state_dir()
+            .ok()
+            .map(|directory| directory.join(format!("knowledge-{memory_scope}.json")))
+    } else {
+        None
+    };
     let worker_knowledge = knowledge.clone();
     let goals = goals::open(&config.workspace_path, &config.database, &workspace_files);
     let readiness = config.readiness.clone();
@@ -591,6 +601,7 @@ fn serve_workspace(
             identity: memory_scope,
             files: workspace_files,
             knowledge,
+            notes,
             readiness,
             access,
             extensions,

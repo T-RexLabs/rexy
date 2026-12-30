@@ -198,7 +198,8 @@ impl App {
         connection: &Connection,
     ) -> io::Result<()> {
         match call {
-            Call::SendControls { .. }
+            Call::KnowledgeBrowse { .. }
+            | Call::SendControls { .. }
             | Call::Control { .. }
             | Call::SendCheckbox { .. }
             | Call::Checkbox { .. }
