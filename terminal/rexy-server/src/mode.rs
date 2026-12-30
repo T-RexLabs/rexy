@@ -107,19 +107,19 @@ pub(crate) fn desktop_access(mode: WorkspaceMode) -> bool {
     )
 }
 
-fn public_web(name: &str) -> bool {
-    matches!(name, "web.search" | "web.fetch")
+fn desktop_common(name: &str) -> bool {
+    matches!(name, "web.search" | "web.fetch") || name == crate::checkbox::PIN.name
 }
 
 pub(crate) fn chat_tool_allowed(store: &Store, session: &str, name: &str) -> bool {
-    public_web(name) && matches!(get(store, session), Ok(WorkspaceMode::Plan))
+    desktop_common(name) && matches!(get(store, session), Ok(WorkspaceMode::Plan))
 }
 
 pub(crate) fn desktop_tool_allowed(store: &Store, session: &str, name: &str) -> bool {
     match get(store, session) {
-        Ok(WorkspaceMode::Plan) => public_web(name) || file_tool(name, false),
+        Ok(WorkspaceMode::Plan) => desktop_common(name) || file_tool(name, false),
         Ok(WorkspaceMode::Review | WorkspaceMode::EditFiles) => {
-            public_web(name) || file_tool(name, true)
+            desktop_common(name) || file_tool(name, true)
         }
         _ => false,
     }

@@ -5,6 +5,7 @@ mod activity;
 mod app;
 mod auth;
 mod broker;
+mod checkbox;
 mod child_worker;
 mod commands;
 mod config;
@@ -295,6 +296,12 @@ fn serve_workspace(
     let worker_access = access.clone();
     let drafts = Arc::new(app::Drafts::default());
     let worker_drafts = drafts.clone();
+    let checkbox = (config.listen.is_none()
+        && !config.offline
+        && std::env::var_os("REXY_DESKTOP").is_some_and(|v| v == "1")
+        && std::env::var_os("REXY_DESKTOP_CONTROL").is_some_and(|v| v == "1"))
+    .then(|| checkbox::Bridge::new(stop.clone()));
+    let worker_checkbox = checkbox.clone();
     let progress = Arc::new(progress::Progress::new());
     let worker_progress = progress.clone();
     let summary_progress = progress.clone();
@@ -395,17 +402,26 @@ fn serve_workspace(
                 .map_err(|error| error.to_string())?;
             knowledge::register(&mut gateway, &workspace, &worker_knowledge)
                 .map_err(|error| error.to_string())?;
+            let control = worker_checkbox.is_some();
+            if let Some(bridge) = worker_checkbox {
+                gateway
+                    .register_turn_tool(bridge)
+                    .map_err(|error| error.to_string())?;
+            }
             // Standalone desktop chats have a private history but no project authority.
             // Apply this at dispatch too, including retries of saved tool requests.
             let chat_only = std::env::var_os("REXY_CHAT_ONLY").is_some_and(|value| value == "1");
             let desktop = std::env::var_os("REXY_DESKTOP").is_some_and(|value| value == "1");
-            if chat_only {
-                gateway.set_session_tool_filter(crate::mode::chat_tool_allowed);
+            let allowed = if chat_only {
+                crate::mode::chat_tool_allowed
             } else if desktop {
-                gateway.set_session_tool_filter(crate::mode::desktop_tool_allowed);
+                crate::mode::desktop_tool_allowed
             } else {
-                gateway.set_session_tool_filter(crate::mode::tool_allowed);
-            }
+                crate::mode::tool_allowed
+            };
+            gateway.set_session_tool_filter(move |store, session, name| {
+                (control || name != checkbox::PIN.name) && allowed(store, session, name)
+            });
             let patch_edits = implementation::patches::install(
                 &mut gateway,
                 &config.database,
@@ -571,6 +587,7 @@ fn serve_workspace(
             goals,
             improvements,
             local_improvement_review: local_operator,
+            checkbox,
         },
     )));
     let automation = start_improvement_worker(!config.offline && local_operator, &server, &stop);

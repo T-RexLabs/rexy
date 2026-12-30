@@ -14,6 +14,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "providers/checkbox.rs"]
+mod checkbox;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "providers/coding_checks.rs"]
 mod coding_checks;

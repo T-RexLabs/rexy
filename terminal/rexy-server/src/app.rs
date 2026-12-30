@@ -92,6 +92,7 @@ pub(crate) struct Server {
 }
 
 pub(crate) struct WorkspaceContext {
+    pub(crate) checkbox: Option<crate::checkbox::Bridge>,
     pub(crate) delegation: crate::delegation::Policy,
     pub(crate) memory: MemoryStore,
     pub(crate) history: crate::workspace_history::History,
@@ -413,6 +414,40 @@ impl Server {
                 }
                 self.worker.unpark();
                 Ok(json!({"added": true}))
+            }
+            Call::SendCheckbox {
+                session,
+                message_id,
+                text,
+            } => {
+                let bridge = self
+                    .workspace
+                    .checkbox
+                    .clone()
+                    .ok_or_else(|| rpc_error(-32601, "Desktop control unavailable"))?;
+                self.require_owner(&session)?;
+                // Pin the adapter version only in desktop state. Children keep their
+                // isolated tool lists. The pin itself grants no control.
+                self.store
+                    .pin_owned_session_tools(ACTOR, &[crate::checkbox::PIN])
+                    .map_err(|error| store_error(&error))?;
+                bridge.admit(&session, &message_id, || {
+                    self.send(&session, &message_id, &text, false, &[])
+                })
+            }
+            Call::Checkbox {
+                session,
+                message_id,
+                action,
+                step,
+            } => {
+                self.require_owner(&session)?;
+                let bridge = self
+                    .workspace
+                    .checkbox
+                    .as_ref()
+                    .ok_or_else(|| rpc_error(-32601, "Desktop control unavailable"))?;
+                Ok(bridge.exchange(&session, &message_id, action.as_deref(), step))
             }
             Call::Send {
                 session,
@@ -1760,7 +1795,16 @@ impl Server {
         history_window(|limit| {
             let page = self.conversation_events(session, after, limit)?;
             let more = page.len() >= limit as usize;
-            encode(self.event_page(session, after, page, more)?)
+            let mut value = encode(self.event_page(session, after, page, more)?)?;
+            if let Some(proposal) = self
+                .workspace
+                .checkbox
+                .as_ref()
+                .and_then(|b| b.proposal(session))
+            {
+                value["checkbox"] = proposal;
+            }
+            Ok(value)
         })
     }
 

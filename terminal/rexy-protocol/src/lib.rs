@@ -208,6 +208,24 @@ pub struct Request {
     pub params: Value,
 }
 
+/// Local exchanges for one pending desktop action.
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckboxStep {
+    /// Reserve the action after the user approves it.
+    Claim,
+    /// Withdraw this request.
+    Cancel,
+    /// The target could not be verified before dispatch.
+    Stale,
+    /// Read back the on state.
+    On,
+    /// Read back the off state.
+    Off,
+    /// The press may have taken effect.
+    Uncertain,
+}
+
 /// Supported local methods and their parameters.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "method", content = "params", deny_unknown_fields)]
@@ -469,6 +487,28 @@ pub enum Call {
         question: i64,
         /// User's decision.
         text: String,
+    },
+    /// Admit one text-only message with a short-lived checkbox request.
+    #[serde(rename = "desktop.send_checkbox_v1")]
+    SendCheckbox {
+        /// Destination session.
+        session: String,
+        /// Unique request identity.
+        message_id: String,
+        /// Visible instruction and observed state.
+        text: String,
+    },
+    /// Exchange a proposal and its single result on the originating connection.
+    #[serde(rename = "desktop.checkbox_v1")]
+    Checkbox {
+        /// Destination session.
+        session: String,
+        /// Original control message.
+        message_id: String,
+        /// Model action, required for claim and result.
+        action: Option<String>,
+        /// Host operation.
+        step: CheckboxStep,
     },
     /// Admit a user message once by its stable ID.
     #[serde(rename = "session.send")]
