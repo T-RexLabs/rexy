@@ -198,7 +198,9 @@ impl App {
         connection: &Connection,
     ) -> io::Result<()> {
         match call {
-            Call::SendCheckbox { .. }
+            Call::SendControls { .. }
+            | Call::Control { .. }
+            | Call::SendCheckbox { .. }
             | Call::Checkbox { .. }
             | Call::Goal { .. }
             | Call::Improvement { .. }

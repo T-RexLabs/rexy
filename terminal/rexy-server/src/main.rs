@@ -5,7 +5,6 @@ mod activity;
 mod app;
 mod auth;
 mod broker;
-mod checkbox;
 mod child_worker;
 mod commands;
 mod config;
@@ -31,6 +30,7 @@ mod shares;
 mod startup;
 mod supervise;
 mod tasks;
+mod window_control;
 mod workspace;
 mod workspace_changes;
 mod workspace_git;
@@ -296,12 +296,12 @@ fn serve_workspace(
     let worker_access = access.clone();
     let drafts = Arc::new(app::Drafts::default());
     let worker_drafts = drafts.clone();
-    let checkbox = (config.listen.is_none()
+    let controls = (config.listen.is_none()
         && !config.offline
         && std::env::var_os("REXY_DESKTOP").is_some_and(|v| v == "1")
         && std::env::var_os("REXY_DESKTOP_CONTROL").is_some_and(|v| v == "1"))
-    .then(|| checkbox::Bridge::new(stop.clone()));
-    let worker_checkbox = checkbox.clone();
+    .then(|| window_control::Bridge::new(stop.clone()));
+    let worker_control = controls.clone();
     let progress = Arc::new(progress::Progress::new());
     let worker_progress = progress.clone();
     let summary_progress = progress.clone();
@@ -402,8 +402,11 @@ fn serve_workspace(
                 .map_err(|error| error.to_string())?;
             knowledge::register(&mut gateway, &workspace, &worker_knowledge)
                 .map_err(|error| error.to_string())?;
-            let control = worker_checkbox.is_some();
-            if let Some(bridge) = worker_checkbox.clone() {
+            let control = worker_control.is_some();
+            if let Some(bridge) = worker_control.clone() {
+                gateway
+                    .register_turn_tool(bridge.for_plans())
+                    .map_err(|error| error.to_string())?;
                 gateway
                     .register_turn_tool(bridge)
                     .map_err(|error| error.to_string())?;
@@ -420,7 +423,7 @@ fn serve_workspace(
                 crate::mode::tool_allowed
             };
             gateway.set_session_tool_filter(move |store, session, name| {
-                (control || name != checkbox::PIN.name) && allowed(store, session, name)
+                (control || !window_control::is_control(name)) && allowed(store, session, name)
             });
             let patch_edits = implementation::patches::install(
                 &mut gateway,
@@ -437,7 +440,7 @@ fn serve_workspace(
                 if chat_only || (desktop && mode.is_some_and(crate::mode::desktop_access)) {
                     let scope = if chat_only { "no_project" } else { "project" };
                     let mut status = serde_json::json!({"workspace_mode":mode,"desktop":scope});
-                    if let Some(bridge) = &worker_checkbox {
+                    if let Some(bridge) = &worker_control {
                         bridge.describe_access(store, session, &mut status);
                     }
                     if !chat_only {
@@ -592,7 +595,7 @@ fn serve_workspace(
             goals,
             improvements,
             local_improvement_review: local_operator,
-            checkbox,
+            controls,
         },
     )));
     let automation = start_improvement_worker(!config.offline && local_operator, &server, &stop);

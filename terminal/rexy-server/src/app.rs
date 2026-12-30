@@ -92,7 +92,7 @@ pub(crate) struct Server {
 }
 
 pub(crate) struct WorkspaceContext {
-    pub(crate) checkbox: Option<crate::checkbox::Bridge>,
+    pub(crate) controls: Option<crate::window_control::Bridge>,
     pub(crate) delegation: crate::delegation::Policy,
     pub(crate) memory: MemoryStore,
     pub(crate) history: crate::workspace_history::History,
@@ -415,25 +415,36 @@ impl Server {
                 self.worker.unpark();
                 Ok(json!({"added": true}))
             }
+            Call::SendControls {
+                session,
+                message_id,
+                text,
+                roles,
+            } => self.send_controls(&session, &message_id, &text, Some(roles)),
             Call::SendCheckbox {
                 session,
                 message_id,
                 text,
+            } => self.send_controls(&session, &message_id, &text, None),
+            Call::Control {
+                session,
+                message_id,
+                action,
+                index,
+                step,
             } => {
+                self.require_owner(&session)?;
                 let bridge = self
                     .workspace
-                    .checkbox
-                    .clone()
+                    .controls
+                    .as_ref()
                     .ok_or_else(|| rpc_error(-32601, "Desktop control unavailable"))?;
-                self.require_owner(&session)?;
-                // Pin the adapter version only in desktop state. Children keep their
-                // isolated tool lists. The pin itself grants no control.
-                self.store
-                    .pin_owned_session_tools(ACTOR, &[crate::checkbox::PIN])
-                    .map_err(|error| store_error(&error))?;
-                bridge.admit(&session, &message_id, || {
-                    self.send(&session, &message_id, &text, false, &[])
-                })
+                Ok(bridge.exchange(
+                    &session,
+                    &message_id,
+                    action.as_deref(),
+                    crate::window_control::Reply::Plan(index, step),
+                ))
             }
             Call::Checkbox {
                 session,
@@ -444,10 +455,15 @@ impl Server {
                 self.require_owner(&session)?;
                 let bridge = self
                     .workspace
-                    .checkbox
+                    .controls
                     .as_ref()
                     .ok_or_else(|| rpc_error(-32601, "Desktop control unavailable"))?;
-                Ok(bridge.exchange(&session, &message_id, action.as_deref(), step))
+                Ok(bridge.exchange(
+                    &session,
+                    &message_id,
+                    action.as_deref(),
+                    crate::window_control::Reply::Checkbox(step),
+                ))
             }
             Call::Send {
                 session,
@@ -1689,6 +1705,32 @@ impl Server {
         Ok(())
     }
 
+    fn send_controls(
+        &mut self,
+        session: &str,
+        message: &str,
+        text: &str,
+        roles: Option<Vec<rexy_protocol::ControlRole>>,
+    ) -> Result<Value, RemoteError> {
+        self.require_owner(session)?;
+        let bridge = self
+            .workspace
+            .controls
+            .clone()
+            .ok_or_else(|| rpc_error(-32601, "Desktop control unavailable"))?;
+        let pin = if roles.is_some() {
+            crate::window_control::PLAN
+        } else {
+            crate::window_control::PIN
+        };
+        self.store
+            .pin_owned_session_tools(ACTOR, &[pin])
+            .map_err(|error| store_error(&error))?;
+        bridge.admit(session, message, roles, || {
+            self.send(session, message, text, false, &[])
+        })
+    }
+
     fn send(
         &mut self,
         session: &str,
@@ -1796,13 +1838,13 @@ impl Server {
             let page = self.conversation_events(session, after, limit)?;
             let more = page.len() >= limit as usize;
             let mut value = encode(self.event_page(session, after, page, more)?)?;
-            if let Some(proposal) = self
+            if let Some((key, proposal)) = self
                 .workspace
-                .checkbox
+                .controls
                 .as_ref()
                 .and_then(|b| b.proposal(session))
             {
-                value["checkbox"] = proposal;
+                value[key] = proposal;
             }
             Ok(value)
         })

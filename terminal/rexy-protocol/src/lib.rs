@@ -226,6 +226,34 @@ pub enum CheckboxStep {
     Uncertain,
 }
 
+/// Role of one user-selected target in App Window. Its index is local to the request.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlRole {
+    /// Binary state.
+    Checkbox,
+    /// Writable plain text, excluding secure fields.
+    Text,
+    /// Vertical position as a percentage.
+    Scroll,
+}
+
+/// Host response for an ordered window plan.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlReply {
+    /// Claim one step before dispatch.
+    Claim,
+    /// Confirm its exact value after readback.
+    Verified,
+    /// Stop the plan.
+    Cancel,
+    /// The original target or its state changed.
+    Stale,
+    /// The effect could not be verified.
+    Uncertain,
+}
+
 /// Supported local methods and their parameters.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "method", content = "params", deny_unknown_fields)]
@@ -487,6 +515,32 @@ pub enum Call {
         question: i64,
         /// User's decision.
         text: String,
+    },
+    /// Offer a bounded set of selected controls to a single owner message.
+    #[serde(rename = "desktop.send_controls_v1")]
+    SendControls {
+        /// Destination conversation.
+        session: String,
+        /// Unique owner message.
+        message_id: String,
+        /// User instruction and approved control descriptions.
+        text: String,
+        /// Selection order. No native handles or field contents.
+        roles: Vec<ControlRole>,
+    },
+    /// Acknowledge one step of an approved plan on its original connection.
+    #[serde(rename = "desktop.control_v1")]
+    Control {
+        /// Destination conversation.
+        session: String,
+        /// Original owner message.
+        message_id: String,
+        /// Required except for cancellation.
+        action: Option<String>,
+        /// Zero-based step in the proposed order.
+        index: usize,
+        /// Claim or outcome.
+        step: ControlReply,
     },
     /// Admit one text-only message with a short-lived checkbox request.
     #[serde(rename = "desktop.send_checkbox_v1")]
