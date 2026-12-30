@@ -6,33 +6,43 @@ struct WaitingMessages: View {
     @State private var editing: Workspace.WaitingMessage?
 
     var body: some View {
-        VStack(spacing: 5) {
-            ForEach(model.waiting) { item in
-                HStack(spacing: 8) {
-                    Text(item.deferred == true ? "After this reply" : "Sending")
-                        .foregroundStyle(FlightDeck.accent)
-                    Text(verbatim: item.text).lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    if item.deferred == true {
-                        Button { editing = item } label: { Image(systemName: "pencil") }
-                            .accessibilityLabel("Edit queued message")
-                        Button {
-                            Task {
-                                do { try await model.reviseWaiting(item, text: nil) }
-                                catch { model.error = error.localizedDescription }
-                            }
-                        } label: { Image(systemName: "xmark") }
-                        .accessibilityLabel("Cancel queued message")
-                    }
-                }
+        Group {
+            if model.waiting.count > 3 {
+                ScrollView { messages }.frame(height: 72)
+            } else {
+                messages
             }
         }
         .font(FlightDeck.TypeScale.secondary)
         .foregroundStyle(FlightDeck.muted)
         .buttonStyle(.plain)
         .disabled(model.busy || model.disconnected)
-        .sheet(item: $editing) { item in
+        .sheet(item: $editing, onDismiss: { model.composerRequest = UUID() }) { item in
             WaitingEditor(item: item, text: item.text)
+        }
+    }
+
+    private var messages: some View {
+        VStack(spacing: 5) {
+            ForEach(model.waiting) { item in
+                HStack(spacing: 8) {
+                    Text(item.deferred == true ? "After this reply" : model.paused ? "On resume" : "Sending")
+                        .foregroundStyle(FlightDeck.accent)
+                    Text(verbatim: item.text).lineLimit(1).help(item.text)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if item.deferred == true {
+                        Button { editing = item } label: { Image(systemName: "pencil") }
+                            .accessibilityLabel("Edit queued message").help("Edit queued message")
+                        Button {
+                            Task {
+                                do { try await model.reviseWaiting(item, text: nil) }
+                                catch { model.error = error.localizedDescription }
+                            }
+                        } label: { Image(systemName: "xmark") }
+                        .accessibilityLabel("Cancel queued message").help("Cancel queued message")
+                    }
+                }
+            }
         }
     }
 }

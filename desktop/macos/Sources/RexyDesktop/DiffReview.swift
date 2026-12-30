@@ -8,29 +8,18 @@ struct DiffReview: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if review.waiting != nil {
+            if review.waiting != nil && model.layout != .workspace {
                 HStack {
                     if !model.paused && !model.disconnected { ProgressView().controlSize(.small) }
-                    let activity = model.layout == .workspace ? model.progress : nil
                     Text(model.disconnected ? "Disconnected" : model.paused ? "Request paused" :
-                         model.stopping ? "Pausing…" : activity ?? "Preparing a proposal for review…")
+                         model.stopping ? "Pausing…" : "Preparing a proposal for review…")
                     Spacer()
-                    if model.layout == .workspace {
-                        Button("Show chat") { model.revealConversation() }
-                        if model.paused {
-                            Button("Resume") { model.resumeGeneration() }
-                        } else if model.generating {
-                            Button("Stop") { model.stopGeneration() }
-                                .accessibilityLabel("Stop generation")
-                                .disabled(model.stopping)
-                        }
-                    }
                 }
                 .padding(12)
                 .foregroundStyle(FlightDeck.working)
             } else if let response = review.responseWithoutEdit {
                 HStack {
-                    Label(response.kind == "assistant" ? "Rexy replied without a new proposal" : "Request interrupted",
+                    Label(response.kind == "assistant" ? "Rexy replied without a new proposal" : response.interruption,
                           systemImage: "bubble.left")
                     Spacer()
                     Button("View in chat") {
@@ -74,12 +63,8 @@ struct DiffReview: View {
     }
 
     @ViewBuilder private var proposalStart: some View {
-        if model.disconnected {
-            Button("Reconnect") { model.reconnect() }
-        } else if model.paused {
-            Button("Resume") { model.resumeGeneration() }
-        } else if model.generating {
-            Text(model.progress ?? "Waiting for a response")
+        if model.disconnected || model.paused || model.generating || model.providerFailure != nil {
+            if model.layout != .workspace { Button("Show chat") { model.revealConversation() } }
         } else if !model.hasProject {
             Menu("Move Chat to Project") { ProjectChoices() }.fixedSize()
         } else if model.localDraft {

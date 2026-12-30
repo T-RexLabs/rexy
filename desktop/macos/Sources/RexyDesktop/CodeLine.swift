@@ -51,6 +51,27 @@ struct CodeLine: View {
 enum TranscriptProse {
     static let spacing: CGFloat = 8
 
+    static func headingLevel(_ line: String) -> Int? {
+        let level = line.prefix { $0 == "#" }.count
+        guard (1...6).contains(level), line.dropFirst(level).first == " ",
+              line.dropFirst(level + 1).contains(where: { !$0.isWhitespace }) else { return nil }
+        return level
+    }
+
+    static func splitHeadings(_ value: String) -> [String] {
+        guard value.contains("\n#") || value.hasPrefix("#") else { return [value] }
+        let lines = value.components(separatedBy: "\n")
+        var parts = [String]()
+        var start = 0
+        for i in lines.indices where headingLevel(lines[i]) != nil {
+            if start < i { parts.append(lines[start..<i].joined(separator: "\n")) }
+            parts.append(lines[i])
+            start = i + 1
+        }
+        if start < lines.count { parts.append(lines[start...].joined(separator: "\n")) }
+        return parts
+    }
+
     static func paragraphs(_ text: String) -> [String] {
         text.replacingOccurrences(of: "\r\n", with: "\n")
             .components(separatedBy: "\n\n")
@@ -176,17 +197,36 @@ struct AssistantText: View {
     var operations: [Event] = []
     var hasReview = false
     var streaming = false
+    var sequence: Int64 = 0
+    var jump: ((ReplyAnchor) -> Void)?
 
     var body: some View {
         let document = streaming
             ? ReplyDocument(text: text, fonts: fonts, project: nil, streaming: true)
             : model.replyCache.document(text, fonts: fonts, project: model.hasProject ? model.root : nil)
-        ReplyBlocks(document: document, fonts: fonts, model: model,
+        if document.offersNavigation, let jump { sections(document, jump: jump) }
+        ReplyBlocks(document: document, fonts: fonts, model: model, sequence: sequence,
                     allowReview: !hasReview && model.proposalIssue == nil)
             .equatable()
         if !document.sources.isEmpty {
             ReplySources(sources: document.sources, operations: operations)
         }
+        if document.offersNavigation, let jump { sections(document, jump: jump) }
+    }
+
+    private func sections(_ document: ReplyDocument, jump: @escaping (ReplyAnchor) -> Void) -> some View {
+        Menu {
+            ForEach(document.headings) { heading in
+                Button { jump(ReplyAnchor(message: sequence, block: heading.id)) } label: {
+                    Text(verbatim: heading.title)
+                }
+            }
+        } label: {
+            Label("Sections", systemImage: "list.bullet.indent")
+        }
+        .font(FlightDeck.TypeScale.secondary)
+        .menuStyle(.borderlessButton).fixedSize().tint(FlightDeck.muted)
+        .help("Jump to a section in this reply")
     }
 
     static func checkLinks(in paragraph: AttributedString, available: Set<URL>) -> AttributedString {
@@ -211,14 +251,13 @@ struct AssistantText: View {
         var result = AttributedString()
         for (index, line) in text.components(separatedBy: "\n").enumerated() {
             if index > 0 { result += AttributedString("\n") }
-            let heading = line.prefix { $0 == "#" }.count
-            let isHeading = (1...6).contains(heading) && line.dropFirst(heading).first == " "
-            var body = isHeading ? String(line.dropFirst(heading + 1)) : line
+            let heading = TranscriptProse.headingLevel(line)
+            var body = heading.map { String(line.dropFirst($0 + 1)) } ?? line
             if body.hasPrefix("- ") || body.hasPrefix("* ") { body = "•  " + body.dropFirst(2) }
             var part = (try? AttributedString(markdown: body,
                 options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(body)
             ReplyLinks.decorate(&part, root: root, projectLinks: projectLinks)
-            if isHeading { part.font = fonts.heading(level: heading) }
+            if let heading { part.font = fonts.heading(level: heading) }
             for run in part.runs where run.inlinePresentationIntent?.contains(.code) == true {
                 let value = String(part[run.range].characters)
                 part[run.range].font = fonts.code
@@ -245,16 +284,23 @@ private struct ReplyBlocks: View, Equatable {
     let document: ReplyDocument
     let fonts: FlightDeck.TypeScale.Conversation
     let model: DesktopModel
+    let sequence: Int64
     let allowReview: Bool
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.document === rhs.document && lhs.model === rhs.model && lhs.allowReview == rhs.allowReview
+        lhs.document === rhs.document && lhs.sequence == rhs.sequence &&
+            lhs.model === rhs.model && lhs.allowReview == rhs.allowReview
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
+        VStack(alignment: .leading, spacing: max(10, fonts.size * 0.8)) {
             ForEach(document.blocks.indices, id: \.self) { i in
                 switch document.blocks[i] {
+                case .heading(let value):
+                    paragraph(value)
+                        .accessibilityAddTraits(.isHeader)
+                        .padding(.top, i == 0 ? 0 : fonts.size)
+                        .id(ReplyAnchor(message: sequence, block: i))
                 case .paragraph(let value): paragraph(value)
                 case .table(let rows): ReplyTable(rows: rows) { paragraph($0) }
                 case .image(let alt, let url): ReplyImage(url: url, alt: alt).id(url)

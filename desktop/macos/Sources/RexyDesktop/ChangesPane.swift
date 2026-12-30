@@ -34,6 +34,9 @@ struct ChangesPane: View {
                     .fixedSize()
                 }
                 Spacer()
+                if model.layout == .workspace {
+                    RequestControls()
+                }
                 if tabs.patch != nil {
                     Button("Back") { tabs.patch = nil }
                 } else {

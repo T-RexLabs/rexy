@@ -51,7 +51,7 @@ extension FlightDeck {
             var lineSpacing: CGFloat { (size / 5).rounded() }
 
             func heading(level: Int) -> Font {
-                .system(size: size + (level == 1 ? 2 : 0), weight: .semibold)
+                .system(size: size + (level == 1 ? 4 : level == 2 ? 3 : 1), weight: .semibold)
             }
         }
     }

@@ -88,6 +88,8 @@ final class DesktopModel: ObservableObject {
     @Published private(set) var paused = false
     @Published private(set) var progress: String?
     @Published private(set) var stopping = false
+    @Published private(set) var steering = false
+    private var generatingReply = false
     var generating: Bool { progress != nil }
     @Published var suggestActions = false
     @Published var options = ComposerOptions()
@@ -158,6 +160,7 @@ final class DesktopModel: ObservableObject {
     @Published var messageLocation: MessageLocation?
     @Published var attachmentSearch: (chat: SidebarChat, id: UUID)?
     @Published var composerRequest = UUID()
+    @Published private(set) var newTurn = UUID()
     @Published var recent: [URL] = [] {
         didSet { historyDefaults.set(recent.map(\.path), forKey: Self.orderKey) }
     }
@@ -923,6 +926,7 @@ final class DesktopModel: ObservableObject {
         error = archiveUnreadable ? "Couldn’t restore local drafts. The saved copy is unchanged." : nil
         progress = nil
         stopping = false
+        generatingReply = false
         paused = false
         replyCache.reset()
         transcript = Transcript()
@@ -972,9 +976,9 @@ final class DesktopModel: ObservableObject {
                     if !page.more { replaying = false }
                     if self?.tokenLimit != page.contextWindowTokens { self?.tokenLimit = page.contextWindowTokens }
                     if !page.more {
+                        self?.generatingReply = page.generatingReply
                         if self?.paused != (page.paused == true) { self?.paused = page.paused == true }
                         if self?.progress != page.progress { self?.progress = page.progress }
-                        if self?.stopping == true && page.progress == nil { self?.stopping = false }
                     }
                     if self?.transcript.cursor != page.through || self?.transcript.draft != page.draft {
                         self?.transcript.receive(page)
@@ -986,6 +990,7 @@ final class DesktopModel: ObservableObject {
                         if !page.more, page.activity?.work == nil, self.transcript.providerFailure != nil {
                             self.progress = nil
                         }
+                        if !page.more, self.stopping && self.progress == nil { self.stopping = false }
                         let previous = self.review.items
                         self.review.receive(page, messages: self.transcript.messages, session: id, on: server)
                         self.observeApplications()
@@ -1227,9 +1232,9 @@ final class DesktopModel: ObservableObject {
         }
     }
 
-    func stopGeneration() {
-        if tabs.appWindow.control != nil { tabs.appWindow.resume() }
+    func pauseGeneration() {
         guard !disconnected, generating, !stopping, let workspace, let sessionID else { return }
+        if tabs.appWindow.control != nil { tabs.appWindow.resume() }
         stopping = true
         Task {
             do {
@@ -1269,7 +1274,38 @@ final class DesktopModel: ObservableObject {
         return try ReviewRequest.prepare(request: discussion.request, feedback: feedback)
     }
 
-    enum Delivery { case message, steer, later }
+    enum Delivery {
+        case message, steer, later
+
+        static func onReturn(generating: Bool, paused: Bool, pausing: Bool) -> Self? {
+            guard !pausing else { return nil }
+            if paused { return .steer }
+            return generating ? .later : .message
+        }
+    }
+
+    private func pauseReply(on server: Workspace, session: String, after cursor: Int64) async throws {
+        let changed = ClientError("The request changed. Your correction is still in the composer.")
+        guard workspace === server, sessionID == session, transcript.cursor == cursor,
+              try await server.interrupt(session) else { throw changed }
+        // The pause flag can precede cancellation of the provider stream.
+        // Wait for the existing event reader to see this run's suspension.
+        let deadline = ContinuousClock.now + .seconds(8)
+        while ContinuousClock.now < deadline {
+            guard workspace === server, sessionID == session, !disconnected else { throw changed }
+            switch SteeringCheckpoint.check(transcript, after: cursor, paused: paused) {
+            case .changed: throw changed
+            case .ready: return
+            case .waiting: break
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        throw ClientError("Rexy couldn’t confirm the pause. Your correction is still in the composer.")
+    }
+
+    var returnAction: Delivery? {
+        Delivery.onReturn(generating: generating, paused: paused, pausing: stopping)
+    }
 
     func send(delivery: Delivery = .message, proposal: Prompt? = nil, revising revision: EditSummary? = nil,
               previous: Discussion? = nil, feedback: String = "", includeDraft: Bool = false) {
@@ -1279,7 +1315,10 @@ final class DesktopModel: ObservableObject {
         case .steer: guard (generating || paused), proposal == nil else { return }
         case .later: guard generating, !paused, proposal == nil else { return }
         }
-        let redirect = paused
+        // Ordinary session.send steers between tool steps, but would let a
+        // streaming model finish the obsolete reply before seeing the correction.
+        let interruptReply = delivery == .steer && !paused && generatingReply && tabs.appWindow.control == nil
+        let redirect = paused || interruptReply
         if localDraft { setupProvider(for: root); return }
         if proposal != nil && !hasProject {
             error = "Move this chat to a project before requesting changes."
@@ -1329,16 +1368,26 @@ final class DesktopModel: ObservableObject {
 
         let original = previous?.messageId ?? revision.flatMap { sourceRequest(for: $0) }
         if tabs.appWindow.control != nil { tabs.appWindow.resume() }
-        messageLocation = nil
+        // Editing or queueing a follow-up must not move a reader to the bottom.
+        if delivery == .message {
+            messageLocation = nil
+            newTurn = UUID()
+        }
         pending = prompt
         sending = true
+        steering = interruptReply
+        let cursor = transcript.cursor
         error = nil
         Task {
             defer {
+                steering = false
                 sending = false
                 if proposal == nil && self.sessionID == sessionID { composerRequest = UUID() }
             }
             do {
+                if interruptReply {
+                    try await pauseReply(on: workspace, session: sessionID, after: cursor)
+                }
                 try await workspace.send(prompt, to: sessionID, propose: proposal != nil, afterCurrent: delivery == .later)
                 if !redirect { progress = progress ?? "Waiting to start" }
                 tabs.rememberPreview(prompt.id, annotations: submitted, revising: original)
@@ -1365,8 +1414,8 @@ final class DesktopModel: ObservableObject {
                 }
                 if redirect {
                     // Admission is durable even if the wake-up fails. Never submit the correction twice.
-                    guard try await workspace.resume(sessionID) else {
-                        error = "Correction saved. Choose Resume to continue."
+                    guard (try? await workspace.resume(sessionID)) == true else {
+                        error = "Correction saved. Check the request status before resuming."
                         return
                     }
                     paused = false

@@ -159,10 +159,10 @@ struct ConversationView: View {
                     if recent > 0 || !model.previous.isEmpty {
                         LazyVStack(alignment: .leading, spacing: 18) {
                             PreviousConversation(fonts: fonts)
-                            messages(rows, in: 0..<recent)
+                            messages(rows, in: 0..<recent, reader: reader)
                         }
                     }
-                    messages(rows, in: recent..<rows.count)
+                    messages(rows, in: recent..<rows.count, reader: reader)
                     if let progress = model.progress {
                         VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
                             if rows.last?.first.kind != "tool" { RexyWordmark() }
@@ -232,7 +232,7 @@ struct ConversationView: View {
                 while retainedRows < count {
                     do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
                     guard !reading, following, model.messageLocation == nil else { return }
-                    retainedRows += 2
+                    retainedRows += 4
                 }
                 if !Task.isCancelled { retainedRows = TranscriptPosition.rowLimit }
             }
@@ -240,10 +240,8 @@ struct ConversationView: View {
                 model.readReplies(in: following && windowState == .key ? model.activeChat : nil)
             }
             .onDisappear { model.readReplies(in: nil) }
-            .onChange(of: model.sending) {
-                if model.sending && !model.paused && model.providerFailure == nil { following = true }
-            }
-            .overlay(alignment: .bottom) {
+            .onChange(of: model.newTurn) { following = true }
+            .overlay(alignment: .bottomTrailing) {
                 if !following {
                     Button {
                         model.messageLocation = nil
@@ -258,7 +256,7 @@ struct ConversationView: View {
                     .buttonStyle(.plain)
                     .help("Jump to latest")
                     .accessibilityLabel("Jump to latest")
-                    .padding(.bottom, 8)
+                    .padding(.trailing, 16).padding(.bottom, 8)
                 }
             }
             .onChange(of: model.sessionID, initial: true) {
@@ -288,14 +286,14 @@ struct ConversationView: View {
         }
     }
 
-    private func messages(_ rows: [ConversationRow], in range: Range<Int>) -> some View {
+    private func messages(_ rows: [ConversationRow], in range: Range<Int>, reader: ScrollViewProxy) -> some View {
         ForEach(range.map { (index: $0, row: rows[$0]) }, id: \.row.id) { index, row in
             VStack(alignment: .leading, spacing: 18) {
                 let request = ConversationRow.reviewRequest(at: index, in: rows)
                 Group {
                     if row.first.kind == "assistant" {
                         let operations = index > 0 ? rows[index - 1].operations : []
-                        reply(row.first, operations: operations, request: request, latest: index == rows.count - 1)
+                        reply(row.first, operations: operations, request: request, latest: index == rows.count - 1, reader: reader)
                     } else if !row.operations.isEmpty {
                         VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
                             RexyWordmark()
@@ -374,12 +372,17 @@ struct ConversationView: View {
         }
     }
 
-    private func reply(_ event: Event, operations: [Event], request: Event?, latest: Bool) -> some View {
+    private func reply(_ event: Event, operations: [Event], request: Event?, latest: Bool, reader: ScrollViewProxy) -> some View {
         VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
             if operations.isEmpty { RexyWordmark().foregroundStyle(FlightDeck.text) }
             AssistantText(text: event.text ?? "", fonts: fonts, operations: operations,
-                          hasReview: request.map { !model.review.linkedEdits(for: $0.sequence).isEmpty } ?? false)
-                .id(model.activeChat)
+                          hasReview: request.map { !model.review.linkedEdits(for: $0.sequence).isEmpty } ?? false,
+                          sequence: event.sequence) { target in
+                following = false
+                model.messageLocation = nil
+                reader.scrollTo(target, anchor: .top)
+            }
+            .id(model.activeChat)
             HStack(spacing: 12) {
                 Button { copyText(event) } label: { Image(systemName: "square.on.square") }
                     .disabled(event.text?.isEmpty != false)
@@ -432,19 +435,32 @@ private struct ConversationComposer: View {
         let bytes = model.outgoingText.utf8.count
         let canSend = !model.editingWebNote && !model.disconnected &&
             !model.stopping && (1...4096).contains(bytes)
+        func deliveryButton(_ action: DesktopModel.Delivery, _ title: String, help: String) -> some View {
+            let primary = action == model.returnAction
+            return Button { model.send(delivery: action) } label: {
+                HStack(spacing: 4) {
+                    Text(title)
+                    if primary { Image(systemName: "return").imageScale(.small).accessibilityHidden(true) }
+                }
+                .fixedSize()
+            }
+            .foregroundStyle(primary ? FlightDeck.accent : FlightDeck.muted)
+            .help(primary ? help + " (Return)" : help)
+            .accessibilityHint(primary ? "Press Return. " + help : help)
+            .disabled(!canSend)
+        }
         return VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
                 if !model.waiting.isEmpty {
-                    ScrollView { WaitingMessages().id(model.activeChat) }
-                        .frame(height: min(3, CGFloat(model.waiting.count)) * 24)
+                    WaitingMessages().id(model.activeChat)
                 }
                 ComposerChips(editingGoal: $model.editingGoal)
                 if !model.review.showingDraft {
                     ComposerAttachments()
                         .disabled(model.editingWebNote)
                 }
-                ConversationField(prompt: model.paused ? "Change direction…" :
-                                  model.generating ? "Steer this request or queue a follow-up…" :
+                ConversationField(prompt: model.paused ? "Steer and resume…" :
+                                  model.generating ? "Queue a follow-up or steer this request…" :
                                   "Ask Rexy or describe a change…",
                                   text: $model.draft)
                     .focused($composing)
@@ -457,15 +473,13 @@ private struct ConversationComposer: View {
                             editor.insertText("\n", replacementRange: editor.selectedRange())
                             return .handled
                         }
-                        if key.phase == .down && canSend && !model.busy {
-                            if model.paused { model.send(delivery: .steer) }
-                            else if model.generating { model.send(delivery: .later) }
-                            else { model.send() }
+                        if key.phase == .down && canSend && !model.busy, let action = model.returnAction {
+                            model.send(delivery: action)
                         }
                         return .handled
                     }
                     .help(model.generating ? "Return to queue after this reply · Steer to change the current request" :
-                          model.paused ? "Return to redirect · Resume without sending the draft" :
+                          model.paused ? "Return to steer and resume · Resume keeps the draft" :
                           "Return to send · Shift Return for a new line")
                     .task(id: model.sessionID) {
                         await Task.yield()
@@ -504,21 +518,18 @@ private struct ConversationComposer: View {
                     if !model.localDraft { ModelMenu() }
                     Spacer(minLength: 0)
                     if model.generating {
-                        if bytes > 0 {
-                            Button("Queue") { model.send(delivery: .later) }
-                                .disabled(!canSend)
-                                .help("Send after this reply (Return)")
-                            Button("Steer") { model.send(delivery: .steer) }
-                                .disabled(!canSend)
-                                .foregroundStyle(FlightDeck.accent)
-                                .help("Change direction at the next safe step. Completed edits stay in place.")
+                        if bytes > 0 && !model.stopping {
+                            deliveryButton(.steer, "Steer", help: "Correct this request at the next safe step. Completed edits stay in place.")
+                            deliveryButton(.later, "Queue", help: "Send after this reply")
                         }
                         Button { model.runCommand(.pause) } label: {
-                            Image(systemName: "stop.fill").frame(width: 30, height: 30)
+                            Image(systemName: "pause.fill").frame(width: 30, height: 30)
                                 .foregroundStyle(FlightDeck.background)
                                 .background(FlightDeck.accent, in: Circle())
                         }
-                        .help("Pause this request").accessibilityLabel("Stop generation")
+                        .help(model.tabs.appWindow.control == nil ? "Pause at the next safe step. Completed edits stay in place." :
+                              "Pause the request and end App Window control. Select controls again to restart it.")
+                        .accessibilityLabel(model.stopping ? "Pausing request" : "Pause request")
                         .disabled(model.stopping)
                     } else if model.localDraft {
                         Button("Connect to send") { model.setupProvider(for: model.root) }
@@ -526,10 +537,7 @@ private struct ConversationComposer: View {
                             .keyboardShortcut(.return, modifiers: .command)
                     } else if model.paused {
                         if bytes > 0 {
-                            Button("Redirect") { model.send(delivery: .steer) }
-                                .foregroundStyle(FlightDeck.accent)
-                                .help("Send this instruction and resume. Completed edits stay in place.")
-                                .disabled(!canSend)
+                            deliveryButton(.steer, "Steer", help: "Send this correction and resume. Completed edits stay in place.")
                         }
                     } else {
                         Button { model.send() } label: {

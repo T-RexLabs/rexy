@@ -68,6 +68,37 @@ final class ConversationExperienceTests: XCTestCase {
         XCTAssertEqual(ChatWork.status(done, failure: false), .finished)
     }
 
+    func testSteeringRequiresANewConfirmedPauseOfTheSameTurn() throws {
+        var transcript = Transcript()
+        transcript.receive(try page("""
+        {"events":[{"kind":"suspended","sequence":1,"reason":"user_paused"}],"through":1,"more":false}
+        """))
+        XCTAssertEqual(SteeringCheckpoint.check(transcript, after: 1, paused: true), .waiting)
+        transcript.receive(try page("""
+        {"events":[{"kind":"suspended","sequence":2,"reason":"user_paused"}],"through":2,"more":false}
+        """))
+        XCTAssertEqual(SteeringCheckpoint.check(transcript, after: 1, paused: false), .waiting)
+        XCTAssertEqual(SteeringCheckpoint.check(transcript, after: 1, paused: true), .ready)
+        transcript.receive(try page("""
+        {"events":[{"kind":"suspended","sequence":3,"reason":"provider_unavailable"}],"through":3,"more":false}
+        """))
+        XCTAssertEqual(SteeringCheckpoint.check(transcript, after: 2, paused: true), .changed)
+        transcript.receive(try page("""
+        {"events":[{"kind":"assistant","sequence":4},{"kind":"user","sequence":5},
+        {"kind":"suspended","sequence":6,"reason":"user_paused"}],"through":6,"more":false}
+        """))
+        XCTAssertEqual(SteeringCheckpoint.check(transcript, after: 3, paused: true), .changed)
+    }
+
+    func testReturnQueuesUntilPausedAndNeverSendsDuringPauseTransition() {
+        typealias Delivery = DesktopModel.Delivery
+        XCTAssertEqual(Delivery.onReturn(generating: false, paused: false, pausing: false), .message)
+        XCTAssertEqual(Delivery.onReturn(generating: true, paused: false, pausing: false), .later)
+        XCTAssertNil(Delivery.onReturn(generating: true, paused: false, pausing: true))
+        XCTAssertNil(Delivery.onReturn(generating: false, paused: true, pausing: true))
+        XCTAssertEqual(Delivery.onReturn(generating: false, paused: true, pausing: false), .steer)
+    }
+
     func testHistoryReflowKeepsFollowingUnlessTheReaderScrolledUp() {
         let bottom = CGRect(x: 0, y: -300, width: 400, height: 900)
         let reflow = CGRect(x: 0, y: -120, width: 400, height: 1300)
@@ -97,14 +128,18 @@ final class ConversationExperienceTests: XCTestCase {
         {"events":[],"through":1,"more":false,"activity":{"work":{"step":"waiting_for_model"}}}
         """)
         XCTAssertEqual(waiting.progress, "Waiting for a response")
+        XCTAssertTrue(waiting.generatingReply)
         let working = try page("""
         {"events":[],"through":1,"more":false,"activity":{"work":{"step":"tool","name":"workspace.search"}}}
         """)
         XCTAssertEqual(working.progress, "Searching the project")
+        XCTAssertFalse(working.generatingReply)
+        XCTAssertTrue(try page(#"{"through":2,"more":false,"events":[],"draft":"partial"}"#).generatingReply)
         let paused = try page("""
         {"events":[],"through":1,"more":false,"paused":true,"draft":"partial","conversation":{"waiting":1}}
         """)
         XCTAssertNil(paused.progress)
+        XCTAssertFalse(paused.generatingReply)
         let idle = try page("""
         {"events":[],"through":1,"more":false,"activity":{"records":[]},"conversation":{"waiting":0}}
         """)

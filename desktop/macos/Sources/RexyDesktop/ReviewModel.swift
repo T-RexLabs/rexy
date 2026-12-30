@@ -211,7 +211,13 @@ final class ReviewModel {
         }
         guard !page.more else { return }
         if let waiting, let source = messages.first(where: { $0.messageId == waiting }),
-           let response = messages.first(where: { $0.sequence > source.sequence && ["assistant", "suspended"].contains($0.kind) }) {
+           let response = messages.first(where: { event in
+               guard event.sequence > source.sequence else { return false }
+               // A temporary suspension still belongs to the pending proposal.
+               if event.kind == "assistant" { return true }
+               return event.kind == "suspended" && event.reason != "user_paused" &&
+                   event.reason != "provider_retry_scheduled"
+           }) {
             self.waiting = nil
             responseWithoutEdit = response
         }

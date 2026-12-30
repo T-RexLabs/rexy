@@ -444,6 +444,22 @@ final class WorkspaceTabsTests: XCTestCase {
     @MainActor
     private func exerciseDecisions(_ server: Workspace, project: URL, file: URL) async throws {
         let review = ReviewModel()
+        review.requested("paused", revising: nil)
+        let interrupted = try JSONDecoder().decode(EventPage.self, from: Data("""
+        {"mode":"review","events":[{"kind":"user","sequence":1,"messageId":"paused"},
+        {"kind":"suspended","sequence":2,"reason":"user_paused"}],"through":2,"more":false,"paused":true}
+        """.utf8))
+        review.receive(interrupted, messages: interrupted.events, session: "test", on: server)
+        XCTAssertEqual(review.waiting, "paused")
+        XCTAssertNil(review.responseWithoutEdit)
+        let resumed = try JSONDecoder().decode(EventPage.self, from: Data("""
+        {"mode":"review","events":[{"kind":"suspended","sequence":3,"reason":"provider_retry_scheduled"},
+        {"kind":"assistant","sequence":4,"text":"Which heading?"}],"through":4,"more":false}
+        """.utf8))
+        review.receive(resumed, messages: interrupted.events + resumed.events, session: "test", on: server)
+        XCTAssertEqual(review.responseWithoutEdit?.sequence, 4)
+        XCTAssertNil(review.waiting)
+
         review.requested("test", revising: nil)
         let page = try JSONDecoder().decode(EventPage.self, from: Data("""
         {"mode":"review","events":[{"kind":"assistant","sequence":1},

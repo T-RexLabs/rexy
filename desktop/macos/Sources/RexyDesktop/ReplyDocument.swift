@@ -1,11 +1,22 @@
 import RexyClient
 import SwiftUI
 
+struct ReplyAnchor: Hashable {
+    let message: Int64
+    let block: Int
+}
+
 /// A snapshot of formatting only. File availability, review decisions, loaded
 /// images and the open session remain live in their respective views.
 @MainActor
 final class ReplyDocument {
+    struct Heading: Identifiable {
+        let id: Int
+        let title: String
+    }
+
     enum Block {
+        case heading(String)
         case paragraph(String)
         case list([TranscriptProse.ListItem])
         case table([[String]])
@@ -17,12 +28,16 @@ final class ReplyDocument {
     }
 
     private(set) var blocks = [Block]()
+    private(set) var headings = [Heading]()
+    var offersNavigation: Bool { headings.count >= 3 && longReply }
+    private let longReply: Bool
     private(set) var sources = [ReplyLinks.Source]()
     private(set) var formatted = [String: AttributedString]()
     let project: URL?
 
     init(text: String, fonts: FlightDeck.TypeScale.Conversation, project: URL?, streaming: Bool = false) {
         self.project = project
+        longReply = !streaming && text.utf8.count >= 900
         let sections = text.components(separatedBy: "```")
         var seen = Set<URL>()
         func prepare(_ value: String) {
@@ -41,12 +56,20 @@ final class ReplyDocument {
                 for block in TranscriptProse.blocks(section) {
                     switch block {
                     case .text(let value):
-                        if let items = TranscriptProse.list(value) {
-                            for item in items { prepare(item.text) }
-                            blocks.append(.list(items))
-                        } else {
-                            prepare(value)
-                            blocks.append(.paragraph(value))
+                        // A Markdown heading can directly precede text without a blank line.
+                        for part in TranscriptProse.splitHeadings(value) {
+                            if TranscriptProse.headingLevel(part) != nil {
+                                prepare(part)
+                                let title = formatted[part].map { String($0.characters) } ?? part
+                                headings.append(Heading(id: blocks.count, title: title))
+                                blocks.append(.heading(part))
+                            } else if let items = TranscriptProse.list(part) {
+                                for item in items { prepare(item.text) }
+                                blocks.append(.list(items))
+                            } else {
+                                prepare(part)
+                                blocks.append(.paragraph(part))
+                            }
                         }
                     case .table(let rows):
                         for row in rows { for cell in row { prepare(cell) } }

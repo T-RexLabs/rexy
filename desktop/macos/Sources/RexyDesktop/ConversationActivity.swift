@@ -2,6 +2,13 @@ import RexyClient
 import SwiftUI
 
 extension EventPage {
+    var generatingReply: Bool {
+        guard !more, paused != true, activity?.summarizing != true else { return false }
+        let step = activity?.work?.step
+        if step == "tool" { return false }
+        return draft != nil || step == "writing_reply" || step == "waiting_for_model"
+    }
+
     var progress: String? {
         guard !more, paused != true else { return nil }
         if activity?.summarizing == true { return "Summarizing conversation" }
@@ -26,6 +33,19 @@ extension EventPage {
             }
         default: return "Preparing a response"
         }
+    }
+}
+
+enum SteeringCheckpoint {
+    case waiting, ready, changed
+
+    static func check(_ transcript: Transcript, after cursor: Int64, paused: Bool) -> Self {
+        // Never resume a newer turn or retry a provider failure as a correction.
+        let recent = transcript.messages.reversed().prefix { $0.sequence > cursor }
+        if recent.contains(where: { $0.kind == "user" || $0.kind == "assistant" }) { return .changed }
+        guard let last = recent.first, last.kind == "suspended" else { return .waiting }
+        guard last.reason == "user_paused" else { return .changed }
+        return paused ? .ready : .waiting
     }
 }
 
@@ -147,15 +167,57 @@ struct ActivityRow: View {
     }
 }
 
+/// Expanded Changes has no composer. Keep recovery available even when the
+/// diff arrives before the provider finishes, or the reader opens Summary.
+struct RequestControls: View {
+    @EnvironmentObject private var model: DesktopModel
+
+    var body: some View {
+        if model.disconnected || model.paused || model.generating || model.providerFailure != nil {
+            HStack(spacing: 10) {
+                if model.steering {
+                    Text("Steering…")
+                } else if model.disconnected {
+                    Text("Disconnected")
+                    Button("Reconnect") { model.runCommand(.reconnect) }
+                } else if let failure = model.providerFailure {
+                    Text(failure.interruption)
+                    if !failure.needsProviderSignIn {
+                        Button("Retry") { model.runCommand(.retry) }
+                    }
+                } else if model.paused {
+                    Label("Paused", systemImage: "pause.circle")
+                    Button("Resume") { model.runCommand(.resume) }
+                        .help("Resume without sending the draft")
+                } else if model.stopping {
+                    Text("Pausing…")
+                } else if let progress = model.progress {
+                    Text(progress)
+                    Button("Pause") { model.runCommand(.pause) }
+                        .accessibilityLabel("Pause request")
+                }
+                Button("Show chat") { model.revealConversation() }
+            }
+            .disabled(model.busy)
+            .lineLimit(1)
+            .font(FlightDeck.TypeScale.secondary)
+            .foregroundStyle(FlightDeck.muted)
+        }
+    }
+}
+
 struct RequestRecovery: View {
     @EnvironmentObject private var model: DesktopModel
 
     var body: some View {
-        if model.paused || model.providerFailure != nil || model.disconnected {
+        if model.steering && !model.disconnected {
+            Label("Steering…", systemImage: "arrow.turn.down.right")
+                .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
+        } else if model.paused || model.providerFailure != nil || model.disconnected {
             VStack(alignment: .leading, spacing: 7) {
                 if let issue = model.connectionIssue {
                     HStack {
-                        Text("Disconnected").help(issue)
+                        Text("Disconnected").help(issue).accessibilityHint(issue)
                         Spacer()
                         Button("Reconnect") { model.runCommand(.reconnect) }
                     }
@@ -178,7 +240,7 @@ struct RequestRecovery: View {
                     }
                 } else {
                     HStack {
-                        Label("Request paused", systemImage: "pause.circle")
+                        Label("Paused", systemImage: "pause.circle").foregroundStyle(FlightDeck.text)
                         Spacer()
                         Button("Resume") { model.runCommand(.resume) }
                             .help("Resume the paused request without sending the draft")
@@ -188,8 +250,10 @@ struct RequestRecovery: View {
                    let applied = model.review.linkedEdits(for: request.sequence).first(where: { $0.state == .applied }) {
                     Button("View applied changes") { model.showEdits(applied) }
                 }
-                if !model.draft.isEmpty || !model.annotations.isEmpty {
-                    Text(model.paused ? "Resume keeps your draft. Redirect sends it." : "Your draft stays unsent.").foregroundStyle(FlightDeck.muted)
+                if model.paused && model.draft.isEmpty && model.annotations.isEmpty {
+                    Text("Resume or type a correction to steer this request.").foregroundStyle(FlightDeck.muted)
+                } else if !model.draft.isEmpty || !model.annotations.isEmpty {
+                    Text(model.paused ? "Resume keeps your draft. Steer sends it and resumes." : "Your draft stays unsent.").foregroundStyle(FlightDeck.muted)
                 }
             }
             .font(FlightDeck.TypeScale.interface)

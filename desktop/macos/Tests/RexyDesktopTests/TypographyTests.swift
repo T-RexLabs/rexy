@@ -17,6 +17,35 @@ final class TypographyTests: XCTestCase {
         XCTAssertEqual(compact.code, Scale.code)
     }
 
+    @MainActor
+    func testGuideNavigationUsesRealHeadingsAndSkipsFencedText() {
+        let guide = """
+        Intro
+        ## 1. **Build**
+        Do this first.
+        - part one
+        - part two
+
+        ```python
+        # A comment
+        ```
+
+        ### Run
+        Again
+        ### Run
+        """
+        let fonts = FlightDeck.TypeScale.Conversation(size: 14)
+        let long = guide + "\n" + String(repeating: "A", count: 950)
+        let reply = ReplyDocument(text: long, fonts: fonts, project: nil)
+        XCTAssertTrue(reply.offersNavigation)
+        XCTAssertEqual(reply.headings.map(\.title), ["1. Build", "Run", "Run"])
+        XCTAssertEqual(reply.headings.map(\.id), [1, 4, 6])
+        XCTAssertNotNil(reply.formatted["Do this first.\n- part one\n- part two"])
+        XCTAssertFalse(ReplyDocument(text: guide, fonts: fonts, project: nil).offersNavigation)
+        XCTAssertFalse(ReplyDocument(text: long, fonts: fonts, project: nil, streaming: true).offersNavigation)
+        XCTAssertEqual(TranscriptProse.splitHeadings("###no\n####### still body"), ["###no\n####### still body"])
+    }
+
     func testReplyParagraphsPreserveHardBreaksAndIndentation() {
         let text = "\n# Preview\r\n\r\n\r\nOpen `site.css`\n  on line 2.\n\n"
         XCTAssertEqual(TranscriptProse.paragraphs(text), ["# Preview", "Open `site.css`\n  on line 2."])
@@ -76,8 +105,8 @@ final class TypographyTests: XCTestCase {
             let title = try XCTUnwrap(text.range(of: "Preview"))
             let subtitle = try XCTUnwrap(text.range(of: "Changes"))
             let code = try XCTUnwrap(text.range(of: "site.css"))
-            XCTAssertEqual(text[title].font, Font.system(size: size + 2, weight: .semibold))
-            XCTAssertEqual(text[subtitle].font, Font.system(size: size, weight: .semibold))
+            XCTAssertEqual(text[title].font, Font.system(size: size + 4, weight: .semibold))
+            XCTAssertEqual(text[subtitle].font, Font.system(size: size + 3, weight: .semibold))
             XCTAssertEqual(text[code].font, Font.system(size: max(12, size - 2), design: .monospaced))
             XCTAssertEqual(text[code].link?.scheme, "rexy-file")
         }

@@ -70,7 +70,7 @@ struct ModelMenu: View {
         .accessibilityLabel(title)
         .menuIndicator(.visible)
         .frame(maxWidth: 168, alignment: .leading)
-        .fixedSize(horizontal: true, vertical: true)
+        .fixedSize(horizontal: false, vertical: true)
         .disabled(model.busy || model.generating || model.paused || !model.waiting.isEmpty)
         .help(title + " · Choose a model or connect a provider")
         .confirmationDialog("Switch provider for this conversation?", isPresented: Binding(
