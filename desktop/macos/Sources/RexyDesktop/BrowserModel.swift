@@ -120,6 +120,23 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     private(set) var hover: SurfaceSelection?
     private(set) var hoverAppearance: WebAppearance?
     var noteEditor: WebNoteDraft?
+    @ObservationIgnored private var dismissedNote: WebNoteDraft?
+
+    func dismissNote() {
+        if let noteEditor, noteEditor.value != noteEditor.initial { dismissedNote = noteEditor }
+        noteEditor = nil
+    }
+
+    func openNote(_ pin: Annotation, editingText: Bool) {
+        let next = WebNoteDraft(pin, editingText: editingText)
+        if let old = dismissedNote, old.editingText == editingText, old.initial == next.initial,
+           old.pin.surfaceID == pin.surfaceID, let target = pin.selection, old.proposal(for: target) != nil {
+            next.value = old.value
+            dismissedNote = nil
+        }
+        noteEditor = next
+    }
+
     var reselection: Reselection?
     var reselecting: UUID? { reselection?.note }
     @ObservationIgnored var targetsChanged: ((Set<Int>, CGSize) -> Void)?
@@ -427,6 +444,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     }
 
     func invalidateSurface() {
+        dismissedNote = nil
         noteEditor = nil
         inspecting = false
         cancelLookup()

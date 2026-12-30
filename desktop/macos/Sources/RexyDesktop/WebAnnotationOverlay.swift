@@ -83,7 +83,7 @@ struct WebAnnotationOverlay: View {
         ZStack(alignment: .topLeading) {
             if let editor = browser.noteEditor, let selected {
                 Color.clear.contentShape(Rectangle()).onTapGesture {
-                    if editor.value == editor.initial { browser.noteEditor = nil }
+                    browser.dismissNote()
                 }
                 positioned(selected, appearance: browser.layout?.appearance, editing: true) {
                     WebNoteEditor(browser: browser, editor: editor, target: selected)

@@ -1093,7 +1093,18 @@ extension WorkspaceTabsTests {
         try await waitFor { browser.history.current?.tag == "a" }
         XCTAssertNil(editor.proposal(for: try XCTUnwrap(browser.history.current)))
         browser.noteEditor = editor
+        browser.dismissNote()
+        XCTAssertNil(browser.noteEditor)
+        browser.openNote(pin, editingText: false)
+        XCTAssertEqual(browser.noteEditor?.value, "")
+        browser.openNote(pin, editingText: true)
+        XCTAssertEqual(browser.noteEditor?.value, "Revised title")
+        browser.dismissNote()
         browser.picking = false
+        XCTAssertNil(browser.noteEditor)
+        browser.openNote(pin, editingText: true)
+        XCTAssertNotEqual(browser.noteEditor?.value, "Revised title")
+        browser.noteEditor = nil
         XCTAssertNil(browser.noteEditor)
     }
 

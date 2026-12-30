@@ -7,6 +7,19 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate {
     weak var model: DesktopModel?
     var presentAlert: @MainActor (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
 
+    private var outsideClick: Any?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        outsideClick = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) {
+            SheetCancellation.handle($0)
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let outsideClick { NSEvent.removeMonitor(outsideClick) }
+        outsideClick = nil
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let model else { return .terminateNow }
         return model.prepareToQuit(present: presentAlert) ? .terminateNow : .terminateCancel

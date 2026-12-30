@@ -23,7 +23,7 @@ extension DesktopModel {
         if tabs.active.id != tab.id { tabs.select(tab) }
         browser.cancelLookup()
         browser.history.record(value)
-        browser.noteEditor = WebNoteDraft(pin, editingText: text)
+        browser.openNote(pin, editingText: text)
     }
 }
 
