@@ -423,3 +423,42 @@ extension Workspace {
         return try await connection.call("desktop.checkbox_v1", request)
     }
 }
+
+
+extension Workspace {
+    public enum ControlReply: String, Sendable { case claim, verified, cancel, stale, uncertain }
+    public struct ControlReceipt: Decodable, Sendable {
+        public let active: Bool
+        public let action: String?
+        public let index: Int?
+        public let remaining: Int?
+    }
+
+    public func requestControls(_ prompt: Prompt, roles: [ControlRole], in session: String) async throws {
+        struct Input: Encodable {
+            let session: String
+            let message_id: String
+            let text: String
+            let roles: [ControlRole]
+        }
+        guard ready.contains(session), prompt.images.isEmpty, (1...5).contains(roles.count) else {
+            throw ClientError("Open a conversation and select up to five controls.")
+        }
+        let receipt: Admission = try await connection.call("desktop.send_controls_v1",
+            Input(session: session, message_id: prompt.id, text: prompt.text, roles: roles))
+        guard receipt.messageId == prompt.id else { throw ClientError("Couldn’t confirm the request.") }
+    }
+
+    public func control(_ step: ControlReply, in session: String, message: String,
+                        action: String?, index: Int) async throws -> ControlReceipt {
+        struct Reply: Encodable {
+            let session: String
+            let message_id: String
+            let action: String?
+            let index: Int
+            let step: String
+        }
+        return try await connection.call("desktop.control_v1",
+            Reply(session: session, message_id: message, action: action, index: index, step: step.rawValue))
+    }
+}

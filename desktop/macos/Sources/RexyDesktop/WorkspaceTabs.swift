@@ -359,7 +359,7 @@ final class WorkspaceTabs {
     func select(_ tab: WorkspaceTab) {
         guard items.contains(where: { $0.id == tab.id }) else { return }
         if case .app = active.content, active.id != tab.id {
-            if appWindow.inspectingCheckboxes { appWindow.resume() }
+            if appWindow.inspectingControls { appWindow.resume() }
             if appWindow.active && appWindow.frame == nil { appWindow.stop() }
         }
         cancelLookup()

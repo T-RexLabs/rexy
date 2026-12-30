@@ -1,30 +1,40 @@
 # Computer use in Rexy Desktop
 
-[App Window](README.md#annotate-a-running-mac-app) supports local inspection and one model-requested checkbox state per approval. The provider cannot choose a window, specify coordinates, type, click other controls or request a screenshot through this tool.
+[App Window](README.md#annotate-a-running-mac-app) supports a single ordered plan of up to five changes to controls that the user selects in one window. The provider cannot choose a window, specify coordinates, send keystrokes or request screenshots through this tool.
 
 ## Current behavior
 
-**Inspect** freezes a frame for 30 seconds. Rexy matches the capture, process instance and geometry to one Accessibility window before and after the read. The overlay contains up to 32 checkboxes, their bounds, binary states and press support. The original window and control references stay local for identity checks. Secure fields and overlapping checkboxes cannot be selected.
+**Inspect** freezes a frame for 30 seconds. Rexy matches the capture, process instance and geometry to one Accessibility window before and after the read. The overlay contains up to 32 checkboxes, writable text fields or vertical scrollbars. The original window and control references stay local. Secure fields and overlapping targets are excluded.
 
-**Ask Rexy** sends the user's instruction and selected state as a separate message in the current chat. Normal conversation history and provider settings apply. The private desktop connection enables the versioned request only for a live provider. The worker checks the owner message and model turn before publishing the proposal in the session event page. It waits on a channel without holding a lock or database transaction. A request expires after at most 60 seconds.
+**Ask Rexy** sends the instruction and numbered selection to the current chat. The provider sees roles, checkbox and scroll states. The host compares a local digest of each selected field at request time with the value before dispatch. The original text never enters the plan. Proposed replacement text is part of normal conversation and tool history.
 
-**Allow once** claims that exact action. Rexy resolves the selected control again, compares its identity, bounds, state and available action and presses at most once. If the requested state is already present, it only reads. After dispatch, Rexy can repeat the read but never repeats the press. The provider receives the verified checkbox state or a failure or uncertainty result. It cannot infer the contents of the filtered list from this observation.
+The Swift host owns inspection, approval, pause and readback. The Rust worker checks the owner message and model turn, validates the selected roles and publishes a proposal in the session event page. It waits on a channel without holding a lock or database transaction. Each step needs one claim in order. The worker accepts one result per claim. Grants expire within 60 seconds and do not survive restart.
 
-**Stop** and **Take over** release the grant and resume the preview. Stop Sharing also ends the preview. Closing the tab, switching conversations or losing the connection cancels the local task. A press that already reached the app cannot be recalled. Resume requires fresh inspection and approval. The server stores the normal conversation and tool history. Grants and control identities are transient.
+**Allow once** or **Allow N steps** authorizes only the displayed plan. Each target can occur once. Rexy checks its identity, bounds, role, state and available action again before writing. It skips a write if the value already matches. It verifies the new state by reading it back. For normalized vertical scrollbars the tolerance is less than half a percentage point. A field change replaces the entire value without pressing Return. An app can still react to a change immediately.
+
+**Pause** lets an in-flight step finish. **Resume** checks the next target again without replay. **Stop** and **Take over** release the grant and resume the preview. Stop Sharing also ends the preview. Closing the tab, switching conversations or losing the connection cancels the local task. A write that already reached the app cannot be recalled. If an outcome is uncertain, check the window. To continue after cancellation or a changed target, inspect and approve the remaining work again.
 
 ## Reproduce the checks
 
 Run `bash desktop/macos/Fixtures/test-filter.sh` on macOS. The fixture supplies its own geometry, uses real Accessibility controls and records its result list and independent press count. The native check skips if the test host lacks Accessibility. It does not open the system picker or change permissions.
 
-With a signed-in Rexy ChatGPT account, opt into two live requests in isolated history. Set `REXY_CHECKBOX_PROJECT=1` to repeat in a temporary project. The preview uses the fixture's own rendered view.
+With a signed-in Rexy ChatGPT account, opt into live requests in isolated history. Set `REXY_CHECKBOX_PROJECT=1` to repeat in a temporary project. The preview uses the fixture's own rendered view.
 
 ```sh
 cargo build -p rexy-server
-REXY_TEST_SERVER="$PWD/target/debug/rexy-server" REXY_LIVE_CHECKBOX=1 \
-  bash desktop/macos/Fixtures/test-filter.sh --filter WindowInspectionTests.testLiveDesktopCheckbox
+REXY_TEST_SERVER="$PWD/target/debug/rexy-server" REXY_LIVE_CHECKBOX=1 REXY_LIVE_CONTROLS=1 \
+  bash desktop/macos/Fixtures/test-filter.sh --filter WindowInspectionTests.testLiveDesktop
 ```
 
 On macOS 27.2.1, the first live standalone request with ChatGPT (gpt-6.3-astra) changed the filter from off to on. The fixture reported Oak and Spruce, with one press. Switching tabs while the reverse action awaited approval left the count at one. A separate desktop build reproduced the forward action using the visible controls. The saved model inputs omitted the fixture label, secure value, application name, result list and image data. A repeat run exposed a refusal based on the workspace Plan setting. After the server described checkbox approval independently of file access, both Chats and a read-only project passed the forward and cancellation checks. The project run also preserved an unsent chat draft. The system capture picker, permission revocation and arbitrary third-party apps were outside these checks.
+
+## Multi-step evaluation
+
+The native AppKit fixture exposed a writable scrollbar with no minimum or maximum attributes. The first inspection missed it. With support for normalized values and absent bounds, the independent clip view reached the last row at 100%. A repeat lookup also showed that the system can briefly omit a live window. Rexy repeats a missing metadata read once. A changed owner or frame fails immediately.
+
+In the isolated desktop build, ChatGPT (gpt-6.3-astra) proposed Cedar and 50%. Pausing after the first step left Cedar in the field and the scrollbar at 0%. Resume moved it to 50%. The original window exposed both values through Accessibility. The password field was never offered. The fixture supplied its own frames in place of the system picker.
+
+In Chats and a read-only project the live walkthrough also exercised 100% and a manual field change during pause. Resume preserved the manual edit. The initial result omitted the verified count, so the model could not tell which step finished. The revised result identified the first step as verified. A fresh request for the remaining field succeeded without another checkbox press.
 
 ## First user journey
 

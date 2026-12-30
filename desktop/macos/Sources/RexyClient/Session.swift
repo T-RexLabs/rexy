@@ -54,7 +54,21 @@ public struct Event: Decodable, Identifiable, Sendable {
     }
 }
 
+public enum ControlRole: String, Codable, Sendable {
+    case checkbox, text, scroll
+}
+
 public struct EventPage: Decodable, Sendable {
+    public struct WindowPlan: Decodable, Sendable, Equatable {
+        public struct Step: Decodable, Sendable, Equatable {
+            public let target: Int
+            public let value: String
+        }
+        public let message: String
+        public let action: String
+        public let steps: [Step]
+    }
+    public let windowPlan: WindowPlan?
     public struct Checkbox: Decodable, Sendable {
         public let message: String
         public let action: String

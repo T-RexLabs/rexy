@@ -1173,30 +1173,38 @@ final class DesktopModel: ObservableObject {
         }
     }
 
-    var canRequestCheckbox: Bool {
+    var canRequestControls: Bool {
         !offline && !localDraft && !disconnected && !busy && !generating && !paused && !stopping
             && catalog != nil && sessionID != nil && !tabs.hasUnfinishedNote
     }
 
-    func requestCheckbox(_ text: String) {
+    func requestControls(_ text: String) {
         let window = tabs.appWindow
-        guard canRequestCheckbox, let workspace, let sessionID, window.control == nil,
-              let box = window.selectedBox, box.canPress, box.target != nil,
+        guard canRequestControls, let workspace, let sessionID, window.control == nil,
+              !window.selectedItems.isEmpty, window.selectedItems.allSatisfy({ $0.available && $0.target != nil }),
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        let state = box.checked ? "on" : "off"
-        guard let prompt = try? Prompt("\(text)\n\nApp Window · Selected checkbox is \(state).") else {
+        let items = window.selectedItems
+        let selection = items.enumerated().map { "\($0.offset + 1). \($0.element.summary)" }.joined(separator: "\n")
+        guard let prompt = try? Prompt("\(text)\n\nApp Window\n\(selection)") else {
             window.issue = "Shorten the request and try again."
             return
         }
-        let request = CheckboxRequest(workspace: workspace, session: sessionID, prompt: prompt, box: box,
-                                      surface: window.surfaceID)
+        let request = WindowControlRequest(workspace: workspace, session: sessionID, prompt: prompt, items: items,
+                                           surface: window.surfaceID)
         window.begin(request)
         sending = true
         Task {
             defer { sending = false }
             do {
+                for item in items where item.role == .text {
+                    guard window.control === request else { return }
+                    guard let digest = await MacControl.fingerprint(item) else {
+                        throw ClientError("Cannot verify this field. Inspect again.")
+                    }
+                    request.fingerprints[item.id] = digest
+                }
                 guard window.control === request else { return }
-                try await workspace.requestCheckbox(prompt, in: sessionID)
+                try await workspace.requestControls(prompt, roles: items.map(\.role), in: sessionID)
                 guard window.control === request else { request.cancel(); return }
                 progress = progress ?? "Waiting for Rexy"
             } catch {

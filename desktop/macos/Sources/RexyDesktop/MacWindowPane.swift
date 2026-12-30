@@ -46,9 +46,8 @@ struct MacWindowPane: View {
             }
         }
         .onChange(of: window.surfaceID) { instruction = "" }
-        .onChange(of: window.selectedBox?.id) { instruction = "" }
         .onDisappear {
-            if window.inspectingCheckboxes { window.resume() }
+            if window.inspectingControls { window.resume() }
             if window.active && window.frame == nil { window.stop() }
         }
     }
@@ -60,11 +59,11 @@ struct MacWindowPane: View {
                     .font(.system(size: 42, weight: .light))
                     .foregroundStyle(FlightDeck.accent)
                 Text("App Window").font(FlightDeck.TypeScale.title)
-                Text("Choose a window to annotate or inspect. Select a checkbox to ask Rexy to change it.")
+                Text("Choose a window to annotate or inspect. Select checkboxes, text fields or scroll bars to ask Rexy for changes.")
                     .multilineTextAlignment(.center)
                 Button("Choose Window…") { window.choose() }
                     .buttonStyle(.borderedProminent).controlSize(.large)
-                Text("The preview stays on this Mac. You review each checkbox change before it runs.")
+                Text("The preview stays on this Mac. You review the proposed steps before they run.")
                     .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
                     .multilineTextAlignment(.center)
                 Divider()
@@ -111,7 +110,7 @@ struct MacWindowPane: View {
             }
             .buttonStyle(.plain)
             .help("Stop sharing and choose another window")
-            if window.inspectingCheckboxes {
+            if window.inspectingControls {
                 Spacer()
                 Label(window.control == nil ? "Inspect" : "Control", systemImage: "eye")
                     .foregroundStyle(FlightDeck.working)
@@ -123,14 +122,14 @@ struct MacWindowPane: View {
                 .buttonStyle(.plain).help("Show original app")
                 Spacer(minLength: 0)
                 if !window.frozen {
-                    Button { window.inspectCheckboxes() } label: {
+                    Button { window.inspectControls() } label: {
                         ViewThatFits(in: .horizontal) {
                             Label("Inspect", systemImage: "viewfinder").fixedSize()
                             Image(systemName: "viewfinder")
                         }
                     }
-                    .accessibilityLabel("Inspect checkboxes")
-                    .help("Inspect checkboxes on this Mac without changing them")
+                    .accessibilityLabel("Inspect controls")
+                    .help("Inspect controls on this Mac without changing them")
                 }
                 Button(window.frozen ? "Resume" : "Freeze",
                        systemImage: window.frozen ? "play.fill" : "pause.fill") {
@@ -152,10 +151,11 @@ struct MacWindowPane: View {
             ZStack {
                 WindowPixels(window: window)
                 if let observation = window.observation {
-                    ForEach(observation.boxes) { box in
+                    ForEach(window.control == nil ? observation.items : window.selectedItems) { box in
                         let rect = box.scaled(from: geometry.screen.size, to: size)
-                        let selected = window.selectedBox?.id == box.id
-                        Button { window.selectCheckbox(box.id) } label: {
+                        let number = window.selectedItems.firstIndex { $0.id == box.id }
+                        let selected = number != nil
+                        Button { window.selectControl(box.id) } label: {
                             RoundedRectangle(cornerRadius: 4)
                                 .fill(FlightDeck.accent.opacity(selected ? 0.26 : 0.08))
                                 .overlay(RoundedRectangle(cornerRadius: 4)
@@ -163,8 +163,20 @@ struct MacWindowPane: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .disabled(window.control != nil)
+                        .overlay(alignment: .topLeading) {
+                            if let number {
+                                Text(String(number + 1)).font(FlightDeck.TypeScale.caption)
+                                    .padding(.horizontal, 5).padding(.vertical, 2)
+                                    .foregroundStyle(FlightDeck.background)
+                                    .background(FlightDeck.accent, in: Circle())
+                                    .offset(x: -6, y: -8)
+                                    .accessibilityHidden(true)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                        .disabled(window.control != nil || !box.available)
                         .accessibilityLabel(box.summary)
+                        .accessibilityValue(number.map { "Target \($0 + 1)" } ?? "")
                         .accessibilityAddTraits(selected ? .isSelected : [])
                         .frame(width: rect.width, height: rect.height)
                         .position(x: rect.midX, y: rect.midY)
@@ -182,33 +194,39 @@ struct MacWindowPane: View {
         .background(FlightDeck.background)
     }
 
-    @ViewBuilder private var checkboxPanel: some View {
+    private var selectionSummary: String {
+        if window.selectedItems.isEmpty { return "Select up to five highlighted controls." }
+        return window.selectedItems.enumerated().map { "\($0.offset + 1)  \($0.element.summary)" }.joined(separator: "   ")
+    }
+
+    @ViewBuilder private var controlPanel: some View {
         if let request = window.control {
-            HStack {
-                if request.proposal == nil || request.executing {
+            if let plan = request.proposal {
+                WindowPlanReview(window: window, request: request, plan: plan)
+            } else {
+                HStack {
                     ProgressView().controlSize(.small)
-                }
-                Text(request.status).fixedSize(horizontal: false, vertical: true)
-                Spacer()
-                if request.proposal != nil && !request.executing {
-                    Button("Take over") { window.resume() }
-                    Button("Allow once") { window.approveCheckbox() }.buttonStyle(.borderedProminent)
+                    Text(request.status)
+                    Spacer()
                 }
             }
-        } else if let box = window.selectedBox, box.canPress {
+        } else if !window.selectedItems.isEmpty {
             if model.offline || model.localDraft {
                 Text("Connect a provider to request a change.").foregroundStyle(FlightDeck.muted)
             } else {
                 HStack {
                     TextField("What should Rexy do?", text: $instruction)
                         .focused($enteringInstruction)
-                        .onAppear { enteringInstruction = true }
-                        .onSubmit { model.requestCheckbox(instruction) }
-                    Button("Ask Rexy") { model.requestCheckbox(instruction) }
-                        .disabled(!model.canRequestCheckbox || instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .task {
+                            await Task.yield()
+                            enteringInstruction = true
+                        }
+                        .onSubmit { model.requestControls(instruction) }
+                    Button("Ask Rexy") { model.requestControls(instruction) }
+                        .disabled(!model.canRequestControls || instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 let provider = model.provider?.name ?? model.catalog?.choices.current ?? "your provider"
-                Text("Shares your request and checkbox state with \(provider) in “\(model.title)”.")
+                Text("Sends your request and control details to \(provider) in “\(model.title)”. Existing field text stays on this Mac.")
                     .foregroundStyle(FlightDeck.muted)
                     .font(FlightDeck.TypeScale.caption)
                     .lineLimit(3)
@@ -218,21 +236,21 @@ struct MacWindowPane: View {
 
     private var footer: some View {
         VStack(spacing: 8) {
-            if window.inspectingCheckboxes {
+            if window.inspectingControls {
                 if window.control == nil {
                     HStack {
                         if window.observation == nil {
                             ProgressView().controlSize(.small)
-                            Text("Finding checkboxes…")
+                            Text("Finding controls…")
                         } else {
-                            Text(window.selectedBox?.summary ?? "Select a highlighted checkbox to inspect it.")
+                            Text(selectionSummary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer()
                     }
                     .font(FlightDeck.TypeScale.interface)
                 }
-                checkboxPanel
+                controlPanel
             } else if window.picking && window.controls == nil {
                 HStack {
                     if window.inspecting {
@@ -249,9 +267,10 @@ struct MacWindowPane: View {
                 .font(FlightDeck.TypeScale.secondary)
             }
             HStack {
-                Label(window.frozen ? "Frozen" : "Live", systemImage: window.frozen ? "pause.circle" : "circle.fill")
-                    .foregroundStyle(window.frozen ? FlightDeck.working : FlightDeck.success)
-                if let geometry = window.geometry {
+                let frozen = window.frozen && window.control?.running != true
+                Label(window.controlResult ?? (frozen ? "Frozen" : "Live"), systemImage: frozen ? "pause.circle" : "circle.fill")
+                    .foregroundStyle(frozen ? FlightDeck.working : FlightDeck.success)
+                if window.controlResult == nil, let geometry = window.geometry {
                     let size = geometry.screen.size
                     Text("\(Int(size.width)) × \(Int(size.height)) pt")
                         .foregroundStyle(FlightDeck.muted).monospacedDigit()
@@ -285,6 +304,58 @@ private struct WindowPixels: View {
             Image(decorative: frame.image, scale: 1)
                 .resizable()
                 .allowsHitTesting(false)
+        }
+    }
+}
+
+private struct WindowPlanReview: View {
+    let window: MacWindowModel
+    let request: WindowControlRequest
+    let plan: EventPage.WindowPlan
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ViewThatFits(in: .vertical) {
+                steps.fixedSize(horizontal: false, vertical: true)
+                ScrollView { steps }.frame(height: 132)
+            }
+            .frame(maxHeight: 140, alignment: .bottom)
+            .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Text(request.status).foregroundStyle(FlightDeck.muted)
+                Spacer()
+                if !request.running {
+                    Button("Take over") { window.resume() }
+                    Button(plan.steps.count == 1 ? "Allow once" : "Allow \(plan.steps.count) steps") {
+                        window.approveControls()
+                    }
+                    .buttonStyle(.borderedProminent)
+                } else if request.paused {
+                    Button("Resume") { window.approveControls() }
+                        .disabled(request.inFlight)
+                        .buttonStyle(.borderedProminent)
+                } else if plan.steps.count > 1 {
+                    Button("Pause", systemImage: "pause.fill") { window.pauseControl() }
+                }
+            }
+        }
+        .font(FlightDeck.TypeScale.interface)
+    }
+
+    private var steps: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(plan.steps.indices, id: \.self) { index in
+                let finished = index < request.completed
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: finished ? "checkmark.circle.fill" : "\(index + 1).circle")
+                        .foregroundStyle(finished ? FlightDeck.success : FlightDeck.accent)
+                    Text(verbatim: request.description(plan.steps[index]))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityValue(finished ? "Verified" : "Pending")
+            }
         }
     }
 }

@@ -7,7 +7,7 @@ import XCTest
 
 @MainActor
 final class WindowInspectionTests: XCTestCase {
-    private typealias Box = WindowInspection.Checkbox
+    private typealias Box = WindowInspection.Item
 
     private func sample(_ x: CGFloat = -80) throws -> WindowFrame {
         let context = try XCTUnwrap(CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8,
@@ -23,18 +23,41 @@ final class WindowInspectionTests: XCTestCase {
     }
 
     private func waitForResult(_ model: MacWindowModel) async throws {
-        for _ in 0..<500 where model.inspectingCheckboxes && model.observation == nil {
+        for _ in 0..<500 where model.inspectingControls && model.observation == nil {
             try await Task.sleep(for: .milliseconds(5))
         }
     }
 
+    func testOnlyMissingWindowMetadataCanRetry() {
+        var readings: [Bool?] = [nil, true, false, true]
+        XCTAssertTrue(WindowSource.verifyCapture { readings.removeFirst() })
+        XCTAssertFalse(WindowSource.verifyCapture { readings.removeFirst() })
+        XCTAssertEqual(readings, [true])
+        XCTAssertFalse(WindowSource.verifyCapture { nil })
+    }
+
+    func testReplacementAndPositionLimits() {
+        let field = Box(frame: .zero, state: .text, available: true)
+        XCTAssertTrue(field.accepts(""))
+        XCTAssertTrue(field.accepts(String(repeating: "å", count: 128)))
+        XCTAssertFalse(field.accepts(String(repeating: "å", count: 129)))
+        XCTAssertFalse(field.accepts("one\ntwo"))
+        XCTAssertFalse(field.accepts("a\u{202e}b"))
+        let bar = Box(frame: .zero, state: .scroll(0), available: true)
+        for value in ["-1", "101", "01", "0.5", "50%", ""] {
+            XCTAssertFalse(bar.accepts(value))
+        }
+        XCTAssertTrue(bar.accepts("0"))
+        XCTAssertTrue(bar.accepts("100"))
+    }
+
     func testAmbiguousAndOffscreenBoxesAreNotTargets() throws {
         let rect = CGRect(x: 10, y: 20, width: 100, height: 22)
-        let boxes = [Box(frame: rect, checked: false, canPress: true),
-                     Box(frame: rect.offsetBy(dx: 2, dy: 2), checked: true, canPress: true),
-                     Box(frame: rect.offsetBy(dx: -20, dy: 0), checked: false, canPress: false)]
-        let result = WindowInspection(source: source(), geometry: try sample().geometry, boxes: boxes)
-        XCTAssertTrue(result.boxes.isEmpty)
+        let boxes = [Box(frame: rect, state: .checkbox(false), available: true),
+                     Box(frame: rect.offsetBy(dx: 2, dy: 2), state: .checkbox(true), available: true),
+                     Box(frame: rect.offsetBy(dx: -20, dy: 0), state: .checkbox(false), available: false)]
+        let result = WindowInspection(source: source(), geometry: try sample().geometry, items: boxes)
+        XCTAssertTrue(result.items.isEmpty)
     }
 
     func testDryRunDoesNotStartAnnotationsAndExpiresOnMove() async throws {
@@ -44,14 +67,14 @@ final class WindowInspectionTests: XCTestCase {
         let emit = try XCTUnwrap(capture.receive)
         emit(.sharing(source()))
         emit(.frame(try sample()))
-        model.inspectCheckboxes(trusted: false) { _, _ in XCTFail("Untrusted"); return nil }
+        model.inspectControls(trusted: false) { _, _ in XCTFail("Untrusted"); return nil }
         XCTAssertFalse(model.frozen)
-        let box = Box(frame: CGRect(x: 20, y: 40, width: 140, height: 24), checked: false, canPress: true)
-        model.inspectCheckboxes(trusted: true) { WindowInspection(source: $0, geometry: $1, boxes: [box]) }
+        let box = Box(frame: CGRect(x: 20, y: 40, width: 140, height: 24), state: .checkbox(false), available: true)
+        model.inspectControls(trusted: true) { WindowInspection(source: $0, geometry: $1, items: [box]) }
         try await waitForResult(model)
         let result = try XCTUnwrap(model.observation)
-        model.selectCheckbox(box.id)
-        XCTAssertEqual(model.selectedBox?.summary, "Checkbox · Off · Available")
+        model.selectControl(box.id)
+        XCTAssertEqual(model.selectedItems.first?.summary, "Checkbox · Off · Available")
         XCTAssertEqual(box.scaled(from: result.geometry.screen.size, to: CGSize(width: 300, height: 200)),
                        CGRect(x: 10, y: 20, width: 70, height: 12))
         model.annotate()
@@ -60,7 +83,7 @@ final class WindowInspectionTests: XCTestCase {
         XCTAssertNil(model.history.current)
         emit(.frame(try sample(0)))
         XCTAssertNil(model.observation)
-        XCTAssertNil(model.selectedBox)
+        XCTAssertNil(model.selectedItems.first)
         XCTAssertFalse(model.frozen)
         XCTAssertTrue(model.active)
     }
@@ -72,14 +95,14 @@ final class WindowInspectionTests: XCTestCase {
         capture.receive?(.sharing(source()))
         capture.receive?(.frame(try sample()))
         let attempts = OSAllocatedUnfairLock(initialState: 0)
-        let box = Box(frame: CGRect(x: 20, y: 40, width: 120, height: 24), checked: true, canPress: true)
-        model.inspectCheckboxes(trusted: true) { source, geometry in
+        let box = Box(frame: CGRect(x: 20, y: 40, width: 120, height: 24), state: .checkbox(true), available: true)
+        model.inspectControls(trusted: true) { source, geometry in
             let count = attempts.withLock { $0 += 1; return $0 }
             guard count > 1 else { return nil }
-            return WindowInspection(source: source, geometry: geometry, boxes: [box])
+            return WindowInspection(source: source, geometry: geometry, items: [box])
         }
         try await waitForResult(model)
-        XCTAssertEqual(model.observation?.boxes.first?.id, box.id)
+        XCTAssertEqual(model.observation?.items.first?.id, box.id)
         XCTAssertEqual(attempts.withLock { $0 }, 2)
         XCTAssertNil(model.control)
     }
@@ -98,30 +121,30 @@ final class WindowInspectionTests: XCTestCase {
         model.connect(capture)
         capture.receive?(.sharing(source()))
         capture.receive?(.frame(try sample()))
-        let box = Box(frame: CGRect(x: 20, y: 40, width: 120, height: 24), checked: true, canPress: true)
-        model.inspectCheckboxes(trusted: true) { WindowInspection(source: $0, geometry: $1, boxes: [box]) }
+        let box = Box(frame: CGRect(x: 20, y: 40, width: 120, height: 24), state: .checkbox(true), available: true)
+        model.inspectControls(trusted: true) { WindowInspection(source: $0, geometry: $1, items: [box]) }
         try await waitForResult(model)
-        model.selectCheckbox(box.id)
-        let request = CheckboxRequest(workspace: workspace, session: "test", prompt: try Prompt("Turn it off"),
-                                      box: box, surface: model.surfaceID)
+        model.selectControl(box.id)
+        let request = WindowControlRequest(workspace: workspace, session: "test", prompt: try Prompt("Turn it off"),
+                                      items: [box], surface: model.surfaceID)
         model.begin(request)
         let message = request.prompt.id
         let page = try JSONDecoder().decode(EventPage.self, from: Data("""
         {"through":3,"more":false,"events":[{"sequence":1,"kind":"assistant","text":"Earlier message"},
         {"sequence":2,"kind":"user","messageId":"\(message)"}],
-        "checkbox":{"message":"\(message)","action":"test-action","checked":false}}
+        "windowPlan":{"message":"\(message)","action":"test-action","steps":[{"target":1,"value":"off"}]}}
         """.utf8))
         model.receiveControl(page, session: "other")
         XCTAssertNil(request.proposal)
         model.receiveControl(page, session: "test")
-        XCTAssertEqual(request.proposal?.checked, false)
+        XCTAssertEqual(request.proposal?.steps.first?.value, "off")
         model.stop()
         model.receiveControl(page, session: "test")
-        model.approveCheckbox()
+        model.approveControls()
         XCTAssertNil(model.control)
-        XCTAssertNil(model.selectedBox)
+        XCTAssertNil(model.selectedItems.first)
         XCTAssertNil(request.task)
-        XCTAssertFalse(request.executing)
+        XCTAssertFalse(request.running)
         await workspace.close()
     }
 
@@ -132,19 +155,19 @@ final class WindowInspectionTests: XCTestCase {
         let old = source()
         emit(.sharing(source()))
         emit(.frame(try sample()))
-        let box = Box(frame: CGRect(x: 20, y: 40, width: 120, height: 30), checked: true, canPress: true)
-        model.inspectCheckboxes(trusted: true) { _, geometry in
-            WindowInspection(source: old, geometry: geometry, boxes: [box])
+        let box = Box(frame: CGRect(x: 20, y: 40, width: 120, height: 30), state: .checkbox(true), available: true)
+        model.inspectControls(trusted: true) { _, geometry in
+            WindowInspection(source: old, geometry: geometry, items: [box])
         }
         try await waitForResult(model)
-        XCTAssertFalse(model.inspectingCheckboxes)
+        XCTAssertFalse(model.inspectingControls)
         XCTAssertNil(model.observation)
         XCTAssertNotNil(model.issue)
-        model.inspectCheckboxes(trusted: true) { WindowInspection(source: $0, geometry: $1, boxes: [box]) }
+        model.inspectControls(trusted: true) { WindowInspection(source: $0, geometry: $1, items: [box]) }
         model.stop()
         await Task.yield()
-        model.selectCheckbox(box.id)
-        XCTAssertNil(model.selectedBox)
+        model.selectControl(box.id)
+        XCTAssertNil(model.selectedItems.first)
         XCTAssertNil(model.observation)
         XCTAssertFalse(model.active)
     }
@@ -158,10 +181,10 @@ final class WindowInspectionTests: XCTestCase {
         model.connect(capture)
         capture.receive?(.sharing(source()))
         capture.receive?(.frame(try sample()))
-        model.inspectCheckboxes(trusted: true) { _, _ in nil }
-        XCTAssertTrue(model.inspectingCheckboxes)
+        model.inspectControls(trusted: true) { _, _ in nil }
+        XCTAssertTrue(model.inspectingControls)
         tabs.show(.changes)
-        XCTAssertFalse(model.inspectingCheckboxes)
+        XCTAssertFalse(model.inspectingControls)
         XCTAssertTrue(model.active)
         XCTAssertFalse(model.frozen)
     }
@@ -184,7 +207,18 @@ extension WindowInspectionTests {
         try await checkFixture(duplicate: false, live: true)
     }
 
-    private func checkFixture(duplicate: Bool, live: Bool = false) async throws {
+    func testLiveDesktopControls() async throws {
+        guard ProcessInfo.processInfo.environment["REXY_LIVE_CONTROLS"] == "1" else {
+            throw XCTSkip("Set REXY_LIVE_CONTROLS=1 to use the signed-in ChatGPT provider.")
+        }
+        try await checkFixture(duplicate: false, live: true, controls: true)
+    }
+
+    func testNativeEditingAndScrolling() async throws {
+        try await checkFixture(duplicate: false, controls: true)
+    }
+
+    private func checkFixture(duplicate: Bool, live: Bool = false, controls: Bool = false) async throws {
         guard let executable = ProcessInfo.processInfo.environment["REXY_TEST_FILTER_DEMO"] else {
             throw XCTSkip("Set REXY_TEST_FILTER_DEMO to the FilterDemo executable.")
         }
@@ -199,6 +233,7 @@ extension WindowInspectionTests {
         defer { try? output.close() }
         let child = Process()
         child.executableURL = URL(fileURLWithPath: executable)
+        if controls { child.arguments = ["--controls", "--intervene"] }
         if duplicate { child.arguments = ["--duplicate"] }
         if live { child.environment = ["REXY_FILTER_PREVIEW": preview.path] }
         child.standardOutput = output
@@ -225,7 +260,7 @@ extension WindowInspectionTests {
         XCTAssertFalse(source.matchesCapture(moved))
         try XCTSkipUnless(AXIsProcessTrusted(), "The test host needs Accessibility for this optional check.")
         if live {
-            try await exerciseDesktop(source, geometry, log)
+            try await exerciseDesktop(source, geometry, log, controls: controls)
             return
         }
         let model = MacWindowModel(), capture = WindowCapture()
@@ -233,7 +268,7 @@ extension WindowInspectionTests {
         defer { model.stop() }
         capture.receive?(.sharing(source))
         capture.receive?(.frame(WindowFrame(image: try sample().image, geometry: geometry, canMatchControls: true)))
-        model.inspectCheckboxes()
+        model.inspectControls()
         try await waitForResult(model)
         if duplicate {
             XCTAssertNil(model.observation)
@@ -242,33 +277,54 @@ extension WindowInspectionTests {
             return
         }
         let inspection = try XCTUnwrap(model.observation, model.issue ?? "Missing checkbox observation")
-        XCTAssertEqual(inspection.boxes.count, 1)
-        let box = try XCTUnwrap(inspection.boxes.first)
-        XCTAssertFalse(box.checked)
-        XCTAssertTrue(box.canPress)
-        model.selectCheckbox(box.id)
-        XCTAssertEqual(model.selectedBox?.id, box.id)
+        if controls {
+            XCTAssertEqual(inspection.items.filter { $0.role == .text }.count, 1)
+            let field = try XCTUnwrap(inspection.items.first { $0.role == .text })
+            let bar = try XCTUnwrap(inspection.items.first { $0.role == .scroll })
+            let original = await MacControl.fingerprint(field)
+            let limit = ContinuousClock.now.advanced(by: .seconds(10))
+            let edit = await MacControl.apply(field, value: "Cedar", originalText: original,
+                                              source: source, geometry: geometry, until: limit)
+            XCTAssertEqual(edit, .verified)
+            let stale = await MacControl.apply(field, value: "Overwrite", originalText: original,
+                                               source: source, geometry: geometry, until: limit)
+            XCTAssertEqual(stale, .stale)
+            let scroll = await MacControl.apply(bar, value: "100", originalText: nil,
+                                                source: source, geometry: geometry, until: limit)
+            XCTAssertEqual(scroll, .verified)
+            try await Task.sleep(for: .milliseconds(300))
+            let changes = try String(contentsOf: log, encoding: .utf8)
+            XCTAssertTrue(changes.contains("edited=Cedar") && changes.contains("scroll=bottom"), changes)
+            XCTAssertFalse(changes.contains("edited=other"))
+            return
+        }
+        XCTAssertEqual(inspection.items.count, 1)
+        let box = try XCTUnwrap(inspection.items.first)
+        XCTAssertEqual(box.state, .checkbox(false))
+        XCTAssertTrue(box.available)
+        model.selectControl(box.id)
+        XCTAssertEqual(model.selectedItems.first?.id, box.id)
         model.resume()
-        XCTAssertNil(model.selectedBox)
-        model.inspectCheckboxes()
+        XCTAssertNil(model.selectedItems.first)
+        model.inspectControls()
         try await waitForResult(model)
-        let again = try XCTUnwrap(model.observation?.boxes.first)
+        let again = try XCTUnwrap(model.observation?.items.first)
         XCTAssertNotEqual(again.id, box.id)
-        XCTAssertFalse(again.checked)
-        model.selectCheckbox(box.id)
-        XCTAssertNil(model.selectedBox)
+        XCTAssertEqual(again.state, .checkbox(false))
+        model.selectControl(box.id)
+        XCTAssertNil(model.selectedItems.first)
         let report = try String(contentsOf: log, encoding: .utf8)
         XCTAssertEqual(report.split(separator: "\n").dropFirst(), ["changes=0"])
         let deadline = ContinuousClock.now.advanced(by: .seconds(10))
-        let expired = await MacControl.setCheckbox(again, checked: true, source: source, geometry: geometry, until: .now)
+        let expired = await MacControl.apply(again, value: "on", originalText: nil, source: source, geometry: geometry, until: .now)
         XCTAssertEqual(expired, .stale)
-        let stale = await MacControl.setCheckbox(again, checked: true, source: source, geometry: moved, until: deadline)
+        let stale = await MacControl.apply(again, value: "on", originalText: nil, source: source, geometry: moved, until: deadline)
         XCTAssertEqual(stale, .stale)
-        let noChange = await MacControl.setCheckbox(again, checked: false, source: source, geometry: geometry, until: deadline)
-        XCTAssertEqual(noChange, .off)
-        let result = await MacControl.setCheckbox(again, checked: true, source: source, geometry: geometry, until: deadline)
-        XCTAssertEqual(result, .on)
-        let replay = await MacControl.setCheckbox(again, checked: false, source: source, geometry: geometry, until: deadline)
+        let noChange = await MacControl.apply(again, value: "off", originalText: nil, source: source, geometry: geometry, until: deadline)
+        XCTAssertEqual(noChange, .verified)
+        let result = await MacControl.apply(again, value: "on", originalText: nil, source: source, geometry: geometry, until: deadline)
+        XCTAssertEqual(result, .verified)
+        let replay = await MacControl.apply(again, value: "off", originalText: nil, source: source, geometry: geometry, until: deadline)
         XCTAssertEqual(replay, .stale)
         XCTAssertEqual(try String(contentsOf: log, encoding: .utf8).split(separator: "\n").dropFirst(),
                        ["changes=0", "Oak, Spruce · Changes 1", "changes=1"])
@@ -276,7 +332,7 @@ extension WindowInspectionTests {
 }
 
 extension WindowInspectionTests {
-    private func exerciseDesktop(_ source: WindowSource, _ geometry: WindowGeometry, _ log: URL) async throws {
+    private func exerciseDesktop(_ source: WindowSource, _ geometry: WindowGeometry, _ log: URL, controls: Bool) async throws {
         _ = NSApplication.shared
         let env = ProcessInfo.processInfo.environment
         let binary = URL(fileURLWithPath: try XCTUnwrap(env["REXY_TEST_SERVER"]))
@@ -312,23 +368,44 @@ extension WindowInspectionTests {
         model.connect(capture)
         capture.receive?(.sharing(source))
         desktop.draft = "Unsent draft"
+        if controls {
+            let frame = try XCTUnwrap(NSImage(data: Data(contentsOf: log.appendingPathExtension("png")))?
+                .cgImage(forProposedRect: nil, context: nil, hints: nil))
+            capture.receive?(.frame(WindowFrame(image: frame, geometry: geometry, canMatchControls: true)))
+            let preview = Task {
+                var last: Data?
+                while !Task.isCancelled {
+                    let data = try Data(contentsOf: log.appendingPathExtension("png"))
+                    if last != data, let image = NSImage(data: data)?.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                        capture.receive?(.frame(WindowFrame(image: image, geometry: geometry, canMatchControls: true)))
+                        last = data
+                    }
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+            }
+            defer { preview.cancel() }
+            try await exercisePlan(desktop, log, host)
+            try await exerciseRecovery(desktop, log)
+            await server.close()
+            return
+        }
         for allow in [true, false] {
             let frame = try XCTUnwrap(NSImage(data: Data(contentsOf: log.appendingPathExtension("png")))?
                 .cgImage(forProposedRect: nil, context: nil, hints: nil))
             capture.receive?(.frame(WindowFrame(image: frame, geometry: geometry, canMatchControls: true)))
-            model.inspectCheckboxes()
+            model.inspectControls()
             try await waitForResult(model)
-            let box = try XCTUnwrap(model.observation?.boxes.first, model.issue ?? "Cannot inspect")
-            XCTAssertEqual(box.checked, !allow)
-            model.selectCheckbox(box.id)
+            let box = try XCTUnwrap(model.observation?.items.first, model.issue ?? "Cannot inspect")
+            XCTAssertEqual(box.state, .checkbox(!allow))
+            model.selectControl(box.id)
             let before = try String(contentsOf: log, encoding: .utf8)
             let count = desktop.transcript.messages.count
-            XCTAssertTrue(desktop.canRequestCheckbox)
-            desktop.requestCheckbox(allow ? "Turn this checkbox on and verify its state." : "Turn this checkbox off.")
+            XCTAssertTrue(desktop.canRequestControls)
+            desktop.requestControls(allow ? "Turn this checkbox on and verify its state." : "Turn this checkbox off.")
             try await waitUntil { model.control?.proposal != nil || model.control == nil }
             let proposal = try XCTUnwrap(model.control?.proposal, model.issue ?? desktop.error ??
                 desktop.transcript.messages.last?.text ?? desktop.transcript.messages.last?.reason ?? "Missing action")
-            guard proposal.checked == allow else { return XCTFail("Unexpected proposal") }
+            guard proposal.steps.first?.value == (allow ? "on" : "off") else { return XCTFail("Unexpected proposal") }
             XCTAssertEqual(try String(contentsOf: log, encoding: .utf8), before)
             try await Task.sleep(for: .milliseconds(300))
             window.layoutIfNeeded()
@@ -339,11 +416,11 @@ extension WindowInspectionTests {
                 try rep.representation(using: .png, properties: [:])?.write(to: file)
             }
             if allow {
-                model.approveCheckbox()
-                model.approveCheckbox()
+                model.approveControls()
+                model.approveControls()
             } else {
                 desktop.tabs.show(.changes)
-                model.approveCheckbox()
+                model.approveControls()
                 XCTAssertNil(model.control)
             }
             try await waitUntil {
@@ -364,6 +441,98 @@ extension WindowInspectionTests {
                            ["changes=0", "Oak, Spruce · Changes 1", "changes=1"])
         }
         await server.close()
+    }
+
+    private func exercisePlan(_ desktop: DesktopModel, _ log: URL, _ host: NSView) async throws {
+        func changes() throws -> String { try String(contentsOf: log, encoding: .utf8) }
+        func proof(_ name: String) throws {
+            guard let folder = ProcessInfo.processInfo.environment["REXY_CHECKBOX_PROOF"] else { return }
+            host.window?.layoutIfNeeded()
+            host.window?.displayIfNeeded()
+            let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: rep)
+            let file = URL(fileURLWithPath: folder).appendingPathComponent(name + ".png")
+            try rep.representation(using: .png, properties: [:])?.write(to: file)
+        }
+        let model = desktop.tabs.appWindow
+        model.inspectControls()
+        try await waitForResult(model)
+        let items = try XCTUnwrap(model.observation?.items, model.issue ?? "Cannot inspect")
+        model.selectControl(try XCTUnwrap(items.first { $0.role == .text }).id)
+        model.selectControl(try XCTUnwrap(items.first { $0.role == .scroll }).id)
+        let before = try changes()
+        XCTAssertTrue(desktop.canRequestControls)
+        desktop.requestControls("First replace the text in field 1 with Cedar. Then scroll target 2 to the bottom (100%). Verify both.")
+        try await waitUntil { model.control?.proposal != nil || model.control == nil }
+        let request = try XCTUnwrap(model.control, model.issue ?? desktop.error ??
+            desktop.transcript.messages.last?.text ?? "Missing request")
+        let plan = try XCTUnwrap(request.proposal)
+        guard plan.steps.map(\.target) == [1, 2], plan.steps.map(\.value) == ["Cedar", "100"] else {
+            return XCTFail("Unexpected proposal")
+        }
+        XCTAssertEqual(try changes(), before)
+        try await Task.sleep(for: .milliseconds(300))
+        try proof("review")
+        model.approveControls()
+        try await waitUntil { request.completed == 1 || model.control == nil }
+        XCTAssertEqual(request.completed, 1, model.issue ?? "No first step")
+        model.pauseControl()
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertTrue(request.paused)
+        XCTAssertEqual(desktop.status(try XCTUnwrap(desktop.activeChat)), .paused)
+        XCTAssertTrue(try changes().contains("edited=Cedar"))
+        XCTAssertFalse(try changes().contains("scroll="))
+        try proof("paused")
+        model.approveControls()
+        try await waitUntil { model.control == nil && !desktop.generating && desktop.transcript.messages.last?.kind == "assistant" }
+        XCTAssertNil(model.issue)
+        XCTAssertEqual(request.completed, 2)
+        XCTAssertEqual(try changes().components(separatedBy: "edited=").count, 2)
+        XCTAssertTrue(try changes().contains("scroll=bottom"))
+        XCTAssertEqual(desktop.draft, "Unsent draft")
+        XCTAssertFalse(desktop.transcript.messages.contains { message in
+            ["Fixture only", "Initial fixture", "Unsent draft", "data:image/"].contains {
+                message.text?.contains($0) == true
+            }
+        })
+        print("Live controls", desktop.catalog?.choices.current ?? "", try XCTUnwrap(desktop.transcript.messages.last?.text))
+    }
+
+    private func exerciseRecovery(_ desktop: DesktopModel, _ log: URL) async throws {
+        let model = desktop.tabs.appWindow
+        func propose(_ roles: [ControlRole], _ text: String) async throws -> WindowControlRequest {
+            model.inspectControls()
+            try await waitForResult(model)
+            for role in roles {
+                model.selectControl(try XCTUnwrap(model.observation?.items.first { $0.role == role }).id)
+            }
+            desktop.requestControls(text)
+            try await waitUntil { model.control?.proposal != nil || model.control == nil }
+            return try XCTUnwrap(model.control, model.issue ?? desktop.transcript.messages.last?.text ?? "Missing request")
+        }
+        let request = try await propose([.checkbox, .text], "First turn checkbox 1 on. Then replace field 2 with Pine.")
+        guard request.proposal?.steps.map(\.value) == ["on", "Pine"],
+              request.proposal?.steps.map(\.target) == [1, 2] else { return XCTFail("Unexpected proposal") }
+        model.approveControls()
+        try await waitUntil { request.completed == 1 || model.control == nil }
+        model.pauseControl()
+        try await Task.sleep(for: .seconds(2))
+        let paused = try String(contentsOf: log, encoding: .utf8)
+        XCTAssertTrue(paused.hasSuffix("edited=other\n"))
+        model.approveControls()
+        try await waitUntil { model.control == nil && !desktop.generating }
+        XCTAssertEqual(request.completed, 1)
+        XCTAssertTrue(model.issue?.contains("Target changed") == true, model.issue ?? "")
+        XCTAssertEqual(try String(contentsOf: log, encoding: .utf8), paused)
+        print("Live interrupted", desktop.transcript.messages.last?.text ?? "")
+        let recovery = try await propose([.text], "Replace the newly selected field 1 with Cedar.")
+        guard recovery.proposal?.steps.map(\.value) == ["Cedar"] else { return XCTFail("Unexpected proposal") }
+        model.approveControls()
+        try await waitUntil { model.control == nil && !desktop.generating }
+        XCTAssertEqual(recovery.completed, 1)
+        XCTAssertEqual(try String(contentsOf: log, encoding: .utf8), paused + "edited=Cedar\n")
+        XCTAssertFalse(desktop.transcript.messages.contains { $0.text?.contains("Manual edit") == true })
+        print("Live recovered", desktop.transcript.messages.last?.text ?? "")
     }
 
     private func waitUntil(_ done: () -> Bool) async throws {

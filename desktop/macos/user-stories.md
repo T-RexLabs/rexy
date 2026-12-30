@@ -38,6 +38,8 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | 77 | Check what Rexy can see before allowing any control. | Inspect the filter checkbox in one app window. Find out its current state, verify nothing changes and return to the live preview. |
 | 78 | Change one selected checkbox without handing over my Mac. | Ask Rexy to turn on a filter. See what goes to the current chat, review the target and approve once. Compare the verified state with the results in the app. |
 | 79 | Take back control before an action. | Ask for the reverse change. Switch tabs or stop before approval. Return to the preview and verify that the filter stayed on. A new action needs a new inspection. |
+| 80 | Change a field and scroll a list with one approval. | Select a text field and a scrollbar. Check the exact replacement and position. Verify the app changes in order and the password field is unavailable. |
+| 81 | Pause a sequence and keep my own edits. | Pause after one step. Resume without repeating it. If I changed the next field, keep my edit and offer a fresh inspection for the remaining work. |
 | 19 | Experiment before editing. | Move two elements, rename a link and explain one change. Keep all but the last adjustment. Leave the source untouched. |
 | 58 | Resume a visual draft. | Move the headline and subtitle, rename the link and add a comment. Quit and reopen Rexy. Continue the same draft on the page without retyping the changes. |
 | 59 | Recover just one selection. | Someone replaced the link while you were away. Find the saved note, try a different target and cancel. Choose the correct link and keep the other two changes. |

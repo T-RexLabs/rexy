@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import CryptoKit
 import RexyClient
 
 enum MacControl {
@@ -145,67 +146,159 @@ enum MacControl {
 }
 
 extension MacControl {
-    // Retain immutable AX identities for comparison only. All reads and the
-    // press use newly resolved elements on the same background task.
+    // Keep AX identities on this Mac. Resolve fresh elements for each write.
     struct Target: @unchecked Sendable {
         let window: AXUIElement
-        let box: AXUIElement
+        let node: AXUIElement
     }
 
-    static func checkboxes(_ source: WindowSource, _ geometry: WindowGeometry) -> WindowInspection? {
+    private static func writable(_ node: AXUIElement) -> Bool {
+        var flag = DarwinBoolean(false)
+        return AXUIElementIsAttributeSettable(node, kAXValueAttribute as CFString, &flag) == .success && flag.boolValue
+    }
+
+    // Treat errors and unknown text subroles as unavailable. Never inspect a
+    // secure value or synthesize typing as a fallback for a read-only field.
+    private static func plainText(_ node: AXUIElement) -> Bool {
+        guard let role = role(of: node), [kAXTextFieldRole, kAXTextAreaRole].contains(role),
+              attribute(node, kAXEnabledAttribute) as? Bool == true, writable(node) else { return false }
+        var subrole: CFTypeRef?
+        switch AXUIElementCopyAttributeValue(node, kAXSubroleAttribute as CFString, &subrole) {
+        case .success:
+            guard let name = subrole as? String, ["AXSearchField", "AXStandardTextField", ""].contains(name) else { return false }
+        case .attributeUnsupported, .noValue: break
+        default: return false
+        }
+        var protected: CFTypeRef?
+        switch AXUIElementCopyAttributeValue(node, "AXProtectedContent" as CFString, &protected) {
+        case .success: return protected as? Bool == false
+        case .attributeUnsupported, .noValue: return true
+        default: return false
+        }
+    }
+
+    private static func position(_ node: AXUIElement) -> Double? {
+        // AppKit scrollers expose a normalized AXValue without min/max.
+        // Reject nonstandard ranges or errors while reading either bound.
+        func bound(_ key: String, _ expected: Double) -> Bool {
+            var result: CFTypeRef?
+            switch AXUIElementCopyAttributeValue(node, key as CFString, &result) {
+            case .success: return result as? Double == expected
+            case .attributeUnsupported, .noValue: return true
+            default: return false
+            }
+        }
+        guard role(of: node) == kAXScrollBarRole,
+              attribute(node, kAXOrientationAttribute) as? String == kAXVerticalOrientationValue,
+              attribute(node, kAXEnabledAttribute) as? Bool == true, writable(node),
+              bound(kAXMinValueAttribute, 0), bound(kAXMaxValueAttribute, 1),
+              let value = attribute(node, kAXValueAttribute) as? Double, (0...1).contains(value) else { return nil }
+        return value
+    }
+
+    private static func inspect(_ node: AXUIElement, role: String, local: CGRect,
+                                window: AXUIElement) -> WindowInspection.Item? {
+        let target = Target(window: window, node: node)
+        switch role {
+        case kAXCheckBoxRole:
+            guard let value = attribute(node, kAXValueAttribute) as? NSNumber, value == 0 || value == 1,
+                  let enabled = attribute(node, kAXEnabledAttribute) as? Bool else { return nil }
+            var actions: CFArray?
+            let canPress = enabled && AXUIElementCopyActionNames(node, &actions) == .success
+                && (actions as? [String])?.contains(kAXPressAction) == true
+            return .init(frame: local, state: .checkbox(value.boolValue), available: canPress, target: target)
+        case kAXTextFieldRole, kAXTextAreaRole:
+            guard plainText(node) else { return nil }
+            return .init(frame: local, state: .text, available: true, target: target)
+        case kAXScrollBarRole:
+            guard let value = position(node) else { return nil }
+            return .init(frame: local, state: .scroll(value), available: true, target: target)
+        default: return nil
+        }
+    }
+
+    static func inspectWindow(_ source: WindowSource, _ geometry: WindowGeometry) -> WindowInspection? {
         let deadline = ContinuousClock.now.advanced(by: .seconds(2))
         guard source.matchesCapture(geometry),
               let window = uniqueWindow(source.pid, geometry, deadline, strict: true),
               role(of: window) == kAXWindowRole else { return nil }
-
-        var boxes = [WindowInspection.Checkbox]()
+        var items = [WindowInspection.Item]()
+        let roles = [kAXCheckBoxRole, kAXTextFieldRole, kAXTextAreaRole, kAXScrollBarRole]
         visit(window, pid: source.pid, until: deadline) { node, role, _ in
-            guard role == kAXCheckBoxRole, boxes.count < 32,
+            guard items.count < 32, roles.contains(role),
                   let owner = attribute(node, kAXWindowAttribute), CFEqual(owner, window),
-                  let rect = frame(of: node), geometry.screen.contains(rect),
-                  let value = attribute(node, kAXValueAttribute) as? NSNumber,
-                  value == 0 || value == 1,
-                  let enabled = attribute(node, kAXEnabledAttribute) as? Bool else { return }
-            var actions: CFArray?
-            let canPress = enabled && AXUIElementCopyActionNames(node, &actions) == .success
-                && (actions as? [String])?.contains(kAXPressAction) == true
+                  let rect = frame(of: node), geometry.screen.contains(rect) else { return }
             let local = rect.offsetBy(dx: -geometry.screen.minX, dy: -geometry.screen.minY)
-            boxes.append(.init(frame: local, checked: value.boolValue, canPress: canPress,
-                               target: Target(window: window, box: node)))
+            if let item = inspect(node, role: role, local: local, window: window) { items.append(item) }
         }
         guard !Task.isCancelled, ContinuousClock.now < deadline,
               let verified = uniqueWindow(source.pid, geometry, deadline, strict: true),
               CFEqual(verified, window), source.matchesCapture(geometry) else { return nil }
-        return WindowInspection(source: source, geometry: geometry, boxes: boxes)
+        return WindowInspection(source: source, geometry: geometry, items: items)
     }
 }
 
 extension MacControl {
-    static func setCheckbox(_ box: WindowInspection.Checkbox, checked: Bool, source: WindowSource,
-                            geometry: WindowGeometry, until deadline: ContinuousClock.Instant) async -> Workspace.CheckboxStep {
-        guard let original = box.target, box.canPress else { return .stale }
-        func resolve() -> WindowInspection.Checkbox? {
+    // Capture only a fingerprint of a selected field. Detect changes during
+    // review or pause without retaining the original text in the request.
+    static func fingerprint(_ item: WindowInspection.Item) async -> SHA256.Digest? {
+        guard let node = item.target?.node, plainText(node),
+              let text = attribute(node, kAXValueAttribute) as? String, text.utf8.count <= 65536 else { return nil }
+        return SHA256.hash(data: Data(text.utf8))
+    }
+
+    private static func matches(_ item: WindowInspection.Item, _ value: String) -> Bool {
+        switch item.state {
+        case .checkbox(let checked): return checked == (value == "on")
+        case .scroll(let position):
+            guard let percentage = Double(value) else { return false }
+            return abs(position * 100 - percentage) < 0.5
+        case .text:
+            guard let node = item.target?.node, plainText(node),
+                  let actual = attribute(node, kAXValueAttribute) as? String else { return false }
+            return actual.utf8.elementsEqual(value.utf8)
+        }
+    }
+
+    static func apply(_ item: WindowInspection.Item, value: String, originalText: SHA256.Digest?,
+                      source: WindowSource, geometry: WindowGeometry,
+                      until deadline: ContinuousClock.Instant) async -> Workspace.ControlReply {
+        guard let original = item.target, item.available, item.accepts(value) else { return .stale }
+        func resolve() -> WindowInspection.Item? {
             guard !Task.isCancelled, ContinuousClock.now < deadline,
-                  let match = checkboxes(source, geometry)?.boxes.first(where: { $0.frame == box.frame }),
-                  let fresh = match.target, CFEqual(original.window, fresh.window),
-                  CFEqual(original.box, fresh.box), ContinuousClock.now < deadline else { return nil }
+                  let match = inspectWindow(source, geometry)?.items.first(where: { $0.frame == item.frame }),
+                  match.role == item.role, let fresh = match.target, CFEqual(original.window, fresh.window),
+                  CFEqual(original.node, fresh.node), ContinuousClock.now < deadline else { return nil }
             return match
         }
-        guard let fresh = resolve(), fresh.canPress, fresh.checked == box.checked,
-              let node = fresh.target?.box else { return .stale }
-        let success: Workspace.CheckboxStep = checked ? .on : .off
-        if fresh.checked == checked { return success }
-        guard AXIsProcessTrusted(), source.matchesCapture(geometry),
-              role(of: node) == kAXCheckBoxRole,
+        guard let fresh = resolve(), fresh.available, fresh.state == item.state,
+              let node = fresh.target?.node else { return .stale }
+        if item.role == .text {
+            guard let originalText, await fingerprint(fresh) == originalText else { return .stale }
+        }
+        if matches(fresh, value) { return .verified }
+        guard AXIsProcessTrusted(), source.matchesCapture(geometry), belongs(node, to: source.pid),
               let owner = attribute(node, kAXWindowAttribute), CFEqual(original.window, owner),
-              frame(of: node) == box.frame.offsetBy(dx: geometry.screen.minX, dy: geometry.screen.minY),
-              attribute(node, kAXEnabledAttribute) as? Bool == true,
-              attribute(node, kAXValueAttribute) as? NSNumber == NSNumber(value: box.checked),
-              !Task.isCancelled, ContinuousClock.now < deadline else { return .stale }
-        // A timeout may mean the app received the press. Retry only the read.
-        AXUIElementPerformAction(node, kAXPressAction as CFString)
+              frame(of: node) == item.frame.offsetBy(dx: geometry.screen.minX, dy: geometry.screen.minY),
+              let role = role(of: node),
+              let last = inspect(node, role: role, local: item.frame, window: original.window),
+              last.available, last.state == item.state else { return .stale }
+        if item.role == .text {
+            guard let originalText, await fingerprint(last) == originalText else { return .stale }
+        }
+        guard !Task.isCancelled, ContinuousClock.now < deadline else { return .stale }
+        switch item.state {
+        case .checkbox:
+            AXUIElementPerformAction(node, kAXPressAction as CFString)
+        case .text:
+            AXUIElementSetAttributeValue(node, kAXValueAttribute as CFString, value as CFString)
+        case .scroll:
+            guard let percent = Double(value) else { return .stale }
+            AXUIElementSetAttributeValue(node, kAXValueAttribute as CFString, NSNumber(value: percent / 100))
+        }
+        // A timeout may mean the app received the change. Retry only the read.
         for _ in 0..<4 {
-            if let result = resolve(), result.checked == checked { return success }
+            if let result = resolve(), matches(result, value) { return .verified }
             do { try await Task.sleep(for: .milliseconds(80)) } catch { break }
         }
         return .uncertain

@@ -39,7 +39,8 @@ extension DesktopModel {
     func status(_ chat: SidebarChat) -> ChatWork? {
         guard chat == activeChat else { return work[chat] }
         if disconnected { return .disconnected }
-        if paused { return .paused }
+        if paused || tabs.appWindow.control?.paused == true { return .paused }
+        if let request = tabs.appWindow.control, request.proposal != nil, !request.running { return .review }
         if generating || sending { return .running }
         if providerFailure != nil { return .failed }
         return nil

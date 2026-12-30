@@ -171,10 +171,23 @@ struct ConversationView: View {
                             if let draft = model.transcript.draft, !draft.isEmpty {
                                 AssistantText(text: draft, fonts: fonts, streaming: true)
                             }
-                            if model.stopping || model.transcript.draft?.isEmpty != false {
+                            if model.stopping || model.transcript.draft?.isEmpty != false || model.tabs.appWindow.control != nil {
                                 HStack(spacing: 8) {
-                                    if let request = model.tabs.appWindow.control, request.proposal != nil, !request.executing {
-                                        Label("Review in App Window", systemImage: "macwindow")
+                                    if let request = model.tabs.appWindow.control, let plan = request.proposal {
+                                        if !request.running {
+                                            Label("Review in App Window", systemImage: "macwindow")
+                                        } else {
+                                            Text(request.status)
+                                            if plan.steps.count > 1 {
+                                                if request.paused {
+                                                    Button("Resume") { model.tabs.appWindow.approveControls() }
+                                                        .disabled(request.inFlight)
+                                                } else {
+                                                    Button("Pause") { model.tabs.appWindow.pauseControl() }
+                                                }
+                                            }
+                                        }
+                                        Button("Stop") { model.tabs.appWindow.resume() }
                                     } else {
                                         ProgressView().controlSize(.small).accessibilityHidden(true)
                                         Text(model.stopping ? "Pausing…" : model.tabs.appWindow.control?.status ?? progress)

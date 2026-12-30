@@ -14,6 +14,7 @@ extension EventPage {
         case "writing_reply": return "Writing reply"
         case "tool":
             switch work.name {
+            case "desktop.window_steps": return "Reviewing App Window steps"
             case "desktop.set_checkbox": return "Checking the selected checkbox"
             case "web.search": return "Searching the web"
             case "web.fetch": return "Reading a web page"
@@ -45,6 +46,8 @@ extension Event {
         outcome == "failed" && toolSummary == "Skipped after your correction"
     }
 
+    var isWindowAction: Bool { name == "desktop.set_checkbox" || name == "desktop.window_steps" }
+
     var operationTitle: String {
         if name == "workspace.list", toolLabel == "List ." { return "List project files" }
         if editDiffId != nil, let label = toolLabel, label.hasPrefix("Propose edit to ") {
@@ -52,6 +55,16 @@ extension Event {
         }
         if let toolLabel, !toolLabel.isEmpty { return toolLabel }
         switch name {
+        case "desktop.window_steps":
+            if outcome == "succeeded" { return "Verified App Window changes" }
+            if let summary = toolSummary, summary.hasPrefix("target changed after ") || summary.hasPrefix("stopped after ") {
+                return summary.prefix(1).uppercased() + summary.dropFirst()
+            }
+            switch toolSummary {
+            case "window cancelled": return "App Window request cancelled"
+            case "window target changed": return "Target changed before the step ran"
+            default: return outcome == "failed" ? "App Window request stopped" : "Check the original window"
+            }
         case "desktop.set_checkbox":
             if outcome == "succeeded" { return "Verified checkbox state" }
             if toolSummary == "checkbox cancelled" { return "Checkbox request cancelled" }
@@ -73,7 +86,7 @@ struct ActivityRow: View {
     let events: [Event]
 
     static func summary(_ events: [Event]) -> String {
-        if events.count == 1, events[0].name == "desktop.set_checkbox" { return events[0].operationTitle }
+        if events.count == 1, events[0].isWindowAction { return events[0].operationTitle }
         let skipped = events.filter(\.superseded).count
         if skipped > 0 && skipped == events.count { return "Skipped after your correction" }
         let failures = events.filter { $0.outcome == "failed" }.count - skipped
@@ -95,7 +108,7 @@ struct ActivityRow: View {
     }
 
     var body: some View {
-        if events.count == 1, let event = events.first, event.name == "desktop.set_checkbox" {
+        if events.count == 1, let event = events.first, event.isWindowAction {
             Label(event.operationTitle, systemImage: event.outcome == "succeeded" ? "checkmark.square" : "macwindow")
                 .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
         } else {
