@@ -1195,12 +1195,120 @@ fn desktop_notes_respect_the_original_terminal_registration() -> Result<(), Fail
     assert!(call("knowledge.browse", read.clone()).is_err());
     call("session.mode", json!({"session":"viewer","mode":"plan"}))?;
     assert_eq!(call("knowledge.browse", read.clone())?["content"], NOTE);
+    call(
+        "session.mode",
+        json!({"session":"viewer","mode":"edit_files"}),
+    )?;
+    let catalog = call(
+        "knowledge.browse",
+        json!({"session":"viewer","operation":"discover","arguments":{}}),
+    )?;
+    let revision = call("knowledge.browse", read.clone())?["revision"].clone();
+    let mut apply = json!({"session":"viewer","request":"replace","change":{
+        "directory":catalog["items"][0]["directory"],"name":"project","path":"note.md",
+        "content":"New text","revision":revision}});
+    let updated = call("knowledge.apply", apply.clone())?;
+    assert_eq!(fs::read_to_string(&file)?, "New text");
+    apply["change"]["revision"] = updated["revision"].clone();
+    apply["change"]["content"] = json!("No access");
     fs::rename(&saved, root.join("revoked"))?;
+    assert!(call("knowledge.apply", apply.clone()).is_err());
+    assert_eq!(fs::read_to_string(&file)?, "New text");
     assert!(call("knowledge.browse", read.clone()).is_err());
     fs::rename(root.join("revoked"), &saved)?;
     fs::rename(project.join("knowledge"), project.join("old"))?;
     fs::create_dir(project.join("knowledge"))?;
-    fs::write(&file, NOTE)?;
+    fs::write(&file, "New text")?;
+    assert!(call("knowledge.apply", apply).is_err());
+    assert_eq!(fs::read_to_string(&file)?, "New text");
     assert!(call("knowledge.browse", read).is_err());
+    Ok(())
+}
+
+#[test]
+fn desktop_notes_apply_only_reviewed_revisions_in_writable_collections() -> Result<(), Failure> {
+    let fixture = Fixture::new()?;
+    let root = fixture.root.path().canonicalize()?;
+    let project = root.join("checkout");
+    let notes = root.join("notes");
+    let read_only = root.join("reference");
+    for folder in [&project, &notes, &read_only] {
+        fs::create_dir(folder)?;
+    }
+    fixture.configure(&format!(
+        ", knowledge = {{ team = {{ writable = true, path = {notes:?}, workspaces = {{ {project:?} }} }}, reference = {{ path = {read_only:?}, workspaces = {{ {project:?} }} }} }}"
+    ))?;
+    let (_server, mut call) = connect_configured(&root, &project, &fixture.config, false, |cmd| {
+        cmd.env("REXY_DESKTOP", "1").env_remove("REXY_CHAT_ONLY");
+    })?;
+    call("initialize", json!({"version": VERSION}))?;
+    call("session.open", json!({"session":"editor"}))?;
+    let mode = |value: &str| json!({"session":"editor","mode":value});
+    call("session.mode", mode("plan"))?;
+    call("session.mode", mode("review"))?;
+    let catalog = call(
+        "knowledge.browse",
+        json!({"session":"editor","operation":"discover","arguments":{}}),
+    )?;
+    assert_eq!(catalog["items"][0], json!({"name":"reference"}));
+    let identity = catalog["items"][1]["directory"]
+        .as_str()
+        .ok_or("missing writable destination")?;
+    let file = notes.join("trails/plan.md");
+    let text = "# Trail\n\n## North\n\nOriginal\n\n## South\n\nUntouched\n";
+    let mut create = json!({"session":"editor","request":"first","change":{
+        "directory":identity,"name":"team","path":"trails/plan.md","content":text}});
+    for (field, invalid) in [
+        ("path", json!("../leak.md")),
+        ("path", json!("AGENTS.md")),
+        ("content", json!(" ")),
+        ("content", json!("a".repeat(16385))),
+        ("name", json!("reference")),
+        ("directory", json!("wrong")),
+        ("selector", json!("section:0")),
+    ] {
+        let mut bad = create.clone();
+        bad["change"][field] = invalid;
+        assert!(call("knowledge.apply", bad).is_err());
+    }
+    assert!(!file.exists());
+    assert!(!read_only.join("trails/plan.md").exists());
+    call("session.mode", mode("plan"))?;
+    assert!(call("knowledge.apply", create.clone()).is_err());
+    assert!(!file.exists());
+    call("session.mode", mode("review"))?;
+    let saved = call("knowledge.apply", create.clone())?;
+    assert_eq!(saved["created"], true);
+    assert_eq!(fs::read_to_string(&file)?, text);
+    assert!(call("knowledge.apply", create.clone()).is_err());
+    let outline = call(
+        "knowledge.browse",
+        json!({"session":"editor","operation":"outline",
+        "arguments":{"name":"team","path":"trails/plan.md"}}),
+    )?;
+    let section = outline["items"]
+        .as_array()
+        .ok_or("missing outline")?
+        .iter()
+        .find(|e| e["title"] == "North")
+        .ok_or("missing section")?;
+    create["request"] = json!("second");
+    create["change"]["revision"] = saved["revision"].clone();
+    create["change"]["selector"] = section["selector"].clone();
+    create["change"]["content"] = json!("## North\n\nUpdated\n\n");
+    let update = call("knowledge.apply", create.clone())?;
+    let current = fs::read_to_string(&file)?;
+    assert!(current.contains("Updated") && current.ends_with("## South\n\nUntouched\n"));
+    assert!(call("knowledge.apply", create.clone()).is_err());
+    assert_eq!(fs::read_to_string(&file)?, current);
+    create["request"] = json!("third");
+    create["change"]["selector"] = Value::Null;
+    create["change"]["revision"] = update["revision"].clone();
+    create["change"]["content"] = json!("# New version");
+    fs::rename(&notes, root.join("old"))?;
+    fs::create_dir_all(notes.join("trails"))?;
+    fs::write(&file, &current)?;
+    assert!(call("knowledge.apply", create).is_err());
+    assert_eq!(fs::read_to_string(&file)?, current);
     Ok(())
 }

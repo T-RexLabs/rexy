@@ -554,6 +554,11 @@ impl Server {
                 workspace,
                 enabled,
             } => self.memory_share(&key, &workspace, enabled),
+            Call::KnowledgeApply {
+                session,
+                request,
+                change,
+            } => self.apply_note(&session, &request, *change),
             Call::KnowledgeBrowse {
                 session,
                 operation,
@@ -1696,6 +1701,72 @@ impl Server {
         }
     }
 
+    fn apply_note(
+        &mut self,
+        session: &str,
+        request: &str,
+        change: rexy_protocol::NoteChange,
+    ) -> Result<Value, RemoteError> {
+        self.require_review_session(session)?;
+        require_id(request)?;
+        let mode = crate::mode::get(&self.store, session).map_err(|error| store_error(&error))?;
+        let registration = self
+            .workspace
+            .notes
+            .as_deref()
+            .filter(|_| {
+                matches!(
+                    mode,
+                    rexy_protocol::WorkspaceMode::Review | rexy_protocol::WorkspaceMode::EditFiles
+                )
+            })
+            .ok_or_else(|| {
+                rpc_error(
+                    -32006,
+                    "Choose file access that permits edits in this project.",
+                )
+            })?;
+        crate::mode::set_idle(&mut self.store, session, mode).map_err(|error| match error {
+            Error::RetryBusy => {
+                rpc_error(-32006, "Finish the current request before saving a note.")
+            }
+            _ => store_error(&error),
+        })?;
+        let creating = change.revision.is_none();
+        crate::knowledge::apply_note(
+            &self.workspace.files,
+            &self.workspace.knowledge,
+            registration,
+            request,
+            change,
+        )
+        .map_err(|code| {
+            let message = match code {
+                "knowledge_revision_changed" if creating => {
+                    "A note already exists at this path. Choose another name."
+                }
+                "knowledge_revision_changed" => {
+                    "This note changed. Compare with the current version before saving."
+                }
+                "knowledge_read_only" | "knowledge_directory_changed" => {
+                    "Collection access changed. Reopen Project notes."
+                }
+                "knowledge_path_protected" => {
+                    "Choose an unprotected Markdown path in this collection."
+                }
+                "knowledge_save_interrupted" => {
+                    "Save could not be confirmed. Check the note before retrying."
+                }
+                "knowledge_edit_too_large" => "The revised note exceeds 256 KiB.",
+                "invalid_knowledge_arguments" => {
+                    "Check the note path and use up to 16 KiB of Markdown."
+                }
+                _ => "Cannot save this note. Check its location and permissions.",
+            };
+            rpc_error(-32006, message)
+        })
+    }
+
     fn browse_notes(
         &self,
         session: &str,
@@ -1721,6 +1792,7 @@ impl Server {
             registration,
             operation,
             arguments,
+            mode != rexy_protocol::WorkspaceMode::Plan,
         )
         .map_err(|code| {
             let message = match code {

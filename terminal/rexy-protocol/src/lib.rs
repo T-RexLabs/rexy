@@ -254,6 +254,24 @@ pub enum ControlReply {
     Uncertain,
 }
 
+/// Exact text reviewed by the desktop owner for a registered Markdown destination.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoteChange {
+    /// Opaque identity of the collection directory seen during review.
+    pub directory: String,
+    /// Registered alias.
+    pub name: String,
+    /// Collection-relative Markdown path.
+    pub path: String,
+    /// Expected file revision. Omit only to create a new file.
+    pub revision: Option<String>,
+    /// Replace this outline range instead of the whole note.
+    pub selector: Option<String>,
+    /// Complete replacement text for the selected range or note.
+    pub content: String,
+}
+
 /// Supported local methods and their parameters.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "method", content = "params", deny_unknown_fields)]
@@ -458,6 +476,16 @@ pub enum Call {
         operation: String,
         /// Operation-specific parameters validated by the knowledge reader.
         arguments: Value,
+    },
+    /// Apply a reviewed note from a local desktop project session.
+    #[serde(rename = "knowledge.apply")]
+    KnowledgeApply {
+        /// Owner session in the current project.
+        session: String,
+        /// Unique identifier for this save.
+        request: String,
+        /// Reviewed destination, revision and text.
+        change: Box<NoteChange>,
     },
     /// Explicitly initialize the workspace knowledge directory in Work mode.
     #[serde(rename = "knowledge.init")]

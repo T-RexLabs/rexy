@@ -199,6 +199,7 @@ impl App {
     ) -> io::Result<()> {
         match call {
             Call::KnowledgeBrowse { .. }
+            | Call::KnowledgeApply { .. }
             | Call::SendControls { .. }
             | Call::Control { .. }
             | Call::SendCheckbox { .. }
