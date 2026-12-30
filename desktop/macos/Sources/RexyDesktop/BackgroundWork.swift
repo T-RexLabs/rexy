@@ -90,6 +90,10 @@ extension DesktopModel {
                 while !Task.isCancelled {
                     let page = try await server.events(chat.id, after: cursor)
                     guard !Task.isCancelled, self != nil else { return }
+                    if let request = page.library {
+                        try await self?.serveLibrary(request, chat: chat, server: server)
+                        try Task.checkCancellation()
+                    }
                     self?.receiveReplies(page.events, in: chat)
                     cursor = page.through
                     for event in page.events {
@@ -116,6 +120,7 @@ extension DesktopModel {
         guard !Task.isCancelled, backgroundServers[chat] === server else { return }
         monitors[chat] = nil
         backgroundServers[chat] = nil
+        libraryGrants[chat] = nil
         work[chat] = state
         if workspace === server { refreshGit() }
         await releaseIfIdle(server)

@@ -129,24 +129,33 @@ public actor Workspace {
         try await changeAccess(access, in: id)
     }
 
-    public func send(_ prompt: Prompt, to id: String, propose: Bool = false, afterCurrent: Bool = false) async throws {
+    public func answerLibrary(_ request: EventPage.LibraryRequest, in id: String, result: String? = nil) async throws -> Bool {
+        var input = ["session": id, "message_id": request.message, "action": request.action]
+        input["result"] = result
+        let receipt: [String: Bool] = try await connection.call("desktop.library_v1", input)
+        return receipt["accepted"] == true
+    }
+
+    public func send(_ prompt: Prompt, to id: String, propose: Bool = false, afterCurrent: Bool = false, libraryWrite: Bool? = nil) async throws {
         guard ready.contains(id) else {
             throw ClientError("Open the conversation before sending.")
         }
+        if libraryWrite != nil && (propose || afterCurrent) { throw ClientError("Send Library requests as a new message.") }
         if propose { try await enterReview(id) }
         struct Message: Encodable {
             let session: String
             let message_id: String
             let text: String
             let images: [String]?
+            let write: Bool?
             let after_current: Bool?
         }
-        let method = prompt.images.isEmpty
+        let method = libraryWrite != nil ? "desktop.send_library_v1" : prompt.images.isEmpty
             ? (afterCurrent ? "session.send_after" : "session.send")
             : "session.send_images"
         let input = Message(session: id, message_id: prompt.id, text: prompt.text,
                             images: prompt.images.isEmpty ? nil : prompt.images,
-                            after_current: prompt.images.isEmpty ? nil : afterCurrent)
+                            write: libraryWrite, after_current: prompt.images.isEmpty || libraryWrite != nil ? nil : afterCurrent)
         let receipt: Admission = try await connection.call(method, input)
         guard receipt.messageId == prompt.id else {
             throw ClientError("Message admission could not be confirmed.")

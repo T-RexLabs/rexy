@@ -79,6 +79,7 @@ struct LibraryWorkspace: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .foregroundStyle(FlightDeck.text).background(FlightDeck.background)
         .task(id: revision) { await load() }
+        .onChange(of: model.libraryRevision) { revision = UUID() }
         .onChange(of: location.document) { _, value in
             if value == nil { editing = nil }
         }
@@ -199,6 +200,7 @@ struct LibraryWorkspace: View {
             Image(systemName: "magnifyingglass").foregroundStyle(FlightDeck.muted)
             TextField("Search \(base?.name ?? (location.page == .bases ? "knowledge bases" : "Library"))",
                       text: $location.query).textFieldStyle(.plain)
+                .help(base == nil ? "Search Library" : "Combine tag:agents status:published and under:\"Page name\"")
             if !location.query.isEmpty {
                 Button { location.query = "" } label: { Image(systemName: "xmark.circle.fill") }.iconControl("Clear search")
             }
@@ -226,7 +228,12 @@ struct LibraryWorkspace: View {
             }
             search
             filters
-            if rows.isEmpty {
+            if base != nil, !location.adding,
+               (try? PageQuery.parse(location.query, tree: tree, tags: location.tags,
+                                    status: location.status, under: location.under)) == nil {
+                Text("Check your filters. Use a unique page name or ID for parent and under.")
+                    .foregroundStyle(FlightDeck.warning)
+            } else if rows.isEmpty {
                 ContentUnavailableView(location.adding ? "No more saved items" : "No items here",
                     systemImage: "books.vertical",
                     description: Text(location.adding ? "Save a copy in Library first, or clear your filters." :

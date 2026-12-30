@@ -85,7 +85,7 @@ These restore the original knowledge scenarios alongside the saved-copy stories 
 
 ## Portable knowledge bases and planned extensions
 
-See the [portable format and query contract](knowledge-contract.md). Agent queries and tool registration remain future work.
+See the [portable format and query contract](knowledge-contract.md). Search and edit access applies to one message.
 
 | ID | I want to… | Task |
 | --- | --- | --- |
@@ -100,6 +100,9 @@ See the [portable format and query contract](knowledge-contract.md). Agent queri
 | 155 | Explore a base before reading entire pages. | Ask which tags and child pages exist under a section. Inspect one matching paragraph with its source. Verify that the tag counts, titles, snippets and links reveal nothing about excluded pages. |
 | 156 | Move existing work into portable storage safely. | Convert a base with a shared note, a duplicate title and an image. Interrupt the conversion and restart. Verify every original, reference and membership before switching storage. Restore the original version if verification fails. |
 | 157 | Change the structure without changing access. | Move a branch and inspect its old and new parent. Open a backlink and return to the same page. Confirm that existing chats retain their selected sources. |
+| 158 | Use the same search in Library and chat. | Combine exact tags, status, a parent or branch and text. Names with spaces work in quotes. Ambiguous names and invalid filters show an error. Results have stable order and stale cursors require a fresh search. |
+| 159 | Decide how much Rexy can see. | Excerpts remain the default. Choose Search pages for one message. Inspect tags, links, children and passages within the enabled selection. Exclusions apply to counts and direct reads. Turning off access stops further reads. |
+| 160 | Ask Rexy for a specific edit. | Choose Edit pages for one message. Create a page, revise its body, change properties or move it. Require a current revision and access to every affected base. Reject stale edits and cycles. Restore excerpt mode after sending. No delete, export or grant tool is available. |
 
 ## Show and discuss
 

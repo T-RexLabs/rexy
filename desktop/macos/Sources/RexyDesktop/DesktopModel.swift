@@ -188,6 +188,8 @@ final class DesktopModel: ObservableObject {
     @Published var factView: FactTab?
     @Published private(set) var lastFactCount = 0
     @Published var knowledge = ChatKnowledge()
+    @Published var libraryRevision = UUID()
+    @Published var libraryGrants = [SidebarChat: LibraryGrant]()
     var knowledgeLoad: Task<Void, Never>?
     var knowledgeSearch: Task<Void, Never>?
     var knowledgeRank: [KnowledgeIndex.Ranked]? {
@@ -336,7 +338,8 @@ final class DesktopModel: ObservableObject {
 
     func message(with annotations: [Annotation], draft proposed: String? = nil) -> String {
         let base = baseMessage(with: annotations, draft: proposed)
-        let hits = matches(for: proposed ?? draft, request: base, attachments: annotations).filter { !knowledge.excluded.contains($0.id) }
+        let hits = matches(for: proposed ?? draft, request: base, attachments: annotations)
+            .filter { !knowledge.excluded.contains($0.id) }
         guard !hits.isEmpty else { return base }
         return baseMessage(with: annotations, draft: proposed, sources: KnowledgeIndex.context(hits))
     }
@@ -1031,6 +1034,10 @@ final class DesktopModel: ObservableObject {
                     guard FileAccess(rawValue: page.mode ?? "") != nil else {
                         throw ClientError("Unknown file access for this conversation.")
                     }
+                    if let request = page.library, let chat = self?.activeChat, chat.id == id {
+                        try await self?.serveLibrary(request, chat: chat, server: server)
+                        try Task.checkCancellation()
+                    }
                     self?.tabs.appWindow.receiveControl(page, session: id)
                     if !replaying, let chat = self?.activeChat {
                         self?.receiveReplies(page.events, in: chat)
@@ -1088,6 +1095,10 @@ final class DesktopModel: ObservableObject {
                         refreshSessions = true
                     }
                     if refreshSessions && !page.more {
+                        if let self, !self.sending, self.progress == nil, let chat = self.activeChat,
+                           self.libraryGrants[chat] != nil {
+                            self.libraryGrants[chat] = nil
+                        }
                         refreshSessions = false
                         let refreshed = try? await server.sessions()
                         if !Task.isCancelled, let refreshed { self?.sessions = refreshed }
@@ -1319,6 +1330,7 @@ final class DesktopModel: ObservableObject {
     func pauseGeneration() {
         guard !disconnected, generating, !stopping, let workspace, let sessionID else { return }
         if tabs.appWindow.control != nil { tabs.appWindow.resume() }
+        if let activeChat { libraryGrants[activeChat] = nil }
         stopping = true
         Task {
             do {
@@ -1488,7 +1500,27 @@ final class DesktopModel: ObservableObject {
                 if interruptReply {
                     try await pauseReply(on: workspace, session: sessionID, after: cursor)
                 }
-                try await workspace.send(prompt, to: sessionID, propose: proposal != nil, afterCurrent: delivery == .later)
+                let access = knowledge.access
+                var grant: LibraryGrant?
+                if access != .excerpts && proposal == nil {
+                    guard delivery == .message, let destination, destination == activeChat,
+                          destination == knowledge.chat, let index = knowledge.index, !index.groups.isEmpty,
+                          outgoingText == prompt.text else { throw ClientError("Review Library access before sending.") }
+                    let store = try libraryStore()
+                    let enabled = enabledCollections(in: destination)
+                    guard try store.collections().filter({ enabled.contains($0.id) }) == index.groups,
+                          selectedSources(in: destination) == index.selection else {
+                        refreshKnowledge()
+                        throw ClientError("Library sources changed. Review access before sending.")
+                    }
+                    grant = LibraryGrant(store: store, message: prompt.id, write: access == .edit,
+                                         groups: index.groups, selection: index.selection,
+                                         excluded: knowledge.excluded, semantic: knowledge.meanings)
+                    libraryGrants[destination] = grant
+                }
+                try await workspace.send(prompt, to: sessionID, propose: proposal != nil, afterCurrent: delivery == .later,
+                                         libraryWrite: grant?.write)
+                knowledge.access = .excerpts
                 if let destination {
                     saveCitations(citations, message: prompt.id, chat: destination)
                 }

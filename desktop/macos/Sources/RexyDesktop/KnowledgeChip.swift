@@ -8,6 +8,7 @@ struct KnowledgeChip: View {
         let state = model.knowledge
         let groups = state.index?.groups.map(\.name) ?? []
         let names = (groups + state.notes.map(\.path)).joined(separator: ", ")
+        let current = model.generating ? model.activeChat.flatMap { model.libraryGrants[$0] } : nil
         let matches = model.draftMatches
         let count = matches.filter { !state.excluded.contains($0.id) }.count
         let status = state.loading ? "Loading sources…" : state.failure ?? (state.unavailable.isEmpty ? names : "Check project notes")
@@ -16,7 +17,11 @@ struct KnowledgeChip: View {
                 HStack(spacing: 5) {
                     Image(systemName: "books.vertical")
                     Text(verbatim: status).lineLimit(1).truncationMode(.tail)
-                    if model.matchingDraft {
+                    if let current {
+                        Text(current.write ? "· Can edit" : "· Can read").fixedSize()
+                    } else if state.access != .excerpts {
+                        Text(state.access.rawValue).fixedSize()
+                    } else if model.matchingDraft {
                         Text("· Matching…").fixedSize()
                     } else if state.index != nil && !model.draft.isEmpty {
                         Text(count == 1 ? "· 1 excerpt" : "· \(count) excerpts").fixedSize()
@@ -24,11 +29,30 @@ struct KnowledgeChip: View {
                     if state.index?.incomplete == true || !state.unavailable.isEmpty { Image(systemName: "exclamationmark.triangle") }
                     Image(systemName: "chevron.down")
                 }
-            }.help("Review knowledge excerpts").popover(isPresented: $reviewing) {
+            }.help("Review sources and Library access").popover(isPresented: $reviewing) {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Chat sources").font(FlightDeck.TypeScale.heading)
                     if !groups.isEmpty {
                         Text(verbatim: groups.joined(separator: ", ")).lineLimit(2).foregroundStyle(FlightDeck.muted)
+                    }
+                    if let current {
+                        Text(current.write ? "Rexy can edit pages for this request." : "Rexy can read pages for this request.")
+                        Button("Revoke page access") {
+                            if let chat = model.activeChat { model.libraryGrants[chat] = nil }
+                        }
+                    } else if !groups.isEmpty && !model.generating && !model.paused && !model.offline {
+                        Picker("Next message", selection: $model.knowledge.access) {
+                            ForEach(LibraryAccess.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }
+                        }.pickerStyle(.menu)
+                        if state.access != .excerpts {
+                            Text(state.access == .edit
+                                 ? "Rexy can read and change these pages directly for this message."
+                                 : "Rexy can search and read these pages for this message.")
+                                .fixedSize(horizontal: false, vertical: true)
+                            if !state.excluded.isEmpty {
+                                Text("\(state.excluded.count) excluded").foregroundStyle(FlightDeck.muted)
+                            }
+                        }
                     }
                     if !state.notes.isEmpty {
                         noteSettings(state)
@@ -50,7 +74,11 @@ struct KnowledgeChip: View {
                     if state.index?.incomplete == true {
                         Text("Some items are unavailable or exceed the local search limit.").foregroundStyle(FlightDeck.warning)
                     }
-                    if model.matchingDraft {
+                    if current != nil || (state.access != .excerpts && state.notes.isEmpty) {
+                        if state.index?.selection != nil && (current?.write == true || state.access == .edit) {
+                            Text("Creating a page requires the full base.").foregroundStyle(FlightDeck.muted)
+                        }
+                    } else if model.matchingDraft {
                         Text("Checking sources on this Mac…")
                     } else if matches.isEmpty {
                         Text("No excerpts selected. Rexy searches enabled text as you type and includes only matches that fit.")

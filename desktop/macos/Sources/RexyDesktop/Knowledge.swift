@@ -64,7 +64,7 @@ struct KnowledgeIndex: Sendable {
         }
     }
 
-    private var passages = [Match]()
+    private(set) var passages = [Match]()
     private var postings = [String: [Int]]()
     private(set) var semantic: SemanticIndex?
     let groups: [KnowledgeCollection]
@@ -98,6 +98,17 @@ struct KnowledgeIndex: Sendable {
                 append(item, key: key, collection: group.name, note: nil,
                        embed: vectors != nil, vocabulary: &vocabulary)
             }
+        }
+        semantic = try SemanticIndex(terms: vocabulary, vectors: vectors)
+    }
+
+    init(pages: [LibraryItem], group: KnowledgeCollection, vectors: WordVectors?) throws {
+        groups = [group]
+        selection = nil
+        var vocabulary = [Set<String>]()
+        for item in pages {
+            append(item, key: item.digest, collection: group.name, note: nil,
+                   embed: vectors != nil, vocabulary: &vocabulary)
         }
         semantic = try SemanticIndex(terms: vocabulary, vectors: vectors)
     }

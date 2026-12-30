@@ -84,6 +84,10 @@ The server checks each matching note again before sending. If the note changes, 
 4. To keep working in the current conversation, use **Use in this chat** in the base menu. Choose **Chat matching** for this conversation. **Keywords + meaning** also checks related English words. Ordinary new chats start with retrieval off.
 5. Type a question. Open the collection name above the composer to inspect matches or leave out a source. Send shares the selected excerpts in the message. Open **Full request** afterwards to check the text. Use **×** to turn off all retrieval for this chat.
 
+In an open base, combine filters such as `tag:field tag:routes status:published under:"East station"`. Use `parent:` for direct children. Use a page ID when two pages have the same title.
+
+To ask Rexy to search beyond the excerpts, open the source chip and choose **Next message → Search pages**. Choose **Edit pages** for direct changes to the enabled Library pages. A selection restricts both options. Start from the full base to create a page. Project file access remains separate. Choose **Revoke page access** during a request to stop further calls. Completed edits stay in place. The next message returns to **Excerpts only**. See the [query contract](knowledge-contract.md) for limits and examples.
+
 For example, “Where can I park my bike?” can find a note about bicycle storage. The preview shows the related words. Related terms can have different meanings. Check the excerpt or switch to **Keywords only** if the match is wrong.
 
 Rexy uses the English word embeddings on this Mac to compare words and the average vectors for passages and questions. It keeps the index in memory for the active chat. It does not send drafts or saved text to an embedding service. The index covers up to 8,192 passages and 8,192 known words. A lookup compares up to 24 distinct draft terms by meaning. Keyword matching still uses the complete draft. If a vector is unavailable or the index reaches its limit, keyword search still works. Exact matches take priority, including terms with numbers.

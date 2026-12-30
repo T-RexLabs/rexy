@@ -61,9 +61,23 @@ final class LibraryLocation: ObservableObject {
     func results(_ items: [LibraryItem], groups: [KnowledgeCollection], tree: PageTree? = nil) -> [LibraryItem] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let group = groups.first { $0.id == (base ?? filter) }
-        let branch = under.map { parent in
-            let scope = tree ?? PageTree(items.filter { group?.contains($0) == true })
-            return scope.branch(parent).subtracting([parent])
+        if let group, !adding {
+            // Copy references are local shortcuts. Do not expose private locators to model filters.
+            let reference = term.hasPrefix("rexy-item#")
+            let members = items.filter { group.contains($0) && (!reference || $0.matches(term)) }
+            let scope = tree ?? PageTree(items.filter { group.contains($0) })
+            guard let query = try? PageQuery.parse(reference ? "" : term, tree: scope, tags: tags, status: status, under: under),
+                  let rows = try? query.apply(members, tree: scope, sort: sort == .title ? "title" : "updated")
+            else { return [] }
+            let visible = rows.filter { item in
+                (!notesOnly || item.isNote) && (!savedOnly || item.saved != nil)
+                    && (project == nil || project == item.project) && (kind == nil || kind == item.kind)
+            }
+            switch sort {
+            case .size: return visible.sorted { $0.text.utf8.count > $1.text.utf8.count }
+            case .created: return visible.sorted { ($0.saved ?? .distantPast) > ($1.saved ?? .distantPast) }
+            default: return visible
+            }
         }
         let rows = items.filter { item in
             if base != nil || filter != nil {
@@ -71,9 +85,6 @@ final class LibraryLocation: ObservableObject {
                 if adding {
                     guard item.saved != nil && !group.contains(item) else { return false }
                 } else if !group.contains(item) { return false }
-            }
-            if let branch {
-                guard let id = item.page?.id, branch.contains(id) else { return false }
             }
             if let status, item.page?.status.lowercased() != status.lowercased() { return false }
             if !tags.isEmpty, !tags.isSubset(of: Set(item.page?.tags.map { $0.lowercased() } ?? [])) { return false }

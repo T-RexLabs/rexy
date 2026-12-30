@@ -3,6 +3,7 @@ import RexyClient
 
 struct ChatKnowledge {
     var chat: SidebarChat?
+    var access = LibraryAccess.excerpts
     var index: KnowledgeIndex?
     var excluded = Set<String>()
     var loading = false
@@ -47,6 +48,7 @@ extension DesktopModel {
 
     func setCollections(_ ids: Set<UUID>, in chat: SidebarChat) {
         guard activeChat == chat else { return }
+        libraryGrants[chat] = nil
         if ids.isEmpty || ids != enabledCollections(in: chat) {
             historyDefaults.removeObject(forKey: knowledgeKey(chat) + ".selection")
         }
@@ -56,6 +58,7 @@ extension DesktopModel {
     }
 
     func forgetKnowledge(_ chat: SidebarChat) {
+        libraryGrants[chat] = nil
         historyDefaults.removeObject(forKey: knowledgeKey(chat) + ".selection")
         historyDefaults.removeObject(forKey: knowledgeKey(chat) + ".notes")
         historyDefaults.removeObject(forKey: knowledgeKey(chat) + ".citations")
@@ -156,7 +159,7 @@ extension DesktopModel {
         let hits = text == draft ? index.pick(knowledgeRank ?? [], budget: budget) : index.matches(text, budget: budget)
         // A manually selected passage takes precedence over automatic matching in the same note.
         return hits.filter { hit in
-            guard let label = hit.citation?.note.label else { return true }
+            guard let label = hit.citation?.note.label else { return knowledge.access == .excerpts }
             return !attachments.contains { $0.context.hasPrefix("Attached file: " + label + " · ") }
         }
     }

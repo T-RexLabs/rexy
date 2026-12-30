@@ -55,8 +55,9 @@ struct PageNavigation: View {
         let branch = tree.sources(page.id, descendants: true)
         return Menu("Ask") {
             Button("This page") { model.askKnowledgeBase(base, sources: single) }.disabled(single.isEmpty)
-            Button("Page and subpages (\(branch.count) sources)") { model.askKnowledgeBase(base, sources: branch) }
-                .disabled(branch == single)
+            if branch != single {
+                Button("Page and subpages (\(branch.count))") { model.askKnowledgeBase(base, sources: branch) }
+            }
         }.fixedSize().disabled(model.activeChat == nil || model.busy || model.localDraft || model.disconnected || branch.isEmpty)
     }
 

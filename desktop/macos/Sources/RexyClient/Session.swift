@@ -69,6 +69,13 @@ public struct EventPage: Decodable, Sendable {
         public let action: String
         public let steps: [Step]
     }
+    public struct LibraryRequest: Decodable, Sendable {
+        public let message: String
+        public let action: String
+        public let arguments: String
+        public let write: Bool
+    }
+    public let library: LibraryRequest?
     public let windowPlan: WindowPlan?
     public struct Checkbox: Decodable, Sendable {
         public let message: String

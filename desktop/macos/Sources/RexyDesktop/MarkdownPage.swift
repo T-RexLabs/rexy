@@ -113,7 +113,8 @@ struct MarkdownPage {
 
     func encoded(_ item: LibraryItem) throws -> Data {
         guard let page = item.page else { throw ClientError("Missing page identity.") }
-        var yaml = fields
+        // Node ignores nil assignments. Mapping removes the key when moving to the root.
+        guard var yaml = fields.mapping else { throw ClientError("Invalid page header.") }
         func value(_ string: String) -> Node { Node(string, .implicit, .doubleQuoted) }
         let clock = ISO8601DateFormatter()
         yaml["id"] = value(page.id.uuidString.lowercased())
@@ -126,7 +127,7 @@ struct MarkdownPage {
         yaml["asset"] = page.asset.map(value)
         if yaml["created"] == nil { yaml["created"] = value(clock.string(from: item.saved ?? Date())) }
         yaml["updated"] = value(clock.string(from: item.modified ?? item.saved ?? Date()))
-        let header = try serialize(node: yaml, width: -1, allowUnicode: true)
+        let header = try serialize(node: .mapping(yaml), width: -1, allowUnicode: true)
         return Data(("---\n" + header + "---\n" + page.imageLink + item.text).utf8)
     }
 }
