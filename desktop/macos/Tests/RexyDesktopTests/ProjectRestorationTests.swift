@@ -289,6 +289,38 @@ final class ProjectRestorationTests: XCTestCase {
 }
 
 extension ProjectRestorationTests {
+    #if canImport(SwiftTerm)
+    @MainActor
+    func testMovingChatEndsItsShellButKeepsTheAttachedSnapshot() async throws {
+        guard let path = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else {
+            throw XCTSkip("Set REXY_TEST_SERVER to the matching executable.")
+        }
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = DesktopModel(server: URL(fileURLWithPath: path), sessionsDirectory: root.appendingPathComponent("state"),
+                                 historyDefaults: defaults)
+        defer { model.tabs.shutDown() }
+        model.useProject(project, movingChat: false)
+        try await waitForProject(model)
+        model.runCommand(.terminal)
+        let session = try XCTUnwrap(model.tabs.activeTerminal)
+        session.start(executable: "/bin/sh")
+        let pin = try XCTUnwrap(Annotation.terminal(tabID: model.tabs.active.id, title: session.title,
+                                                    selection: true, text: "status=ok"))
+        model.attach(pin)
+        model.moveToChats()
+        try await waitForProject(model)
+        XCTAssertFalse(model.hasProject)
+        XCTAssertTrue(session.stopped)
+        XCTAssertTrue(model.tabs.items.isEmpty)
+        XCTAssertEqual(model.annotations.first?.text, pin.text)
+        XCTAssertFalse(DesktopCommand.terminalScreen.info(model).enabled)
+        await model.workspace?.close()
+    }
+    #endif
+
     @MainActor
     func testExplicitMoveKeepsTitleAndDoesNotResumeDestinationDraft() async throws {
         guard let path = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else {

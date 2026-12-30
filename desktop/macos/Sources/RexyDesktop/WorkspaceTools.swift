@@ -5,7 +5,7 @@ extension DesktopModel {
     // Only destinations that open a tab belong here. File attachment and
     // changing the conversation's project stay with the composer.
     var workspaceTools: [DesktopCommand] {
-        let tools: [DesktopCommand] = [.browser, .files, .appWindow, .changes, .preview, .quickOpen, .reopen]
+        let tools: [DesktopCommand] = [.browser, .files, .terminal, .appWindow, .changes, .preview, .quickOpen, .reopen]
         return tools.filter { $0.info(self).enabled }
     }
 }
@@ -115,6 +115,7 @@ struct WorkspaceTools: View {
         switch tool {
         case .browser: "Browser"
         case .appWindow: "App Window"
+        case .terminal: "Terminal"
         case .changes: model.review.pending > 0 ? "Changes (\(model.review.pending))" : "Changes"
         case .preview: "Project Preview"
         case .reopen: "Reopen Closed Tab"

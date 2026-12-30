@@ -102,6 +102,7 @@ extension DesktopModel {
     func moveConversation(to folder: URL, showFiles: Bool = false) {
         let target = Workspace.projectRoot(folder)
         guard !busy, target != root, sessionID != nil else { return }
+        if let activeChat, !confirmTerminalClosure([activeChat]) { return }
         // Keep the connection of this conversation even if the destination
         // normally uses another account. Never replay a chat to its default.
         let setup = activeProfile.map {

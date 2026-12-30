@@ -1073,7 +1073,7 @@ extension WorkspaceTabsTests {
         model.runCommand(.workspace)
         XCTAssertEqual(model.layout, .chat)
         XCTAssertTrue(model.tabs.items.isEmpty)
-        XCTAssertEqual(model.workspaceTools, [.browser, .appWindow])
+        XCTAssertEqual(model.workspaceTools, TerminalSession.available ? [.browser, .terminal, .appWindow] : [.browser, .appWindow])
         XCTAssertFalse(DesktopCommand.expand.info(model).enabled)
         let picker = try XCTUnwrap(model.workspacePicker)
         model.runCommand(.workspace)

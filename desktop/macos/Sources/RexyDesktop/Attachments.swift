@@ -14,6 +14,7 @@ extension Annotation {
     }
 
     var contextType: String {
+        if isTerminalOutput { return "Terminal output" }
         if image != nil { return "Image" }
         if file != nil { return lines == nil ? "File reference" : "Code excerpt" }
         if reviewLine != nil { return "Review comment" }
@@ -24,6 +25,7 @@ extension Annotation {
     }
 
     var contextIcon: String {
+        if isTerminalOutput { return "terminal" }
         if image != nil { return "photo" }
         if file != nil { return lines == nil ? "link" : "chevron.left.forwardslash.chevron.right" }
         if selection != nil { return "viewfinder" }

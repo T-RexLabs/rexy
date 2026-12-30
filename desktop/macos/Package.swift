@@ -14,6 +14,8 @@ let package = Package(
 package.targets.append(.systemLibrary(name: "CArchive"))
 var desktopDependencies: [Target.Dependency] = ["RexyClient", "CArchive"]
 #if compiler(>=6.2)
+package.dependencies.append(.package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.99.6"))
+desktopDependencies.append(.product(name: "SwiftTerm", package: "SwiftTerm"))
 package.dependencies.append(.package(url: "https://github.com/2389-research/MermaidKit.git", exact: "2.13.0"))
 desktopDependencies += [
     .product(name: "MermaidLayout", package: "MermaidKit"),

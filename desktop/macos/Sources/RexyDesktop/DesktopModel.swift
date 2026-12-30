@@ -833,7 +833,7 @@ final class DesktopModel: ObservableObject {
             }
         }
         let retained = drafts.filter { id, draft in
-            if draft.unsent { return true }
+            if draft.unsent || draft.tabs.hasTerminal { return true }
             guard let root else { return false }
             return monitors[SidebarChat(url: root, id: id, connection: connectionKey)] != nil
         }
@@ -1604,6 +1604,11 @@ extension DesktopModel {
             alert.addButton(withTitle: "Discard and Quit")
             guard present(alert) == .alertSecondButtonReturn else { return false }
         }
+        let openTabs = [tabs] + drafts.values.map(\.tabs) +
+            savedDrafts.values.flatMap { $0.conversations.values.map(\.tabs) }
+        if openTabs.contains(where: { $0.items.contains(where: \.hasForegroundJob) }),
+           !WorkspaceTabs.confirmStop(present: present) { return false }
+        for group in openTabs { group.stopTerminals() }
         if let root { historyDefaults.set(root.path, forKey: "desktop.resumeProject") }
         return true
     }
@@ -1625,6 +1630,17 @@ extension DesktopModel {
 }
 
 extension DesktopModel {
+    func confirmTerminalClosure(_ chats: [SidebarChat]) -> Bool {
+        for chat in chats {
+            let group = chat == activeChat ? tabs : drafts[chat.id]?.tabs ??
+                savedDrafts[draftKey(chat.url, chat.connection)]?.conversations[chat.id]?.tabs
+            if group?.items.contains(where: \.hasForegroundJob) == true {
+                return WorkspaceTabs.confirmStop(present: { $0.runModal() })
+            }
+        }
+        return true
+    }
+
     func transferDraft(_ source: SidebarChat, to target: URL, id: String) {
         let old = draftKey(source.url, source.connection)
         let new = draftKey(target, source.connection)
@@ -1682,6 +1698,7 @@ extension DesktopModel {
             error = "Rexy couldn’t access saved drafts. The conversation was kept."
             return
         }
+        guard confirmTerminalClosure(sources) else { return }
         organizing = true
         Task {
             defer { organizing = false }

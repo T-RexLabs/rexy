@@ -40,6 +40,7 @@ struct SavedTab: Codable, Equatable {
                 value = file.pathComponents.dropFirst(base.count).joined(separator: "/")
             }
         case .app: kind = "app"
+        case .terminal: kind = "terminal"
         case .changes: kind = "changes"
         case .reading(let location):
             kind = "reading"
@@ -55,6 +56,7 @@ extension WorkspaceTabs {
     func savedTabs(root: URL) -> [SavedTab] {
         let base = Workspace.projectRoot(root).pathComponents
         func snapshot(_ tab: WorkspaceTab) -> SavedTab? {
+            if case .terminal = tab.content { return nil }
             var saved = SavedTab(tab, base: base)
             // A file outside the project must not become an empty Files pane.
             if case .files(.some) = tab.content, saved.value == nil { return nil }

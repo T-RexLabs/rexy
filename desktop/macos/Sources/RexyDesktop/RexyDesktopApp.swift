@@ -89,6 +89,10 @@ struct RexyDesktopApp: App {
                 ProjectFilesCommand().environmentObject(model)
                 CommandButton(model: model, command: .changes, inMenuBar: true)
                 CommandButton(model: model, command: .appWindow, inMenuBar: true)
+                #if canImport(SwiftTerm)
+                CommandButton(model: model, command: .terminal, inMenuBar: true)
+                CommandButton(model: model, command: .terminalScreen, inMenuBar: true)
+                #endif
                 CommandButton(model: model, command: .reviewContext, inMenuBar: true)
             }
         }

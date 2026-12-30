@@ -14,7 +14,7 @@ enum DesktopCommand: String, CaseIterable, Identifiable {
     case openProject, newProject, provider, offline, configuration, files, quickOpen, findInProject, openFile, find, revealFile
     case attachReference, reviewContext, copyContext
     case changes, preview, browser, address, annotate, reload, phone, desktop
-    case appWindow, sidebar, workspace, expand, reopen, close, next, previous
+    case terminal, terminalScreen, appWindow, sidebar, workspace, expand, reopen, close, next, previous
 
     var id: String { rawValue }
 
@@ -125,6 +125,12 @@ enum DesktopCommand: String, CaseIterable, Identifiable {
         case .reload: return Info(.browser, "Reload Page", "arrow.clockwise", "refresh browser", enabled: loaded)
         case .phone: return Info(.browser, "Phone Viewport", "iphone", "mobile responsive", enabled: loaded && page?.width != .phone)
         case .desktop: return Info(.browser, "Desktop Viewport", "desktopcomputer", "full width", enabled: loaded && page?.width != .desktop)
+        case .terminal:
+            return Info(.workspace, "New Terminal Tab", "terminal", "shell command line",
+                        enabled: TerminalSession.available && !model.connecting && !model.editingWebNote)
+        case .terminalScreen:
+            return Info(.workspace, "Attach Terminal Screen", "text.badge.plus", "output snapshot shell",
+                        enabled: chat && model.layout != .chat && model.tabs.activeTerminal != nil)
         case .appWindow: return Info(.workspace, "Open App Window", "macwindow", "window capture", .init("a", modifiers: shift))
         case .sidebar:
             return Info(.workspace, model.showsSidebar ? "Hide Sidebar" : "Show Sidebar", "sidebar.left",
@@ -216,6 +222,11 @@ extension DesktopModel {
         case .reload: commandBrowser?.reload()
         case .phone: commandBrowser?.width = .phone
         case .desktop: commandBrowser?.width = .desktop
+        case .terminal:
+            revealWorkspace()
+            let folder = hasProject ? root.map(Workspace.projectRoot) : nil
+            tabs.newTerminal(in: folder ?? FileManager.default.homeDirectoryForCurrentUser)
+        case .terminalScreen: captureTerminal(selection: false)
         case .appWindow: revealWorkspace(); tabs.show(.app)
         case .sidebar: toggleSidebar()
         case .workspace: toggleWorkspace()
@@ -223,7 +234,7 @@ extension DesktopModel {
         case .reopen:
             if let issue = tabs.reopen() { error = issue }
             else { revealWorkspace() }
-        case .close: tabs.close(tabs.active)
+        case .close: tabs.requestClose(tabs.active)
         case .next, .previous: revealWorkspace(); tabs.cycle(command == .next ? 1 : -1)
         }
     }

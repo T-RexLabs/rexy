@@ -126,11 +126,11 @@ struct InspectorWorkspace: View {
             .simultaneousGesture(TapGesture(count: 2).onEnded { model.toggleWorkspaceFocus() })
             .accessibilityLabel(title)
             .accessibilityValue(tab.isChanges && model.review.pending > 0 ? "\(model.review.pending) pending" : "")
-            .accessibilityAction(named: "Close tab") { tabs.close(tab) }
+            .accessibilityAction(named: "Close tab") { tabs.requestClose(tab) }
             .accessibilityAddTraits(selected ? .isSelected : [])
             .help(tab.location)
             if showClose {
-                Button { tabs.close(tab) } label: {
+                Button { tabs.requestClose(tab) } label: {
                     Image(systemName: "xmark").font(FlightDeck.TypeScale.caption)
                 }
                 .iconControl("Close \(title)")
@@ -146,7 +146,7 @@ struct InspectorWorkspace: View {
         .onHover { inside in
             if inside { hovered = tab.id } else if hovered == tab.id { hovered = nil }
         }
-        .overlay(MiddleClick { tabs.close(tab) })
+        .overlay(MiddleClick { tabs.requestClose(tab) })
         .contextMenu {
             if let index = tabs.items.firstIndex(where: { $0.id == tab.id }) {
                 if index > 0 {
@@ -159,7 +159,7 @@ struct InspectorWorkspace: View {
                 }
             }
             Divider()
-            Button("Close Tab") { tabs.close(tab) }
+            Button("Close Tab") { tabs.requestClose(tab) }
             if case .browser(let browser) = tab.content, let url = browser.webView.url,
                BrowserModel.allowed(url) {
                 Button("Open Address in New Tab") { tabs.newBrowser(url) }
@@ -168,7 +168,7 @@ struct InspectorWorkspace: View {
                 .disabled(tabs.items.last?.id == tab.id)
             Button("Close Other Tabs") {
                 tabs.select(tab)
-                for other in tabs.items where other.id != tab.id { tabs.close(other) }
+                tabs.closeGroup(tabs.items.filter { $0.id != tab.id })
             }
         }
     }
@@ -178,6 +178,7 @@ struct InspectorWorkspace: View {
         switch tabs.active.content {
         case .browser(let browser): BrowserPane(tabID: tabs.active.id, browser: browser)
         case .files(let url): FilePane(tabID: tabs.active.id, file: url)
+        case .terminal(let session): TerminalPane(session: session)
         case .app: MacWindowPane(tabID: tabs.active.id, window: tabs.appWindow)
         case .changes: ChangesPane(tabs: tabs)
         case .reading(let location): ReadingPane(location: location)

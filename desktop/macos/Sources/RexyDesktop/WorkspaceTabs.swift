@@ -12,10 +12,16 @@ struct WorkspaceTab: Identifiable {
         case app
         case changes
         case reading(ReadingLocation)
+        case terminal(TerminalSession)
     }
 
     let id = UUID()
     let content: Content
+
+    var hasForegroundJob: Bool {
+        guard case .terminal(let terminal) = content else { return false }
+        return terminal.hasForegroundJob
+    }
 
     var isChanges: Bool {
         if case .changes = content { return true }
@@ -29,6 +35,7 @@ struct WorkspaceTab: Identifiable {
         case .app: "App Window"
         case .changes: "Changes"
         case .reading(let location): location.title
+        case .terminal(let session): session.title
         }
     }
 
@@ -56,6 +63,7 @@ struct WorkspaceTab: Identifiable {
         case .app: "macwindow"
         case .changes: "arrow.triangle.branch"
         case .reading: "book"
+        case .terminal: "terminal"
         }
     }
 }
@@ -277,6 +285,7 @@ final class WorkspaceTabs {
         for tab in items {
             if case .files = tab.content { close(tab) }
             if case .reading = tab.content { close(tab) }
+            if case .terminal = tab.content { close(tab) }
             if case .browser(let browser) = tab.content { browser.unlinkPreview() }
         }
         closed.removeAll()
@@ -357,6 +366,26 @@ final class WorkspaceTabs {
         return request.lines
     }
 
+    private var terminalCount = 0
+
+    func newTerminal(in directory: URL) {
+        terminalCount += 1
+        let title = terminalCount == 1 ? "Terminal" : "Terminal \(terminalCount)"
+        show(.terminal(TerminalSession(title: title, directory: directory)))
+    }
+
+    var hasTerminal: Bool {
+        items.contains {
+            if case .terminal = $0.content { return true }
+            return false
+        }
+    }
+
+    var activeTerminal: TerminalSession? {
+        guard case .terminal(let session) = active.content else { return nil }
+        return session
+    }
+
     func show(_ content: WorkspaceTab.Content) {
         let existing = items.first { tab in
             switch (tab.content, content) {
@@ -377,7 +406,12 @@ final class WorkspaceTabs {
 
     func closeToRight(of tab: WorkspaceTab) {
         guard let index = items.firstIndex(where: { $0.id == tab.id }) else { return }
-        for item in items.dropFirst(index + 1).reversed() { close(item) }
+        closeGroup(items.dropFirst(index + 1).reversed())
+    }
+
+    func closeGroup(_ group: [WorkspaceTab]) {
+        if group.contains(where: \.hasForegroundJob) && !Self.confirmStop(present: { $0.runModal() }) { return }
+        for item in group { close(item) }
     }
 
     func select(_ tab: WorkspaceTab) {
@@ -406,9 +440,23 @@ final class WorkspaceTabs {
         if case .app = active.content { appWindow.cancelLookup() }
     }
 
+    func requestClose(_ tab: WorkspaceTab) {
+        if tab.hasForegroundJob && !Self.confirmStop(present: { $0.runModal() }) { return }
+        close(tab)
+    }
+
+    static func confirmStop(present: (NSAlert) -> NSApplication.ModalResponse) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Stop running terminal commands?"
+        alert.informativeText = "Closing the terminal interrupts foreground commands and discards the scrollback."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Stop and Close")
+        return present(alert) == .alertSecondButtonReturn
+    }
+
     func close(_ tab: WorkspaceTab) {
         guard let index = items.firstIndex(where: { $0.id == tab.id }) else { return }
-        let content: Closed
+        let content: Closed?
         switch tab.content {
         case .browser(let browser):
             if browser.pageLoaded, let url = browser.webView.url,
@@ -422,8 +470,11 @@ final class WorkspaceTabs {
         case .changes: content = .changes
         case .reading(let location): content = .reading(location)
         case .app: content = .app
+        case .terminal(let session):
+            session.stop()
+            content = nil
         }
-        closed.append((content, index, positions.removeValue(forKey: tab.id)))
+        if let content { closed.append((content, index, positions.removeValue(forKey: tab.id))) }
         if closed.count > 16 { closed.removeFirst() }
         if case .changes = tab.content { patch = nil }
         if case .app = tab.content { appWindow.stop() }
@@ -435,12 +486,19 @@ final class WorkspaceTabs {
         }
     }
 
+    func stopTerminals() {
+        for tab in items {
+            if case .terminal(let session) = tab.content { session.stop() }
+        }
+    }
+
     func shutDown() {
         projectSearch = ProjectSearch()
         positions.removeAll()
         recentFiles.removeAll()
         lineRequest = nil
         appWindow.stop()
+        stopTerminals()
         for tab in items {
             if case .browser(let browser) = tab.content { browser.close() }
         }

@@ -13,6 +13,7 @@ extension Annotation {
 
     // The heading identifies the source. Keep request metadata out of the code preview.
     var displayContext: String {
+        if isTerminalOutput { return String(context.drop(while: { $0 != "\n" }).dropFirst()) }
         guard reviewLine != nil || lines != nil || isAttachedText,
               let end = context.firstIndex(of: "\n") else { return context }
         let body = context[context.index(after: end)...]
@@ -269,7 +270,7 @@ struct DraftReview: View {
                     .help("Leave the original label out of the message")
                     .accessibilityLabel("Stop sharing original label for attachment \(number)")
                 }
-            } else if pin.isAttachedText {
+            } else if pin.isAttachedText || pin.isTerminalOutput {
                 DisclosureGroup {
                     Text(verbatim: pin.displayContext).foregroundStyle(FlightDeck.muted).textSelection(.enabled)
                 } label: {
@@ -345,7 +346,7 @@ struct AnnotationEditor: View {
         let textChange = proposed.selection?.replacementText != nil
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Image(systemName: annotation.file != nil ? "doc.text" : editingText ? "character.cursor.ibeam" : "bubble.left")
+                Image(systemName: annotation.isTerminalOutput ? "terminal" : annotation.file != nil ? "doc.text" : editingText ? "character.cursor.ibeam" : "bubble.left")
                     .foregroundStyle(FlightDeck.accent)
                 Text(verbatim: target).font(FlightDeck.TypeScale.heading)
                     .lineLimit(2).fixedSize(horizontal: false, vertical: true).help(target)
@@ -381,6 +382,10 @@ struct AnnotationEditor: View {
                     .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
             } else if annotation.selection == nil {
                 context(proposed)
+                if proposed.isTerminalOutput {
+                    Text("Only this snapshot will be shared when you send. Check it for secrets.")
+                        .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
+                }
             }
             if editingText {
                 ConversationField(prompt: "Replacement text", text: $replacement)
@@ -475,6 +480,6 @@ struct AnnotationEditor: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .foregroundStyle(FlightDeck.muted)
         }
-        .frame(maxHeight: 90).scrollBounceBehavior(.basedOnSize)
+        .frame(maxHeight: draft.isTerminalOutput ? 200 : 90).scrollBounceBehavior(.basedOnSize)
     }
 }

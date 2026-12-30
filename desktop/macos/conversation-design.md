@@ -169,3 +169,39 @@ more than 16.67 ms. The existing rich fixture gave medians of 1.55–1.56 ms
 and one step over 16.67 ms. Both passed the position and restoration checks.
 Set `REXY_SCROLL_SECTIONS=1` with `REXY_SCROLL_BENCHMARK=1` to exercise the
 section fixture.
+
+## Terminal tabs (104–106)
+
+The workspace owns a local shell per terminal tab. Only an explicit selection
+or visible screen capture enters the annotation editor. Review and Send use
+the same frozen text. Attaching a snapshot gives the conversation no handle
+to the process. A chat can move with that text after its shell ends.
+
+I tested a signed development build on macOS 27.2 with an isolated profile,
+a project chat and a standalone chat using ChatGPT (gpt-6.3-astra).
+
+- **104 · Needed help on first attempt.** Opening Terminal in the project
+  picker started zsh in the project, but typing still targeted the composer.
+  Clicking the shell restored input. After moving focus on window attachment,
+  the picker and command palette both focused the terminal. Two shells kept
+  separate output across tab switches, hiding the workspace and switching
+  projects. The standalone shell started at home.
+- **105 · Partial on first attempt.** Selecting a line and adding a note
+  worked after closing its tab. ChatGPT returned the marker and note label.
+  Starting with Annotate raised a modal error. The revised toolbar invited a
+  drag and opened the editor with just the selected line. A second request
+  used a screen captured before restarting the shell. The preview contained
+  the two visible lines and excluded the earlier command. ChatGPT returned
+  the build ID and count. A follow-up after relaunch returned the new
+  selection and the earlier build ID together.
+- **106 · Independent for exit and recovery.** Exit status 7 left the output
+  visible. Restart gave a clean prompt. Closing a tab during a foreground
+  command offered cancellation. Cancel kept the command running and Ctrl+C
+  returned to the prompt. After quit and relaunch the chat retained its sent
+  messages and opened without terminals.
+
+The process tests use a real local pseudo-terminal and a temporary project.
+They check window size propagation, foreground job cleanup, capture limits
+and tab history. A project move test confirmed the shell ended and the
+attached text stayed with the chat. The checks cover ordinary foreground jobs. Processes
+that deliberately detach from the terminal can outlive it.

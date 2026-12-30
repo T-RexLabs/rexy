@@ -260,6 +260,7 @@ extension DesktopModel {
             error = "This project uses a different connection. Open the chat to move it with its original connection."
             return
         }
+        guard confirmTerminalClosure([source]) else { return }
         organizing = true
         Task {
             defer { organizing = false }
