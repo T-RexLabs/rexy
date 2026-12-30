@@ -11,8 +11,9 @@ let package = Package(
 )
 
 #if os(macOS)
+package.targets.append(.systemLibrary(name: "CArchive"))
 package.targets.append(
-    .executableTarget(name: "RexyDesktop", dependencies: ["RexyClient"])
+    .executableTarget(name: "RexyDesktop", dependencies: ["RexyClient", "CArchive"])
 )
 package.targets.append(
     .testTarget(name: "RexyDesktopTests", dependencies: ["RexyDesktop", "RexyClient"])

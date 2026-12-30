@@ -567,7 +567,7 @@ private struct ConversationComposer: View {
                 .foregroundStyle(FlightDeck.muted)
             }
             .buttonStyle(.plain)
-            .dropDestination(for: URL.self) { urls, _ in model.attachFiles(urls, openTabs: false) }
+            .dropDestination(for: URL.self) { urls, _ in model.prepareFiles(urls) }
             .disabled(model.busy)
             .padding(.horizontal, 10).padding(.top, 11).padding(.bottom, 9)
             .background(LinearGradient(colors: [FlightDeck.composer.opacity(0.8), FlightDeck.composer.opacity(0.64)],
@@ -764,9 +764,35 @@ struct UserMessage: View {
         ReviewRequest.caption(text, offline: offline) ?? ComposerOptions.caption(text)
     }
 
+    // Collapse only delimited snapshots. Keep the original text available for
+    // inspection, including any notes that follow a multi-paragraph document.
+    static func compactFiles(_ message: String) -> String? {
+        guard message.contains("\n[End of attachment]") else { return nil }
+        var result = [String]()
+        var pending = [String]()
+        for line in message.components(separatedBy: "\n") {
+            if pending.isEmpty {
+                if line.hasPrefix("Attached file: "), result.isEmpty || result.last == "" {
+                    pending.append(line)
+                } else { result.append(line) }
+            } else if line == "[End of attachment]" {
+                result.append(pending[0])
+                pending.removeAll()
+            } else if line.hasPrefix("Attached file: ") {
+                // Ambiguous boundary in pasted text. Leave it expanded.
+                return nil
+            } else { pending.append(line) }
+        }
+        guard pending.isEmpty else { return nil }
+        let compact = result.joined(separator: "\n")
+        return compact == message ? nil : compact
+    }
+
     var body: some View {
+        let compact = Self.compactFiles(text)
+        let summary = Self.summary(compact ?? text, offline: offline) ?? compact
         Group {
-            if let summary = Self.summary(text, offline: offline) {
+            if let summary {
                 VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
                     let paragraphs = TranscriptProse.paragraphs(summary)
                     ForEach(paragraphs.indices, id: \.self) { index in
@@ -775,7 +801,7 @@ struct UserMessage: View {
                     DisclosureGroup {
                         Text(verbatim: text).font(fonts.code)
                     } label: {
-                        Label("Full request", systemImage: "arrow.triangle.branch")
+                        Label("Full request", systemImage: compact == nil ? "arrow.triangle.branch" : "paperclip")
                             .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
                     }
                 }

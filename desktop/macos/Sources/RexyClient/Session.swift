@@ -174,10 +174,14 @@ public struct Prompt: Sendable {
     public let text: String
 
     public let images: [String]
-    public init(_ text: String, images: [String] = []) throws {
+    public static func validateImages(_ images: [String]) throws {
         guard images.count <= 8, images.reduce(0, { $0 + $1.utf8.count }) <= 3_932_160 else {
             throw ClientError("Attach at most eight images totaling 3.75 MiB after encoding.")
         }
+    }
+
+    public init(_ text: String, images: [String] = []) throws {
+        try Self.validateImages(images)
         self.images = images
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.utf8.count <= 4096 else {

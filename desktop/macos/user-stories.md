@@ -61,6 +61,9 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | 73 | Compare and inspect an answer. | Sort a comparison by cost and return to the original order. Check the titles of two pages from one site, inspect an illustration and switch a flowchart to its source. |
 | 74 | Understand the work behind a reply. | Compare a direct answer, research and a plan. Check the time, output tokens and speed next to Copy. |
 | 75 | Reread a long conversation without losing my place. | Sort a table, expand its sources, scroll back through earlier diagrams, then return and type a follow-up. |
+| 95 | Ask about a document or image without a project. | Compare a photo, a PDF, a Word document, slides and spreadsheet figures. Check exactly which pages, slides, cells or pixels will be sent. Ask about details unique to the files. |
+| 96 | Share just the relevant part. | Choose a section of a long document or a text entry in a ZIP. Keep the rest private. Repeat in a project alongside a source reference and distinguish the reference from the snapshot. |
+| 97 | Recover from an attachment problem. | Start with a draft, add several files including one that cannot be read, fix the selection and try again. Cancel a preview, change chats and check that nothing was sent or lost. |
 | 17 | Control what leaves my Mac. | Prepare a question with code, an image and a file reference. Leave the image out and check what the message contains. Compare with attaching a text file outside a project. |
 | 61 | Check my attachments at a glance. | Keep four notes beside the page while giving it more room. Identify each note, the current link text and its requested replacement. Edit one comment and remove another without leaving the draft. |
 | 62 | Manage a larger set without losing my place. | Add several files to the notes. Find the last file and an earlier note, check the full set and remove one file. Keep the question, goal and plan intact. |

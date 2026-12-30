@@ -99,3 +99,19 @@ Used the separate Rexy Workspace debug app on macOS with the TrailDemo offline p
 | 94 | Only the chevron opened the original App Window inspection section. The revised header responded to the title, trailing space, chevron, Space and arrow keys. Accessibility reported the disclosure state. Tab initially skipped Connection options in the provider sheet. After the fix Right opened it, Tab reached the nested name field, Shift-Tab returned and Left collapsed the section. The project header toggled separately from its New chat button. |
 
 The change summary’s revert action was outside this manual check. The offline scroll fixture retained its requested position and document height. Each of two 360-step runs had one first-pass step over 16.67 ms (18.86 and 16.68 ms). The highest per-pass 95th percentile was 3.55 ms. These measurements cover fixture layout and display work.
+
+## Reviewing document attachments (95–97)
+
+The composer owns file selection and the unsent draft. The local reader prepares a text snapshot or a scaled image. Project source references retain the existing file access rules. The provider receives only the selected message content and any attached images on send. The full message is available under **Context → Message text** before sending and **Full request** afterwards.
+
+Used an isolated macOS debug build and synthetic documents. These observations cover the desktop workflow and the configured ChatGPT model.
+
+| Story | Observation |
+| --- | --- |
+| 95 | The old standalone importer rejected binary files as invalid text. The first slide import used the numeric slide ID and failed on a real presentation. Resolving the relationship ID restored slide order. ChatGPT returned the correct call sign from Word, cook from text, two stops in presentation order, crate counts and total from Excel, permit code and restriction from a two-page PDF, shelter code from one ZIP member and the three colored shapes from a PNG. The preview omitted the hidden sheet and slide notes. |
+| 96 | ZIP started with file names only. Selecting packing.txt replaced the list with its contents. A long text file split into two parts. Editing the second part and switching back and forth retained the edit. Context contained Copper Bridge in place of Quartz Lookout. ChatGPT returned Copper Bridge. The compact transcript expanded to show the full request. |
+| 97 | A damaged DOCX blocked a three-file batch. **Review remaining files** kept both valid files. Removing one left the other editable. In TrailDemo, attaching index.html kept the workspace closed. Cancelling an external PDF preview left that reference and the typed draft intact. Automated tests also cover stale imports after moving a conversation, mixed project and external files, hidden rows and columns, and the message limit. |
+
+Office and PDF support covers extracted text and stored values. The checks do not establish OCR, visual fidelity, spreadsheet recalculation or compatibility with every document producer. Image input requires a compatible model. Treat document content as untrusted input.
+
+The final seven-file check used ChatGPT with gpt-6.3-astra. Context showed six collapsed text rows and one image. Expanding the archive row showed the selected entry. The current message used 907 bytes. The answer matched the source values, including 23 fruit crates and 17 blanket crates, for a total of 40. Two offline 360-step scroll runs retained the requested position and document height. The first run had no steps over 16.67 ms. The second had one at 17.87 ms. These measurements cover fixture layout and display work.

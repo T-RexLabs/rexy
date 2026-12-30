@@ -93,34 +93,33 @@ extension DesktopModel {
 
     func pickAttachments() {
         let panel = NSOpenPanel()
-        if hasProject {
-            panel.directoryURL = root
-            panel.message = "Attach project file references to this message."
-        } else {
-            panel.message = "Attach the contents of small UTF-8 text files. Review the draft before sending."
-        }
+        if hasProject { panel.directoryURL = root }
+        panel.message = hasProject
+            ? "Project text files attach as references. Review other files before attaching their contents."
+            : "Choose text, images, PDF, Word, Excel, PowerPoint or ZIP files."
+        panel.prompt = "Choose"
         panel.allowsMultipleSelection = true
-        if panel.runModal() == .OK, attachFiles(panel.urls, openTabs: false) { revealConversation() }
+        if panel.runModal() == .OK { _ = prepareFiles(panel.urls) }
+    }
+
+    var canSendImages: Bool { !offline && provider != .anthropic }
+
+    func prepareFiles(_ urls: [URL]) -> Bool {
+        guard !busy, let chat = activeChat, fileImport == nil, !urls.isEmpty else { return false }
+        guard urls.count <= 16 else { error = "Choose up to 16 files."; return false }
+        let request = FileImport(chat: chat, urls: urls, project: hasProject ? root : nil, imagesAllowed: canSendImages)
+        if urls.allSatisfy({ request.reference($0) != nil }) {
+            let attached = attachFiles(urls, openTabs: false)
+            if attached { revealConversation() }
+            return attached
+        }
+        fileImport = request
+        return true
     }
 
     func attachFiles(_ urls: [URL], openTabs: Bool = true) -> Bool {
         guard !busy, sessionID != nil, let root, !urls.isEmpty else { return false }
-        if !hasProject {
-            var pending = [Annotation]()
-            for url in urls {
-                guard let item = Self.textAttachment(url) else {
-                    error = "Choose small, regular UTF-8 text files without credentials. Nothing was attached."
-                    return false
-                }
-                pending.append(item)
-                guard message(with: annotations + pending).utf8.count <= 4096 else {
-                    error = "These files would exceed the 4096-byte message limit. Nothing was attached."
-                    return false
-                }
-            }
-            for item in pending { attach(item) }
-            return true
-        }
+        guard hasProject else { return false }
         let base = root.resolvingSymlinksInPath().standardizedFileURL
         var files: [(url: URL, path: String)] = []
         for url in urls {
@@ -130,7 +129,8 @@ extension DesktopModel {
             }
             let resolved = url.resolvingSymlinksInPath().standardizedFileURL
             let path = resolved.pathComponents.dropFirst(base.pathComponents.count).joined(separator: "/")
-            guard resolved.pathComponents.starts(with: base.pathComponents),
+            guard !FileSnapshot.privateName(url.lastPathComponent), !FileSnapshot.privateName(resolved.lastPathComponent),
+                  resolved.pathComponents.starts(with: base.pathComponents),
                   let file = WorkspaceReference.file(path, root: base) else {
                 error = "Choose a regular file inside this project."
                 return false
@@ -147,29 +147,27 @@ extension DesktopModel {
         return true
     }
 
-    // A standalone conversation has no file tools. Snapshot only the selected
-    // text, without granting access to a directory or forwarding the local path.
-    private static func textAttachment(_ url: URL) -> Annotation? {
-        let name = url.lastPathComponent
-        guard url.isFileURL, !name.lowercased().hasPrefix(".env"),
-              !["pem", "key", "p12"].contains(url.pathExtension.lowercased()),
-              !name.hasPrefix("id_rsa"), !name.hasPrefix("id_ed25519") else { return nil }
-        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        guard fd >= 0 else { return nil }
-        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        defer { try? file.close() }
-        var info = stat()
-        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-              (1...4096).contains(info.st_size),
-              let data = try? file.read(upToCount: 4097), data.count == info.st_size,
-              !data.contains(0), let text = String(data: data, encoding: .utf8) else { return nil }
-        var item = Annotation(tabID: UUID(), control: "Attached file: " + name + "\n" + text)
-        item.localLabel = name
-        return item
+    func includingFiles(_ snapshots: [FileSnapshot]) -> [Annotation] {
+        var references = Set(annotations.compactMap { $0.lines == nil ? $0.file : nil })
+        return annotations + snapshots.map(\.annotation).filter { item in
+            guard let file = item.file else { return true }
+            return references.insert(file).inserted
+        }
+    }
+
+    func commitImport(_ snapshots: [FileSnapshot], for chat: SidebarChat) throws {
+        guard !busy, activeChat == chat else { throw ClientError("Return to the original chat and choose the files again.") }
+        guard !snapshots.isEmpty, !snapshots.contains(where: \.emptyText) else { throw ClientError("Choose text to attach.") }
+        let all = includingFiles(snapshots)
+        let images = all.compactMap(\.image)
+        guard canSendImages || images.isEmpty else { throw ClientError("Choose an image-capable model first.") }
+        _ = try Prompt(message(with: all), images: images)
+        annotations = all
+        revealConversation()
     }
 
     func pasteImage() {
-        guard !offline && provider != .anthropic else {
+        guard canSendImages else {
             error = "Connect an image-capable ChatGPT or OpenAI model to paste a screenshot."
             return
         }

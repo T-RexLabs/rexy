@@ -7,10 +7,16 @@ extension Annotation {
         return String(context.prefix { $0 != "\n" }).replacingOccurrences(of: "Project file: ", with: "", options: .anchored)
     }
 
+    var isAttachedText: Bool {
+        context.hasPrefix("Attached file: ") && context.hasSuffix("\n[End of attachment]")
+    }
+
     // The heading identifies the source. Keep request metadata out of the code preview.
     var displayContext: String {
-        guard reviewLine != nil || lines != nil, let end = context.firstIndex(of: "\n") else { return context }
-        return String(context[context.index(after: end)...])
+        guard reviewLine != nil || lines != nil || isAttachedText,
+              let end = context.firstIndex(of: "\n") else { return context }
+        let body = context[context.index(after: end)...]
+        return isAttachedText ? String(body.dropLast("\n[End of attachment]".count)) : String(body)
     }
 }
 
@@ -262,6 +268,12 @@ struct DraftReview: View {
                     .foregroundStyle(FlightDeck.accent)
                     .help("Leave the original label out of the message")
                     .accessibilityLabel("Stop sharing original label for attachment \(number)")
+                }
+            } else if pin.isAttachedText {
+                DisclosureGroup {
+                    Text(verbatim: pin.displayContext).foregroundStyle(FlightDeck.muted).textSelection(.enabled)
+                } label: {
+                    Text(verbatim: pin.targetTitle).lineLimit(2).truncationMode(.middle)
                 }
             } else if pin.file == nil && pin.image == nil && pin.sampledControlTitle == nil {
                 Text(verbatim: pin.displayContext).foregroundStyle(FlightDeck.muted).textSelection(.enabled)

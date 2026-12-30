@@ -552,18 +552,37 @@ extension ProjectRestorationTests {
         try Data("test".utf8).write(to: secret)
         try Data([0, 1]).write(to: binary)
         try Data(repeating: 65, count: 4097).write(to: big)
-        for invalid in [symbolic, project, secret, binary, big] {
-            XCTAssertFalse(model.attachFiles([file, invalid], openTabs: false))
+        func importFull(_ urls: [URL]) async -> Bool {
+            guard model.prepareFiles(urls), let request = model.fileImport else { return false }
+            defer { model.fileImport = nil }
+            do {
+                let snapshots = try await request.load()
+                try model.commitImport(snapshots, for: request.chat)
+                return true
+            } catch { return false }
+        }
+        for invalid in [symbolic, project, secret, binary] {
+            let imported = await importFull([file, invalid])
+            XCTAssertFalse(imported)
             XCTAssertTrue(model.annotations.isEmpty)
             model.error = nil
         }
+        XCTAssertTrue(model.prepareFiles([big]))
+        let originalRequest = try XCTUnwrap(model.fileImport)
+        let sections = try await originalRequest.load()
+        XCTAssertEqual(sections.first?.options.map(\.text).joined(), String(repeating: "A", count: 4097))
+        XCTAssertEqual(sections.first?.options.count, 2)
+        XCTAssertTrue(model.annotations.isEmpty)
+        model.fileImport = nil
         model.draft = String(repeating: "a", count: 4090)
-        XCTAssertFalse(model.attachFiles([file]))
+        let exceeded = await importFull([file])
+        XCTAssertFalse(exceeded)
         XCTAssertTrue(model.annotations.isEmpty)
         model.error = nil
         model.draft = ""
-        XCTAssertTrue(model.attachFiles([file], openTabs: false))
-        XCTAssertEqual(model.message, "Attached file: brief.txt\n" + content)
+        let attached = await importFull([file])
+        XCTAssertTrue(attached)
+        XCTAssertEqual(model.message, "Attached file: brief.txt\n" + content + "\n[End of attachment]")
         XCTAssertNil(DesktopAction.requestedPage(in: model.message))
         XCTAssertTrue(model.tabs.items.isEmpty)
         let chats = try XCTUnwrap(model.chatsURL)
@@ -574,11 +593,22 @@ extension ProjectRestorationTests {
         XCTAssertNotEqual(model.projects[chats.path]?.relocated?.contains(original), true)
         model.openHistory(chats, id: original)
         try await waitForProject(model)
-        XCTAssertEqual(model.message, "Attached file: brief.txt\n" + content)
+        XCTAssertEqual(model.message, "Attached file: brief.txt\n" + content + "\n[End of attachment]")
         model.useProject(project, movingChat: true)
         try await waitForProject(model)
         XCTAssertTrue(model.attachFiles([file], openTabs: false))
         XCTAssertEqual(model.annotations.last?.context, "Project file: brief.txt")
+        XCTAssertThrowsError(try model.commitImport(sections, for: originalRequest.chat))
+        let external = root.appendingPathComponent("external.txt")
+        try Data("Outside".utf8).write(to: external)
+        XCTAssertTrue(model.prepareFiles([file, external]))
+        let mixed = try XCTUnwrap(model.fileImport)
+        let snapshots = try await mixed.load()
+        XCTAssertEqual(snapshots.first?.fixed?.file, file.resolvingSymlinksInPath())
+        try model.commitImport(snapshots, for: mixed.chat)
+        XCTAssertEqual(model.annotations.filter { $0.file != nil }.count, 1)
+        XCTAssertTrue(model.message.contains("Attached file: external.txt\nOutside"))
+        XCTAssertFalse(model.message.contains(root.path))
         XCTAssertTrue(model.tabs.items.isEmpty)
         await model.workspace?.close()
         model.tabs.shutDown()

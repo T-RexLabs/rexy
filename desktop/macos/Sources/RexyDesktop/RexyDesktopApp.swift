@@ -181,6 +181,9 @@ struct WorkspaceWindow: View {
                 model.searchMode = nil
             }
         }
+        .sheet(item: $model.fileImport, onDismiss: { model.composerRequest = UUID() }) { request in
+            FileImportSheet(request: request)
+        }
         .sheet(isPresented: $model.editingGoal) {
             ChatGoalEditor(goal: model.options.goal).environmentObject(model)
         }

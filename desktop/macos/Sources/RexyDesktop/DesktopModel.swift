@@ -102,6 +102,7 @@ final class DesktopModel: ObservableObject {
     var pendingInWorktree: Bool? { pendingReviews.map { !$0.isEmpty } }
     private var gitTask: Task<Void, Never>?
     @Published var annotations: [Annotation] = []
+    @Published var fileImport: FileImport?
     @Published var editor: Annotation?
     @Published var review = ReviewModel()
     @Published var proposing = false
@@ -1378,6 +1379,9 @@ final class DesktopModel: ObservableObject {
         let prompt: Prompt
         do {
             let images = submitted.compactMap(\.image)
+            if !images.isEmpty && !canSendImages {
+                throw ClientError("Choose an image-capable ChatGPT or OpenAI model or remove the images.")
+            }
             let input = try Prompt(proposal?.text ?? outgoingText, images: images)
             if let pending, pending.text == input.text, pending.images == images {
                 prompt = pending
