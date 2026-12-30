@@ -10,6 +10,12 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate {
     private var outsideClick: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // A running Dock tile can retain the icon from a previous in-place build.
+        if let file = Bundle.main.object(forInfoDictionaryKey: "CFBundleIconFile") as? String,
+           let url = Bundle.main.url(forResource: file, withExtension: nil),
+           let icon = NSImage(contentsOf: url) {
+            NSApp.applicationIconImage = icon
+        }
         outsideClick = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) {
             SheetCancellation.handle($0)
         }
