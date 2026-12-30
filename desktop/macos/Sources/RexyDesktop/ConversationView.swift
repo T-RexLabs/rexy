@@ -17,7 +17,6 @@ struct ConversationView: View {
     @State private var following = true
     @State private var reading = false
     @State private var geometry = TranscriptGeometry()
-    @State private var retainedRows = 2
     @State private var contentHeight: CGFloat?
     @AppStorage("desktop.bodySize") private var bodySize = FlightDeck.TypeScale.Conversation.defaultSize
     private var fonts: FlightDeck.TypeScale.Conversation { .init(size: bodySize) }
@@ -155,7 +154,7 @@ struct ConversationView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     let rows = model.transcript.rows
-                    let recent = TranscriptPosition.recentStart(in: rows, limit: retainedRows)
+                    let recent = TranscriptPosition.recentStart(in: rows, limit: TranscriptPosition.rowLimit)
                     if recent > 0 || !model.previous.isEmpty {
                         LazyVStack(alignment: .leading, spacing: 18) {
                             PreviousConversation(fonts: fonts)
@@ -223,19 +222,6 @@ struct ConversationView: View {
                 }
             }
             .trackReading($reading)
-            .task(id: following && !reading && model.messageLocation == nil ? model.activeChat : nil) {
-                guard following, !reading, model.messageLocation == nil else { return }
-                // Show the latest turn first. Bring preceding turns into the
-                // retained stack between frames, never while reading history.
-                let rows = model.transcript.rows
-                let count = rows.count - TranscriptPosition.recentStart(in: rows, limit: TranscriptPosition.rowLimit)
-                while retainedRows < count {
-                    do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
-                    guard !reading, following, model.messageLocation == nil else { return }
-                    retainedRows += 4
-                }
-                if !Task.isCancelled { retainedRows = TranscriptPosition.rowLimit }
-            }
             .onChange(of: following && windowState == .key ? model.activeChat : nil, initial: true) {
                 model.readReplies(in: following && windowState == .key ? model.activeChat : nil)
             }
@@ -260,7 +246,6 @@ struct ConversationView: View {
                 }
             }
             .onChange(of: model.sessionID, initial: true) {
-                retainedRows = 2
                 geometry = TranscriptGeometry()
                 contentHeight = nil
                 reading = false
@@ -675,8 +660,9 @@ private extension View {
 }
 
 enum TranscriptPosition {
-    // Retain recent interactive views (including sort and disclosure state)
-    // across scrolls. Bound initial work by row count and source size.
+    // Keep a stable boundary while scrolling. Promoting rows from LazyVStack
+    // during the first scroll repeatedly invalidates the document height and
+    // moves the reader. Bound the interactive tail by row count and source size.
     static let rowLimit = 96
     static func recentStart(in rows: [ConversationRow], limit: Int) -> Int {
         var bytes = 0

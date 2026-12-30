@@ -34,7 +34,9 @@ These checks used the signed evaluation build and ChatGPT in a disposable projec
 
 The native offline fixture uses a 468 by 800 point window and samples 120 scroll steps per pass. It measures view updates and display work. It does not measure live inference. With two more rows loaded per batch, an isolated 16-turn run spent 320 ms on the slowest first-pass step. With four rows per batch the first pass took 4.49 ms at the 95th percentile and 6.03 ms at maximum. Loading all older rows lazily instead produced over 20 steps above 16.67 ms on each pass.
 
-The 48-turn stress case still stalls during initial loading. With four rows per batch the first pass had ten steps above 16.67 ms, with a maximum of 882 ms. Both later passes stayed below 16.67 ms. Profile how the retained rows and older history share layout before increasing the batch size again.
+The 48-turn stress case originally had ten steps above 16.67 ms on the first pass, a 170 ms 95th percentile and an 882 ms maximum. Repeatedly promoting rows from lazy history to the retained stack changed the height and scroll target during the gesture.
+
+Keeping the same bounded set of recent rows throughout a scroll reduced the first-pass 95th percentile to 11.83 ms. One of 360 steps exceeded 16.67 ms, with a 33.22 ms maximum. The height and requested positions stayed within one point. The trade-off is first display time for this diagram-heavy debug fixture, which rose from 173 ms to 1,145 ms. Earlier rows outside the 96-row or 64 KiB window still load lazily. These measurements cover this fixture only.
 
 ## Next comparison
 

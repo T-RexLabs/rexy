@@ -52,7 +52,11 @@ final class TranscriptScrollTests: XCTestCase {
         let document = try XCTUnwrap(scroll.documentView)
         XCTAssertGreaterThan(document.frame.height, 6000)
         print("SCROLL viewport=\(clip.bounds.size) height=\(document.frame.height)")
+        // The entire fixture fits the retained window. Scrolling must not
+        // change its height or move the requested position as rows load.
+        let initialHeight = document.frame.height
         for pass in 1...3 {
+            var maxDrift: CGFloat = 0
             var samples = [Double]()
             var positions = Set<Int>()
             for step in 0..<120 {
@@ -69,10 +73,13 @@ final class TranscriptScrollTests: XCTestCase {
                 window.displayIfNeeded()
                 CATransaction.flush()
                 samples.append((CACurrentMediaTime() - before) * 1000)
+                maxDrift = max(maxDrift, abs(clip.bounds.minY - target))
                 positions.insert(Int(clip.bounds.minY))
                 try await Task.sleep(for: .milliseconds(3))
             }
             XCTAssertGreaterThan(positions.count, 55)
+            XCTAssertEqual(document.frame.height, initialHeight, accuracy: 1)
+            XCTAssertLessThanOrEqual(maxDrift, 1, "The transcript moved away from the requested scroll position")
             samples.sort()
             print(String(format: "SCROLL pass=%d steps=%d median=%.2f p95=%.2f max=%.2f over16=%d",
                          pass, samples.count, samples[60], samples[113], samples[119], samples.filter { $0 > 16.67 }.count))
