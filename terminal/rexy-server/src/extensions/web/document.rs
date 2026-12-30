@@ -48,6 +48,7 @@ fn render(root: ElementRef<'_>, base: &Url) -> String {
     let mut text = String::new();
     let mut hidden = None;
     let mut pre = false;
+    let mut images = 0;
     // Iterative traversal bounds stack use even for deeply nested markup.
     for edge in root.traverse() {
         if text.len() > MAX_TEXT_BYTES {
@@ -81,6 +82,12 @@ fn render(root: ElementRef<'_>, base: &Url) -> String {
                         "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
                             text.push_str(&"#".repeat(usize::from(name.as_bytes()[1] - b'0')));
                             text.push(' ');
+                        }
+                        "img" if images < 4 => {
+                            if let Some(image) = image_reference(tag, base) {
+                                text.push_str(&image);
+                                images += 1;
+                            }
                         }
                         "li" => text.push_str("- "),
                         "pre" => pre = true,
@@ -156,4 +163,28 @@ fn link(base: &Url, href: &str) -> Option<Url> {
         return None;
     }
     http::public_url(base.join(href).ok()?.as_str()).ok()
+}
+
+// Surface an editorial image as a reference only. Fetching the document
+// never requests a subresource or forwards a signed image query.
+fn image_reference(tag: &scraper::node::Element, base: &Url) -> Option<String> {
+    let alt = tag
+        .attr("alt")?
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let url = link(base, tag.attr("src")?)?;
+    if alt.is_empty()
+        || alt.len() > 200
+        || url.scheme() != "https"
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.as_str().len() > 512
+        || ![".jpg", ".jpeg", ".gif", ".png", ".webp"]
+            .iter()
+            .any(|ext| url.path().to_ascii_lowercase().ends_with(ext))
+    {
+        return None;
+    }
+    Some(format!("\nImage: {alt} ({url})\n"))
 }

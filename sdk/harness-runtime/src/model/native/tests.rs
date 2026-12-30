@@ -983,6 +983,7 @@ fn desktop_capabilities_follow_the_chat_and_project_permissions() {
     chat.turn_tools.clear();
     assert!(Catalog::of(&chat).definitions().is_empty());
     let instructions = prompt::system(prompt::BASE, &chat);
+    assert!(instructions.contains("Avoid emoji") && instructions.contains("Comparison:"));
     assert!(instructions.contains("No project") && instructions.contains("+ → Files"));
     assert!(!instructions.contains("request_user_input") && !instructions.contains("update_plan"));
     assert!(!instructions.contains("Work mode") && !instructions.contains("Plan mode:"));
@@ -997,6 +998,7 @@ fn desktop_capabilities_follow_the_chat_and_project_permissions() {
         )]);
         let text = prompt::system(prompt::BASE, &project);
         assert!(text.contains(expected));
+        assert!(text.contains("Avoid emoji") && text.contains("flowchart TD"));
         assert!(!text.contains("Plan mode:") && !text.contains("Work mode"));
         assert!(!text.contains("No project"));
         assert!(tool_names(&Catalog::of(&project)).contains(&"workspace_read"));
