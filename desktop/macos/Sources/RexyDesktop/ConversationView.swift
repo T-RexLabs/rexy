@@ -112,6 +112,9 @@ struct ConversationView: View {
                         Toggle("Suggest Workspace Actions", isOn: $model.suggestActions)
                             .help("Ask for action buttons in replies. You choose which actions to run.")
                     }
+                    Divider()
+                    CommandButton(model: model, command: .copyContext)
+                        .help("Copy a local reference and diagnostics without message text")
                     Button("Copy Conversation") {
                         let text = model.conversationText
                         NSPasteboard.general.clearContents()
@@ -381,7 +384,7 @@ struct ConversationView: View {
                 Button { copyText(event) } label: { Image(systemName: "square.on.square") }
                     .disabled(event.text?.isEmpty != false)
                     .accessibilityLabel("Copy response")
-                    .help("Copy response")
+                    .help("Copy response. Right-click for Copy Context.")
                 if !event.replyMetrics.isEmpty {
                     ViewThatFits(in: .horizontal) {
                         Text(verbatim: event.replyMetrics.joined(separator: "  ·  ")).fixedSize()
@@ -394,7 +397,7 @@ struct ConversationView: View {
                     Button { model.review.preparing = request } label: {
                         Label("Prepare changes…", systemImage: "arrow.triangle.branch")
                     }
-                    .help("Prepare changes from this answer…")
+                    .help(model.review.enabled ? "Prepare changes from this answer…" : "Review the request before switching this chat to Ask before editing")
                     .disabled(model.busy || model.disconnected || model.generating || model.paused)
                 }
             }
@@ -411,7 +414,9 @@ struct ConversationView: View {
         NSPasteboard.general.setString(text, forType: .string)
     }
 
-    private func copyMessage(_ event: Event) -> some View {
+    @ViewBuilder private func copyMessage(_ event: Event) -> some View {
+        Button("Copy Context") { model.copyContext(event: event.sequence) }
+            .help("Copy diagnostics and a reference to this message")
         Button("Copy Message") { copyText(event) }
             .disabled(event.text?.isEmpty != false)
     }
@@ -543,8 +548,8 @@ private struct ConversationComposer: View {
                         .keyboardShortcut(.return, modifiers: .command)
                         .disabled(!canSend || model.sending)
                         .help(bytes > 4096 ? "Shorten your message to send" :
-                            "Send message (Return)")
-                        .accessibilityLabel("Send message")
+                            model.sendHint)
+                        .accessibilityLabel(model.options.plan ? "Request plan once" : "Send message")
                     }
                 }
                 .foregroundStyle(FlightDeck.muted)

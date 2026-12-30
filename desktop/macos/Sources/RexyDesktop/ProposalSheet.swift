@@ -46,14 +46,15 @@ extension DesktopModel {
 
     var showsComposerProposal: Bool {
         guard hasProject, !localDraft, !disconnected, review.access != .editFiles,
-              !annotations.isEmpty, !review.showingDraft, !offline || proposalIssue == nil else { return false }
+              !options.plan, !annotations.isEmpty, !review.showingDraft, !offline || proposalIssue == nil else { return false }
         // Keep a route back to a different edit, but only one action for the open diff.
         if let target = commentTarget, review.access == .review, visibleEditID == target.id { return false }
         return true
     }
 
     var proposalAction: String {
-        commentTarget.map { "Revise #\($0.id)…" } ?? "Propose changes…"
+        if let commentTarget { return "Revise #\(commentTarget.id)…" }
+        return review.access == .readOnly ? "Set up review…" : "Propose changes…"
     }
 
     func revisionIssue(for edit: EditSummary) -> String? {
@@ -76,6 +77,7 @@ extension DesktopModel {
         if annotations.contains(where: { $0.reviewLine != nil }) && commentTarget == nil {
             return "Keep comments from one available proposal to request a revision."
         }
+        if options.plan && commentTarget == nil { return "Remove Plan once to propose changes from this draft." }
         if annotations.isEmpty { return "Attach a target or file to review first." }
         if offline && (annotations.count != 1 || ReviewRequest.offlineOffset(annotations.first?.selection) == nil) {
             return "Offline proposals require one dragged web element. Use a provider for other notes."
@@ -223,7 +225,7 @@ struct ProposalSheet: View {
             HStack {
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
-                Button(action) {
+                Button(model.review.enabled ? action : (revision == nil ? "Switch and propose" : "Switch and revise")) {
                     guard case .success(let prompt) = preview else { return }
                     dismiss()
                     model.send(proposal: prompt, revising: revision, previous: previous,
@@ -240,14 +242,16 @@ struct ProposalSheet: View {
     }
 
     private var notice: String {
+        if !model.review.enabled {
+            return "This chat will switch from \(model.review.access.title) to Ask before editing for this and future requests. You review each proposal before files change."
+        }
         if let revision {
             if revision.state == .pending {
                 return "You can still decide on #\(revision.id). The alternative needs its own approval."
             }
             return "This leaves #\(revision.id) unchanged. You review the new proposal separately."
         }
-        return model.review.enabled ? "You approve each proposal before files change."
-            : "This switches the chat to Ask before editing. You can change file access at any time between requests."
+        return "You approve each proposal before files change."
     }
 
     @ViewBuilder private var proposalOptions: some View {

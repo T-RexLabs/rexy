@@ -49,6 +49,53 @@ final class MessageContextTests: XCTestCase {
         await model.workspace?.close()
     }
 
+    @MainActor
+    func testContextHandoffIncludesOnlySessionFactsAndResolvesInSearch() async throws {
+        try await withProject { model, project in
+            let chat = try XCTUnwrap(model.activeChat)
+            model.draft = "Private text"
+            model.error = "Raw error"
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            model.copyContext(event: 42, to: board)
+            let summary = try XCTUnwrap(board.string(forType: .string))
+            XCTAssertTrue(summary.contains("Session: " + chat.id))
+            XCTAssertTrue(summary.contains("Workspace: Project"))
+            XCTAssertTrue(summary.contains("File access: Read only"))
+            XCTAssertTrue(summary.contains("Message event: 42"))
+            XCTAssertFalse(summary.contains(project.path))
+            XCTAssertFalse(summary.contains("Private text"))
+            XCTAssertFalse(summary.contains("Raw error"))
+            XCTAssertEqual(model.draft, "Private text")
+            XCTAssertEqual(PaletteRow.rows(model, query: "session info").first?.id, .copyContext)
+            for query in [summary, chat.reference] {
+                let scope = ConversationSearchScope(model, query: query, filters: .init())
+                XCTAssertFalse(scope.searchesMessages)
+                XCTAssertEqual(scope.results().map(\.id), [chat])
+                XCTAssertEqual(scope.results().first?.match?.sequence, query == summary ? 42 : nil)
+            }
+            XCTAssertNil(SessionReference(chat.reference + "/-3"))
+        }
+    }
+
+    @MainActor
+    func testPlanOnceSeparatesTheNextMessageFromFilePermissions() async throws {
+        try await withProject { model, _ in
+            model.draft = "Plan the migration"
+            model.runCommand(.plan)
+            XCTAssertTrue(model.options.plan)
+            XCTAssertTrue(model.outgoingText.contains("Do not edit files in this turn."))
+            XCTAssertTrue(model.sendHint.contains("once"))
+            XCTAssertTrue(model.proposalIssue?.contains("Plan once") == true)
+            XCTAssertTrue(model.sessionContext()?.contains("Next message: Plan once") == true)
+            XCTAssertFalse(model.showsComposerProposal)
+            model.runCommand(.plan)
+            XCTAssertEqual(model.review.access, .readOnly)
+            XCTAssertEqual(model.outgoingText, model.draft)
+            XCTAssertFalse(model.sessionContext()?.contains("Plan once") == true)
+        }
+    }
+
     func testAttachmentSlotsKeepTheNewestAndAccountForEveryHiddenItem() {
         var pins = [Annotation]()
         XCTAssertEqual(AttachmentSlot.visible(pins), [])

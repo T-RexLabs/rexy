@@ -1762,9 +1762,21 @@ extension WorkspaceTabsTests {
             let next = UUID().uuidString
             model.select(next)
             try await waitFor { model.sessionID == next && !model.busy }
-            XCTAssertEqual(model.review.access, .editFiles)
-            model.changeAccess(.readOnly)
-            try await waitFor { model.review.access == .readOnly && !model.busy }
+            XCTAssertEqual(model.review.access, .readOnly, "A new chat must not inherit another chat’s edit permission")
+            model.setNewChatAccess(.editFiles, in: root)
+            XCTAssertEqual(model.newChatAccess, .readOnly)
+            model.setNewChatAccess(.review, in: try XCTUnwrap(model.root))
+            XCTAssertEqual(model.newChatAccess, .review)
+            XCTAssertEqual(model.review.access, .readOnly)
+            let third = UUID().uuidString
+            model.select(third)
+            try await waitFor { model.sessionID == third && !model.busy }
+            XCTAssertEqual(model.review.access, .review)
+            model.changeAccess(.editFiles)
+            try await waitFor { model.review.access == .editFiles && !model.busy }
+            XCTAssertEqual(model.newChatAccess, .review)
+            model.select(next)
+            try await waitFor { model.sessionID == next && !model.busy }
             let prior = try await server.earlierChanges(session)
             XCTAssertEqual(prior.first?.path, "title.txt")
             XCTAssertEqual(model.sessionID, next)

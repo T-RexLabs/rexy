@@ -16,17 +16,19 @@ public struct ProjectHistory: Codable, Equatable, Sendable {
         }
     }
 
-    private var access: FileAccess?
+    // Older "access" values tracked the last chat choice, without explicit consent
+    // to grant that permission to future chats. Only use the project default.
+    private var explicitAccess: FileAccess?
     private var directory: Workspace.DirectoryID?
 
     public mutating func rememberAccess(_ choice: FileAccess, in root: URL) {
         directory = try? Workspace.DirectoryID(root)
-        access = choice
+        explicitAccess = choice
     }
 
     public func newChatAccess(in root: URL) -> FileAccess {
         guard let directory, directory == (try? Workspace.DirectoryID(root)) else { return .readOnly }
-        return access ?? .readOnly
+        return explicitAccess ?? .readOnly
     }
 
     public var rows: [Row] = []

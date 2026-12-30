@@ -12,7 +12,7 @@ enum DesktopCommand: String, CaseIterable, Identifiable {
     case palette, search, newChat, rename, move, attach, goal, plan, compose
     case reconnect, resume, retry, pause
     case openProject, newProject, provider, offline, configuration, files, quickOpen, findInProject, openFile, find, revealFile
-    case attachReference, reviewContext
+    case attachReference, reviewContext, copyContext
     case changes, preview, browser, address, annotate, reload, phone, desktop
     case appWindow, sidebar, workspace, expand, reopen, close, next, previous
 
@@ -75,6 +75,9 @@ enum DesktopCommand: String, CaseIterable, Identifiable {
         case .attachReference:
             return Info(.project, "Attach File Reference", "paperclip", "add path current file context",
                         enabled: chat && project && model.commandFile != nil && !model.currentFileAttached)
+        case .copyContext:
+            return Info(.chat, "Copy Context", "doc.on.doc", "session info diagnostics debug reference handoff",
+                        enabled: model.activeChat != nil && !model.connecting)
         case .reviewContext:
             return Info(.chat, "Review Message Context", "list.bullet.rectangle",
                         "preview draft attachments annotations notes comments", .init("i", modifiers: shift),
@@ -179,6 +182,7 @@ extension DesktopModel {
                 return
             }
             _ = attachFiles([file], openTabs: false)
+        case .copyContext: copyContext()
         case .reviewContext: showNotes()
         case .goal: editingGoal = true
         case .plan: revealConversation(); options.plan.toggle()

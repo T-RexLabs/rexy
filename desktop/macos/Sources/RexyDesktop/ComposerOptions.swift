@@ -1,6 +1,18 @@
 import RexyClient
 import SwiftUI
 
+extension DesktopModel {
+    var sendHint: String {
+        if options.plan { return "Request a plan once (Return). File access stays the same." }
+        guard hasProject else { return "Send message (Return)" }
+        switch review.access {
+        case .readOnly: return "Send in read-only mode (Return)"
+        case .review: return "Send message (Return). Review proposals before files change."
+        case .editFiles: return "Send message (Return). Rexy can edit project files directly."
+        }
+    }
+}
+
 struct ComposerOptions: Equatable, Codable {
     var goal = ""
     var plan = false
@@ -100,8 +112,8 @@ struct ComposerChips: View {
                     .help("Edit chat goal · \(model.options.goal)")
                 }
                 if model.options.plan {
-                    Button("Plan ×") { model.options.plan = false }
-                        .help("Request a plan for this message only. Click to remove.")
+                    Button("Plan once ×") { model.options.plan = false }
+                        .help("Ask for a plan on this message only. File access stays the same. Click to remove.")
                         .fixedSize()
                 }
                 if model.suggestActions {

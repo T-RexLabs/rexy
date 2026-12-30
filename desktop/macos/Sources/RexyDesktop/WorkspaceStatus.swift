@@ -1,7 +1,7 @@
 import RexyClient
 import SwiftUI
 
-private extension FileAccess {
+extension FileAccess {
     var title: String {
         switch self {
         case .readOnly: "Read only"
@@ -11,12 +11,41 @@ private extension FileAccess {
     }
 }
 
+private struct AccessChoices: View {
+    let title: String
+    @Binding var access: FileAccess
+
+    var body: some View {
+        Picker(title, selection: $access) {
+            ForEach(FileAccess.allCases, id: \.self) { choice in
+                Text(choice.title).tag(choice)
+            }
+        }.pickerStyle(.inline)
+    }
+}
+
 struct WorkspaceStatus: View {
     @EnvironmentObject private var model: DesktopModel
     @State private var branch: String?
 
     var body: some View {
         HStack(spacing: 8) {
+            Menu {
+                AccessChoices(title: "This chat", access: Binding(get: { model.review.access }, set: model.changeAccess))
+                if let root = model.root {
+                    Divider()
+                    Menu("New chats in this project") {
+                        AccessChoices(title: model.projectName,
+                                      access: Binding(get: { model.newChatAccess },
+                                                      set: { model.setNewChatAccess($0, in: root) }))
+                    }
+                }
+            } label: {
+                Label(model.review.access.title, systemImage: "shield")
+            }
+            .fixedSize()
+            .disabled(model.paused)
+            .help("File access for this chat. Deletions require approval.")
             if let repo = model.repository {
                 Menu {
                     Button("Refresh Git Status") { model.refreshGit() }
@@ -46,7 +75,9 @@ struct WorkspaceStatus: View {
                 } label: {
                     Label(repo.branch + (repo.changed.isEmpty ? "" : " •"), systemImage: "point.3.connected.trianglepath.dotted")
                         .lineLimit(1).truncationMode(.middle)
-                }.help("\(repo.branch) · \(repo.changed.count) changed paths")
+                }
+                .frame(maxWidth: 140, alignment: .leading)
+                .help("\(repo.branch) · \(repo.changed.count) changed paths")
             }
             Spacer(minLength: 0)
             if let used = model.inputTokens {
@@ -59,20 +90,6 @@ struct WorkspaceStatus: View {
                 .help("Most recent model input · " + usage)
                 .accessibilityLabel("Most recent model input · " + usage)
             }
-            Menu {
-                Picker("File access", selection: Binding(get: { model.review.access }, set: model.changeAccess)) {
-                    ForEach(FileAccess.allCases, id: \.self) { choice in
-                        Text(choice.title).tag(choice)
-                    }
-                }.pickerStyle(.inline)
-                Divider()
-                Text("Also applies to new chats in this project.")
-            } label: {
-                Label(model.review.access.title, systemImage: "shield")
-            }
-            .fixedSize()
-            .disabled(model.paused)
-            .help("File access for this chat and new chats in this project. Deletions require approval.")
         }
         .disabled(model.disconnected || model.busy || model.generating)
         .menuStyle(.borderlessButton).tint(FlightDeck.muted)

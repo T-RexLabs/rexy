@@ -11,8 +11,9 @@ struct DiffReview: View {
             if review.waiting != nil {
                 HStack {
                     if !model.paused && !model.disconnected { ProgressView().controlSize(.small) }
+                    let activity = model.layout == .workspace ? model.progress : nil
                     Text(model.disconnected ? "Disconnected" : model.paused ? "Request paused" :
-                         model.stopping ? "Pausing…" : model.progress ?? "Waiting for Rexy’s proposal…")
+                         model.stopping ? "Pausing…" : activity ?? "Preparing a proposal for review…")
                     Spacer()
                     if model.layout == .workspace {
                         Button("Show chat") { model.revealConversation() }

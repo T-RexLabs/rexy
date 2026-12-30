@@ -71,6 +71,7 @@ final class DesktopModel: ObservableObject {
         return catalog.choices.models.filter { !$0.id.isEmpty }
     }
     @Published var error: String?
+    @Published var copiedContext: UUID?
     // Only views reading the draft need to update on each keystroke.
     private let input = ComposerInput()
     var draft: String {
@@ -1441,8 +1442,18 @@ extension DesktopModel {
         }
     }
 
+    var newChatAccess: FileAccess {
+        guard hasProject, let root else { return .readOnly }
+        return projects[root.path]?.newChatAccess(in: root) ?? .readOnly
+    }
+
+    func setNewChatAccess(_ access: FileAccess, in project: URL) {
+        guard hasProject, project == root, !busy, !disconnected, !localDraft else { return }
+        projects[project.path, default: ProjectHistory()].rememberAccess(access, in: project)
+    }
+
     func changeAccess(_ access: FileAccess) {
-        guard hasProject, let root, !disconnected, let sessionID, let workspace,
+        guard hasProject, !disconnected, let sessionID, let workspace,
               !busy, !generating, !paused else { return }
         changingAccess = true
         Task {
@@ -1452,7 +1463,6 @@ extension DesktopModel {
                 guard self.workspace === workspace, self.sessionID == sessionID else { return }
                 review.access = access
                 composerRequest = UUID()
-                projects[root.path, default: ProjectHistory()].rememberAccess(access, in: root)
             } catch { self.error = error.localizedDescription }
         }
     }

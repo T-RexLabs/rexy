@@ -91,12 +91,15 @@ extension ComposerDraft {
 struct ConversationSearchScope: Equatable {
     let term: String
     let filters: ConversationFilters
+    let reference: SessionReference?
     let candidates: [ConversationResult]
     let lastMessage: Int64?
 
     @MainActor
     init(_ model: DesktopModel, query: String, filters: ConversationFilters, now: Date = Date()) {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let reference = filters.field == .all ? SessionReference(term) : nil
+        self.reference = reference
         self.term = term
         self.filters = filters
         lastMessage = term.isEmpty ? nil : model.transcript.messages.last?.sequence
@@ -109,11 +112,13 @@ struct ConversationSearchScope: Equatable {
                 if filters.pinned && !pinned { continue }
                 if let start, (row.activity ?? .distantPast) < start { continue }
                 let chat = SidebarChat(url: url, id: row.id, connection: item.connectionKey)
+                if let reference, chat.reference != reference.chat { continue }
                 let draft = model.composerDraft(row.id, in: url, connection: chat.connection)
                 let hasDraft = draft?.unsent == true
                 if filters.field == .drafts && !hasDraft { continue }
                 let title = row.name == "New conversation" ? draft?.sidebarTitle ?? "New chat" : row.name
-                let searchDraft = hasDraft && !term.isEmpty && (filters.field == .all || filters.field == .drafts)
+                let searchDraft = reference == nil && hasDraft && !term.isEmpty
+                    && (filters.field == .all || filters.field == .drafts)
                 let match = searchDraft ? draft?.match(term) : nil
                 rows.append(ConversationResult(id: chat, title: title, activity: row.activity,
                                                pinned: pinned, hasDraft: hasDraft, match: match?.hit,
@@ -124,10 +129,19 @@ struct ConversationSearchScope: Equatable {
     }
 
     var searchesMessages: Bool {
-        !term.isEmpty && (filters.field == .all || filters.field == .messages)
+        reference == nil && !term.isEmpty && (filters.field == .all || filters.field == .messages)
     }
 
     func results(messages: [SidebarChat: ConversationMatch] = [:]) -> [ConversationResult] {
+        if let reference {
+            return candidates.map { row in
+                var result = row
+                if let event = reference.event {
+                    result.match = ConversationMatch(text: "Event \(event)", term: "Event", sequence: event)
+                }
+                return result
+            }
+        }
         if term.isEmpty { return filters.field == .messages ? [] : candidates }
         return candidates.compactMap { row in
             var result = row

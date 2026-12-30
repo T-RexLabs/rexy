@@ -141,6 +141,21 @@ struct WorkspaceWindow: View {
             .background(WorkspaceTitleBar(height: $headerHeight).allowsHitTesting(false))
         }
         .background(FlightDeck.field)
+        .overlay(alignment: .top) {
+            if let receipt = model.copiedContext {
+                Label("Context copied · Paste in Search", systemImage: "checkmark")
+                    .font(FlightDeck.TypeScale.secondary)
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(FlightDeck.panel, in: Capsule())
+                    .shadow(radius: 5)
+                    .padding(.top, headerHeight + 8)
+                    .allowsHitTesting(false)
+                    .task(id: receipt) {
+                        try? await Task.sleep(for: .seconds(2))
+                        if model.copiedContext == receipt { model.copiedContext = nil }
+                    }
+            }
+        }
         .task(id: model.review.competingIDs.map { "\(model.sessionID ?? "")#\($0)" }) {
             guard let session = model.sessionID, let server = model.workspace else { return }
             await model.review.describeAlternatives(session: session, on: server)

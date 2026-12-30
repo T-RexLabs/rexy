@@ -51,7 +51,14 @@ final class ConversationSearchTests: XCTestCase {
         let results = messages.results(messages: [source: hit])
         XCTAssertEqual(results.map(\.id), [source])
         XCTAssertEqual(results.first?.match?.sequence, 17)
+        let other = SidebarChat(url: url.appendingPathComponent("Other"), id: source.id, connection: source.connection)
+        model.projects[other.url.path] = history
+        model.recent.append(other.url)
+        XCTAssertNotEqual(source.reference, other.reference)
+        let lookup = ConversationSearchScope(model, query: source.reference, filters: .init())
+        XCTAssertEqual(lookup.results().map(\.id), [source])
         model.projects[url.path]?.connection = "other"
+        XCTAssertTrue(ConversationSearchScope(model, query: source.reference, filters: .init()).results().isEmpty)
         model.openSearchResult(try XCTUnwrap(results.first))
         XCTAssertNil(model.messageLocation)
     }

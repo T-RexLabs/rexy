@@ -13,7 +13,9 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | 15 | Work in the right folder. | Start with the existing website. Set up a second, empty project for an experiment. |
 | 16 | Move a discussion as its scope changes. | Bring a general chat into the website project, move it to the experiment, then take it out of both. Keep your draft. |
 | 35 | Keep decisions across moves. | Continue the original discussion in a different project. Find out which earlier decisions Rexy can use and which files it can change. |
-| 18 | Control file access. | Get a plan for the next message only. Determine whether Rexy could change files afterwards. |
+| 18 | Predict the next send. | Get a plan for one message. Identify the chat’s file access before sending it and after the reply. Ask for two ordinary edits without repeating the permission choice. |
+| 85 | Set a project default deliberately. | Let this chat edit files. Start another chat and check its access. Set a default for future chats, return to both earlier chats and check their individual choices. |
+| 86 | Hand off a problem. | Give a harness enough information to identify a conversation and a specific reply without sharing the transcript or account. Find the conversation again from another chat using the copied reference. |
 | 46 | Find the next step without a tour. | Start with a blank window. Ask a question, find the relevant project and work out how to check a change before allowing it. |
 
 ## Find and repeat actions
