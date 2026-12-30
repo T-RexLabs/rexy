@@ -13,7 +13,7 @@ enum DesktopCommand: String, CaseIterable, Identifiable {
     case reconnect, resume, retry, pause
     case openProject, newProject, provider, offline, configuration, files, quickOpen, findInProject, openFile, find, revealFile
     case attachReference, reviewContext
-    case changes, annotations, preview, browser, address, annotate, reload, phone, desktop
+    case changes, preview, browser, address, annotate, reload, phone, desktop
     case appWindow, sidebar, workspace, expand, reopen, close, next, previous
 
     var id: String { rawValue }
@@ -76,7 +76,8 @@ enum DesktopCommand: String, CaseIterable, Identifiable {
             return Info(.project, "Attach File Reference", "paperclip", "add path current file context",
                         enabled: chat && project && model.commandFile != nil && !model.currentFileAttached)
         case .reviewContext:
-            return Info(.chat, "Review Message Context", "list.bullet.rectangle", "preview draft attachments",
+            return Info(.chat, "Review Message Context", "list.bullet.rectangle",
+                        "preview draft attachments annotations notes comments", .init("i", modifiers: shift),
                         enabled: chat && model.hasMessageContext && !model.review.showingDraft)
         case .goal:
             return Info(.chat, model.options.goal.isEmpty ? "Set Chat Goal…" : "Edit Chat Goal…",
@@ -111,9 +112,6 @@ enum DesktopCommand: String, CaseIterable, Identifiable {
             return Info(.workspace, model.review.pending > 0 ? "Review Changes" : "Show Changes",
                         "arrow.triangle.branch", "diff proposal review edits", enabled: model.hasProject && !model.editingWebNote &&
                             (model.review.pending == 0 || !model.disconnected))
-        case .annotations:
-            return Info(.workspace, "Review Annotations", "bubble.left", "notes comments", .init("i", modifiers: shift),
-                        enabled: !model.editingWebNote)
         case .preview: return Info(.browser, "Open Project Preview", "play.rectangle", "website localhost",
                                    enabled: model.previewURL != nil && !model.editingWebNote)
         case .browser: return Info(.browser, "New Browser Tab", "globe", "open web page", .init("t"))
@@ -181,9 +179,7 @@ extension DesktopModel {
                 return
             }
             _ = attachFiles([file], openTabs: false)
-        case .reviewContext:
-            revealConversation()
-            review.showingDraft = true
+        case .reviewContext: showNotes()
         case .goal: editingGoal = true
         case .plan: revealConversation(); options.plan.toggle()
         case .compose:
@@ -204,7 +200,6 @@ extension DesktopModel {
         case .revealFile:
             if let file = commandFile { NSWorkspace.shared.activateFileViewerSelecting([file]) }
         case .changes: showChanges()
-        case .annotations: showNotes()
         case .preview:
             if let url = previewURL { follow(url) }
         case .browser: newBrowser()

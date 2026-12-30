@@ -45,7 +45,7 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | 59 | Recover just one selection. | Someone replaced the link while you were away. Find the saved note, try a different target and cancel. Choose the correct link and keep the other two changes. |
 | 60 | Trust the preview as it changes. | Check the draft at phone and desktop widths. One element disappears. Find out which changes are still on the page and what a message would include. |
 | 66 | Review several changes together. | Check four notes on one page. Identify the saved targets, live previews and requested wording. Share one original label and check what the message contains. Edit a note without leaving review. |
-| 67 | Back out without losing my place. | Start reconnecting a saved note from chat, message context or Changes. Try a different target and cancel. Resume where you started, with the same notes, draft and previews. |
+| 67 | Back out without losing my place. | Start reconnecting a saved note from chat, message context or the expanded preview. Try a different target and cancel. Resume where you started, with the same notes, draft and previews. |
 | 68 | Reconnect one note and continue. | Reopen a page, reconnect a saved link and check the result in review. Reconnect a second note without disturbing the first. Try an unavailable page and recover. |
 | 4 | Understand a problem before fixing it. | Find out why the heading wraps and what Rexy checked. Leave the site unchanged. |
 | 24 | Find unfamiliar source. | The homepage says “Explore trails”. Locate the line that supplies those words without knowing the filename. Check that you found the live link and leave the chat untouched. |
@@ -71,6 +71,9 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 
 | ID | I want to… | Task |
 | --- | --- | --- |
+| 82 | Know what I have only drafted. | Attach a page move and an app note while a proposal awaits my decision. Check what will be sent, then return to the same diff. |
+| 83 | Decide on the right change. | Compare two alternatives for the same file at laptop width. Comment on a line, request a revision, reject the first and apply only the one I choose. |
+| 84 | Check the result of a discussion. | Ask for advice without editing. Propose a change from the answer. Check what is on disk before and after the decision and return to the loaded preview. |
 | 5 | Act on an explanation. | Tell Rexy “Make that change” without repeating the discussion. Try once with review first and once with direct editing. |
 | 26 | Refine ordinary edits freely. | Revise the heading three times in conversation. Stay on the page and avoid repeated approval. |
 | 30 | Change my mind about permission. | Leave a decision open, allow direct edits for future requests, then go back to discussion only. |

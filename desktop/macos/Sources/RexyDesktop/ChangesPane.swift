@@ -26,24 +26,32 @@ struct ChangesPane: View {
                     Text(patch.lastPathComponent).font(FlightDeck.TypeScale.label).lineLimit(1)
                 } else {
                     Picker("Changes", selection: $review.section) {
+                        Text("Edits").tag(ReviewModel.Section.edits)
                         Text("Summary").tag(ReviewModel.Section.summary)
-                        Text("Notes · \(model.annotations.count)").tag(ReviewModel.Section.notes)
-                        Text("Edits · \(review.items.count)").tag(ReviewModel.Section.edits)
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
-                    .frame(maxWidth: 340)
+                    .fixedSize()
                 }
                 Spacer()
                 if tabs.patch != nil {
                     Button("Back") { tabs.patch = nil }
                 } else {
-                    Button("Open Diff…") {
-                        let panel = NSOpenPanel()
-                        panel.directoryURL = model.root
-                        panel.message = "Choose a unified diff or patch to review locally."
-                        if panel.runModal() == .OK { tabs.patch = panel.url?.resolvingSymlinksInPath().standardizedFileURL }
+                    Menu {
+                        Button("Open Patch File…") {
+                            let panel = NSOpenPanel()
+                            panel.directoryURL = model.root
+                            panel.message = "Choose a unified diff or patch to review locally."
+                            if panel.runModal() == .OK {
+                                tabs.patch = panel.url?.resolvingSymlinksInPath().standardizedFileURL
+                            }
+                        }
+                    } label: {
+                        Label("More change actions", systemImage: "ellipsis").labelStyle(.iconOnly)
                     }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .accessibilityLabel("More change actions")
+                    .help("More change actions")
                 }
             }
             .padding(.horizontal, 16)
@@ -53,10 +61,8 @@ struct ChangesPane: View {
                 TextPreview(file: patch, diff: true)
             } else if review.section == .summary {
                 ConversationChanges(review: review).id(model.sessionID)
-            } else if review.section == .edits {
-                DiffReview(review: review)
             } else {
-                DraftReview(tabs: tabs)
+                DiffReview(review: review)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -65,22 +71,17 @@ struct ChangesPane: View {
 
 struct DraftReview: View {
     @EnvironmentObject private var model: DesktopModel
-    let tabs: WorkspaceTabs
-    var inline = false
-
     var body: some View {
         VStack(spacing: 0) {
-            if inline {
-                HStack {
-                    Text("Message context").font(FlightDeck.TypeScale.label)
-                    Spacer()
-                    Button("Done", action: finishReview).keyboardShortcut(.cancelAction)
-                }.padding(12)
-                Hairline()
-            }
-            if model.annotations.isEmpty && !inline {
-                ContentUnavailableView("No notes yet", systemImage: "bubble.left",
-                    description: Text("Attach a file, select lines of code or comment on a page or app window. You can ask a question before proposing changes."))
+            HStack {
+                Text("Message context").font(FlightDeck.TypeScale.label)
+                Spacer()
+                Button("Done", action: finishReview).keyboardShortcut(.cancelAction)
+            }.padding(12)
+            Hairline()
+            if !model.hasMessageContext && model.draft.isEmpty {
+                ContentUnavailableView("No attachments", systemImage: "paperclip",
+                    description: Text("Attach a file or add a note to a page or app window."))
             } else {
                 ScrollViewReader { reader in
                     ScrollView {
@@ -91,7 +92,7 @@ struct DraftReview: View {
                             } else {
                                 DisclosureGroup("Message text") { messageText(text) }
                                     .foregroundStyle(FlightDeck.muted)
-                                webSummary
+                                attachmentSummary
                             }
                             ForEach(Array(model.annotations.enumerated()), id: \.element.id) { index, pin in
                                 row(pin, number: index + 1).id(pin.id)
@@ -110,15 +111,12 @@ struct DraftReview: View {
                         reader.scrollTo(target, anchor: .center)
                     }
                 }
-                if !inline && (model.hasProject || model.layout == .workspace) {
+                if model.layout == .workspace {
                     Hairline()
-                    HStack {
-                        if model.layout == .workspace {
-                            Button("Continue in chat") { model.revealConversation() }
-                        }
-                        if model.hasProject { proposalControls }
-                    }
-                    .padding(12)
+                    Button("Continue in chat") {
+                        model.revealConversation()
+                        finishReview()
+                    }.padding(12)
                 }
             }
         }
@@ -126,31 +124,31 @@ struct DraftReview: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(FlightDeck.background)
         .onChange(of: model.hasMessageContext) {
-            if inline && !model.hasMessageContext && model.review.showingDraft { finishReview() }
+            if !model.hasMessageContext && model.review.showingDraft { finishReview() }
         }
     }
 
     @ViewBuilder
-    private var webSummary: some View {
+    private var attachmentSummary: some View {
         let web = model.annotations.filter { $0.selection?.unit == .css }
-        if !web.isEmpty {
-            let saved = web.filter { model.isSavedSelection($0) }.count
-            HStack(spacing: 12) {
+        HStack(spacing: 12) {
+            if !web.isEmpty {
+                let saved = web.filter { model.isSavedSelection($0) }.count
                 if saved > 0 {
                     Label("\(saved) saved", systemImage: "clock")
                         .help("Saved targets stay in the message. Reselect to preview them again.")
                 }
                 if saved < web.count {
-                    Label("\(web.count - saved) live", systemImage: "scope")
+                    Label("\(web.count - saved) live on page", systemImage: "scope")
                         .foregroundStyle(FlightDeck.working)
                 }
-                Spacer()
-                let images = model.annotations.filter { $0.image != nil }.count
-                Text(images == 0 ? "No image" : "\(images) image\(images == 1 ? "" : "s")")
             }
-            .foregroundStyle(FlightDeck.muted)
-            .lineLimit(1)
+            Spacer()
+            let images = model.annotations.filter { $0.image != nil }.count
+            Text(images == 0 ? "No image" : "\(images) image\(images == 1 ? "" : "s")")
         }
+        .foregroundStyle(FlightDeck.muted)
+        .lineLimit(1)
     }
 
     private func finishReview() {
@@ -171,40 +169,19 @@ struct DraftReview: View {
         .padding(.vertical, 6)
     }
 
-    @ViewBuilder
-    private var proposalControls: some View {
-        if model.localDraft {
-            Button("Connect provider…") { model.setupProvider(for: model.root) }
-        } else if model.review.access == .editFiles {
-            Button("Continue in chat") {
-                model.revealConversation()
-                model.composerRequest = UUID()
-            }
-        } else if let issue = model.proposalIssue {
-            Text(issue).foregroundStyle(FlightDeck.muted)
-                .fixedSize(horizontal: false, vertical: true)
-        } else {
-            Label("Approval required", systemImage: "shield").foregroundStyle(FlightDeck.muted)
-            Spacer()
-            Button(model.proposalAction) { model.requestProposal() }
-                .buttonStyle(.borderedProminent)
-                .disabled(model.busy || model.sessionID == nil)
-        }
-    }
-
     private func row(_ pin: Annotation, number: Int) -> some View {
         let saved = model.isSavedSelection(pin)
         let web = pin.selection?.unit == .css
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 5) {
                 Text("\(number)").monospacedDigit().foregroundStyle(FlightDeck.accent)
-                Text(verbatim: web ? pin.targetTitle : pin.contextType)
+                Text(verbatim: pin.selection != nil ? pin.targetTitle : pin.contextType)
                     .font(FlightDeck.TypeScale.label)
                     .lineLimit(2)
                     .help(pin.targetTitle)
                 Spacer(minLength: 0)
                 if saved && web {
-                    Button("Reselect") { model.reselect(pin, from: inline ? .context : .notes) }
+                    Button("Reselect") { model.reselect(pin, from: .context) }
                         .foregroundStyle(FlightDeck.accent)
                         .accessibilityLabel("Reselect attachment \(number)")
                         .help("Choose this saved target on the page")
@@ -243,7 +220,7 @@ struct DraftReview: View {
                     Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 140)
                         .accessibilityLabel(pin.label)
                 }
-            } else if !web && (pin.selection != nil || pin.reviewLine != nil) {
+            } else if pin.reviewLine != nil {
                 Text(verbatim: pin.targetTitle)
             }
             if saved && !web {
@@ -256,17 +233,18 @@ struct DraftReview: View {
                 .foregroundStyle(FlightDeck.working)
             }
             if !pin.note.isEmpty { Text(verbatim: pin.note).textSelection(.enabled) }
-            if let value = pin.selection, value.unit == .css {
+            if let value = pin.selection {
+                let unit = web ? "px" : "pt"
                 let x = Int(value.sourceOffset.width)
                 let y = Int(value.sourceOffset.height)
                 if x != 0 || y != 0 {
-                    let horizontal = x == 0 ? "" : "\(abs(x)) px \(x < 0 ? "left" : "right")"
-                    let vertical = y == 0 ? "" : "\(abs(y)) px \(y < 0 ? "up" : "down")"
+                    let horizontal = x == 0 ? "" : "\(abs(x)) \(unit) \(x < 0 ? "left" : "right")"
+                    let vertical = y == 0 ? "" : "\(abs(y)) \(unit) \(y < 0 ? "up" : "down")"
                     Label([horizontal, vertical].filter { !$0.isEmpty }.joined(separator: ", "),
                           systemImage: "arrow.up.and.down.and.arrow.left.and.right")
                 }
                 if let size = value.proposedSize {
-                    Label("Resize to \(Int(size.width.rounded())) × \(Int(size.height.rounded())) px",
+                    Label("Resize to \(Int(size.width.rounded())) × \(Int(size.height.rounded())) \(unit)",
                           systemImage: "arrow.up.left.and.arrow.down.right")
                 }
                 if pin.includeLabel, pin.localLabel != nil {
@@ -282,7 +260,7 @@ struct DraftReview: View {
                     .help("Leave the original label out of the message")
                     .accessibilityLabel("Stop sharing original label for attachment \(number)")
                 }
-            } else if pin.file == nil && pin.image == nil {
+            } else if pin.file == nil && pin.image == nil && pin.sampledControlTitle == nil {
                 Text(verbatim: pin.displayContext).foregroundStyle(FlightDeck.muted).textSelection(.enabled)
             }
         }

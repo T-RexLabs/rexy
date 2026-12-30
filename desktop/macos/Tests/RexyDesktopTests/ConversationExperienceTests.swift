@@ -82,6 +82,10 @@ final class ConversationExperienceTests: XCTestCase {
     func testAlternativeSampleShowsAChangeAndSkipsFileHeaders() {
         let first = UnifiedDiff("--- a\n+++ b\n@@ -1 +1,2 @@\n-Old\n+\n+First Light")
         XCTAssertEqual(ReviewModel.sample(first), "+ First Light")
+        for offset in [16, 28] {
+            let rule = UnifiedDiff("@@ -0,0 +1,3 @@\n+button {\n+  translate: 0 -\(offset)px;\n+}")
+            XCTAssertEqual(ReviewModel.sample(rule), "+ button { translate: 0 -\(offset)px; }")
+        }
         let second = UnifiedDiff("@@ -1 +1 @@\n-Old\n+Lake Light")
         XCTAssertEqual(ReviewModel.sample(second), "+ Lake Light")
         XCTAssertEqual(ReviewModel.sample(UnifiedDiff("@@ -1 +0,0 @@\n-Old")), "− Old")

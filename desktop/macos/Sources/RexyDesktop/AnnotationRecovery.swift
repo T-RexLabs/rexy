@@ -3,7 +3,7 @@ import SwiftUI
 
 /// One tentative pick. The page owns its lifetime, never the saved draft.
 struct Reselection {
-    enum Source { case composer, context, notes }
+    enum Source { case composer, context }
     let note: UUID
     let source: Source
     let tab: UUID

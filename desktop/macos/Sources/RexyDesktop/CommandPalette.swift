@@ -20,7 +20,7 @@ extension DesktopModel {
         if providerFailure != nil { items.append(.retry) }
         if generating { items += [.compose, .pause] }
         if review.pending > 0 { items.append(.changes) }
-        if !annotations.isEmpty { items.append(.annotations) }
+        if !annotations.isEmpty { items.append(.reviewContext) }
         if commandBrowser != nil { items += [.annotate, .address] }
         if commandFile != nil { items.append(.find) }
         if !hasProject { items += [.openProject, .newProject, .attach] }

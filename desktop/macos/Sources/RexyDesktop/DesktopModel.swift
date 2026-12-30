@@ -989,7 +989,7 @@ final class DesktopModel: ObservableObject {
                         self.review.receive(page, messages: self.transcript.messages, session: id, on: server)
                         self.observeApplications()
                         if previous != self.review.items {
-                            if previous.isEmpty && self.annotations.isEmpty && !self.review.items.isEmpty {
+                            if previous.isEmpty && !self.review.items.isEmpty {
                                 self.review.section = .edits
                             }
                             self.refreshGit()
@@ -1035,13 +1035,11 @@ final class DesktopModel: ObservableObject {
     }
 
     func showNotes() {
-        revealWorkspace()
-        review.section = .notes
-        tabs.patch = nil
-        tabs.show(.changes)
+        review.showingDraft = true
     }
 
     private func revealProposals() {
+        review.showingDraft = false
         revealWorkspace()
         tabs.patch = nil
         tabs.show(.changes)
@@ -1094,12 +1092,25 @@ final class DesktopModel: ObservableObject {
     }
 
     func showChanges() {
-        if review.pending > 0 { showEdits() }
-        else if !hasProject || localDraft || !annotations.isEmpty { showNotes() }
-        else {
+        if review.pending > 0 {
+            showEdits()
+        } else {
             revealProposals()
-            review.section = .summary
+            review.section = review.items.contains { $0.state == .applied } ? .summary : .edits
         }
+    }
+
+    // When review is hidden the persistent chat button owns the only pending
+    // proposal. Multiple proposals still need their individual transcript links.
+    var singleReviewLink: EditSummary? {
+        guard !disconnected, visibleEditID == nil, review.pending == 1 else { return nil }
+        return review.items.first { $0.state == .pending }
+    }
+
+    var visibleEditID: Int64? {
+        guard layout != .chat, tabs.active.isChanges,
+              tabs.patch == nil, review.section == .edits else { return nil }
+        return review.current?.id
     }
 
     private func observeApplications() {

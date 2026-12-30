@@ -88,9 +88,10 @@ final class AnnotationRecoveryTests: XCTestCase {
         XCTAssertEqual(model.layout, .chat)
         XCTAssertNil(browser.reselection)
 
+        model.tabs.show(.changes)
         model.showNotes()
         let notes = model.tabs.active.id
-        model.reselect(saved, from: .notes)
+        model.reselect(saved, from: .context)
         XCTAssertNotEqual(model.tabs.active.id, notes)
         browser.webView(browser.webView, didStartProvisionalNavigation: nil)
         XCTAssertEqual(browser.reselecting, saved.id)
@@ -103,7 +104,7 @@ final class AnnotationRecoveryTests: XCTestCase {
         XCTAssertNil(browser.reselection)
         XCTAssertEqual(model.tabs.active.id, notes)
         XCTAssertEqual(model.review.attachmentFocus, saved.id)
-        XCTAssertFalse(model.review.showingDraft)
+        XCTAssertTrue(model.review.showingDraft)
         XCTAssertEqual(model.outgoingText, message)
     }
 

@@ -6,7 +6,7 @@ import RexyClient
 @MainActor
 @Observable
 final class ReviewModel {
-    enum Section { case notes, edits, summary }
+    enum Section { case edits, summary }
 
     var split = false
     var showingDraft = false {
@@ -28,7 +28,7 @@ final class ReviewModel {
         feedback[edit.id] = text.isEmpty ? nil : (edit.digest, text)
     }
 
-    var section = Section.notes
+    var section = Section.edits
     var access: FileAccess = .readOnly
     var enabled: Bool { access == .review }
     private(set) var items: [EditSummary] = []
@@ -80,11 +80,15 @@ final class ReviewModel {
     }
 
     static func sample(_ diff: UnifiedDiff) -> String? {
-        let changed = diff.lines.first { $0.style == .added && !$0.text.dropFirst().trimmingCharacters(in: .whitespaces).isEmpty }
-            ?? diff.lines.first { $0.style == .removed }
-        guard let changed else { return nil }
-        let text = changed.text.dropFirst().trimmingCharacters(in: .whitespacesAndNewlines)
-        let prefix = changed.style == .added ? "+ " : "− "
+        // A shared opening line (for example "button {") can hide the actual difference.
+        guard let start = diff.lines.firstIndex(where: {
+            $0.style == .added && !$0.text.dropFirst().trimmingCharacters(in: .whitespaces).isEmpty
+        }) ?? diff.lines.firstIndex(where: { $0.style == .removed }) else { return nil }
+        let style = diff.lines[start].style
+        let text = diff.lines[start...].prefix(3).prefix { $0.style == style }
+            .map { $0.text.dropFirst().trimmingCharacters(in: .whitespacesAndNewlines) }
+            .joined(separator: " ")
+        let prefix = style == .added ? "+ " : "− "
         return prefix + text.prefix(100) + (text.count > 100 ? "…" : "")
     }
 

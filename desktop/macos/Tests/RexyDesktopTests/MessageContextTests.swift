@@ -4,6 +4,13 @@ import XCTest
 @testable import RexyDesktop
 
 final class MessageContextTests: XCTestCase {
+    func testPointerSampleShowsTheRoleAndKeepsCoordinatesInMessageText() {
+        let context = "Mac control AXTextField · screen x, y, width, height (22, 30, 200, 44) pt."
+        let pin = Annotation(tabID: UUID(), control: context)
+        XCTAssertEqual(pin.contextType, "Text Field")
+        XCTAssertEqual(pin.text, context)
+    }
+
     @MainActor
     private func withProject(_ check: (DesktopModel, URL) throws -> Void) async throws {
         guard let path = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else {
@@ -139,8 +146,10 @@ final class MessageContextTests: XCTestCase {
             XCTAssertEqual(model.annotations.map(model.attachmentTitle), [path, "home/Menu.tsx · L3–4"])
             XCTAssertEqual(pin.displayContext, "link\nlabel")
             XCTAssertEqual(pin.contextTitle, "home/Menu.tsx · L3–4")
+            XCTAssertEqual(PaletteRow.rows(model, query: "review annotations").map(\.id), [.reviewContext])
             model.runCommand(.reviewContext)
             XCTAssertTrue(model.review.showingDraft)
+            XCTAssertFalse(DesktopCommand.reviewContext.info(model).enabled)
             model.editNote(pin)
             XCTAssertEqual(model.editor?.id, pin.id)
             model.editor = nil

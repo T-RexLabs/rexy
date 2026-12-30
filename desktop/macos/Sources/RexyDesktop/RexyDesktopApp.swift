@@ -88,7 +88,7 @@ struct RexyDesktopApp: App {
                 ProjectFilesCommand().environmentObject(model)
                 CommandButton(model: model, command: .changes, inMenuBar: true)
                 CommandButton(model: model, command: .appWindow, inMenuBar: true)
-                CommandButton(model: model, command: .annotations, inMenuBar: true)
+                CommandButton(model: model, command: .reviewContext, inMenuBar: true)
             }
         }
         Settings { DesktopSettings().environmentObject(model) }
@@ -141,6 +141,10 @@ struct WorkspaceWindow: View {
             .background(WorkspaceTitleBar(height: $headerHeight).allowsHitTesting(false))
         }
         .background(FlightDeck.field)
+        .task(id: model.review.competingIDs.map { "\(model.sessionID ?? "")#\($0)" }) {
+            guard let session = model.sessionID, let server = model.workspace else { return }
+            await model.review.describeAlternatives(session: session, on: server)
+        }
         .onDisappear { model.saveTabs(); model.tabs.appWindow.stop() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.refreshGit() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in model.saveTabs() }

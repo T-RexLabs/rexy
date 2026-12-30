@@ -53,14 +53,27 @@ struct ComposerAttachments: View {
             }
 
             if model.hasMessageContext {
-                Button(action: review) {
-                    HStack(spacing: 5) {
-                        Text(pins.isEmpty ? "Preview message" : "Context · \(pins.count)")
-                        Image(systemName: "chevron.right").font(FlightDeck.TypeScale.caption)
+                HStack {
+                    Button(action: review) {
+                        HStack(spacing: 5) {
+                            Text(pins.isEmpty ? "Preview message" : "Context · \(pins.count)")
+                            Image(systemName: "chevron.right").font(FlightDeck.TypeScale.caption)
+                        }
+                    }
+                    .help("Review message text and attachments")
+                    .disabled(!DesktopCommand.reviewContext.info(model).enabled)
+                    Spacer(minLength: 0)
+                    if model.showsComposerProposal {
+                        if let issue = model.proposalIssue {
+                            Text(issue).lineLimit(1).foregroundStyle(FlightDeck.muted)
+                                .help(issue).accessibilityLabel(issue)
+                        } else {
+                            Button(model.proposalAction) { model.requestProposal() }
+                                .buttonStyle(.plain)
+                                .disabled(model.busy)
+                        }
                     }
                 }
-                .help("Review message text and attachments")
-                .disabled(!DesktopCommand.reviewContext.info(model).enabled)
             }
             if !pins.isEmpty {
                 // Reserve room for both sides of a text change and the two actions.

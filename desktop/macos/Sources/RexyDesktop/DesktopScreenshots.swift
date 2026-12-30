@@ -89,8 +89,11 @@ enum DesktopScreenshots {
         model.tabs.show(.app)
         try await capture.save("04-app-window")
         try await nativeSample(model, capture: capture)
-        model.tabs.show(.changes)
+        model.review.returningToTab = tab.id
+        model.tabs.select(tab)
+        model.showNotes()
         try await capture.save("06-notes")
+        model.review.showingDraft = false
         model.tabs.appWindow.stop()
         model.annotations = [annotation]
         let prompt = try ReviewRequest.offlineMove(message: model.message, path: "site.css",
@@ -105,6 +108,16 @@ enum DesktopScreenshots {
         model.layout = .split
         capture.window.setFrame(NSRect(x: 0, y: 0, width: 1024, height: 680), display: true)
         try await capture.save("08-compact-review")
+        model.layout = .chat
+        try await capture.save("08-compact-return")
+        model.layout = .split
+        let alternative = move.moved(by: CGSize(width: 0, height: 12))
+        model.attach(browser.annotation(tabID: tab.id, selection: alternative))
+        let second = try ReviewRequest.offlineMove(message: model.message, path: "site.css",
+                                                   selector: "button", selection: alternative)
+        model.send(proposal: second)
+        try await waitFor { model.review.pending == 2 && model.review.diff != nil && !model.sending }
+        try await capture.save("08-compact-alternatives")
         model.tabs.show(.files(project.appendingPathComponent("site.css")))
         try await capture.save("09-compact-files")
     }

@@ -18,7 +18,9 @@ struct WorkspaceTools: View {
         }
         CommandButton(model: model, command: .appWindow, label: "App Window")
         if model.hasProject { CommandButton(model: model, command: .changes, label: "Changes") }
-        else { CommandButton(model: model, command: .annotations, label: "Annotations") }
+        if model.hasMessageContext {
+            CommandButton(model: model, command: .reviewContext, label: "Message Context")
+        }
     }
 }
 

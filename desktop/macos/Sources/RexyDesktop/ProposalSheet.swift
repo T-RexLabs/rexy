@@ -44,6 +44,14 @@ extension DesktopModel {
         return (Annotation.message(text, with: notes), notes)
     }
 
+    var showsComposerProposal: Bool {
+        guard hasProject, !localDraft, !disconnected, review.access != .editFiles,
+              !annotations.isEmpty, !review.showingDraft, !offline || proposalIssue == nil else { return false }
+        // Keep a route back to a different edit, but only one action for the open diff.
+        if let target = commentTarget, review.access == .review, visibleEditID == target.id { return false }
+        return true
+    }
+
     var proposalAction: String {
         commentTarget.map { "Revise #\($0.id)…" } ?? "Propose changes…"
     }

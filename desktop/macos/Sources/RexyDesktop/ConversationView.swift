@@ -32,7 +32,7 @@ struct ConversationView: View {
                 welcome
             } else {
                 if model.review.showingDraft {
-                    DraftReview(tabs: model.tabs, inline: true)
+                    DraftReview()
                 } else {
                     conversation
                 }
@@ -43,10 +43,6 @@ struct ConversationView: View {
             }
         }
         .background(FlightDeck.background)
-        .task(id: model.review.competingIDs) {
-            guard let session = model.sessionID, let server = model.workspace else { return }
-            await model.review.describeAlternatives(session: session, on: server)
-        }
     }
 
     @ViewBuilder
@@ -63,15 +59,20 @@ struct ConversationView: View {
             transcript
         }
         RequestRecovery()
-        if !model.disconnected && model.review.pending > 0 && !showingPendingEdit {
+        if !model.disconnected && model.review.pending > 0 && model.visibleEditID == nil {
             Button { model.showEdits() } label: {
                 HStack {
                     Image(systemName: "arrow.triangle.branch")
-                    Text("Review changes · \(model.review.pending) pending")
+                    if let edit = model.singleReviewLink {
+                        Text(verbatim: "Review #\(edit.id) · \(edit.path)").lineLimit(1).truncationMode(.middle)
+                    } else {
+                        Text("Review changes · \(model.review.pending) pending")
+                    }
                     Spacer()
                     Image(systemName: "chevron.right")
                 }
-                .padding(12)
+                .font(FlightDeck.TypeScale.secondary)
+                .padding(.horizontal, 10).padding(.vertical, 7)
                 .foregroundStyle(FlightDeck.accent)
                 .background(FlightDeck.panel, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
             }
@@ -138,12 +139,6 @@ struct ConversationView: View {
         }
         .padding(30)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private var showingPendingEdit: Bool {
-        guard model.layout != .chat, case .changes = model.tabs.active.content,
-              model.tabs.patch == nil, model.review.section == .edits else { return false }
-        return model.review.current?.state == .pending
     }
 
     private var transcript: some View {
@@ -562,35 +557,32 @@ private struct ConversationComposer: View {
                                        startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: FlightDeck.Radius.composer))
             .overlay(RoundedRectangle(cornerRadius: FlightDeck.Radius.composer)
                 .strokeBorder(FlightDeck.line.opacity(composing ? 0.85 : 0.44)).allowsHitTesting(false))
-            HStack {
-                Menu {
-                    Section("Move Chat to Project") { ProjectChoices() }
-                } label: {
-                    Label(model.projectName, systemImage: "folder").lineLimit(1).truncationMode(.middle)
-                }
-                .fixedSize().frame(maxWidth: 168, alignment: .leading).clipped()
-                .menuStyle(.borderlessButton).tint(FlightDeck.muted)
-                .help(model.hasProject ? "Move conversation to or from a project" : "This chat has no project file access. Choose a project to move it.")
-                if model.hasProject && !model.localDraft { WorkspaceStatus() }
-                if model.hasProject && !model.localDraft && !model.disconnected && model.review.access != .editFiles &&
-                    !model.annotations.isEmpty && !model.review.showingDraft && (!model.offline || model.proposalIssue == nil) {
-                    if let issue = model.proposalIssue {
-                        Text(issue).lineLimit(1)
-                            .help(issue).accessibilityLabel(issue)
-                    } else {
-                        Button(model.proposalAction) { model.requestProposal() }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(FlightDeck.accent)
-                            .disabled(model.busy)
+            VStack(spacing: 0) {
+                HStack {
+                    Menu {
+                        Section("Move Chat to Project") { ProjectChoices() }
+                    } label: {
+                        Label(model.projectName, systemImage: "folder").lineLimit(1).truncationMode(.middle)
                     }
+                    .frame(maxWidth: model.repository == nil ? 168 : 116, alignment: .leading)
+                    .accessibilityLabel(model.projectName)
+                    .menuStyle(.borderlessButton).tint(FlightDeck.muted)
+                    .help(model.hasProject ? "Move conversation to or from a project" : "This chat has no project file access. Choose a project to move it.")
+                    if model.hasProject && !model.localDraft { WorkspaceStatus() }
+                    else { Spacer(minLength: 0) }
                 }
-                Spacer()
-                if bytes > 4096 {
-                    Text("\(bytes - 4096) bytes over")
-                        .foregroundStyle(FlightDeck.warning)
-                        .help("Shorten the message or remove a note before sending.")
-                } else if bytes >= 3072 {
-                    Text("\(4096 - bytes) bytes left").monospacedDigit()
+                .lineLimit(1)
+                if bytes >= 3072 {
+                    HStack {
+                        Spacer()
+                        if bytes > 4096 {
+                            Text("\(bytes - 4096) bytes over")
+                                .foregroundStyle(FlightDeck.warning)
+                                .help("Shorten the message or remove a note before sending.")
+                        } else {
+                            Text("\(4096 - bytes) bytes left").monospacedDigit()
+                        }
+                    }
                 }
             }
             .font(FlightDeck.TypeScale.secondary)
@@ -611,31 +603,46 @@ private struct DecisionCard: View {
 
     var body: some View {
         if let edit = model.review.items.first(where: { $0.id == editID }) {
-            HStack(spacing: 8) {
-                Button { model.showEdits(edit) } label: {
+            if model.visibleEditID != edit.id {
+                if model.singleReviewLink?.id != edit.id { reviewLink(edit) }
+            } else if edit.state != .pending {
+                Label {
+                    Text(verbatim: "\(model.review.status(edit)) · #\(edit.id) · \(edit.path)")
+                        .lineLimit(1).truncationMode(.middle)
+                } icon: { Image(systemName: "doc.text") }
+                .font(FlightDeck.TypeScale.secondary)
+                .foregroundStyle(FlightDeck.muted)
+                .accessibilityLabel("Viewing edit #\(edit.id) for \(edit.path), \(model.review.status(edit))")
+            }
+        }
+    }
+
+    private func reviewLink(_ edit: EditSummary) -> some View {
+        HStack(spacing: 8) {
+            Button { model.showEdits(edit) } label: {
+                VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Image(systemName: "doc.text")
                         Text("#\(edit.id)").monospacedDigit().foregroundStyle(FlightDeck.muted)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(edit.path).lineLimit(1).truncationMode(.middle)
-                            if let sample = model.review.alternatives[edit.id] {
-                                Text(verbatim: sample).lineLimit(1).truncationMode(.middle)
-                                    .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
-                            }
-                        }
-                        Spacer()
-                        Text(model.review.status(edit)).foregroundStyle(edit.state.color)
+                        Text(edit.path).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 0)
+                        Text(model.review.status(edit)).foregroundStyle(edit.state.color).fixedSize()
                         Image(systemName: "chevron.right")
                     }
-                    .font(FlightDeck.TypeScale.interface)
-                    .padding(10)
-                    .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
+                    if let sample = model.review.alternatives[edit.id] {
+                        Text(verbatim: sample).lineLimit(1).truncationMode(.middle)
+                            .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
+                            .help(sample)
+                    }
                 }
-                .buttonStyle(.plain)
-                if edit.state == .applied, request.flatMap({ model.review.requestUndo($0) }) == nil,
-                   model.review.reversal(of: edit).target.id == model.review.items.first(where: { $0.state == .applied })?.id {
-                    UndoEditButton(edit: edit)
-                }
+                .font(FlightDeck.TypeScale.interface)
+                .padding(10)
+                .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
+            }
+            .buttonStyle(.plain)
+            if edit.state == .applied, request.flatMap({ model.review.requestUndo($0) }) == nil,
+               model.review.reversal(of: edit).target.id == model.review.items.first(where: { $0.state == .applied })?.id {
+                UndoEditButton(edit: edit)
             }
         }
     }

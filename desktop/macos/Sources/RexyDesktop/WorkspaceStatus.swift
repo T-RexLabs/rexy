@@ -50,8 +50,14 @@ struct WorkspaceStatus: View {
             }
             Spacer(minLength: 0)
             if let used = model.inputTokens {
-                Text(used.formatted() + (model.tokenLimit.map { " / " + $0.formatted() } ?? " tokens"))
-                    .font(FlightDeck.TypeScale.caption.monospacedDigit()).help("Most recent model input and context limit")
+                let usage = used.formatted() + (model.tokenLimit.map { " / " + $0.formatted() } ?? " tokens")
+                ViewThatFits(in: .horizontal) {
+                    Text(usage).fixedSize()
+                    Image(systemName: "gauge.with.dots.needle.33percent")
+                }
+                .font(FlightDeck.TypeScale.caption.monospacedDigit())
+                .help("Most recent model input · " + usage)
+                .accessibilityLabel("Most recent model input · " + usage)
             }
             Menu {
                 Picker("File access", selection: Binding(get: { model.review.access }, set: model.changeAccess)) {

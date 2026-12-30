@@ -48,7 +48,7 @@ struct InspectorWorkspace: View {
                 content.id(tabs.active.id)
                 .overlay(alignment: .trailing) {
                     if model.layout == .workspace && model.review.showingDraft {
-                        DraftReview(tabs: tabs, inline: true).frame(width: 360)
+                        DraftReview().frame(width: 360)
                             .shadow(color: .black.opacity(0.25), radius: 8)
                     }
                 }
@@ -118,8 +118,8 @@ struct InspectorWorkspace: View {
                        model.repository?.changed.contains(url.resolvingSymlinksInPath().path) == true {
                         Circle().fill(FlightDeck.warning).frame(width: 6, height: 6).accessibilityLabel("Modified")
                     }
-                    if case .changes = tab.content, model.review.pending > 0 || !model.annotations.isEmpty {
-                        Text("\(model.review.pending > 0 ? model.review.pending : model.annotations.count)").foregroundStyle(FlightDeck.accent)
+                    if tab.isChanges && model.review.pending > 0 {
+                        Text("\(model.review.pending)").foregroundStyle(FlightDeck.accent)
                     }
                 }
                 .padding(.leading, 12)
@@ -127,6 +127,7 @@ struct InspectorWorkspace: View {
                 .contentShape(Rectangle())
             }
             .accessibilityLabel(title)
+            .accessibilityValue(tab.isChanges && model.review.pending > 0 ? "\(model.review.pending) pending" : "")
             .accessibilityAction(named: "Close tab") { tabs.close(tab) }
             .accessibilityAddTraits(selected ? .isSelected : [])
             .help(tab.location)

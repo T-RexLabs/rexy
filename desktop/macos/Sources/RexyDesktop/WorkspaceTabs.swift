@@ -16,6 +16,11 @@ struct WorkspaceTab: Identifiable {
     let id = UUID()
     let content: Content
 
+    var isChanges: Bool {
+        if case .changes = content { return true }
+        return false
+    }
+
     var title: String {
         switch content {
         case .browser(let browser): browser.title

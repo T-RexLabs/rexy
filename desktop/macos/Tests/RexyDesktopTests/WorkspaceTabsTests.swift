@@ -117,18 +117,22 @@ final class WorkspaceTabsTests: XCTestCase {
     }
 
     @MainActor
-    func testReviewNotesLeavesAnyOpenPatchAndRevealsWorkspace() async {
+    func testDraftReviewPreservesPatchAndWorkspaceSelection() async {
         _ = NSApplication.shared
         let model = DesktopModel()
-        model.tabs.patch = URL(fileURLWithPath: "/sample.patch")
+        model.tabs.show(.changes)
+        let notes = model.tabs.active.id
+        let patch = URL(fileURLWithPath: "/sample.patch")
+        model.tabs.patch = patch
         model.layout = .chat
         model.review.section = .edits
         model.showNotes()
-        XCTAssertNil(model.tabs.patch)
-        XCTAssertEqual(model.layout, .split)
-        XCTAssertEqual(model.review.section, .notes)
-        guard case .changes = model.tabs.active.content else { return XCTFail() }
-        let notes = model.tabs.active.id
+        XCTAssertTrue(model.review.showingDraft)
+        XCTAssertEqual(model.tabs.patch, patch)
+        XCTAssertEqual(model.layout, .chat)
+        XCTAssertEqual(model.review.section, .edits)
+        XCTAssertEqual(model.tabs.active.id, notes)
+        model.revealWorkspace()
         model.toggleSidebar()
         model.toggleWorkspaceFocus()
         model.draft = "Ask first"
@@ -477,6 +481,7 @@ final class WorkspaceTabsTests: XCTestCase {
             source.picking = true
             model.attach(source.annotation(tabID: sourceTab.id, selection: value))
             XCTAssertNil(model.proposalIssue)
+            XCTAssertTrue(model.showsComposerProposal)
             model.requestProposal()
             XCTAssertTrue(model.proposing)
             model.proposing = false
@@ -491,6 +496,10 @@ final class WorkspaceTabsTests: XCTestCase {
             XCTAssertEqual(model.review.section, .edits)
             let current = try XCTUnwrap(model.review.displayed)
             XCTAssertTrue(model.review.canDecide(current))
+            XCTAssertNil(model.singleReviewLink)
+            model.layout = .chat
+            XCTAssertEqual(model.singleReviewLink?.id, count == 1 ? current.edit.id : nil)
+            model.showChanges()
             if count == 1 { first = current }
         }
         let previous = try XCTUnwrap(first)
@@ -504,6 +513,17 @@ final class WorkspaceTabsTests: XCTestCase {
         XCTAssertTrue(pin.label.hasPrefix("#\(current.edit.id) · hero.css"))
         XCTAssertEqual(pin.reviewLine?.belongs(to: previous.edit), false)
         model.attach(pin)
+        model.showNotes()
+        XCTAssertTrue(model.review.showingDraft)
+        XCTAssertEqual(model.visibleEditID, current.edit.id)
+        XCTAssertEqual(model.review.pending, 2)
+        XCTAssertTrue(model.review.canDecide(current))
+        model.layout = .chat
+        XCTAssertNil(model.visibleEditID)
+        model.showChanges()
+        XCTAssertFalse(model.review.showingDraft)
+        XCTAssertEqual(model.visibleEditID, current.edit.id)
+        XCTAssertEqual(model.annotations.map(\.id), [pin.id])
         model.showEdits(previous.edit)
         try await waitFor { model.review.canDecide(previous) }
         model.reveal(pin)

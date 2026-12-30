@@ -5,6 +5,14 @@ import UniformTypeIdentifiers
 import WebKit
 
 extension Annotation {
+    // Pointer samples carry a role and screen bounds, without a window selection.
+    var sampledControlTitle: String? {
+        let prefix = "Mac control AX"
+        guard selection == nil, context.hasPrefix(prefix),
+              let role = context.dropFirst(prefix.count).split(separator: " ").first else { return nil }
+        return String(role).replacingOccurrences(of: "([a-z])([A-Z])", with: "$1 $2", options: .regularExpression)
+    }
+
     var contextType: String {
         if image != nil { return "Image" }
         if file != nil { return lines == nil ? "File reference" : "Code excerpt" }
@@ -12,7 +20,7 @@ extension Annotation {
         if selection != nil { return selection?.unit == .css ? "Page selection" : "App selection" }
         if context.hasPrefix("Attached file: ") { return "File contents" }
         if context.hasPrefix("From previous project: ") { return "Saved text" }
-        return "Note"
+        return sampledControlTitle ?? "Note"
     }
 
     var contextIcon: String {
@@ -31,6 +39,7 @@ extension Annotation {
 
 extension DesktopModel {
     func attachmentTitle(_ pin: Annotation) -> String {
+        if let title = pin.sampledControlTitle { return title }
         if let text = pin.selection?.replacementText {
             return pin.targetTitle + " → " + text
         }
