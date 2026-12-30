@@ -112,13 +112,15 @@ struct WorkspaceWindow: View {
             HStack(spacing: 0) {
                 if showsSidebar {
                     sidebar.frame(width: columns.sidebar)
-                    WorkspaceDivider(name: "Sidebar width", width: columns.sidebar, preference: $sidebarWidth)
+                    WorkspaceDivider(name: "Sidebar width", width: columns.sidebar, range: columns.sidebarRange,
+                                     preference: $sidebarWidth)
                 }
                 if model.layout != .workspace {
                     ConversationView(headerHeight: headerHeight, headerInset: showsSidebar ? 0 : windowInset)
                         .frame(width: columns.chat)
                     if model.layout == .split {
-                        WorkspaceDivider(name: "Conversation width", width: columns.chat, preference: $chatWidth)
+                        WorkspaceDivider(name: "Conversation width", width: columns.chat, range: columns.chatRange,
+                                         preference: $chatWidth)
                     }
                 }
                 if model.layout != .chat {
