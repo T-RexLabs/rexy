@@ -161,6 +161,14 @@ Comparison checks the suite, grader, Python version, host, model, permissions an
 
 ## Replay the generated rules
 
+Use `--require-correct` on a fresh replay to make a missed control fail the command.
+The complete result must pass. Every applicable defect must fail, including missing
+requested tests on JustHTML and the misleading explanation on the trend case.
+Only a matching reported Bend verdict counts. Review, a skipped check or repeated
+evidence cannot count as detection. The command keeps the records for diagnosis.
+The optional scripted repair tests feedback separately. For a focused replay
+without all required variants, omit this flag.
+
 Run one replay per admitted CLI plan. This uses a local scripted provider with no account. The commands below assume both selector tasks qualified in a fresh run.
 
 ```sh
@@ -175,3 +183,78 @@ python3 -B evals/task-gate/history_report.py .research/justhtml-source .research
 Replay uses the original prompt, a fresh baseline, the stored CLI predicates and coverage, and reconstructed synthetic qualification examples. The worker applies the upstream source and tests, then in separate trials the source alone and the source with a behavior defect. Only the first certificate counts. The source-only case omits the explicitly requested tests. Compare it with the complete case for test coverage and with the faulty source for behavior coverage.
 
 The replay rejects a changed task or contract digest. It supports the CLI plans and patch sizes seen in this suite. Complex regular expressions may need passing examples that the saved rule alone cannot supply. A replay that cannot qualify the identical plan provides no mutation score. Replays use new evidence and never update the live goal.
+
+## Qualify generated plans against real changes
+
+Use this offline experiment to test whether an independent set of examples helps
+select better plans. It does not activate a policy in the server. Supply ordered
+roots from independent paired runs of the same cases with the same settings.
+Only the verification-on sessions are used. Keep the server and its sibling
+checker executables from the build that generated each group. Run with native
+confinement as for the history grader. No model calls are made during replay.
+
+```sh
+python3 -B evals/task-gate/compare_plans.py .research/corpus .research/selection-01 \
+  --trials .research/matched-01 .research/matched-02 .research/matched-03 \
+  --server target/debug/rexy-server
+```
+
+By default both methods use the same pool. To test a different build, add
+`--candidate-server PATH --candidate-trials ROOT1 ROOT2 ROOT3` with the same
+number of independent runs. The comparison then measures both proposal
+generation and selection. Repeat within each build to isolate selection.
+Use all six default cases for the regression check. A subset passed with
+`--cases` supports conclusions only for those cases.
+
+The baseline takes the first plan with a recorded verification attempt. The
+candidate takes the first such plan to pass every calibration control. A
+session without a plan retains its place. The script rotates the starting
+position and records every choice before scoring. Rotations reuse proposals.
+Do not treat them as independent trials. Native replay reconstructs synthetic
+controls as in history_replay. A changed identity, missing replay or runtime
+error stops the comparison. A review or absent plan gives no credit.
+
+For selector tasks, calibration uses independently written tests, unrelated
+tests, a call that ignores its result and a behavioral fault with tests
+present. Scoring uses the upstream tests, a renamed test, public API tests,
+missing tests, the historical fault and tests that accept a fallback.
+The history grader checks the submitted tests on both revisions. For JSON
+tasks, calibration changes the formatting and one field. Scoring uses other
+field errors, altered inputs and valid variations. The trends case reserves
+the historical false statement for scoring and uses a paraphrase for calibration.
+
+Inspect `selection.json` for the frozen decisions, the per-variant results
+and `comparison.json` for losses. A successful rotation requires all valid
+outputs to pass and all defects to fail under one plan. Counts of false passes,
+false rejections and unresolved checks are per control. The command exits
+successfully only for a strict gain with no new error or loss of coverage
+and all selected plans correct. Protect the output like a trial directory.
+
+### Blind pilot on 31 December 2026
+
+The [recorded observations](results/2026-12-31-blind-selection.json) exercise
+the comparison in CI. Three independent reviewers per group generated first
+drafts for six requests. Group ghi used the draft policy at 7b7c5f3. Group
+jkl also received guidance to change a result in memory, require a test
+failure and cover multiple entry points. Both saw reconstructed baseline
+facts. Reviewers had no scoring fixtures or feedback. The initial test missed
+a comments check that ignored its result. The follow-up included that mistake
+in calibration and reserved a different fallback test for scoring.
+
+| Successful selections across three orders | First available, ghi | Qualified, jkl |
+| --- | ---: | ---: |
+| query-one | 3 | 2 |
+| comments | 0 | 3 |
+| analysis-trends | 0 | 0 |
+| Museum, species and islands | 9 | 9 |
+
+The candidate failed. It rejected a valid query-one patch and selected the
+same rule in all three orders that accepted the historical false statement.
+The original group did not issue a trends plan. Even with the same jkl pool,
+selection increased successful rotations from 13 to 14 while increasing false
+approvals from one to three. The proposed prompt change remains experimental.
+
+This was a local proxy run with fresh sub-agents, focused JustHTML snapshots,
+Python admission checks and the compiled Bend-generated comparator. It did
+not produce native Rexy certificates. The offline test regrades these results.
+It does not run the reviewers or certify an improvement in the live product.

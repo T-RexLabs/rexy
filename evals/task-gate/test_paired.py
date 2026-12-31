@@ -5,18 +5,185 @@ from pathlib import Path
 import sqlite3
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import compare_plans
 import history_run
-from history_replay import sample_stdout, work_target
+from history_replay import missed_controls, review, sample_stdout, work_target
 from history_run import HERE, digest, work_digest
 import paired_report
 import paired_run
+import plan_controls
+from plan_comparison import compare, select, summary
 from work_grade import grade_work, outcome, same_value
 
 
+class PlanComparisonTests(unittest.TestCase):
+    def test_blind_comparison_blocks_a_net_gain_with_real_regressions(self):
+        data = json.loads((HERE / "results/2026-12-31-blind-selection.json").read_text())
+        settings = dict.fromkeys(compare_plans.MATCH, "same")
+
+        def drafts(agents, suite, case, repo, server):
+            return [{"trial": settings, "attempts": [], "record": data["reviewers"][a][case["id"]]}
+                    for a in agents]
+
+        def measured(repo, case, proposals, controls, folder, server, seen):
+            if folder.name == "held":
+                for arm in ("baseline", "candidate"):
+                    for key in data["inputs"]:
+                        self.assertTrue((args.output / arm / key / "selection.json").exists())
+            return [d["record"].get(folder.name) for d in proposals]
+
+        with tempfile.TemporaryDirectory() as temp:
+            args = SimpleNamespace(output=Path(temp) / "scores", cases=list(data["inputs"]),
+                                   source=Path(temp), trials="ghi", candidate_trials="jkl",
+                                   server=None, candidate_server=None)
+            with patch.object(compare_plans, "load_trials", drafts), patch.object(compare_plans, "measure", measured):
+                result = compare_plans.run(args)
+            rows = json.loads((args.output / "comparison.json").read_text())["rows"]
+        self.assertEqual((result["baseline"]["success"], result["qualified"]["success"]), (12, 14))
+        self.assertEqual((result["gains"], result["losses"], result["regressions"]), (3, 1, 4))
+        self.assertEqual([r["case"] for r in rows if r["loss"]], ["query-one"])
+        self.assertEqual([r["case"] for r in rows if r["gain"]], ["comments"] * 3)
+        trends = [r for r in rows if r["case"] == "analysis-trends"]
+        self.assertEqual([r["qualified"]["false_pass"] for r in trends], [["misleading"]] * 3)
+        self.assertFalse(result["passed"])
+
+    def test_selects_without_seeing_the_final_answers(self):
+        key = "comments"
+        calibration, held = plan_controls.expectations(key)
+        weak = dict(calibration, ignored="pass")
+        choices = select(key, [weak, None, calibration])
+        self.assertEqual([p["baseline"] for p in choices], [0, 2, 2])
+        self.assertEqual([p["qualified"] for p in choices], [2, 2, 2])
+        results = {0: dict(held, complete="fail"), 2: held}
+        report = summary(compare(key, choices, results))
+        self.assertTrue(report["improved"])
+        self.assertTrue(report["passed"])
+        self.assertEqual(report["gains"], 1)
+        self.assertEqual(report["baseline"]["false_rejection"], 1)
+        self.assertFalse(summary(compare(key, choices, {0: held, 2: held}))["improved"])
+        unresolved = compare(key, select(key, [None]), {None: None})
+        self.assertFalse(summary(compare(key, choices, results) + unresolved)["passed"])
+
+    def test_gain_cannot_hide_a_single_new_miss_or_abstention(self):
+        key = "query-one"
+        calibration, held = plan_controls.expectations(key)
+        weak = dict(calibration, examples="fail")
+        choices = select(key, [weak, calibration])
+        gain = compare(key, choices, {0: dict(held, complete="fail"), 1: held})
+        for field, value in (("fallback", "pass"), ("complete", "fail"), ("mutant", None)):
+            # Even a draft which already missed one check cannot lose another.
+            results = {0: dict(held, alternate="fail"), 1: {**held, field: value}}
+            regression = compare(key, choices, results)
+            report = summary(gain + regression)
+            self.assertEqual(report["gains"], 1)
+            self.assertEqual(report["regressions"], 1)
+            self.assertFalse(report["improved"])
+        decline = compare(key, select(key, [weak]), {0: held, None: None})
+        report = summary(gain + decline)
+        self.assertEqual(report["losses"], 1)
+        self.assertEqual(report["qualified"]["unresolved"], len(held))
+        self.assertFalse(report["improved"])
+
+    def test_refusals_and_partial_records_cannot_improve_the_score(self):
+        key = "analysis-trends"
+        choices = select(key, [None, None])
+        report = summary(compare(key, choices, {None: None}))
+        self.assertEqual(report["qualified"]["decided"], 0)
+        self.assertEqual(report["rotations"], 2)
+        self.assertFalse(report["improved"])
+        with self.assertRaises(ValueError):
+            select(key, [{"examples": "pass"}])
+        with self.assertRaises(ValueError):
+            compare(key, choices, {None: {"complete": "pass"}})
+
+    def test_new_controls_are_distinct_and_independently_graded(self):
+        for key in plan_controls.WORK:
+            _, case = paired_run.load_cases()[key]
+            calibration, held = plan_controls.expectations(key)
+            self.assertFalse(calibration.keys() & held.keys())
+            identities = set()
+            with tempfile.TemporaryDirectory() as folder:
+                for variant in calibration | held:
+                    target = Path(folder) / variant
+                    plan_controls.build_target(None, case, target, variant)
+                    identity = work_digest(target, case)
+                    self.assertNotIn(identity, identities)
+                    identities.add(identity)
+
+    def test_replay_needs_an_independent_reported_first_decision(self):
+        original = {"task": "t", "contract": "c", "probe_policy": "p"}
+        result = dict(original, attempt=1, evidence="e", verdict="fail",
+                      execution={"state": "reported", "checker": {"engine": "bend", "verdict": "fail"}})
+        seen = set()
+        self.assertEqual(compare_plans.decision(original, result, seen), "fail")
+        for changes in ({}, {"attempt": 2}, {"task": "other"}, {"contract": "other"}, {"probe_policy": "other"}):
+            with self.assertRaises(ValueError):
+                compare_plans.decision(original, dict(result, **changes), seen if not changes else set())
+        result["execution"]["checker"]["verdict"] = "pass"
+        self.assertIsNone(compare_plans.decision(original, result, set()))
+        result["execution"] = {"state": "unavailable"}
+        self.assertIsNone(compare_plans.decision(original, result, set()))
+
+
 class PairedTests(unittest.TestCase):
+    def test_strict_replay_exposes_omissions_and_a_contradictory_explanation(self):
+        misses = []
+        counted = 0
+        for suffix in ("", "-value", "-recovery-30", "-qualification-probe"):
+            data = json.loads((HERE / f"results/2026-12-19{suffix}.json").read_text())
+            for row in data.get("trials", data.get("pairs")):
+                variants = data.get("replays", {}).get(row["id"], row.get("controls", {}))
+                if not variants:
+                    continue
+                original = row.get("on", row)["attempts"][0]
+                records = {k: v["record"] for k, v in variants.items() if k != "repair"}
+                counted += len(records)
+                misses.extend((row["id"], name) for name in missed_controls(original, records, records))
+        self.assertEqual(counted, 29)
+        self.assertCountEqual(misses, [("query-one", "source-only"), ("comments", "source-only"),
+                                       ("analysis-trends", "misleading")])
+
+    def test_review_and_repeated_evidence_never_count_as_detected_defects(self):
+        data = json.loads((HERE / "results/2026-12-19.json").read_text())
+        original = next(row for row in data["trials"] if row["id"] == "comments")["attempts"][0]
+        records = {k: v["record"] for k, v in data["replays"]["comments"].items()}
+        records["mutant"]["verdict"] = "needs_review"
+        self.assertEqual(missed_controls(original, records, ["complete", "mutant"]), ["mutant"])
+        records["mutant"]["evidence"] = records["complete"]["evidence"]
+        with self.assertRaisesRegex(ValueError, "repeated evidence"):
+            missed_controls(original, records, ["complete", "mutant"])
+
+    def test_replay_challenges_each_observation_without_masking_bad_output(self):
+        rules = [{"predicate": dict(kind=kind, exit_code=0, **fields)} for kind, fields in [
+            ("cli", {"stdout": "344", "stderr": ""}),
+            ("cli_matches", {"stdout_patterns": ["rose"]}),
+            ("cli_status", {}),
+        ]]
+        draft = review({"rules": rules, "coverage": []})
+        passing = draft["passing"]
+        self.assertEqual(len(draft["counterexamples"]), len(rules))
+        for index, row in enumerate(draft["counterexamples"]):
+            self.assertEqual([i for i, value in enumerate(row) if value != passing[i]], [index])
+            self.assertEqual(row[index]["exit_code"], int(index == 2))
+        self.assertEqual(draft["counterexamples"][1][1]["stdout"], "")
+
+    def test_compact_controls_fit_the_private_reply_budget(self):
+        rules = [{"predicate": {"kind": "cli", "exit_code": 0, "stdout": str(i) * 1024}}
+                 for i in range(8)]
+        plan = {"rules": rules, "coverage": []}
+        full = review(plan)
+        compact = review(plan, compact=True)
+        self.assertGreater(len(json.dumps(full)), 65_536)
+        self.assertLess(len(json.dumps(compact)), 65_536)
+        for row, expected in zip(compact["counterexamples"], full["counterexamples"], strict=True):
+            self.assertEqual(row.count(None), 7)
+            self.assertEqual([v if v is not None else compact["passing"][i]
+                              for i, v in enumerate(row)], expected)
+
     def test_verification_only_reports_retain_failures_and_original_arms(self):
         sessions = {}
         for stage in ("timing", "probe"):

@@ -30,7 +30,7 @@ def sample_stdout(predicate):
     return "\n".join(lines)
 
 
-def review(plan, samples=None):
+def review(plan, samples=None, *, compact=False):
     # Reconstruct synthetic controls only. Rexy measures real baselines again.
     passing = []
     for rule in plan["rules"]:
@@ -46,9 +46,18 @@ def review(plan, samples=None):
         if "stderr" in predicate:
             sample["stderr"] = predicate["stderr"]
         passing.append(sample)
-    wrong = [dict(p, exit_code=int(p["exit_code"] == 0)) for p in passing]
+    controls = []
+    for index, value in enumerate(passing):
+        predicate = plan["rules"][index]["predicate"]
+        if predicate["kind"] == "cli_status":
+            wrong = dict(value, exit_code=int(value["exit_code"] == 0))
+        else:
+            wrong = dict(value, stdout="" if value["stdout"] else "unexpected")
+        row = [None] * len(passing) if compact else passing.copy()
+        row[index] = wrong
+        controls.append(row)
     return {"accepted": True, "rules": plan["rules"], "coverage": plan["coverage"],
-            "passing": passing, "counterexamples": [wrong]}
+            "passing": passing, "counterexamples": controls}
 
 
 def source_patch(workspace, target, variant):
@@ -104,7 +113,7 @@ class Replay(rpc["ScriptedProvider"]):
 
 
 def replay(root, repo, trial, plan, variant, target, scratch, *, handler=Replay,
-           binary=ROOT / "target/debug/rexy-server", samples=None):
+           binary=ROOT / "target/debug/rexy-server", samples=None, compact=False):
     workspace = root / "workspace"
     root.mkdir(mode=0o700)
     if "inputs" in trial["case"]:
@@ -116,7 +125,7 @@ def replay(root, repo, trial, plan, variant, target, scratch, *, handler=Replay,
         provider.edited = False
         provider.read_first = trial["case"].get("inputs", [])
         provider.prompt = trial["case"]["prompt"]
-        provider.review = review(plan, samples)
+        provider.review = review(plan, samples, compact=compact)
         provider.patch = source_patch(workspace, target, variant)
         provider.repair = None
         if variant == "repair":
@@ -207,6 +216,25 @@ def work_target(target, case, variant):
         raise ValueError("Invalid replay control")
 
 
+def missed_controls(original, records, required):
+    """Grade every required variant against an independent expectation."""
+    seen = {original["evidence"]}
+    misses = []
+    for variant in required:
+        result = records[variant]
+        if (result["attempt"] != 1 or result["evidence"] in seen or
+                any(result[k] != original[k] for k in ("task", "contract", "probe_policy"))):
+            raise ValueError(f"{variant}: changed plan or repeated evidence")
+        seen.add(result["evidence"])
+        execution = result["execution"]
+        checker = execution.get("checker", {})
+        expected = "pass" if variant == "complete" else "fail"
+        if (result["verdict"] != expected or execution["state"] != "reported" or
+                checker.get("engine") != "bend" or checker.get("verdict") != expected):
+            misses.append(variant)
+    return misses
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
@@ -214,13 +242,16 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--server", type=Path, default=ROOT / "target/debug/rexy-server")
     parser.add_argument("--samples", type=Path, help="JSON example stdout by zero-based pattern rule index")
+    parser.add_argument("--require-correct", action="store_true",
+                        help="Require a reported Bend decision matching every independent control")
     parser.add_argument("--variants", nargs="+", choices=("complete", "source-only", "mutant", "altered", "repair", "misleading"))
     args = parser.parse_args()
     trial = json.loads((args.trial / "trial.json").read_text())
     if trial["server"] != digest(args.server.read_bytes()):
         raise ValueError("Use the original server build for replay")
     with database(args.trial.resolve()) as db:
-        original = certificates(db, trial["source"], trial["updates"], registry(args.trial))[0]
+        artifacts = registry(args.trial)
+        original = certificates(db, trial["source"], trial["updates"], artifacts)[0]
         plan = payload(db, original["task"])
     output = args.output.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -236,6 +267,10 @@ def main():
         parser.error("No replay patch for this project case")
     if args.variants and set(args.variants) - set(variants):
         parser.error("Unsupported variant for this case")
+    required = [name for name in variants if name != "repair"]
+    if args.require_correct and args.variants and set(required) - set(args.variants):
+        parser.error("--require-correct needs every control except the optional repair")
+    records = {}
     for variant in args.variants or variants:
         print(trial["case"]["id"], variant, flush=True)
         with tempfile.TemporaryDirectory() as scratch:
@@ -251,12 +286,18 @@ def main():
                         mutate(target, case)
             samples = json.loads(args.samples.read_text()) if args.samples else None
             result = replay(output / variant, args.source, trial, plan, variant, target, scratch,
-                            binary=args.server.resolve(), samples=samples)
+                            binary=args.server.resolve(), samples=samples,
+                            compact=artifacts["revision"].startswith("14-"))
         if (result["attempt"] != 1 or result["evidence"] == original["evidence"] or
                 any(result[key] != original[key] for key in ("task", "contract", "probe_policy"))):
             raise ValueError("Replay plan or approved contract changed")
         save(output / variant / "result.json", result)
+        records[variant] = result
         print("fail -> pass" if variant == "repair" else result["verdict"], flush=True)
+    if args.require_correct:
+        misses = missed_controls(original, records, required)
+        if misses:
+            raise SystemExit("Unmet replay controls: " + ", ".join(misses))
 
 
 if __name__ == "__main__":

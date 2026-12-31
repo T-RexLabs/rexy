@@ -6,7 +6,7 @@ import ./check.bend as Check
 law remaining_flat:
   for pairs: List<Laws.Observed>
   for matched: Bool
-  {Check.remaining(Laws.flat(pairs, Nil{}), matched) == Check.verdict(Bool.and(matched, Laws.all_equal(pairs))) : String}
+  {Check.remaining(Laws.flat(pairs, Nil{}), matched) == Laws.outcome(Bool.and(matched, Laws.all_equal(pairs))) : String}
 
 def remaining_flat(pairs, matched):
   match pairs matched:

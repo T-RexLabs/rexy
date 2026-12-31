@@ -36,6 +36,27 @@ For self-modifying harness work, the target of evaluation is a candidate build. 
 
 ## Bend integration decision
 
+The bundled v14 policy requires an isolated negative example for each host-owned
+rule before admission. Only one measured value can change from the passing row.
+In a host-owned counterexample, JSON `null` copies the passing observation at
+the same position. An all-null row still passes and is rejected as a control.
+This shorthand is unavailable in real evidence and in the passing row.
+For exact or pattern-based command output, the example must retain the expected
+exit code. A failed build cannot demonstrate a content check. A rejected plan can
+use the existing single private retry with the same baseline and requirements.
+Existing goals retain their contract pins. Explicit registries and worker proposals
+keep their existing control requirements.
+
+These are synthetic observations. They can expose a pattern that accepts every
+example, but they cannot detect an omitted requirement by themselves. Use the
+[independent replays](../evals/task-gate/README.md#replay-the-generated-rules) to
+challenge the admitted plan against actual changes.
+
+The task law specifies the literal verdicts separately from the executable.
+The proof check inverts both labels in a temporary copy and requires rejection.
+The executable checks cover each pattern of equal and unequal values for one
+through eight rules, with separate cases for incomplete observations.
+
 CI uses Bend 2.0.40 and Lean 4.34.0 to check the repository's Bend laws with `--verdict`. It also compares the bundled task checker's generated C with the compiler output and checks the Rust and SQLite behavior against reference cases. During a task, Rust runs the installed checker as a separate process. The checker receives typed input and returns a verdict. The TUI install includes the checker. [Development checks](development.md) · [Bundled task contract](../contracts/workspace-task) · [Checker entry point](../terminal/rexy-server/src/bin/rexy-task-checker.rs)
 
 ## Example: verify a TUI file task
