@@ -134,6 +134,16 @@ struct ActivityRow: View {
                 return programs.count == 1 ? "Code Mode" : "Code Mode · \(programs.count) runs"
             }
             if reads.allSatisfy({ $0.name == "workspace.read" }) {
+                let checks = reads.filter { $0.toolSummary == "Checked file version" }.count
+                if checks == reads.count, programs.count == 1, programs[0].toolSummary == "Reused verified result" {
+                    return "Reused verified result"
+                }
+                if checks > 0 {
+                    let versions = checks == 1 ? "1 version check" : "\(checks) version checks"
+                    let scans = reads.count - checks
+                    if scans == 0 { return versions }
+                    return versions + (scans == 1 ? " · 1 file read" : " · \(scans) file reads")
+                }
                 let targets = Set(reads.compactMap(\.toolLabel))
                 if targets.count == reads.count {
                     return reads.count == 1 ? "Analyzed 1 file" : "Analyzed \(reads.count) files"
@@ -192,6 +202,7 @@ struct ActivityRow: View {
         } label: {
             Label(Self.summary(events), systemImage: "checklist").lineLimit(2)
         }
+        .disclosureGroupStyle(.automatic)
         .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
     }
 }

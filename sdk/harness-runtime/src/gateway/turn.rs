@@ -324,6 +324,14 @@ pub trait ProgramHost {
     /// Refusals, failures and uncertain reads stop the program.
     fn read(&mut self, calls: &[crate::model::TurnProposal]) -> Result<Vec<Value>, &'static str>;
 
+    /// Return the preceding selected result after checking its file revisions.
+    /// Hosts without revision checks report a cache miss.
+    /// # Errors
+    /// A refused or interrupted check must stop the program.
+    fn previous(&mut self) -> Result<Value, &'static str> {
+        Ok(Value::Null)
+    }
+
     /// Inspect permitted tool metadata without loading it into model history.
     /// # Errors
     /// Returns a safe diagnostic if the host cannot serve this query.

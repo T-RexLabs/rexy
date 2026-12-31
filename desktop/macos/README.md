@@ -32,6 +32,8 @@ The default ad hoc signature changes when you rebuild the executable. When reope
 
 Ask Rexy to follow references or filter records across files. It can use [Code Mode](../../docs/rexy.md#code-mode) automatically or on request. Expand the activity above the reply to check the individual reads. The host keeps the original read results locally. The model receives the program’s selected result and read references. The program can still select sensitive text, so share only sources you want Rexy to use.
 
+Ask for totals from CSV, TSV or JSON Lines, including records that span several file reads. If you resolve a tie in a follow-up, Rexy can reuse the selected calculation after checking each input file. Expand **Reused verified result** to see those checks. A version check reads the file locally to compare its contents. It does not send the rows back through Lua.
+
 Each program can read from one source family. Project files require a project. Public web requests use the existing web tools. Library queries require **Search pages** or **Edit pages** for this message and stay within the selected pages. **Excerpts only** grants no query access. Lua cannot edit pages or files, run shell commands or control windows. Ordinary tools still work when the runner is missing, its sandbox check fails or Code Mode is disabled.
 
 ### Reuse work in another conversation

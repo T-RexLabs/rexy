@@ -36,6 +36,7 @@ enum Change {
 #[derive(Deserialize)]
 struct ReadArguments {
     path: String,
+    format: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -68,7 +69,8 @@ pub(crate) fn observe(
             report.partial = true;
             continue;
         };
-        if !seen.insert(arguments.path.clone()) {
+        // A version check must not replace the last read of the actual contents.
+        if arguments.format.as_deref() == Some("revision") || !seen.insert(arguments.path.clone()) {
             continue;
         }
         if report.checked == MAX_FILES || stop() {

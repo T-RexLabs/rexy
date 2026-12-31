@@ -240,7 +240,7 @@ impl Kind {
                     "first":{"type":"integer","minimum":1,"default":1},
                     "count":{"type":"integer","minimum":1,"maximum":workspace::MAX_READ_LINES,"default":workspace::MAX_READ_LINES},
                     "offset":{"type":"integer","minimum":0,"default":0},
-                    "format":{"type":"string","enum":["items","text"],"default":"text"},
+                    "format":{"type":"string","enum":["items","text","revision"],"default":"text"},
                     "revision":{"type":"string","description":"Revision returned by the previous page."}
                 },
                 "required":["path"],"additionalProperties":false,
@@ -495,6 +495,7 @@ struct Read {
 #[serde(rename_all = "snake_case")]
 enum ReadFormat {
     Items,
+    Revision,
     #[default]
     Text,
 }
@@ -545,6 +546,7 @@ fn fit_read(mut page: ReadPage, path: &str, format: ReadFormat) -> Result<Value,
     let framing = match format {
         ReadFormat::Items => path.len() + 30,
         ReadFormat::Text => 5,
+        ReadFormat::Revision => return read_value(&page, path, format),
     };
     let mut lower_bound = page
         .items
@@ -582,6 +584,8 @@ fn read_value(page: &ReadPage, path: &str, format: ReadFormat) -> Result<Value, 
     match format {
         ReadFormat::Items => serde_json::to_value(page).map_err(|_| workspace::Error::Unavailable),
         ReadFormat::Text => Ok(text_read(page, path)),
+        // A freshness check is not evidence that the file contents were reviewed.
+        ReadFormat::Revision => Ok(json!({"checked_revision": page.revision})),
     }
 }
 

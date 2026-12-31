@@ -1,6 +1,8 @@
 //! A program runs inside one model proposal. Its reads have individual action
 //! records, but only the parent's result belongs in the provider conversation.
 
+mod previous;
+
 use super::{refusal_code, turn_call, Error, Run, Screen};
 use crate::{
     gateway::{self, Dispatch, Outcome, ProgramAccess, ProgramHost, ProgramLimits, ToolProgram},
@@ -22,6 +24,7 @@ struct Reads<'a, 'run, 'tool> {
     failure: Option<Outcome>,
     details: Value,
     pending: Vec<Continuation>,
+    checked_previous: bool,
     error: Option<Error>,
 }
 
@@ -51,6 +54,7 @@ impl Run<'_, '_> {
             failure: None,
             details: json!({}),
             pending: Vec::new(),
+            checked_previous: false,
             error: None,
         };
         let result = if reads.cancelled() {
@@ -114,6 +118,8 @@ impl Run<'_, '_> {
 /// Only static advice crosses the program boundary. Never echo interpreter errors.
 fn recovery_hint(code: &str) -> Option<&'static str> {
     Some(match code {
+        "program_invalid_row" => "Check format, unique nonempty column names, quoting and field count. Do not report a partial total.",
+        "program_use_paged_read" => "Use rexy.each_line or rexy.rows to scan all pages.",
         "program_invalid_escape" => r"Use Lua long strings for regex escapes, e.g. [=[a\.b]=], or use a direct search.",
         "program_lua_syntax" => "Check delimiters and quotes. Split the Lua body into lines or use a direct tool.",
         "lua_script_failed" => "Check missing fields and types. workspace.search and workspace.list return .items. Use a direct call to inspect the shape.",
@@ -166,6 +172,21 @@ impl ProgramHost for Reads<'_, '_, '_> {
         }
         self.bytes_left -= size;
         Ok(value)
+    }
+
+    fn previous(&mut self) -> Result<Value, &'static str> {
+        if self.checked_previous
+            || self.failure.is_some()
+            || self.error.is_some()
+            || self.cancelled()
+        {
+            return Ok(Value::Null);
+        }
+        self.checked_previous = true;
+        self.checked_result().map_err(|error| {
+            self.error = Some(error);
+            "program_stopped"
+        })
     }
 
     fn failure_line(&mut self, line: u32) {

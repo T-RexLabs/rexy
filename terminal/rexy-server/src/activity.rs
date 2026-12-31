@@ -286,6 +286,9 @@ fn argument_label(name: &str, args: &Value) -> Option<String> {
         )),
         "knowledge.open" => Some(format!("Open {}", passage_location(args)?)),
         "workspace.list" => path().map(|path| format!("List {path}")),
+        "workspace.read" if args["format"] == "revision" => {
+            path().map(|path| format!("Check {path}"))
+        }
         "workspace.read" => path().map(|path| format!("Read {path}")),
         "workspace.search" => path().map(|path| {
             args["query"].as_str().map_or_else(
@@ -385,6 +388,7 @@ fn result_activity(
                 "program_read_failed" => "A nested read failed".into(),
                 "program_lua_syntax" => "Invalid Lua syntax".into(),
                 "program_invalid_escape" => "Invalid Lua escape sequence".into(),
+                "program_invalid_row" => "Invalid table header, quoting or field count".into(),
                 "lua_script_failed" => "Lua execution error".into(),
                 "program_instruction_limit" => "Lua instruction limit reached".into(),
                 "program_call_limit" | "lua_call_limit" => "Read limit reached".into(),
@@ -410,6 +414,7 @@ fn result_activity(
             "knowledge.find" | "knowledge.search" => knowledge_hits(&result),
             "knowledge.save" if result["created"] == true => Some("Note created".into()),
             "knowledge.save" | "knowledge.edit" => Some("Note updated".into()),
+            "tools.execute" if result["reused"].is_i64() => Some("Reused verified result".into()),
             "tools.execute" => result["reads"].as_array().map(|reads| match reads.len() {
                 1 => "1 read".into(),
                 count => format!("{count} reads"),
@@ -501,6 +506,9 @@ fn knowledge_hits(result: &Value) -> Option<String> {
 }
 
 fn workspace_summary(name: &str, result: &Value) -> Option<String> {
+    if name == "workspace.read" && result["checked_revision"].is_string() {
+        return Some("Checked file version".into());
+    }
     let summary = if name == "workspace.read" && result["text"].is_string() {
         match (result["first"].as_u64(), result["last"].as_u64()) {
             (Some(first), Some(last)) if first != last => format!("Lines {first}–{last}"),

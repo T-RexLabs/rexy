@@ -199,6 +199,32 @@ final class ConversationExperienceTests: XCTestCase {
     }
 
     @MainActor
+    func testVerifiedReuseIsDistinctFromReadingTheFileAgain() throws {
+        var transcript = Transcript()
+        transcript.receive(try page("""
+        {"through":2,"more":false,"events":[
+          {"sequence":1,"kind":"tool","name":"workspace.read","outcome":"succeeded"},
+          {"sequence":2,"kind":"tool","name":"tools.execute","outcome":"succeeded"}],
+         "activity":{"tool_calls":[
+          {"id":"a","name":"workspace.read","label":"Check stock.csv"},
+          {"id":"b","name":"tools.execute","label":"Run Lua program"}],
+          "records":[
+          {"sequence":1,"kind":"tool","call_id":"a","name":"workspace.read","summary":"Checked file version"},
+          {"sequence":2,"kind":"tool","call_id":"b","name":"tools.execute","summary":"Reused verified result"}]}}
+        """))
+        let events = try XCTUnwrap(transcript.rows.first?.operations)
+        XCTAssertEqual(ActivityRow.summary(events), "Reused verified result")
+
+        let updated = try page("""
+        {"through":2,"more":false,"events":[
+          {"sequence":1,"kind":"tool","name":"workspace.read","outcome":"succeeded"},
+          {"sequence":2,"kind":"tool","name":"tools.execute","outcome":"succeeded"}]}
+        """)
+        let rechecked = [try XCTUnwrap(events.first)] + updated.events
+        XCTAssertEqual(ActivityRow.summary(rechecked), "1 version check · 1 file read")
+    }
+
+    @MainActor
     func testUnknownOutcomeAndUnlabelledReadsDoNotClaimDistinctFiles() throws {
         let results = try page("""
         {"through":3,"more":false,"events":[

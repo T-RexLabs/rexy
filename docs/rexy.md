@@ -1005,6 +1005,19 @@ end
 return ids
 ```
 
+For structured data, iterate with `for row, line in rexy.rows(path) do ... end`. The line number identifies the start of the record. The optional second argument overrides the filename extension. CSV and TSV require distinct nonblank headers. Values stay strings, including empty fields. Quoted fields can contain separators, doubled quotes and newlines. A malformed record stops the program. JSONL and NDJSON use the JSON decoder on each line and keep explicit nulls distinct from missing keys.
+
+```lua
+local rows, headers = rexy.rows("orders.csv")
+local total = 0
+for row in rows do
+    total = total + assert(tonumber(row.units))
+end
+return total
+```
+
+A follow-up can call `rexy.previous()` once to retrieve the latest recent successful program's selected result in the same session. Only file reads with recorded paths and revisions qualify. The host rejects pending pages, warnings and chained reuse. It checks each distinct file through the normal read policy and budget. A changed revision or an ineligible result returns nil. Recalculate on a miss. A denied or failed read stops the program. The check verifies the input versions, not the calculation itself.
+
 For small files, use `rexy.lines`. This example reads a filename from the first line of `entry.txt`, then inspects two files in parallel.
 
 ```lua

@@ -35,7 +35,7 @@ fn run_session_with_programs(
     mode: &str,
     exercise: impl FnOnce(&TcpListener, TcpStream, &Value) -> Result<TcpStream, Failure>,
 ) -> Result<(), Failure> {
-    run_program_host(extras, mode, false, |listener, connection, input, _| {
+    run_program_host(extras, mode, false, |listener, connection, input, _, _| {
         exercise(listener, connection, input)
     })
 }
@@ -44,7 +44,13 @@ fn run_program_host(
     extras: &str,
     mode: &str,
     desktop: bool,
-    exercise: impl FnOnce(&TcpListener, TcpStream, &Value, &str) -> Result<TcpStream, Failure>,
+    exercise: impl FnOnce(
+        &TcpListener,
+        TcpStream,
+        &Value,
+        &str,
+        &std::path::Path,
+    ) -> Result<TcpStream, Failure>,
 ) -> Result<(), Failure> {
     let root = tempfile::tempdir()?;
     let workspace = root.path().join("project");
@@ -104,7 +110,7 @@ fn run_program_host(
     let prompt = body["messages"][0]["content"]
         .as_str()
         .ok_or("missing prompt")?;
-    let connection = exercise(&listener, connection, &input, prompt)?;
+    let connection = exercise(&listener, connection, &input, prompt, &workspace)?;
     write_openai_stream(connection, "openai-fixture", "complete")?;
     wait_for_reply(&mut call, "complete")?;
     assert_eq!(
@@ -120,7 +126,7 @@ fn desktop_follows_references_and_counts_paged_lines_in_one_program() -> Result<
         "extensions={}",
         "plan",
         true,
-        |listener, connection, _, prompt| {
+        |listener, connection, _, prompt, _| {
             assert!(prompt.contains("return that number from Lua"));
             let code = prompt
                 .split_once("```lua\n")
@@ -146,31 +152,36 @@ fn desktop_follows_references_and_counts_paged_lines_in_one_program() -> Result<
 #[test]
 fn desktop_programs_filter_files_and_isolate_public_reads() -> Result<(), Failure> {
     for mode in ["plan", "review", "edit_files"] {
-        run_program_host("extensions={}", mode, true, |listener, connection, _, _| {
-            send_programs(connection, &[
+        run_program_host(
+            "extensions={}",
+            mode,
+            true,
+            |listener, connection, _, _, _| {
+                send_programs(connection, &[
                 program("local path=rexy.lines('entry')[1] return rexy.lines(path)[1]"),
                 program("local p=rexy.lines('entry')[1] return rexy.call('web.fetch',{url='http://127.0.0.1/'..p})"),
                 program("return rexy.call('workspace.edit',{})"),
                 program("return rexy.tools.describe('web.fetch') ~= nil and rexy.tools.describe('web.search') ~= nil"),
             ])?;
-            let (next, _, body) = read_provider_request(listener)?;
-            assert!(!body.to_string().contains("never-inline-this"));
-            let outputs = results(&body)?;
-            assert_eq!(outputs.len(), 4);
-            assert_eq!(outputs[0]["result"], "selected");
-            assert_eq!(outputs[0]["reads"].as_array().map(Vec::len), Some(2));
-            assert_eq!(outputs[1]["code"], "program_source_changed");
-            assert_eq!(
-                outputs[2]["code"],
-                if mode == "plan" {
-                    "program_tool_not_offered"
-                } else {
-                    "program_tool_denied"
-                }
-            );
-            assert_eq!(outputs[3]["result"], true);
-            Ok(next)
-        })?;
+                let (next, _, body) = read_provider_request(listener)?;
+                assert!(!body.to_string().contains("never-inline-this"));
+                let outputs = results(&body)?;
+                assert_eq!(outputs.len(), 4);
+                assert_eq!(outputs[0]["result"], "selected");
+                assert_eq!(outputs[0]["reads"].as_array().map(Vec::len), Some(2));
+                assert_eq!(outputs[1]["code"], "program_source_changed");
+                assert_eq!(
+                    outputs[2]["code"],
+                    if mode == "plan" {
+                        "program_tool_not_offered"
+                    } else {
+                        "program_tool_denied"
+                    }
+                );
+                assert_eq!(outputs[3]["result"], true);
+                Ok(next)
+            },
+        )?;
     }
     Ok(())
 }
@@ -652,4 +663,145 @@ fn configured_program_budgets_reach_the_worker_and_child() -> Result<(), Failure
         assert_eq!(observed[4]["result"], json!(["123"]));
         Ok(connection)
     })
+}
+
+#[test]
+fn desktop_rows_preserve_quoted_fields_and_json_types() -> Result<(), Failure> {
+    run_program_host(
+        "extensions={}",
+        "plan",
+        true,
+        |listener, connection, _, prompt, root| {
+            assert!(prompt.contains("rexy.rows") && prompt.contains("rexy.previous"));
+            fs::write(root.join("a.csv"), format!("\u{feff}id,name,units,note\r\n01,\"a,\"\"b\"\"\",10,\"{}\r\nsecret\"\r\n02,z,7,\r\n", "雪".repeat(900)))?;
+            fs::write(root.join("b.tsv"), "x\ty\n\"a\tb\"\t19\n")?;
+            fs::write(
+                root.join("j.jsonl"),
+                "{\"v\":null}\n{}\n{\"v\":false}\n{\"v\":\"null\"}\n",
+            )?;
+            let code = r#"
+          local sum = 0
+          local rows, headers = rexy.rows('a.csv')
+          assert(headers[1]=='id' and headers[4]=='note')
+          for row,n in rows do
+            if n==2 then assert(row.id=='01' and row.name=='a,"b"' and row.note:sub(-7)=='\nsecret')
+            else assert(n==4 and row.note=='') end
+            sum=sum+tonumber(row.units)
+          end
+          for row in rexy.rows('b.tsv') do assert(row.x=='a\tb') sum=sum+tonumber(row.y) end
+          for row,n in rexy.rows('j.jsonl') do
+            assert(row.v==({[1]=rexy.json.null,[3]=false,[4]='null'})[n])
+          end
+          return sum
+        "#;
+            send_programs(connection, &[program(code)])?;
+            let (next, _, body) = read_provider_request(listener)?;
+            assert_eq!(results(&body)?[0]["result"], 36);
+            assert!(!body.to_string().contains("雪"));
+            Ok(next)
+        },
+    )
+}
+
+#[test]
+fn desktop_malformed_tables_never_return_partial_totals() -> Result<(), Failure> {
+    run_program_host(
+        "extensions={}",
+        "plan",
+        true,
+        |listener, connection, _, _, root| {
+            let cases = [
+                "x,x\n1,2",
+                "x,\n1,2",
+                "x,y\n1,2\n3",
+                "x,y\n1,\"never-inline-this",
+                "x,y\n1,\"a\"z",
+            ];
+            let mut calls = Vec::new();
+            for (i, data) in cases.iter().enumerate() {
+                fs::write(root.join(format!("{i}.csv")), data)?;
+                calls.push(program(&format!(
+                    "local n=0 for r in rexy.rows('{i}.csv') do n=n+1 end return n"
+                )));
+            }
+            send_programs(connection, &calls)?;
+            let (next, _, body) = read_provider_request(listener)?;
+            let outputs = results(&body)?;
+            assert_eq!(outputs.len(), cases.len());
+            assert!(outputs.iter().all(|v| v["code"] == "program_invalid_row"));
+            assert!(!body.to_string().contains("never-inline-this"));
+            Ok(next)
+        },
+    )
+}
+
+#[test]
+fn desktop_previous_checks_all_files_before_returning_a_selection() -> Result<(), Failure> {
+    for changed in [false, true] {
+        run_program_host(
+            "extensions={}",
+            "plan",
+            true,
+            |listener, connection, _, _, root| {
+                let code = "assert(rexy.previous()==nil) local n=0 for l in rexy.each_line('many') do n=n+1 end return {n=n+#rexy.lines('beta')[1]}";
+                send_programs(connection, &[program(code)])?;
+                let (next, _, body) = read_provider_request(listener)?;
+                assert_eq!(results(&body)?[0]["result"]["n"], 1363);
+                if changed {
+                    fs::write(
+                        root.join("many"),
+                        fs::read_to_string(root.join("many"))?.replace("row-999", "new-999"),
+                    )?;
+                }
+                send_programs(
+                    next,
+                    &[program(
+                        "local v=rexy.previous() return v and v.n or 'changed'",
+                    )],
+                )?;
+                let (next, _, body) = read_provider_request(listener)?;
+                let outputs = results(&body)?;
+                let last = outputs.last().ok_or("missing output")?;
+                assert_eq!(
+                    last["result"],
+                    if changed {
+                        json!("changed")
+                    } else {
+                        json!(1363)
+                    }
+                );
+                assert_eq!(last["reused"].is_i64(), !changed);
+                assert_eq!(last["reads"].as_array().map(Vec::len), Some(2));
+                Ok(next)
+            },
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn desktop_previous_rejects_pending_pages_and_other_sources() -> Result<(), Failure> {
+    for code in [
+        "rexy.call('workspace.read',{path='many',count=1}) return 42",
+        "rexy.call('workspace.list',{path='.'}) return 42",
+    ] {
+        run_program_host(
+            "extensions={}",
+            "plan",
+            true,
+            |listener, connection, _, _, _| {
+                send_programs(connection, &[program(code)])?;
+                let (next, _, body) = read_provider_request(listener)?;
+                assert_eq!(results(&body)?[0]["result"], 42);
+                send_programs(next, &[program("return rexy.previous()==nil")])?;
+                let (next, _, body) = read_provider_request(listener)?;
+                let outputs = results(&body)?;
+                let last = outputs.last().ok_or("missing output")?;
+                assert_eq!(last["result"], true);
+                assert_eq!(last["reads"], json!([]));
+                Ok(next)
+            },
+        )?;
+    }
+    Ok(())
 }

@@ -76,6 +76,8 @@ pub enum ProgramError {
     InvalidValue,
     /// A short read helper cannot return a complete file.
     Paging,
+    /// Invalid tabular header, quoting or field count.
+    InvalidRow,
     /// Invalid pattern or excessive compiled expression size.
     InvalidRegex,
     /// The program exhausted its native regex budget.
@@ -208,6 +210,7 @@ impl Failure {
                 ProgramError::Instructions => "program_instruction_limit",
                 ProgramError::InvalidJson => "program_invalid_json",
                 ProgramError::InvalidValue => "program_invalid_value",
+                ProgramError::InvalidRow => "program_invalid_row",
                 ProgramError::Paging => "program_use_paged_read",
                 ProgramError::InvalidRegex => "program_invalid_regex",
                 ProgramError::RegexLimit => "program_regex_limit",

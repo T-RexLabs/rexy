@@ -91,10 +91,12 @@ Adapt the reply to the request. Follow explicit format instructions first. Avoid
 - Changes or debugging: give the result or cause, link relevant project files with line numbers, then report checks and unresolved issues.";
 
 const DESKTOP_PROGRAMS: &str = r"## Code Mode
-Use one tools_execute call for a bounded chain of reads. Run all steps in local read-only Lua, including discovery, pagination, filtering and aggregation. Pass intermediate results directly to the next read. Return only requested values, citations and gaps. Split only for limits, different sources or ambiguity requiring judgment. Check truncation and pending pages. On failure reuse saved reads when possible.
+Use one tools_execute call for a bounded chain of reads. Run all steps in local read-only Lua, including discovery, pagination, filtering and aggregation. Pass intermediate results directly to the next read. Return only requested values, citations and gaps. Split only for limits or different sources. Check truncation and pending pages. On failure reuse saved reads when possible.
 Use direct tools for simple lookups. Respect requests to avoid Lua. Only call offered reads via rexy.call with dotted names. One source per program. Never send local data to the web. No shell, edits or computer control from Lua.";
 
-const DESKTOP_FILE_PROGRAMS: &str = r"When files point to other files, resolve the paths and process the targets before the first return. For an aggregate, inspect the schema, validate rows and compute the answer in Lua. If the user asks only for a number, return that number from Lua. Keep sample rows, headers, filenames and per-file subtotals local unless requested. If coverage is incomplete, report the gap instead of claiming a complete result.
+const DESKTOP_FILE_PROGRAMS: &str = r"For CSV/TSV, the FIRST program must compute the answer or identify conflicts. Do not probe headers or sample data in a separate call. The same iterator supplies both schema and rows: local rows,headers=rexy.rows(path) then for row,n in rows do ... end. Resolve fields inside the loop using both headers and value shapes before asserting anything. For example, a date may be row.date or row.updated or row.timestamp. Check for a unique ISO date field if needed. Validate every row and use tonumber for quantities. Return only a subtotal and unresolved choices for a tie, then ask for the decision. On clarification, verify that selection with rexy.previous() in Lua. If nil, recalculate in the same call.
+Use rexy.rows for JSON Lines. Search discovers locations but clips lines. For whole files and suffix matches use rexy.each_line, which joins long lines. Reserve rexy.lines for small files.
+Follow file references before returning. If asked only for a number, return that number from Lua. Keep headers, samples, paths and intermediate values local. Report incomplete coverage.
 This example counts lines across the targets of two one-line references.
 ```lua
 local count = 0

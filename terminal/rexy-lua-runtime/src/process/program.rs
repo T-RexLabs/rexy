@@ -106,6 +106,24 @@ fn execute(source: &str, resources: LuaResources) -> Result<(Value, bool)> {
         "each_line",
         lua.create_function(|lua, path: String| each_line(lua, &path))?,
     )?;
+    let invalid_row = lua.create_function(|_, ()| -> Result<()> {
+        Err(Error::external(ProgramError::InvalidRow))
+    })?;
+    let rows = lua
+        .load(include_str!("program/rows.lua"))
+        .set_name("@rows.lua")
+        .call::<mlua::Function>((api.clone(), invalid_row))?;
+    api.set("rows", rows)?;
+    api.set(
+        "previous",
+        lua.create_function(|lua, ()| {
+            let saved = request("previous", Value::Null)?;
+            match saved.get("result") {
+                Some(value) => json::input(lua, value),
+                None => Ok(LuaValue::Nil),
+            }
+        })?,
+    )?;
     lua.globals().set("rexy", api)?;
     let values = lua
         .load(source)
