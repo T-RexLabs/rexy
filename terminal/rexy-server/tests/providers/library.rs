@@ -41,6 +41,32 @@ fn desktop_library_scopes_grants_and_claims_to_one_message() -> Result<(), Failu
         };
         assert_eq!(has("library.query"), access.is_some());
         assert_eq!(has("library.write"), access == Some(true));
+        assert!(!has("workspace.read"));
+        if cfg!(target_os = "macos") || std::env::var_os("REXY_TEST_LUA_CONFINEMENT").is_some() {
+            assert!(has("tools.execute"));
+        }
+        if access == Some(true) && has("tools.execute") {
+            let code = "
+                local a = rexy.call('library.query', {version=1, operation='discover'})
+                local b = rexy.call('library.query', {version=1, operation='list', base=a.items[1].id})
+                return b.items[1].name
+            ";
+            write_openai_stream(stream, "openai-fixture", &json!({
+                "finish":"turn_tools","calls":[
+                    {"name":"tools.execute","arguments":{"code":code}},
+                    {"name":"tools.execute","arguments":{"code":"return rexy.call('library.write',{version=1,operation='save'})"}},
+                    {"name":"tools.execute","arguments":{"code":"return rexy.lines('private')"}}
+                ]
+            }).to_string())?;
+            verify_claim(&mut call, message)?;
+            verify_claim(&mut call, message)?;
+            let (next, _, body) = read_provider_request(&provider)?;
+            let context = model_projection(&body)?.to_string();
+            assert!(context.contains("Pine") && !context.contains("unselected-detail"));
+            assert!(context.contains("program_tool_denied"));
+            assert!(context.contains("program_tool_not_offered"));
+            stream = next;
+        }
         if access == Some(false) {
             write_openai_stream(
                 stream,
@@ -50,7 +76,7 @@ fn desktop_library_scopes_grants_and_claims_to_one_message() -> Result<(), Failu
                 ]})
                 .to_string(),
             )?;
-            verify_claim(&mut call)?;
+            verify_claim(&mut call, message)?;
             let (next, _, body) = read_provider_request(&provider)?;
             assert!(model_projection(&body)?.to_string().contains("Juniper"));
             stream = next;
@@ -65,7 +91,7 @@ fn desktop_library_scopes_grants_and_claims_to_one_message() -> Result<(), Failu
     Ok(())
 }
 
-fn verify_claim(call: &mut Call) -> Result<(), Failure> {
+fn verify_claim(call: &mut Call, owner: &str) -> Result<(), Failure> {
     let deadline = Instant::now() + Duration::from_secs(5);
     let request = loop {
         let page = call("session.events", json!({"session":"shared","after":0}))?;
@@ -76,20 +102,29 @@ fn verify_claim(call: &mut Call) -> Result<(), Failure> {
         thread::sleep(Duration::from_millis(20));
     };
     assert_eq!(request["write"], false);
-    assert_eq!(request["message"], "search");
+    assert_eq!(request["message"], owner);
     let mut reply = |session: &str, message: &str, result: Option<&str>| {
         call(
             "desktop.library_v1",
             json!({"session":session,"message_id":message,"action":request["action"],"result":result}),
         )
     };
-    let result = Some(r#"{"items":[{"name":"Juniper"}]}"#);
+    let result = Some(if owner == "search" {
+        r#"{"items":[{"name":"Juniper"}]}"#
+    } else if request["arguments"]
+        .as_str()
+        .is_some_and(|args| args.contains("discover"))
+    {
+        r#"{"items":[{"id":"base","hidden":"unselected-detail"}]}"#
+    } else {
+        r#"{"items":[{"name":"Pine","hidden":"unselected-detail"}]}"#
+    });
     assert_eq!(reply("other", "search", None)?["accepted"], false);
     assert_eq!(reply("shared", "wrong", None)?["accepted"], false);
-    assert_eq!(reply("shared", "search", result)?["accepted"], false);
-    assert_eq!(reply("shared", "search", None)?["accepted"], true);
-    assert_eq!(reply("shared", "search", None)?["accepted"], false);
-    assert_eq!(reply("shared", "search", result)?["accepted"], true);
-    assert_eq!(reply("shared", "search", result)?["accepted"], false);
+    assert_eq!(reply("shared", owner, result)?["accepted"], false);
+    assert_eq!(reply("shared", owner, None)?["accepted"], true);
+    assert_eq!(reply("shared", owner, None)?["accepted"], false);
+    assert_eq!(reply("shared", owner, result)?["accepted"], true);
+    assert_eq!(reply("shared", owner, result)?["accepted"], false);
     Ok(())
 }

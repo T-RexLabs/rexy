@@ -14,7 +14,7 @@ bin="$(swift build --show-bin-path)"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers"
 cp "$bin/RexyDesktop" "$app/Contents/MacOS/"
 # Online startup loads the task checker next to the server, even for Plan sessions.
-for helper in rexy-server rexy-task-checker; do
+for helper in rexy-server rexy-task-checker rexy-lua-runner; do
     cp "${CARGO_TARGET_DIR:-$root/target}/debug/$helper" "$app/Contents/Helpers/"
     codesign --force --sign "$identity" "$app/Contents/Helpers/$helper"
 done

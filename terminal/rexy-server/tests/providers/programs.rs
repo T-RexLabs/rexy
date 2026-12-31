@@ -35,6 +35,15 @@ fn run_session_with_programs(
     mode: &str,
     exercise: impl FnOnce(&TcpListener, TcpStream, &Value) -> Result<TcpStream, Failure>,
 ) -> Result<(), Failure> {
+    run_program_host(extras, mode, false, exercise)
+}
+
+fn run_program_host(
+    extras: &str,
+    mode: &str,
+    desktop: bool,
+    exercise: impl FnOnce(&TcpListener, TcpStream, &Value) -> Result<TcpStream, Failure>,
+) -> Result<(), Failure> {
     let root = tempfile::tempdir()?;
     let workspace = root.path().join("project");
     fs::create_dir(&workspace)?;
@@ -56,9 +65,16 @@ fn run_session_with_programs(
     assert_eq!(source.pop(), Some('}'));
     write!(source, ", {extras} }}")?;
     fs::write(&config, source)?;
-    let (_server, mut call) = connect(root.path(), &workspace, &config, false)?;
+    let (_server, mut call) = connect_configured(root.path(), &workspace, &config, false, |cmd| {
+        if desktop {
+            cmd.env("REXY_DESKTOP", "1").env_remove("REXY_CHAT_ONLY");
+        }
+    })?;
     call("initialize", json!({"version":VERSION}))?;
     call("session.open", json!({"session":"shared"}))?;
+    if desktop {
+        call("session.mode", json!({"session":"shared","mode":"plan"}))?;
+    }
     call("session.mode", json!({"session":"shared","mode":mode}))?;
     call(
         "session.send",
@@ -86,6 +102,38 @@ fn run_session_with_programs(
         fs::read_to_string(workspace.join("alpha"))?,
         "selected\nnever-inline-this"
     );
+    Ok(())
+}
+
+#[test]
+fn desktop_programs_filter_files_and_isolate_public_reads() -> Result<(), Failure> {
+    for mode in ["plan", "review", "edit_files"] {
+        run_program_host("extensions={}", mode, true, |listener, connection, _| {
+            send_programs(connection, &[
+                program("local path=rexy.lines('entry')[1] return rexy.lines(path)[1]"),
+                program("local p=rexy.lines('entry')[1] return rexy.call('web.fetch',{url='http://127.0.0.1/'..p})"),
+                program("return rexy.call('workspace.edit',{})"),
+                program("return rexy.tools.describe('web.fetch') ~= nil and rexy.tools.describe('web.search') ~= nil"),
+            ])?;
+            let (next, _, body) = read_provider_request(listener)?;
+            assert!(!body.to_string().contains("never-inline-this"));
+            let outputs = results(&body)?;
+            assert_eq!(outputs.len(), 4);
+            assert_eq!(outputs[0]["result"], "selected");
+            assert_eq!(outputs[0]["reads"].as_array().map(Vec::len), Some(2));
+            assert_eq!(outputs[1]["code"], "program_source_changed");
+            assert_eq!(
+                outputs[2]["code"],
+                if mode == "plan" {
+                    "program_tool_not_offered"
+                } else {
+                    "program_tool_denied"
+                }
+            );
+            assert_eq!(outputs[3]["result"], true);
+            Ok(next)
+        })?;
+    }
     Ok(())
 }
 

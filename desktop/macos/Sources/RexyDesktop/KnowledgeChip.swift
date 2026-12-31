@@ -21,7 +21,8 @@ struct KnowledgeChip: View {
                         Text(verbatim: status).lineLimit(1).truncationMode(.tail)
                     }
                     if let current {
-                        Text(current.write ? "· Can edit" : "· Can read").fixedSize()
+                        if model.libraryDiscussion == nil && !status.isEmpty { Text("·") }
+                        Text(current.write ? "Can edit" : "Can read").fixedSize()
                     } else if state.access != .excerpts {
                         Text(state.access.rawValue).fixedSize()
                     } else if model.matchingDraft {

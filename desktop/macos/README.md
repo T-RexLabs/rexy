@@ -13,7 +13,7 @@ desktop/macos/build.sh
 open build/Rexy.app
 ~~~
 
-The script builds the Swift app, Rexy server, task checker and local Tree-sitter helper, generates a Dock icon from the chat avatar and signs the bundle locally. To run the Swift package in Xcode, open `desktop/macos/Package.swift`. Set `REXY_DESKTOP_SERVER` and `REXY_DESKTOP_HIGHLIGHT` to the absolute paths of the matching helpers in `build/Rexy.app/Contents/Helpers`.
+The script builds the Swift app, Rexy server, task checker, sandboxed Lua runner and local Tree-sitter helper, generates a Dock icon from the chat avatar and signs the bundle locally. To run the Swift package in Xcode, open `desktop/macos/Package.swift`. Set `REXY_DESKTOP_SERVER` and `REXY_DESKTOP_HIGHLIGHT` to the absolute paths of the matching helpers in `build/Rexy.app/Contents/Helpers`.
 
 The default ad hoc signature changes when you rebuild the executable. If macOS lists Rexy as enabled but Rexy Settings still reports no Accessibility access, remove the old entry in the system permission pane and add the current `build/Rexy.app`. To use an installed signing identity across builds, run `REXY_DESKTOP_SIGN_IDENTITY="Apple Development: Your Name (TEAMID)" desktop/macos/build.sh`.
 
@@ -27,6 +27,12 @@ The default ad hoc signature changes when you rebuild the executable. If macOS l
 6. Choose **Workspace → Project Files** to browse the current project. In a standalone chat, choose **Attach Files to Message** to keep the chat in place, or move the chat to a project to browse its files. Files open in separate read-only tabs. Use the filename filter and breadcrumbs to browse folders. The file footer contains Find, the line field, available symbols, reload, wrap and copy. The lock identifies the file preview. Chat permissions control whether Rexy can edit the project. Symbol navigation recognizes common declaration patterns. Use the paperclip to attach a project file reference. To include code, click a line number and Shift-click another, then choose **Attach lines…**. Switch between **Selected lines** and **File reference** without losing your comment. **Edit excerpt…** reopens the attached snapshot. To use newer code from disk, remove the old excerpt, refresh the file and select the lines again. Narrow panes hide the folder list until you toggle it. Use **Refresh folder and file** to read changes from disk. The file list skips hidden entries and symlinks. If an attached or closed file is unavailable or its path has changed, Rexy keeps the current tab and draft. The viewer reads regular UTF-8 files up to 1 MiB. Viewing a file or patch never attaches its contents to chat.
 7. Choose **App Window** to bring a running Mac app into the workspace. See below for sharing permissions and controls.
 8. Switch conversations and return. The app keeps tabs and drafts in memory for the open project. Drag the column dividers to resize or double-click to reset. Use the two-arrow control to expand the workspace or the sidebar control in chat to hide it. Closing a tab preserves its attached notes. When you switch connections in the same project, Rexy keeps unsent drafts and their tabs in memory for the original connection. Return to that connection to continue. When you quit, Rexy saves attached notes and drafts on this Mac. Finish any open note before quitting. When you reopen Rexy, it restores the last available conversation without sending the draft.
+
+### Analyze data with Code Mode
+
+Ask Rexy to follow references or filter records across files. It can use [Code Mode](../../docs/rexy.md#code-mode) automatically or on request. Expand the activity above the reply to check the individual reads. The host keeps the original read results locally. The model receives the program’s selected result and read references. The program can still select sensitive text, so share only sources you want Rexy to use.
+
+Each program can read from one source family. Project files require a project. Public web requests use the existing web tools. Library queries require **Search pages** or **Edit pages** for this message and stay within the selected pages. **Excerpts only** grants no query access. Lua cannot edit pages or files, run shell commands or control windows. Ordinary tools still work when the runner is missing, its sandbox check fails or Code Mode is disabled.
 
 ### Reuse work in another conversation
 

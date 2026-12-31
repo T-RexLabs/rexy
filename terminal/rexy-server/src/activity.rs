@@ -378,6 +378,10 @@ fn result_activity(
                     "Invalid file revision · read the file again".into()
                 }
                 "delegation_declined_continue_alone" => "Declined".into(),
+                "program_source_changed" => "Use one data source per program".into(),
+                "program_tool_denied" | "program_tool_not_offered" => {
+                    "Read not permitted in this program".into()
+                }
                 "program_read_failed" => "A nested read failed".into(),
                 "program_lua_syntax" => "Invalid Lua syntax".into(),
                 "program_invalid_escape" => "Invalid Lua escape sequence".into(),

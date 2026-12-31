@@ -23,6 +23,8 @@ extension EventPage {
             switch work.name {
             case "desktop.window_steps": return "Reviewing App Window steps"
             case "desktop.set_checkbox": return "Checking the selected checkbox"
+            case "tools.execute": return "Analyzing in Code Mode"
+            case "library.query": return "Checking Library pages"
             case "web.search": return "Searching the web"
             case "web.fetch": return "Reading a web page"
             case "workspace.read": return "Reading a file"
@@ -73,6 +75,7 @@ extension Event {
         if editDiffId != nil, let label = toolLabel, label.hasPrefix("Propose edit to ") {
             return "Edited " + label.dropFirst("Propose edit to ".count)
         }
+        if name == "tools.execute", !superseded { return "Code Mode" }
         if let toolLabel, !toolLabel.isEmpty { return toolLabel }
         switch name {
         case "desktop.window_steps":
@@ -96,7 +99,6 @@ extension Event {
         case "workspace.search": return "Search project"
         case "workspace.list": return "List files"
         case "workspace.edit", "workspace.replace", "workspace.apply_patch": return "File changes"
-        case "tools.execute": return "Run tool program"
         default: return name ?? "Tool"
         }
     }
@@ -111,12 +113,39 @@ struct ActivityRow: View {
         if skipped > 0 && skipped == events.count { return "Skipped after your correction" }
         let failures = events.filter { $0.outcome == "failed" }.count - skipped
         let uncertain = events.filter { $0.outcome != "succeeded" && $0.outcome != "failed" }.count
+        if events.count == 1, events[0].name == "tools.execute" {
+            if failures > 0 { return "Code Mode failed" }
+            if uncertain > 0 { return "Code Mode · outcome unconfirmed" }
+        }
         if failures > 0 || uncertain > 0 || skipped > 0 {
             var results = [events.count == 1 ? "1 action" : "\(events.count) actions"]
             if skipped > 0 { results.append("\(skipped) skipped") }
             if failures > 0 { results.append("\(failures) failed") }
             if uncertain > 0 { results.append("\(uncertain) unconfirmed") }
             return results.joined(separator: " · ")
+        }
+        let programs = events.filter { $0.name == "tools.execute" }
+        if !programs.isEmpty {
+            let reads = events.filter { $0.name != "tools.execute" }
+            if reads.isEmpty {
+                if programs.count == 1, let summary = programs[0].toolSummary, summary != "0 reads" {
+                    return "Code Mode · " + summary
+                }
+                return programs.count == 1 ? "Code Mode" : "Code Mode · \(programs.count) runs"
+            }
+            if reads.allSatisfy({ $0.name == "workspace.read" }) {
+                let targets = Set(reads.compactMap(\.toolLabel))
+                if targets.count == reads.count {
+                    return reads.count == 1 ? "Analyzed 1 file" : "Analyzed \(reads.count) files"
+                }
+                return reads.count == 1 ? "Code Mode · 1 file read" : "Code Mode · \(reads.count) file reads"
+            }
+            if reads.allSatisfy({ $0.name == "library.query" }) {
+                return reads.count == 1 ? "Code Mode · 1 Library query" : "Code Mode · \(reads.count) Library queries"
+            }
+            if reads.allSatisfy({ $0.name == "web.search" || $0.name == "web.fetch" }) {
+                return reads.count == 1 ? "Code Mode · 1 web lookup" : "Code Mode · \(reads.count) web lookups"
+            }
         }
         if events.count == 1 { return events[0].operationTitle }
         if events.allSatisfy({ $0.name == "workspace.read" }) {

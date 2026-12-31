@@ -171,6 +171,34 @@ final class ConversationExperienceTests: XCTestCase {
     }
 
     @MainActor
+    func testCodeModeShowsReadsWithoutCountingTheProgramAsAnotherFile() throws {
+        var transcript = Transcript()
+        transcript.receive(try page("""
+        {"through":3,"more":false,"events":[
+          {"sequence":1,"kind":"tool","name":"workspace.read","outcome":"succeeded"},
+          {"sequence":2,"kind":"tool","name":"workspace.read","outcome":"succeeded"},
+          {"sequence":3,"kind":"tool","name":"tools.execute","outcome":"succeeded"}],
+         "activity":{"tool_calls":[
+          {"id":"a","name":"workspace.read","label":"Read entry"},
+          {"id":"b","name":"workspace.read","label":"Read alpha"},
+          {"id":"c","name":"tools.execute","label":"Run Lua program"}],
+          "records":[
+          {"sequence":1,"kind":"tool","call_id":"a","name":"workspace.read"},
+          {"sequence":2,"kind":"tool","call_id":"b","name":"workspace.read"},
+          {"sequence":3,"kind":"tool","call_id":"c","name":"tools.execute","summary":"2 reads"}]}}
+        """))
+        let events = try XCTUnwrap(transcript.rows.first?.operations)
+        XCTAssertEqual(ActivityRow.summary(events), "Analyzed 2 files")
+        XCTAssertEqual(events.last?.operationTitle, "Code Mode")
+        XCTAssertEqual(ActivityRow.summary(Array(events.suffix(1))), "Code Mode · 2 reads")
+        let rejected = try page("""
+        {"through":1,"more":false,"events":[
+          {"sequence":1,"kind":"tool","name":"tools.execute","outcome":"failed"}]}
+        """)
+        XCTAssertEqual(ActivityRow.summary(rejected.events), "Code Mode failed")
+    }
+
+    @MainActor
     func testUnknownOutcomeAndUnlabelledReadsDoNotClaimDistinctFiles() throws {
         let results = try page("""
         {"through":3,"more":false,"events":[

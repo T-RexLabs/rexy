@@ -116,8 +116,18 @@ fn serve_comparison(
             matches!(mode, "review" | "edit_files")
         );
         assert!(!has("workspace.command"));
+        assert_eq!(prompt.contains("Code Mode"), has("tools.execute"));
         if mode == "chat" {
-            assert_eq!(tools.len(), 2);
+            if let Some(program) = tools.iter().find(|t| t["name"] == "tools.execute") {
+                assert!(!program["description"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("rexy.lines"));
+            }
+            assert!(tools.iter().all(|tool| matches!(
+                tool["name"].as_str(),
+                Some("web.search" | "web.fetch" | "tools.execute")
+            )));
             assert!(prompt.contains("public web"));
         }
     } else {

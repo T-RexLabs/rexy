@@ -605,6 +605,10 @@ Only an explicit local deletion can remove an entire idle conversation. The desk
 
 Schema 49 keeps ordinary history operations append-only. A single deletion statement consumes its input and releases records used only by the selected conversation. Shared payloads and snapshot chunks remain. A goal, a fork, running work or unresolved tool execution prevents deletion. Approval and verification rules for goals stay unchanged. Deletion grants no model capability and never edits project files.
 
+## Read-only programs in Desktop
+
+Allow Code Mode in desktop chats with or without a project. The installed runner must pass its confinement check. The desktop tool filter still applies to every child action. Separate project, public web and Library reads into distinct program sources. The public web adapters opt in for desktop only. A program can query an active Library grant sequentially. The bridge checks the owner message, selected pages and current access again. Keep writes, commands and window control outside Lua. The provider receives the selected output and read references. Store each underlying result for the activity history.
+
 ## Public web research in Desktop
 
 A question about current information can start in any chat. The desktop server permits the existing `web.search` and `web.fetch` capabilities independently of project file access. Registration still requires an online connection and respects the configured web settings. The public reader enforces its existing URL, redirect and response limits. Standalone chats do not gain access to workspace tools, commands, other extensions or browser cookies. Terminal modes are unchanged.

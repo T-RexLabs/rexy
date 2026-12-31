@@ -776,8 +776,12 @@ fn worker_gateway(
     let runner = (!extensions.code_mode_disabled)
         .then(rexy_server::lua_runner::Runner::installed)
         .transpose()?;
+    let mut program = program::LuaProgram::new(runner);
+    if std::env::var_os("REXY_CHAT_ONLY").is_some_and(|value| value == "1") {
+        program = program.without_workspace_examples();
+    }
     gateway.register_turn_tool(
-        program::LuaProgram::new(runner)
+        program
             .with_limits(extensions.program_limits)
             .with_resources(extensions.lua_resources)?,
     )?;

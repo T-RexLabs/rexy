@@ -160,6 +160,10 @@ impl TurnTool for Tool {
     fn available_for(&self, store: &Store, session: &str) -> bool {
         self.input(store, session).is_some()
     }
+    fn program_source(&self) -> Option<&str> {
+        (!self.writes()).then_some("desktop.library")
+    }
+
     fn description(&self) -> &'static str {
         if self.writes() {
             "Only make explicitly requested Library changes. Use library.query first. Save a new page with title and body, edit replaces body, metadata patches title/tags/status/description, move sets parent UUID or null. Except save pass page UUID and expected_revision. Never retry an uncertain edit."
@@ -209,7 +213,12 @@ impl TurnTool for Tool {
         let Some((sequence, id)) = self.input(ctx.store(), ctx.session) else {
             return denied;
         };
-        if ctx.source != InvocationSource::Model
+        let authorized = match ctx.source {
+            InvocationSource::Model => true,
+            InvocationSource::Program { .. } => !self.writes(),
+            InvocationSource::Operator(_) => false,
+        };
+        if !authorized
             || ctx.actor != crate::app::ACTOR
             || !ctx
                 .store()

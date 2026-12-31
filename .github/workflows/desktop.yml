@@ -8,6 +8,7 @@ on:
       - "terminal/rexy-protocol/**"
       - "terminal/rexy-tui/src/theme/**"
       - "terminal/rexy-server/**"
+      - "terminal/rexy-lua-runtime/**"
 
 permissions:
   contents: read
@@ -37,6 +38,10 @@ jobs:
           cargo test --locked --release --manifest-path desktop/macos/Highlight/Cargo.toml
           desktop/macos/build.sh
           swift build --package-path desktop/macos --build-tests
+      - name: Verify Code Mode with the signed helpers
+        run: |
+          export REXY_TEST_SERVER="$PWD/build/Rexy.app/Contents/Helpers/rexy-server"
+          REXY_TEST_LUA_CONFINEMENT=1 cargo test --locked -p rexy-server --test providers -- programs::desktop_ library::desktop_ web_research::desktop_
       - name: Test the app and bundled server
         timeout-minutes: 5
         run: |

@@ -57,6 +57,7 @@ impl LuaResources {
 #[derive(Clone)]
 pub struct LuaProgram {
     runner: Option<Runner>,
+    workspace_examples: bool,
     limits: ProgramLimits,
     resources: LuaResources,
 }
@@ -68,9 +69,18 @@ impl LuaProgram {
     pub fn new(runner: Option<Runner>) -> Self {
         Self {
             runner,
+            workspace_examples: true,
             limits: ProgramLimits::default(),
             resources: LuaResources::default(),
         }
+    }
+
+    /// Omit project examples when the host does not expose a workspace.
+    /// The host still enforces access independently for every read.
+    #[must_use]
+    pub fn without_workspace_examples(mut self) -> Self {
+        self.workspace_examples = false;
+        self
     }
 
     /// Apply CPU and Lua VM budgets to this program only.
@@ -107,6 +117,11 @@ impl TurnTool for LuaProgram {
     }
 
     fn description(&self) -> &'static str {
+        if !self.workspace_examples {
+            return r"Read-only Lua function body. No project files, direct I/O, shell, load, require or edits.
+Inspect allowed reads with rexy.tools.search(query).tools or rexy.tools.describe(name). Use rexy.call('namespace.tool', arguments) sequentially with dotted names. One source per program.
+Use Lua string, table, math, utf8 and rexy.json.decode/encode. JSON null is rexy.json.null (truthy). Return selected JSON as dense arrays or string-keyed objects, with citations and gaps. Failed calls stop execution.";
+        }
         r"Read-only Lua. Return selected JSON, counts and gaps.
 rexy.tools.search(query), rexy.tools.list(namespace,0) return .tools (max 10), .total. rexy.tools.describe(name) returns metadata or nil. 32 host requests including lookups.
 rexy.call('workspace.list',{path='.'}).items has {path,directory}. workspace.search uses .items with {path,line,text}. Check truncated, incomplete and next. Use long regex strings e.g. query=[=[a\.b]=],regex=true.

@@ -222,6 +222,13 @@ impl TurnTool for Tool {
         self.request(args).map(|_| ())
     }
 
+    fn program_source(&self) -> Option<&str> {
+        // Keep public requests in a separate program from project or Library data.
+        std::env::var_os("REXY_DESKTOP")
+            .is_some_and(|value| value == "1")
+            .then_some("desktop.web")
+    }
+
     fn concurrent_read(&self) -> Option<&dyn ConcurrentRead> {
         Some(self)
     }
