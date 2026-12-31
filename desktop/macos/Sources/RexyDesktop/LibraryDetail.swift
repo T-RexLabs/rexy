@@ -50,8 +50,9 @@ struct LibraryDetail: View {
     var leave: (() -> Void)?
     var navigation: PageNavigation?
     var edit: (() -> Void)?
-    var groups = [KnowledgeCollection]()
-    var membership: ((KnowledgeCollection, Bool) -> Void)?
+    var manage: ((LibraryChange.Action) -> Void)?
+    var inBase = false
+    var choosing = false
     var openPage: ((UUID) -> Void)? = nil
     @State private var file: FileSnapshot?
     @State private var image: String?
@@ -72,22 +73,21 @@ struct LibraryDetail: View {
                     Label(item.name, systemImage: item.kind.symbol)
                         .font(FlightDeck.TypeScale.title).lineLimit(2).truncationMode(.middle)
                     Spacer()
-                    if let edit, item.saved != nil && item.kind != .image {
+                    if let edit, !choosing, item.saved != nil && item.kind != .image {
                         Button("Edit", action: edit).buttonStyle(ControlStyle()).disabled(selecting)
                     }
                 }
-                if item.saved == nil {
+                if item.saved == nil && !choosing {
                     Button { saving = true } label: { Image(systemName: "bookmark") }
                         .iconControl("Save a copy to Library").disabled(file == nil)
                 }
                 Menu {
-                    if let membership, item.saved != nil {
-                        Menu("Knowledge bases") {
-                            ForEach(groups) { group in
-                                Toggle(group.name, isOn: Binding(get: { group.contains(item) },
-                                    set: { membership(group, $0) }))
-                            }
-                        }.disabled(groups.isEmpty)
+                    if let manage, !choosing {
+                        ForEach(LibraryChange.Action.choices(for: item, inBase: inBase), id: \.self) { action in
+                            if action == .delete { Divider() }
+                            Button(action.rawValue + "…", role: action == .delete ? .destructive : nil) { manage(action) }
+                        }
+                        Divider()
                     }
                     if let page = item.page {
                         Button("Show in Finder") {
@@ -100,7 +100,7 @@ struct LibraryDetail: View {
                     Button("Copy reference") { copy(item.locator) }
                     if item.kind != .image { Button("Copy text") { copy(item.text) } }
                     Button("Export…") { export() }.disabled(file == nil && (item.page == nil || item.kind == .image))
-                    if item.saved != nil {
+                    if item.saved != nil && manage == nil {
                         Divider()
                         Button(item.isNote ? "Delete note…" : "Delete saved copy…", role: .destructive) { deleting = true }
                     }
@@ -141,7 +141,7 @@ struct LibraryDetail: View {
             if let error { Text(error).foregroundStyle(FlightDeck.error) }
             if item.kind != .image && item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 ContentUnavailableView("Empty note", systemImage: "doc.text",
-                    description: Text("Choose Edit to write in this note."))
+                    description: Text(choosing ? "This note has no text yet." : "Choose Edit to write in this note."))
             } else if let file {
                 if let bitmap {
                     Image(nsImage: bitmap).resizable().scaledToFit()
@@ -163,20 +163,22 @@ struct LibraryDetail: View {
                         }
                     }.frame(maxWidth: .infinity, maxHeight: .infinity).id(file.selected)
                 }
-                if file.options.count > 1 {
+                if !choosing && file.options.count > 1 {
                     Picker("Attach only", selection: Binding(get: { file.selected }, set: { self.file?.selected = $0 })) {
                         ForEach(file.options.indices, id: \.self) { i in Text(file.options[i].title).tag(i) }
                     }.disabled(staged)
                 }
-                HStack {
-                    Button { onStage(file) } label: {
-                        Label(staged ? "Selected" : "Select", systemImage: staged ? "checkmark.circle.fill" : "circle")
-                    }.buttonStyle(ControlStyle()).help("Select several items to add together")
-                    Spacer()
-                    if !selecting {
-                        Button("Add to draft") { onAttach(file) }.buttonStyle(.borderedProminent)
-                    }
-                }.disabled(destination == nil || model.busy || model.editingWebNote)
+                if !choosing {
+                    HStack {
+                        Button { onStage(file) } label: {
+                            Label(staged ? "Selected" : "Select", systemImage: staged ? "checkmark.circle.fill" : "circle")
+                        }.buttonStyle(ControlStyle()).help("Select several items to add together")
+                        Spacer()
+                        if !selecting {
+                            Button("Add to draft") { onAttach(file) }.buttonStyle(.borderedProminent)
+                        }
+                    }.disabled(destination == nil || model.busy || model.editingWebNote)
+                }
             } else {
                 Spacer()
                 if error == nil { ProgressView().frame(maxWidth: .infinity) }

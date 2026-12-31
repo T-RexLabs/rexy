@@ -229,7 +229,7 @@ struct LibraryStore: Sendable {
     func update(_ item: LibraryItem, title: String, text: String, properties: PageProperties? = nil) throws -> LibraryItem {
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name.count <= 100, !name.contains(where: \.isNewline),
-              item.kind != .image, text.utf8.count <= FileSnapshot.textLimit else {
+              (item.kind != .image || (properties == nil && text == item.text)), text.utf8.count <= FileSnapshot.textLimit else {
             throw ClientError("Use a title of 1–100 characters and up to 1 MiB of text.")
         }
         guard let page = item.page else { throw ClientError("Missing page identity.") }
@@ -273,15 +273,8 @@ struct LibraryStore: Sendable {
 
     func delete(_ item: LibraryItem) throws {
         guard item.saved != nil else { throw ClientError("Linked items belong to their original conversation.") }
-        Self.lock.lock()
-        defer { Self.lock.unlock() }
-        let key = item.digest
-        guard let current = entry(key), current.saved == item.saved, current.page == item.page else { throw ClientError("This saved copy has changed.") }
-        var groups = try collections()
-        if groups.contains(where: { $0.members[key] != nil }) {
-            for i in groups.indices { groups[i].members[key] = nil }
-            try writeCollections(groups)
-        }
-        try erase(item)
+        let change = LibraryChange(action: .delete, items: [item], source: nil, groups: try collections())
+        let result = try apply(change)
+        if let message = result.failures.first { throw ClientError(message) }
     }
 }

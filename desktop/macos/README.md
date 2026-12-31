@@ -32,9 +32,9 @@ The default ad hoc signature changes when you rebuild the executable. If macOS l
 
 Open **Library** from the sidebar or command palette. Search across the current connection and filter by project, type, knowledge base and saved status. Open an item to read it in the main window. Back restores the previous search and scroll position. Select a conversation to return to chat. Saved items appear first while Rexy checks visible conversations for linked items.
 
-Choose **Import** for a local copy of a supported image or extracted text from a text file, PDF or modern Office document. Extract ZIP entries separately before importing. In Project notes, **Save a copy** keeps the selected passage in Library. Subsequent changes to a copy leave the source file unchanged.
+Choose **Add → Import files** to keep local copies of images or text extracted from text files, PDFs and modern Office documents. Select several files at once. Rexy identifies files it could not import. Extract ZIP entries separately before importing. In Project notes, **Save a copy** keeps the selected passage in Library. Subsequent changes to a copy leave the source file unchanged.
 
-Choose **New note** to write in Library. Edits to local notes and saved text copies save automatically. Use Command-Z to undo typing. Editing a saved copy leaves the original message intact.
+Choose **Add → New note**. Enter a title and select Library only, an existing base or a new base. Cancel leaves no empty note. Edits to local notes and saved text copies save automatically. Use Command-Z to undo typing. Editing a saved copy leaves the original message intact.
 
 Use **+ → Library** or type `@` at the start of the composer or after a space to open the attachment picker. Use ↑ and ↓ or Control-P and Control-N to preview matches. Return selects an item for a batch. Escape cancels.
 
@@ -79,10 +79,14 @@ The server checks each matching note again before sending. If the note changes, 
 ### Use knowledge bases
 
 1. Open **Knowledge bases** in Library. Choose **New base** and give it a name. Existing collections appear here.
-2. Use **Add sources** to include saved items or **New note** to write in the base. Removing a member keeps the original. Images require manual attachment.
+2. Choose **Add → From Library**. Check the items and choose **Add**. For linked items, **Save and add** creates local copies. Cancel keeps the base unchanged. Images require manual attachment.
 3. Choose **Ask this base** for a fresh conversation or check individual sources and choose **Ask selected**. A filter can hide selected sources. **Ask selected** includes only visible selections. Clear the search to see them again. The previous conversation keeps its draft and settings.
 4. To keep working in the current conversation, use **Use in this chat** in the base menu. Choose **Chat matching** for this conversation. **Keywords + meaning** also checks related English words. Ordinary new chats start with retrieval off.
 5. Type a question. Open the collection name above the composer to inspect matches or leave out a source. Send shares the selected excerpts in the message. Open **Full request** afterwards to check the text. Use **×** to turn off all retrieval for this chat.
+
+Use the item menu for **Rename**, **Edit** or **Duplicate as note**. A duplicate has independent text and no subpages. Edits to a shared page appear in all its bases.
+
+Check several items and choose **Organize** to change the visible selection. **Add to base** shares the same items. **Move to base** also removes them from the current base. **Remove from base** keeps each saved item in Library. **Delete from Library** permanently deletes the saved items from all bases. Children outside the selection remain in place. If their parent is missing, add it back to the base or choose another parent in **Properties**.
 
 Select a base from **All bases** or open it from **Knowledge bases**. Both routes support filters such as `tag:field tag:routes status:published under:"East station"`. Use `parent:` for direct children. Use a page ID when two pages have the same title.
 

@@ -40,7 +40,7 @@ struct LibraryFilters: Equatable {
             candidates = try parsed.apply(members, tree: scope.tree, sort: sort == .title ? "title" : "updated")
         } else {
             candidates = items.filter { item in
-                if adding && (item.saved == nil || scope?.group.contains(item) != false) { return false }
+                if adding && scope?.group.contains(item) != false { return false }
                 return item.matches(term)
             }
         }
@@ -65,11 +65,18 @@ struct LibraryResults {
     let rows: [LibraryItem]
     let invalid: Bool
     let visible: Set<String>
+    private let keys: [String]
+
+    func selected(_ selection: Set<String>) -> [LibraryItem] {
+        guard !selection.isEmpty else { return [] }
+        return rows.indices.compactMap { selection.contains(keys[$0]) ? rows[$0] : nil }
+    }
 
     init(_ rows: [LibraryItem], scope: LibraryScope?, invalid: Bool = false) {
         self.rows = rows
         self.invalid = invalid
-        visible = scope.map { $0.available.intersection(rows.map(\.digest)) } ?? []
+        keys = rows.map(\.digest)
+        visible = scope?.available.intersection(keys) ?? []
     }
 }
 

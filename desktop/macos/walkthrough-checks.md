@@ -153,6 +153,10 @@ Use disposable folders, synthetic content and a local page with a stylesheet, a 
 | 161 | Compare native scroll timings on the same saved data before and after the change. Check list and grid while linked results load. Return from a document and a base. Verify the position, count, refresh and empty states. |
 | 162 | Search by two exact tags, status and a quoted ancestor via the base picker and the base directory. Compare IDs. Try a missing ancestor. Open the same result from all three routes. Check Properties, Ask, Add subpage, links, shared membership and Back. |
 | 163 | Select two sources. Filter one out, then both. Inspect the Ask action before clearing the filter and selection. Check that browsing alone grants no chat access. |
+| 164 | Cancel creation, check the count and create a named note. Repeat for a subpage. Import two files and a broken Markdown page. Compare the originals, destination and failure report. |
+| 165 | Open Add from a base. Select a saved page and linked chat item. Preview, return, filter and cancel. Check for new copies. Repeat and add. Verify membership, copy identity, chat settings and draft. |
+| 166 | Rename a saved image and verify its asset. Edit a shared page, duplicate it and change only the duplicate. Select several items in list and grid, hide one and add to a second base. Move between bases. Reopen, compare IDs, membership and hierarchy. |
+| 167 | Remove a parent from one base. Inspect the warning and check the remaining child. Cancel deletion of a shared item. In disposable storage delete multiple copies, then repeat with a stale revision. Check unrelated pages and original sources. |
 | 145 | Create a base, import a test file, add an existing item, remove it and add it again. Verify membership, name and available sources after restart. |
 | 146 | Use distinct markers with identical search terms. Ask selected and ask the whole base in separate chats. Compare preview counts, sent sources and answers. Check the previous draft. |
 | 147 | Edit a local note and an imported copy. Undo and redo, navigate away after autosave and inspect the original file. |

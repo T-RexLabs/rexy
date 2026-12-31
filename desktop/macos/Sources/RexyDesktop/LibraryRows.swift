@@ -8,7 +8,7 @@ struct LibraryRows: NSViewRepresentable {
     let staged: Set<String>
     let stamp: UUID
     let open: (LibraryItem) -> Void
-    let membership: (LibraryItem, KnowledgeCollection) -> Void
+    let manage: (LibraryItem, LibraryChange.Action) -> Void
     @ObservedObject var state: LibraryLocation
     @EnvironmentObject private var model: DesktopModel
 
@@ -19,7 +19,7 @@ struct LibraryRows: NSViewRepresentable {
             [model] cell, item in
             cell.configure(item, subtitle: subtitle(item), grid: grid, staged: staged.contains(item.id),
                            group: scope?.group, location: state, origin: origins[item.origin], model: model,
-                           open: open, membership: membership)
+                           open: open, manage: manage)
         }
     }
 
@@ -48,7 +48,7 @@ final class LibraryCell: NSView {
     private var preview: NSHostingView<AnyView>?
     private var openItem: (() -> Void)?
     private var toggle: ((Bool) -> Void)?
-    private var changeMembership: (() -> Void)?
+    private var actions: (() -> NSMenu)?
     private var grid = false
 
     required init?(coder: NSCoder) { nil }
@@ -89,7 +89,7 @@ final class LibraryCell: NSView {
 
     func configure(_ item: LibraryItem, subtitle: String, grid: Bool, staged: Bool,
                    group: KnowledgeCollection?, location: LibraryLocation, origin: SidebarChat?, model: DesktopModel,
-                   open: @escaping (LibraryItem) -> Void, membership: @escaping (LibraryItem, KnowledgeCollection) -> Void) {
+                   open: @escaping (LibraryItem) -> Void, manage: @escaping (LibraryItem, LibraryChange.Action) -> Void) {
         self.grid = grid
         layer?.backgroundColor = grid ? NSColor(FlightDeck.field).cgColor : nil
         titleLabel.stringValue = item.name
@@ -103,23 +103,29 @@ final class LibraryCell: NSView {
         openButton.setAccessibilityLabel(([item.name, subtitle] + info).joined(separator: ", "))
         openItem = { open(item) }
         let adding = location.adding
-        checkbox.isHidden = group == nil || adding || item.kind == .image || item.text.isEmpty
-        if !checkbox.isHidden {
-            let digest = item.digest
-            checkbox.setAccessibilityLabel("Select " + item.name)
-            checkbox.state = location.selection.contains(digest) ? .on : .off
-            toggle = { on in
-                if on { location.selection.insert(digest) } else { location.selection.remove(digest) }
+        let digest = item.digest
+        checkbox.setAccessibilityLabel("Select " + item.name)
+        checkbox.state = location.selection.contains(digest) ? .on : .off
+        toggle = { on in
+            if on { location.selection.insert(digest) } else { location.selection.remove(digest) }
+        }
+        actionButton.isHidden = adding
+        actionButton.image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: nil)
+        actionButton.toolTip = "Item actions"
+        actionButton.setAccessibilityLabel("Actions for " + item.name)
+        actions = adding ? nil : {
+            let menu = NSMenu()
+            menu.addItem(LibraryMenuItem("Open") { open(item) })
+            if item.saved != nil && item.kind != .image {
+                menu.addItem(LibraryMenuItem("Edit") { manage(item, .edit) })
             }
-        } else { toggle = nil }
-        actionButton.isHidden = group == nil
-        if let group {
-            let label = adding ? "Add source" : "Remove from knowledge base"
-            actionButton.image = NSImage(systemSymbolName: adding ? "plus.circle" : "minus.circle", accessibilityDescription: label)
-            actionButton.toolTip = label
-            actionButton.setAccessibilityLabel(label)
-            changeMembership = { membership(item, group) }
-        } else { changeMembership = nil }
+            for action in LibraryChange.Action.choices(for: item, inBase: group != nil) {
+                if action == .delete { menu.addItem(.separator()) }
+                menu.addItem(LibraryMenuItem(action.rawValue + "…") { manage(item, action) })
+            }
+            return menu
+        }
+        openButton.actions = actions
 
         setAccessibilityChildren([openButton, checkbox, actionButton].filter { !$0.isHidden })
         preview?.removeFromSuperview()
@@ -156,11 +162,29 @@ final class LibraryCell: NSView {
 
     @objc private func showItem() { openItem?() }
     @objc private func selectItem() { toggle?(checkbox.state == .on) }
-    @objc private func change() { changeMembership?() }
+    @objc private func change() {
+        actions?().popUp(positioning: nil, at: NSPoint(x: 0, y: 0), in: actionButton)
+    }
+}
+
+private final class LibraryMenuItem: NSMenuItem {
+    private let run: () -> Void
+
+    init(_ title: String, run: @escaping () -> Void) {
+        self.run = run
+        super.init(title: title, action: #selector(invoke), keyEquivalent: "")
+        target = self
+    }
+
+    required init(coder: NSCoder) { fatalError("Library menus are created in code") }
+    @objc private func invoke() { run() }
 }
 
 private final class LibraryOpenButton: NSButton {
     private var area: NSTrackingArea?
+    var actions: (() -> NSMenu)?
+
+    override func menu(for event: NSEvent) -> NSMenu? { actions?() }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()

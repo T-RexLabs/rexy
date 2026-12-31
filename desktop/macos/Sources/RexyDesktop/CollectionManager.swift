@@ -86,6 +86,8 @@ struct BaseControls: View {
     @ObservedObject var location: LibraryLocation
     let available: Set<String>
     let visible: Set<String>
+    let selected: [LibraryItem]
+    let add: () -> Void
     let backup: () -> Void
     let rename: () -> Void
     let remove: () -> Void
@@ -96,17 +98,13 @@ struct BaseControls: View {
         let enabled = chat.map { model.enabledCollections(in: $0).contains(group.id) } ?? false
         HStack(spacing: 12) {
             if location.adding {
-                Text("Choose saved Library items").font(FlightDeck.TypeScale.heading)
+                Text("Choose from Library").font(FlightDeck.TypeScale.heading)
                 Spacer()
             } else {
                 Picker("Content", selection: $location.filters.notesOnly) {
-                    Text("Sources").tag(false)
+                    Text("All items").tag(false)
                     Text("Notes").tag(true)
                 }.labelsHidden().pickerStyle(.segmented).frame(width: 162)
-                Button("Add sources") {
-                    location.visit(.bases, base: group.id, adding: true)
-                }
-                .buttonStyle(ControlStyle())
                 Spacer()
                 Menu {
                     if let chat {
@@ -128,21 +126,25 @@ struct BaseControls: View {
                 } label: { Image(systemName: "ellipsis") }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                     .accessibilityLabel("Knowledge base options")
-                if chosen.count < location.selection.count {
-                    Text("\(location.selection.count - chosen.count) hidden")
-                        .foregroundStyle(FlightDeck.muted).help("Hidden selections are excluded from Ask")
+                if chosen.count < selected.count {
+                    Text("Ask needs nonempty text").foregroundStyle(FlightDeck.muted)
                 }
                 Button(location.selection.isEmpty ? "Ask this base" : "Ask selected (\(chosen.count))") {
                     model.askKnowledgeBase(group, sources: location.selection.isEmpty ? nil : chosen)
                 }.buttonStyle(.borderedProminent)
                     .help("Start a new chat with matching text from these sources")
                     .disabled(chat == nil || model.busy || model.localDraft || model.disconnected ||
-                              (location.selection.isEmpty ? available.isEmpty : chosen.isEmpty))
+                              (location.selection.isEmpty ? available.isEmpty : chosen.isEmpty || chosen.count != selected.count))
             }
             if location.adding {
-                Button("Done") {
-                    location.back()
+                let copies = selected.filter { $0.saved == nil }.count
+                if copies > 0 {
+                    Text(copies == 1 ? "1 linked item will be copied" : "\(copies) linked items will be copied")
+                        .foregroundStyle(FlightDeck.muted)
                 }
+                Button("Cancel") { location.back() }.keyboardShortcut(.cancelAction)
+                Button(copies == 0 ? "Add (\(selected.count))" : "Save and add (\(selected.count))", action: add)
+                    .buttonStyle(.borderedProminent).disabled(selected.isEmpty)
             }
         }
         .padding(.horizontal, 22).padding(.top, 14)
