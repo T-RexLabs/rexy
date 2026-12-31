@@ -1,0 +1,53 @@
+# Performance diagnostics in Rexy Desktop
+
+LLMs keep getting desktop UX performance wrong. A feature can pass its tests and still make the app feel slow. We want measurements from the app that people actually use. A local OpenTelemetry collector lets us investigate a specific interaction without sending a conversation to a model or sharing it with the Rexy team.
+
+Reading view is one example. Showing the first few paragraphs sooner can hide a sequence of expensive updates. A faster first layout can also come with worse scrolling or a jump to the wrong heading. Compare the first layout, the complete layout, input responsiveness and the final scroll position on the same workload.
+
+## Enable tracing locally
+
+Development builds start with an **empty destination** and **tracing off**. Rexy supplies no collector and sends no telemetry to T-Rex Labs. Both settings are required.
+
+1. In **Settings → Advanced → OpenTelemetry**, enter the collector URL and choose **Apply**.
+2. Turn on **Send performance traces**.
+
+Advanced shows the HTTP status of the last export or a connection failure. A successful response does not guarantee storage.
+
+The settings are local to the app. They apply across projects. Applying a different destination resets the saved switch. Turning tracing off discards queued spans and cancels in-flight requests. Data already received by a collector stays under its operator's control.
+
+For a single launch, quit the previous instance and run the development executable from the repository root.
+
+~~~sh
+REXY_DESKTOP_OTEL_ENDPOINT=http://127.0.0.1:4318 \
+REXY_DESKTOP_OTEL_ENABLED=true \
+  ./build/Rexy.app/Contents/MacOS/RexyDesktop
+~~~
+
+Each environment variable overrides its own macOS preference at launch. The preference keys are `desktop.otel.endpoint` (string) and `desktop.otel.enabled` (Boolean). An empty destination overrides a saved one. Only the value `true` enables the environment switch, ignoring case and surrounding whitespace. An empty, false or invalid switch turns it off. Remove the overrides and relaunch to use the saved preferences. Generic OTEL settings from other tools cannot enable Rexy.
+
+Use a collector that accepts [OTLP/HTTP JSON traces](https://opentelemetry.io/docs/specs/otlp/#otlphttp). A base URL uses `/v1/traces`. A non-root path is used as supplied. Use HTTPS for a remote destination. Plain HTTP is limited to localhost, 127.0.0.1 and [::1]. Credentials, query strings, fragments and redirects are unsupported.
+
+## Investigate a slowdown
+
+Filter the collector by `service.name = rexy-desktop`. Keep the build configuration, document, window size, font size and display refresh rate the same across runs. Repeat both cold and warm opens. Record the version and revision separately.
+
+| Span | What it measures |
+| --- | --- |
+| `desktop.startup` | App initialization to the first workspace appearance. Excludes process launch and later history replay. |
+| `chat.history`, `chat.replay` | Local history loading or initial server replay, with a row count. |
+| `reply.prepare` | A cache miss while preparing a reply, with block and heading counts. |
+| `reading.open` | Time to layout of the complete set of blocks. Check `rexy.cancelled` before comparing opens. |
+| `reading.first_layout`, `reading.batch_layout` | Child spans for initial and subsequent layout callbacks. Block counts are cumulative. These callbacks do not guarantee that pixels reached the display. |
+| `reading.expand`, `reading.restore_split` | Time from the workspace focus command until the reader reports a width change. |
+| `reading.scroll`, `chat.scroll` | A scroll gesture on macOS 15 or later. Compare display-link callback count, maximum gap in microseconds and gaps over 33 ms. These are main-loop callbacks, not a frame-rate measurement. |
+| `ui.main_thread_delay` | Foreground scheduling delay over 32 ms beyond a 50 ms probe interval. Shorter stalls can escape detection. |
+
+Open a long reply, immediately jump to a later section, scroll down and back, expand the reader and restore split view. Compare the first and final layout spans in the same trace. Check concurrent delays and long callback gaps. Verify the heading and scroll position visually. Run again with tracing off to check observer overhead.
+
+## Data limits and release decision
+
+The exporter accepts fixed operation names and numeric counts. It adds generated trace and span IDs, timestamps, service name and app version. It excludes user, project and session IDs, message content, file paths, URLs from the workspace, credentials, screenshots and error text. A collector can still see connection metadata and when the app is in use. Choose a destination you trust.
+
+Export is best effort. One batch of up to 128 spans can be in flight and one can wait in memory. Encoding and network requests run off the main actor. Batches wait half a second. Failed requests, excess spans and pending data on quit can be lost. There is no on-disk spool, retry loop or fallback destination.
+
+The exporter and its settings are currently limited to Swift debug builds. Once the desktop app is stable, the goal is to let people troubleshoot their own published builds with the same explicit opt-in. Before shipping or continuing that support, review the data fields, overhead and user controls internally or in a GitHub issue. No release decision authorizes silent collection.

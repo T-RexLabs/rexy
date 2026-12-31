@@ -180,6 +180,12 @@ final class DesktopModel: ObservableObject {
                 expandedSelection = (sessionID, editor.selectedRange())
             }
         }
+        #if DEBUG
+        if case .reading(let location) = tabs.active.content {
+            location.resize?.end([.cancelled: 1])
+            location.resize = DesktopTelemetry.begin(layout == .workspace ? .split : .expand)
+        }
+        #endif
         layout = layout == .workspace ? .split : .workspace
     }
 
@@ -789,7 +795,9 @@ final class DesktopModel: ObservableObject {
         }
         do {
             _ = try ProviderProfile.parseSlot(storage)
+            let history = DesktopTelemetry.begin(.history)
             var saved = Transcript()
+            defer { history?.end([.rows: saved.rows.count]) }
             repeat {
                 let page = try await StoredMessages.read(binary: serverURL(), sessions: sessionsDirectory(),
                                                          project: url, connection: storage, id: id, after: saved.cursor)
@@ -1175,6 +1183,7 @@ final class DesktopModel: ObservableObject {
 
     private func observe(_ server: Workspace, session id: String) {
         stream = Task { [weak self] in
+            let replay = DesktopTelemetry.begin(.replay)
             var replaying = true
             var refreshSessions = false
             while !Task.isCancelled {
@@ -1208,6 +1217,7 @@ final class DesktopModel: ObservableObject {
                         self?.transcript.receive(page)
                     }
                     if restoredHistory, let self {
+                        replay?.end([.rows: self.transcript.rows.count])
                         for tab in self.tabs.items {
                             if case .reading(let location) = tab.content {
                                 location.restoreTitle(from: self.transcript.rows)

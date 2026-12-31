@@ -124,6 +124,10 @@ struct DesktopSettings: View {
         case "Keyboard Shortcuts":
             Text("⌘ N   New chat       ⌘ K   Search\n⌘ T   New tab      ⇧ ⌘ T   Reopen tab\n⌘ L   Address\nReturn   Send     Shift Return   New line\nV   Move     C   Comment     R   Region\nArrows   Nudge     Shift + arrows   Nudge by 10\nReturn   Add note      Esc   Cancel").lineSpacing(10)
         default:
+            #if DEBUG
+            TelemetrySettings()
+            Hairline()
+            #endif
             Text("Private local Rexy server · Protocol 7")
             Button("Show Desktop Data in Finder") {
                 if let url = try? DesktopModel.support() { NSWorkspace.shared.activateFileViewerSelecting([url]) }

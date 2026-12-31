@@ -454,6 +454,11 @@ final class WorkspaceTabs {
             if appWindow.active && appWindow.frame == nil { appWindow.stop() }
         }
         cancelLookup()
+        #if DEBUG
+        if case .reading(let location) = tab.content, active.id != tab.id {
+            location.measurement = ReadingMeasurement()
+        }
+        #endif
         active = tab
         if case .files(let file?) = tab.content {
             recentFiles.removeAll { $0 == file }

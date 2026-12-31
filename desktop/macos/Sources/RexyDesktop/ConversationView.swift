@@ -255,6 +255,7 @@ struct ConversationView: View {
                 }
             }
             .trackReading($reading)
+            .measureScrolling(.chatScroll)
             .onChange(of: !retained && following && windowState == .key ? model.activeChat : nil, initial: true) { _, visibleChat in
                 model.readReplies(in: visibleChat)
             }

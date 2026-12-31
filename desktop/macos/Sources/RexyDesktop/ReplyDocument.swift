@@ -140,7 +140,9 @@ final class ReplyCache {
             size = fonts.size
         }
         if let document = entries.object(forKey: text as NSString) { return document }
+        let preparation = DesktopTelemetry.begin(.render)
         let document = ReplyDocument(text: text, fonts: fonts, project: project)
+        preparation?.end([.blocks: document.blocks.count, .headings: document.headings.count])
         entries.setObject(document, forKey: text as NSString, cost: text.utf8.count)
         return document
     }

@@ -8,6 +8,17 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate {
     var presentAlert: @MainActor (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
 
     private var outsideClick: Any?
+    var startup: DesktopSpan?
+
+    #if DEBUG
+    func applicationDidBecomeActive(_ notification: Notification) {
+        DesktopTelemetry.current?.monitor(true)
+    }
+
+    func applicationDidResignActive(_ notification: Notification) {
+        DesktopTelemetry.current?.monitor(false)
+    }
+    #endif
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // A running Dock tile can retain the icon from a previous in-place build.
@@ -24,6 +35,9 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         if let outsideClick { NSEvent.removeMonitor(outsideClick) }
         outsideClick = nil
+        #if DEBUG
+        DesktopTelemetry.stop()
+        #endif
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -40,6 +54,10 @@ struct RexyDesktopApp: App {
     init() {
         // A server crash must surface as a failed write, not kill the GUI via SIGPIPE.
         signal(SIGPIPE, SIG_IGN)
+        #if DEBUG
+        DesktopTelemetry.configure(TraceConfiguration())
+        delegate.startup = DesktopTelemetry.begin(.startup)
+        #endif
     }
 
     var body: some Scene {
@@ -47,7 +65,11 @@ struct RexyDesktopApp: App {
             WorkspaceWindow()
                 .disclosureGroupStyle(SectionDisclosureStyle())
                 .environmentObject(model)
-                .onAppear { delegate.model = model }
+                .onAppear {
+                    delegate.model = model
+                    delegate.startup?.end()
+                    delegate.startup = nil
+                }
                 .tint(FlightDeck.accent)
                 .foregroundStyle(FlightDeck.text)
                 .preferredColorScheme(.dark)

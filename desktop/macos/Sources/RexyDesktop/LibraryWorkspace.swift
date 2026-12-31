@@ -752,6 +752,8 @@ struct LibraryWorkspace: View {
     }
 
     private func load() async {
+        let span = DesktopTelemetry.begin(.library)
+        defer { span?.end([.cancelled: Task.isCancelled ? 1 : 0]) }
         loading = true
         incomplete = false
         defer { if !Task.isCancelled { loading = false } }

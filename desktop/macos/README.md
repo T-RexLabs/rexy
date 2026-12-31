@@ -17,6 +17,8 @@ The script builds the Swift app, Rexy server, task checker, sandboxed Lua runner
 
 The default ad hoc signature changes when you rebuild the executable. If the new build cannot access a saved key, Rexy opens the saved messages locally. Choose **Reconnect** and **Test connection** to request access to the key. Cancel to continue reading or drafting. If macOS lists Rexy as enabled but Rexy Settings still reports no Accessibility access, remove the old entry in the system permission pane and add the current `build/Rexy.app`. To use an installed signing identity across builds, run `REXY_DESKTOP_SIGN_IDENTITY="Apple Development: Your Name (TEAMID)" desktop/macos/build.sh`.
 
+For local performance investigations, see [OpenTelemetry diagnostics](performance.md). Development builds require both a collector destination and explicit enablement.
+
 ## Try the workspace
 
 1. Choose **New chat** (⌘ N) to start without a project or tabs. Type a message and press Return. Shift-Return adds a line. If you have no connection, choose **Connect to send**. You can cancel setup and keep typing. After setup, press Return to send. To start in a folder, choose **Open project** (⌘ O) or **New project**. The plus beside a project starts a chat there. Choose **Show workspace** (⌥⌘B) for **New tab**. Search for a tool or open tab, or enter a web address. Use the arrows or Control-P and Control-N to select a result. Return opens it. Escape or the × returns to your last tab or draft. The plus in the tab strip opens the same view. Hide and show the workspace to keep your tabs. Closing the last tab returns you to chat.

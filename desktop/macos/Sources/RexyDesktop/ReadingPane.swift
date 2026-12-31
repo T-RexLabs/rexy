@@ -8,6 +8,10 @@ import SwiftUI
 final class ReadingLocation {
     let sequence: Int64
     @ObservationIgnored var block: Int?
+    #if DEBUG
+    @ObservationIgnored var measurement: ReadingMeasurement?
+    @ObservationIgnored var resize: DesktopSpan?
+    #endif
     var title: String
     private(set) var jumpID = UUID()
 
@@ -131,7 +135,24 @@ struct ReadingPage: View {
             }
         }
         .background(FlightDeck.background)
-        .onAppear { location.updateTitle(from: document) }
+        .onAppear {
+            location.updateTitle(from: document)
+            #if DEBUG
+            if location.measurement == nil { location.measurement = ReadingMeasurement() }
+            #endif
+        }
+        #if DEBUG
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { _ in
+            location.resize?.end([.cancelled: 0])
+            location.resize = nil
+        }
+        .onDisappear {
+            location.resize?.end([.cancelled: 1])
+            location.resize = nil
+            location.measurement?.interrupt()
+            location.measurement = nil
+        }
+        #endif
     }
 
     private func displayPassage(using reader: ScrollViewProxy) async {
@@ -157,6 +178,9 @@ struct ReadingPage: View {
             } catch {
                 return
             }
+            #if DEBUG
+            location.measurement?.appending()
+            #endif
             loaded = min(count + batch, total)
         }
     }
@@ -251,6 +275,19 @@ struct ReadingPage: View {
                     ReplySources(sources: document.sources, operations: operations)
                 }
             }
+            #if DEBUG
+            .background {
+                if DesktopTelemetry.current != nil {
+                    let visible = count
+                    Color.clear
+                        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                            guard size.width > 0, size.height > 0 else { return }
+                            location.measurement?.laidOut(visible: visible, total: document.blocks.count)
+                        }
+                        .id(visible)
+                }
+            }
+            #endif
             .font(fonts.body)
             .lineSpacing(fonts.lineSpacing + 1)
             .textSelection(.enabled)
@@ -262,6 +299,7 @@ struct ReadingPage: View {
             .frame(maxWidth: .infinity)
         }
         .scrollPosition(id: $top, anchor: .top)
+        .measureScrolling(.readerScroll)
         .onChange(of: top) {
             if restoredJump == location.jumpID, let top { location.block = top }
         }
