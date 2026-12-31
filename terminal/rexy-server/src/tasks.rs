@@ -570,7 +570,11 @@ impl Tasks {
                 class: RejectionClass::Qualification,
             });
         }
-        qualify_controls(response)
+        qualify_controls(response)?;
+        if self.bundled && context.host_owned {
+            isolated_controls(response)?;
+        }
+        Ok(())
     }
 
     fn probe_policy(&self, rules: &[Rule]) -> Result<Option<String>, &'static str> {
@@ -1448,6 +1452,7 @@ fn repairable_review(code: &str) -> bool {
     matches!(
         code,
         "task_review_invalid_rules"
+            | "task_rule_controls_failed"
             | "task_review_probe_invalid"
             | "task_review_probe_unavailable"
             | "task_change_unchecked"
@@ -1775,6 +1780,41 @@ fn qualify_controls(evaluation: &Evaluation) -> Result<(), Rejection> {
         )));
     }
     Ok(())
+}
+
+/// After shape and type validation, require a witness for each rule in isolation.
+/// An unrelated failure must not mask a passing result at the challenged position.
+fn isolated_controls(evaluation: &Evaluation) -> Result<(), Rejection> {
+    for (index, passing) in evaluation.passing.iter().enumerate() {
+        let isolated = evaluation.counterexamples.iter().any(|sample| {
+            sample.len() == evaluation.passing.len()
+                && sample[..index] == evaluation.passing[..index]
+                && sample[index + 1..] == evaluation.passing[index + 1..]
+                && challenges_value(passing, &sample[index])
+        });
+        if !isolated {
+            return Err(Rejection {
+                class: RejectionClass::Qualification,
+                code: "task_rule_controls_failed",
+                detail: Some(format!(
+                    "Change only rule {} in a counterexample. For cli and cli_matches, keep the expected exit code and change the checked output. A failed build cannot demonstrate the rule.",
+                    index + 1
+                )),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn challenges_value(passing: &Value, sample: &Value) -> bool {
+    match (passing, sample) {
+        (Value::Process { exit_code: a, .. }, Value::Process { exit_code: b, .. })
+        | (Value::Matches { exit_code: a, .. }, Value::Matches { exit_code: b, .. }) => {
+            a == b && passing != sample
+        }
+        (_, Value::BuildFailed { .. }) => false,
+        _ => passing != sample,
+    }
 }
 
 fn predicate_kind(predicate: &Predicate) -> &'static str {
@@ -2251,6 +2291,53 @@ mod tests {
         ));
         evaluation.counterexamples[0][0] = process("1450\n");
         assert_eq!(qualify_controls(&evaluation), Ok(()));
+    }
+
+    #[test]
+    fn a_bad_exit_or_a_failed_build_does_not_challenge_output() {
+        let process = |exit_code, stdout: &str| Value::Process {
+            exit_code,
+            stdout: stdout.into(),
+            stderr: None,
+        };
+        let good = process(0, "approved");
+        assert!(challenges_value(&good, &process(0, "pending")));
+        assert!(!challenges_value(&good, &process(1, "pending")));
+        let build = Value::BuildFailed {
+            diagnostic: "no executable".into(),
+        };
+        assert!(!challenges_value(&good, &build));
+        assert!(!challenges_value(&Value::Status { exit_code: 0 }, &build));
+    }
+
+    #[test]
+    fn controls_must_distinguish_the_result_from_its_interpretation() {
+        use rexy_server::task_rules::patterns_matched;
+
+        let number = Value::Status { exit_code: 0 };
+        let wrong = Value::Status { exit_code: 1 };
+        let direction = |code, text| patterns_matched(code, text, &["rose".into()]);
+        let rose = direction(0, "share rose");
+        let fell = direction(0, "share fell");
+        let mut plan = Evaluation {
+            accepted: true,
+            rules: vec![rule(status(0)), blocks_rule(&["rose"])],
+            passing: vec![number.clone(), rose.clone()],
+            counterexamples: vec![vec![wrong.clone(), fell.clone()]],
+            coverage: Vec::new(),
+            reconciliation: Vec::new(),
+        };
+        assert_eq!(qualify_controls(&plan), Ok(()));
+        assert!(isolated_controls(&plan).is_err());
+        plan.counterexamples = vec![
+            vec![wrong, rose],
+            vec![number.clone(), direction(1, "share fell")],
+        ];
+        assert_eq!(qualify_controls(&plan), Ok(()));
+        assert!(isolated_controls(&plan).is_err());
+        plan.counterexamples[1] = vec![number, fell];
+        assert_eq!(qualify_controls(&plan), Ok(()));
+        assert_eq!(isolated_controls(&plan), Ok(()));
     }
 
     fn blocks_rule(patterns: &[&str]) -> Rule {

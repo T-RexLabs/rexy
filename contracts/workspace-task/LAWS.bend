@@ -25,12 +25,18 @@ def all_equal(pairs: List<Observed>) -> Bool:
         case P{expected, observed}:
           Bool.and(String.eq(expected, observed), all_equal(rest))
 
+# Specify the wire values independently of the executable's verdict function.
+def outcome(matched: Bool) -> String:
+  match matched:
+    case True{}: "pass"
+    case False{}: "fail"
+
 # A complete observation passes exactly when every pair matches, and fails otherwise.
 law complete_observation_passes_exactly_when_every_pair_matches:
   for program: String
   for first: Observed
   for rest: List<Observed>
-  {Check.run(Con{program, flat(Con{first, rest}, Nil{})}) == Check.verdict(all_equal(Con{first, rest})) : String}
+  {Check.run(Con{program, flat(Con{first, rest}, Nil{})}) == outcome(all_equal(Con{first, rest})) : String}
 
 # A value without its partner needs review, whatever the pairs before it.
 law unpaired_value_requires_review:

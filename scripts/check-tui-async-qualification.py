@@ -220,7 +220,11 @@ class WorkFirstProvider(Provider):
         return base.reply(json.dumps({
             "accepted": True, "rules": rules, "coverage": coverage,
             "passing": [{"kind": "process", "exit_code": 0, "stdout": ""}] * 2,
-            "counterexamples": [[{"kind": "process", "exit_code": 1, "stdout": ""}] * 2],
+            "counterexamples": [
+                [{"kind": "process", "exit_code": int(index == failed), "stdout": ""}
+                 for index in range(len(rules))]
+                for failed in range(len(rules))
+            ],
         }))
 
 def run(host_owned=False):

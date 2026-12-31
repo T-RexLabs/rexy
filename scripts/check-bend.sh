@@ -29,12 +29,36 @@ check_proof "$file"
 check_proof "$task"
 build_dir=$(mktemp -d)
 trap 'rm -rf -- "$build_dir"' EXIT
+
+# A specification that shares the implementation's labels can prove an inversion.
+# First check the unmodified copy to distinguish a broken import from a bad law.
+mutant="$build_dir/inverted"
+mkdir "$mutant"
+cp "$task/"*.bend "$mutant/"
+check_proof "$mutant"
+sed -e 's/True{}: "pass"/True{}: "fail"/' -e 's/False{}: "fail"/False{}: "pass"/' \
+    "$task/check.bend" > "$mutant/check.bend"
+if cmp -s "$task/check.bend" "$mutant/check.bend"; then
+    echo "The verdict mutation did not change the checker" >&2
+    exit 1
+fi
+"$bend" "$mutant/check.bend" -o "$build_dir/inverted-check"
+[[ $("$build_dir/inverted-check" a a) == fail ]]
+[[ $("$build_dir/inverted-check" a b) == pass ]]
+if check_proof "$mutant"; then
+    echo "The task proof accepted inverted verdicts" >&2
+    exit 1
+fi
+
 "$bend" "$task/check.bend" -o "$build_dir/task-generated.c"
 cmp "$task/generated.c" "$build_dir/task-generated.c"
 "$bend" "$task/check.bend" -o "$build_dir/task-check"
 [[ $("$build_dir/task-check" file file cli cli) == pass ]]
 [[ $("$build_dir/task-check" file file cli wrong) == fail ]]
 [[ $("$build_dir/task-check" file wrong cli) == needs_review ]]
+cargo build --locked -p rexy-server --bin rexy-task-checker
+python3 -B scripts/check-task-verdicts.py "$build_dir/task-check" \
+    --wrapper "${CARGO_TARGET_DIR:-target}/debug/rexy-task-checker"
 
 "$bend" "$assertion/check.bend" -o "$build_dir/assertion"
 [[ $("$build_dir/assertion" 1 0) == pass ]]

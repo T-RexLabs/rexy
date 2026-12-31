@@ -161,6 +161,14 @@ Comparison checks the suite, grader, Python version, host, model, permissions an
 
 ## Replay the generated rules
 
+Use `--require-correct` on a fresh replay to make a missed control fail the command.
+The complete result must pass. Every applicable defect must fail, including missing
+requested tests on JustHTML and the misleading explanation on the trend case.
+Only a matching reported Bend verdict counts. Review, a skipped check or repeated
+evidence cannot count as detection. The command keeps the records for diagnosis.
+The optional scripted repair tests feedback separately. For a focused replay
+without all required variants, omit this flag.
+
 Run one replay per admitted CLI plan. This uses a local scripted provider with no account. The commands below assume both selector tasks qualified in a fresh run.
 
 ```sh

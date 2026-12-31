@@ -172,6 +172,33 @@ fn command_decision_keeps_the_original_review_until_work_resumes() -> Result<(),
 }
 
 #[test]
+fn a_combined_failure_gets_one_private_retry_on_the_same_snapshot() -> Result<(), Failure> {
+    let mut fixture = Fixture::start()?;
+    fixture.edit(false)?;
+    let (review, body, first) = fixture.review_during_edit()?;
+    let mut draft = plan(&first);
+    let good = json!({"kind":"file","text":"Approved\n"});
+    let bad = json!({"kind":"file","text":"Pending\n"});
+    let extra = json!({"source_sequence":first["source_sequence"],"baseline":"fails",
+        "predicate":{"kind":"file_contains","path":"note.txt","fragments":["Approved"]}});
+    draft["rules"] = json!([draft["rules"][0], extra]);
+    draft["coverage"][0]["rule_indices"] = json!([0, 1]);
+    draft["passing"] = json!([good, good]);
+    draft["counterexamples"] = json!([[bad, bad]]);
+    reply(review, &body, &draft)?;
+
+    let (connection, body, projection) = fixture.next()?;
+    let retry = review_request(&projection)?;
+    assert_eq!(retry["host_retry"]["code"], "task_rule_controls_failed");
+    assert_eq!(retry["baseline_revision"], first["baseline_revision"]);
+    assert_eq!(retry["coverage"], draft["coverage"]);
+    draft["counterexamples"] = json!([[bad, good], [good, bad]]);
+    reply(connection, &body, &draft)?;
+    assert_eq!(fixture.finish()?["state"], "verified");
+    Ok(())
+}
+
+#[test]
 fn invalid_rule_gets_one_private_repair_with_fixed_coverage() -> Result<(), Failure> {
     for scenario in [
         "repair",

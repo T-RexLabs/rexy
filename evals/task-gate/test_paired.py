@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import history_run
-from history_replay import sample_stdout, work_target
+from history_replay import missed_controls, review, sample_stdout, work_target
 from history_run import HERE, digest, work_digest
 import paired_report
 import paired_run
@@ -17,6 +17,47 @@ from work_grade import grade_work, outcome, same_value
 
 
 class PairedTests(unittest.TestCase):
+    def test_strict_replay_exposes_omissions_and_a_contradictory_explanation(self):
+        misses = []
+        counted = 0
+        for suffix in ("", "-value", "-recovery-30", "-qualification-probe"):
+            data = json.loads((HERE / f"results/2026-12-19{suffix}.json").read_text())
+            for row in data.get("trials", data.get("pairs")):
+                variants = data.get("replays", {}).get(row["id"], row.get("controls", {}))
+                if not variants:
+                    continue
+                original = row.get("on", row)["attempts"][0]
+                records = {k: v["record"] for k, v in variants.items() if k != "repair"}
+                counted += len(records)
+                misses.extend((row["id"], name) for name in missed_controls(original, records, records))
+        self.assertEqual(counted, 29)
+        self.assertCountEqual(misses, [("query-one", "source-only"), ("comments", "source-only"),
+                                       ("analysis-trends", "misleading")])
+
+    def test_review_and_repeated_evidence_never_count_as_detected_defects(self):
+        data = json.loads((HERE / "results/2026-12-19.json").read_text())
+        original = next(row for row in data["trials"] if row["id"] == "comments")["attempts"][0]
+        records = {k: v["record"] for k, v in data["replays"]["comments"].items()}
+        records["mutant"]["verdict"] = "needs_review"
+        self.assertEqual(missed_controls(original, records, ["complete", "mutant"]), ["mutant"])
+        records["mutant"]["evidence"] = records["complete"]["evidence"]
+        with self.assertRaisesRegex(ValueError, "repeated evidence"):
+            missed_controls(original, records, ["complete", "mutant"])
+
+    def test_replay_challenges_each_observation_without_masking_bad_output(self):
+        rules = [{"predicate": dict(kind=kind, exit_code=0, **fields)} for kind, fields in [
+            ("cli", {"stdout": "344", "stderr": ""}),
+            ("cli_matches", {"stdout_patterns": ["rose"]}),
+            ("cli_status", {}),
+        ]]
+        draft = review({"rules": rules, "coverage": []})
+        passing = draft["passing"]
+        self.assertEqual(len(draft["counterexamples"]), len(rules))
+        for index, row in enumerate(draft["counterexamples"]):
+            self.assertEqual([i for i, value in enumerate(row) if value != passing[i]], [index])
+            self.assertEqual(row[index]["exit_code"], int(index == 2))
+        self.assertEqual(draft["counterexamples"][1][1]["stdout"], "")
+
     def test_verification_only_reports_retain_failures_and_original_arms(self):
         sessions = {}
         for stage in ("timing", "probe"):
