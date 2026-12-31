@@ -72,6 +72,17 @@ struct PageLinkChoice: Identifiable {
         }
     }
 
+    /// Health selects the filename inside an existing link. Keep its label and fragment.
+    func replacement(in text: String, range: NSRange, label: String) -> String {
+        if let span = Range(range, in: text), label.hasSuffix(".md"),
+           UUID(uuidString: String(label.dropLast(3))) != nil,
+           text[..<span.lowerBound].hasSuffix("](") || text[..<span.lowerBound].hasSuffix("](./"),
+           text[span.upperBound...].hasPrefix(")") || text[span.upperBound...].hasPrefix("#") {
+            return filename
+        }
+        return markdown(label: label)
+    }
+
     func markdown(label: String) -> String {
         LibraryItem.markdownLink(label: label.isEmpty ? name : label, filename: filename)
     }

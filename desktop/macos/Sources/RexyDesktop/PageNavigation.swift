@@ -136,7 +136,7 @@ struct PagePropertiesEditor: View {
                     .foregroundStyle(FlightDeck.muted)
             }
             Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 8) {
-                if tree != nil {
+                if tree != nil || page.parent != nil {
                     GridRow {
                         Text("Parent").foregroundStyle(FlightDeck.muted)
                         let choices = candidates

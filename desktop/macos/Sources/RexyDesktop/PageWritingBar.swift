@@ -17,7 +17,8 @@ final class PageWritingControls: ObservableObject {
     func insert(_ choice: PageLinkChoice) {
         guard let view, NSMaxRange(target) <= view.string.utf16.count else { return }
         linking = false
-        view.apply(PageEdit(range: target, text: choice.markdown(label: label)))
+        let replacement = choice.replacement(in: view.string, range: target, label: label)
+        view.apply(PageEdit(range: target, text: replacement))
     }
 }
 

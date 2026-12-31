@@ -243,7 +243,7 @@ struct LibraryStore: Sendable {
                 guard let current = entry(item.digest), current.saved == item.saved,
                       current.page == page, current.name == item.name,
                       current.text.utf8.elementsEqual(item.text.utf8) else {
-                    throw ClientError("This document changed. Save a separate copy to keep your edits.")
+                    throw ClientError("This page changed outside the editor. Compare the latest version before saving.")
                 }
                 var updated = item
                 updated.name = name

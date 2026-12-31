@@ -94,6 +94,7 @@ struct PageText: NSViewRepresentable {
     let focus: Bool
     let controls: PageWritingControls
     let links: Bool
+    var focusLink: String?
 
     final class Coordinator: NSObject, NSTextViewDelegate, NSTextStorageDelegate {
         var value: Binding<String>
@@ -155,6 +156,15 @@ struct PageText: NSViewRepresentable {
             DispatchQueue.main.async { [weak view] in
                 guard let view else { return }
                 view.window?.makeFirstResponder(view)
+                if let focusLink {
+                    for match in view.string.matches(of: #/\]\((?:\.\/)?([a-fA-F0-9-]{36}\.md)(?:#[^)]*)?\)/#)
+                        where match.1 == focusLink {
+                        let range = NSRange(match.1.startIndex..<match.1.endIndex, in: view.string)
+                        view.setSelectedRange(range)
+                        view.scrollRangeToVisible(range)
+                        break
+                    }
+                }
             }
         }
         return scroll

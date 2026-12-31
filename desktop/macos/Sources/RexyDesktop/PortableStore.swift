@@ -29,7 +29,7 @@ extension LibraryStore {
         return Set(names.filter { $0.count == 64 && $0.allSatisfy(\.isHexDigit) })
     }
 
-    private func binding(_ key: String, in root: URL) throws -> LibraryItem {
+    func binding(_ key: String, in root: URL) throws -> LibraryItem {
         guard key.count == 64, key.allSatisfy(\.isHexDigit) else { throw ClientError("Invalid source key.") }
         let directory = root.appendingPathComponent(key)
         try Self.checkDirectory(directory)

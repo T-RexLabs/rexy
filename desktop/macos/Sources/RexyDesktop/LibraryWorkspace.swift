@@ -23,6 +23,8 @@ struct LibraryWorkspace: View {
     @State private var loading = true
     @State private var loaded = false
     @State private var incomplete = false
+    @State private var checkingSources = false
+    @State private var focusLink: String?
     @State private var failure: String?
     @State private var revision = UUID()
     @State private var importing = false
@@ -83,7 +85,7 @@ struct LibraryWorkspace: View {
             LibraryEditor(item: editing, draft: PageDraft(editing, page: page),
                           expanded: $expandedProperties, reading: expandedProperties,
                           scope: pageScope(editing), shared: groups.filter { $0.contains(editing) }.count > 1,
-                          store: store, saved: remember, follow: { target in
+                          store: store, focusLink: focusLink, saved: remember, follow: { target in
                 self.editing = nil
                 location.follow(target)
             }) {
@@ -132,6 +134,7 @@ struct LibraryWorkspace: View {
                     LibraryDiscussionPane(discussion: discussion, scope: index.scope(discussion.group),
                                           headerHeight: headerHeight) { item in
                         editing = nil
+                        checkingSources = false
                         if location.adding || location.page == .project || (base != nil && base?.id != discussion.group) {
                             location.visit(.bases, base: discussion.group)
                         }
@@ -146,6 +149,7 @@ struct LibraryWorkspace: View {
             }
             .onChange(of: location.reveal) {
                 editing = nil
+                checkingSources = false
                 if overlay, visible { model.libraryDiscussion?.hidden = true }
             }
         }
@@ -153,14 +157,27 @@ struct LibraryWorkspace: View {
 
     private var workspaceBody: some View {
         VStack(spacing: 0) {
-            header
-            Hairline()
-            HStack(spacing: 0) {
-                if let workspace, !compact, showPages(workspace) {
-                    pages(workspace).frame(width: 248)
-                    Divider()
+            if checkingSources {
+                SourceHealthView(base: base) {
+                    checkingSources = false
+                    revision = UUID()
+                } edit: { issue, item in
+                    checkingSources = false
+                    location.follow(item)
+                    location.documentBase = base?.id
+                    edit(item, properties: issue.kind == .parent || issue.kind == .cycle, link: issue.link)
+                    revision = UUID()
+                }.padding(.leading, inset)
+            } else {
+                header
+                Hairline()
+                HStack(spacing: 0) {
+                    if let workspace, !compact, showPages(workspace) {
+                        pages(workspace).frame(width: 248)
+                        Divider()
+                    }
+                    content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
-                content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
             if let notice, failure == nil, !location.adding, location.document == nil, location.page == .all || base != nil {
                 HStack {
@@ -218,6 +235,7 @@ struct LibraryWorkspace: View {
             if value == nil { editing = nil }
         }
         .onChange(of: location.page) { old, page in
+            checkingSources = false
             if old == .project { revision = UUID() }
             if page == .all && loaded && !discovered && !discovering { discovering = true }
         }
@@ -393,14 +411,10 @@ struct LibraryWorkspace: View {
                              selected: selected, add: {
                                  apply(LibraryChange(action: .add, items: selected, source: nil, groups: groups, destination: base.id))
                              }, backup: { backup(base) }, rename: { naming = base }, remove: { deleting = true })
-                if !location.adding {
-                    let problems = scope.tree.issues
-                    if !problems.isEmpty {
-                        Text(problems.sorted().joined(separator: " · ")).foregroundStyle(FlightDeck.warning)
-                    }
-                }
-                if members.count < base.members.count {
-                    Text("\(base.members.count - members.count) sources unavailable").foregroundStyle(FlightDeck.warning)
+                if !location.adding && (!scope.tree.issues.isEmpty || members.count < base.members.count) {
+                    Button { checkingSources = true } label: {
+                        Label("Some sources need attention · Review", systemImage: "exclamationmark.triangle")
+                    }.buttonStyle(ControlStyle()).foregroundStyle(FlightDeck.warning)
                 }
             }
             search
@@ -437,7 +451,15 @@ struct LibraryWorkspace: View {
             Hairline()
             HStack {
                 Text(rows.count == 1 ? "1 item" : "\(rows.count) items")
-                if incomplete { Text("Some pages or chat items could not be loaded").foregroundStyle(FlightDeck.warning) }
+                if !location.adding {
+                    Button { checkingSources = true } label: {
+                        Label("Source health", systemImage: "heart.text.square")
+                    }.buttonStyle(ControlStyle(size: .compact))
+                }
+                if incomplete && (base == nil || location.adding) {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(FlightDeck.warning)
+                        .help("Some pages or chat items could not be loaded. Check Source health for saved pages.")
+                }
                 Spacer()
                 if location.filters.filter != nil || location.filters.kind != nil || location.filters.project != nil || location.filters.savedOnly
                     || !location.filters.tags.isEmpty || location.filters.status != nil || location.filters.under != nil {
@@ -524,7 +546,8 @@ struct LibraryWorkspace: View {
             .id(item.id + (item.page?.revision ?? ""))
     }
 
-    private func edit(_ item: LibraryItem, properties: Bool = false) {
+    private func edit(_ item: LibraryItem, properties: Bool = false, link: String? = nil) {
+        focusLink = link
         expandedProperties = properties
         editing = item
     }

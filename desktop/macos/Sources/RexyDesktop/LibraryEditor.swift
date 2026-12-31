@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// A single revision protects both the Markdown body and its frontmatter.
-struct PageDraft: Equatable {
+struct PageDraft: Codable, Equatable, Sendable {
     var title: String
     var text: String
     var page: PageProperties
@@ -46,12 +46,17 @@ struct LibraryEditor: View {
     let scope: LibraryScope?
     let shared: Bool
     let store: LibraryStore
+    var focusLink: String?
     let saved: (LibraryItem) -> Void
     let follow: (LibraryItem) -> Void
     let done: () -> Void
     @StateObject private var controls = PageWritingControls()
     @State private var failure: String?
     @State private var discard = false
+    @State private var comparison: PageMerge?
+    @State private var recovering = false
+    @State private var unreadableDraft = false
+    @State private var editorID = UUID()
     @State private var selectionAvailable = false
     @State private var pending: Task<Void, Never>?
     @FocusState private var naming: Bool
@@ -60,6 +65,22 @@ struct LibraryEditor: View {
     private var markdown: Bool { item.kind != .code && item.kind != .diagram }
 
     var body: some View {
+        Group {
+            if let comparison {
+                PageComparison(merge: comparison, tree: scope?.tree, shared: shared,
+                               cancel: { self.comparison = nil }, apply: apply)
+            } else {
+                editor
+            }
+        }
+        .onAppear { restoreDraft() }
+        .onDisappear {
+            pending?.cancel()
+            model.libraryEditing = false
+        }
+    }
+
+    private var editor: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 if let scope, let page = item.page {
@@ -68,7 +89,7 @@ struct LibraryEditor: View {
                 HStack(spacing: 10) {
                     TextField("Title", text: $draft.title).focused($naming)
                         .textFieldStyle(.plain).font(FlightDeck.TypeScale.title)
-                    Text(dirty ? "Unsaved" : "Saved")
+                    Text(dirty || recovering ? "Unsaved" : "Saved")
                         .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
                     if !reading && selectionAvailable {
                         Button("Ask about selection", action: askSelection)
@@ -109,7 +130,8 @@ struct LibraryEditor: View {
                     .id(scope?.group.id)
             } else {
                 PageText(text: $draft.text, size: size, markdown: markdown, focus: !(item.name == "Untitled" && item.text.isEmpty),
-                         controls: controls, links: markdown && scope != nil)
+                         controls: controls, links: markdown && scope != nil, focusLink: focusLink)
+                    .id(editorID)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .onReceive(NotificationCenter.default.publisher(for: NSTextView.didChangeSelectionNotification)) { event in
                         guard let view = controls.view, event.object as? PageTextView === view else { return }
@@ -117,11 +139,21 @@ struct LibraryEditor: View {
                     }
             }
             if let failure {
-                HStack {
-                    Text(failure).foregroundStyle(FlightDeck.warning)
-                    Spacer()
-                    Button("Discard…") { discard = true }
-                    Button("Save a copy") { saveCopy() }.disabled(draft.text.utf8.count > FileSnapshot.textLimit)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(verbatim: failure).foregroundStyle(FlightDeck.warning).textSelection(.enabled)
+                    HStack {
+                        if !unreadableDraft {
+                            Button("Compare latest", action: compare)
+                            Button("Keep draft") {
+                                if keepDraft() { finish() }
+                            }
+                        }
+                        if !unreadableDraft || dirty {
+                            Button("Save a copy") { saveCopy() }.disabled(draft.text.utf8.count > FileSnapshot.textLimit)
+                            Spacer()
+                            Button("Discard…") { discard = true }
+                        }
+                    }
                 }
             }
         }
@@ -129,13 +161,89 @@ struct LibraryEditor: View {
         .background(FlightDeck.field)
         .onAppear { naming = item.name == "Untitled" && item.text.isEmpty }
         .onChange(of: draft) { schedule() }
-        .onDisappear {
-            pending?.cancel()
-            model.libraryEditing = false
-        }
         .alert("Discard unsaved edits?", isPresented: $discard) {
             Button("Cancel", role: .cancel) {}
-            Button("Discard", role: .destructive, action: done)
+            Button("Discard", role: .destructive) {
+                if clearDraft() { finish() }
+            }
+        }
+    }
+
+    private func restoreDraft() {
+        do {
+            guard let record = try store.recovery(item) else { return }
+            item = record.original
+            draft = record.draft
+            editorID = UUID()
+            reading = false
+            recovering = true
+            model.libraryEditing = true
+            failure = "Recovered an unsaved draft. Compare it with the current file."
+        } catch {
+            unreadableDraft = true
+            failure = "Cannot read the local draft. Check Source health before editing."
+        }
+    }
+
+    private func keepDraft() -> Bool {
+        pending?.cancel()
+        do {
+            try store.checkpoint(item, draft: draft)
+            recovering = true
+            return true
+        } catch {
+            failure = "Could not keep this draft. " + error.localizedDescription
+            return false
+        }
+    }
+
+    private func clearDraft() -> Bool {
+        pending?.cancel()
+        guard recovering else { return true }
+        do {
+            try store.clearRecovery(item)
+            recovering = false
+            return true
+        } catch {
+            failure = error.localizedDescription
+            return false
+        }
+    }
+
+    private func finish() {
+        pending?.cancel()
+        model.libraryRevision = UUID()
+        done()
+    }
+
+    private func compare() {
+        pending?.cancel()
+        guard let latest = store.entry(item.digest) else {
+            failure = "The file is missing or unreadable. Keep your draft and check Source health."
+            return
+        }
+        do {
+            comparison = try PageMerge(original: item, draft: draft, latest: latest)
+        } catch { failure = error.localizedDescription }
+    }
+
+    private func apply(_ review: PageMerge) throws {
+        let result = review.result
+        do {
+            let updated = try store.update(review.latest, title: result.title, text: result.text, properties: result.properties)
+            saved(updated)
+            guard clearDraft() else { comparison = nil; return }
+            finish()
+        } catch {
+            guard store.entry(item.digest)?.page?.revision != review.latest.page?.revision else {
+                throw error
+            }
+            // Preserve the reviewed result as the new draft if the file changed during review.
+            item = review.latest
+            draft = result
+            comparison = nil
+            failure = "The file changed again. Compare your result with the latest version."
+            _ = keepDraft()
         }
     }
 
@@ -158,25 +266,40 @@ struct LibraryEditor: View {
 
     private func schedule() {
         pending?.cancel()
-        model.libraryEditing = dirty
-        guard dirty else { failure = nil; return }
+        model.libraryEditing = dirty || recovering
+        guard dirty || recovering else {
+            failure = unreadableDraft ? "Cannot read the local draft. Check Source health before editing." : nil
+            return
+        }
         pending = Task {
             try? await Task.sleep(for: .milliseconds(350))
-            if !Task.isCancelled { _ = save() }
+            guard !Task.isCancelled else { return }
+            if recovering { _ = keepDraft() }
+            else { _ = save() }
         }
     }
 
     private func save() -> Bool {
-        guard dirty else { return true }
+        if unreadableDraft && dirty {
+            failure = "Cannot replace an unreadable draft. Save your changes as a copy."
+            return false
+        }
+        if recovering, store.entry(item.digest)?.page?.revision != item.page?.revision {
+            compare()
+            return false
+        }
+        guard dirty else { return clearDraft() }
         do {
             item = try store.update(item, title: draft.title, text: draft.text, properties: draft.properties)
             if let page = item.page { draft.page = page }
+            guard clearDraft() else { return false }
             failure = nil
             model.libraryEditing = false
             saved(item)
             return true
         } catch {
             failure = error.localizedDescription
+            _ = keepDraft()
             return false
         }
     }
@@ -184,8 +307,9 @@ struct LibraryEditor: View {
     private func saveCopy() {
         pending?.cancel()
         do {
-            saved(try store.save(draft.copy(), image: nil))
-            done()
+            let copy = try store.save(draft.copy(), image: nil)
+            saved(copy)
+            if clearDraft() { finish() }
         } catch { failure = error.localizedDescription }
     }
 }

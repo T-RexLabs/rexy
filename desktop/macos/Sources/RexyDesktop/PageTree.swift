@@ -7,6 +7,7 @@ struct PageTree {
     private var children = [UUID: [UUID]]()
     private var outgoing = [UUID: Set<UUID>]()
     private var incoming = [UUID: Set<UUID>]()
+    private(set) var broken = [UUID: Set<String>]()
     private(set) var issues = Set<String>()
 
     init(_ items: [LibraryItem]) {
@@ -27,6 +28,7 @@ struct PageTree {
             checked.formUnion(path)
             for match in item.text.matches(of: #/\]\((?:\.\/)?([a-fA-F0-9-]{36})\.md(?:#[^)]*)?\)/#) {
                 guard let target = UUID(uuidString: String(match.1)), pages[target] != nil else {
+                    broken[id, default: []].insert(String(match.1) + ".md")
                     issues.insert("Broken page link")
                     continue
                 }

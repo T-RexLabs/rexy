@@ -169,6 +169,10 @@ Use disposable folders, synthetic content and a local page with a stylesheet, a 
 | 177 | Save a reply in Library only and a section beneath a nested page. File code and a Mermaid diagram. Open the saved item and ask in another chat. Edit a copy and add it to another base. Verify the edits survive. |
 | 178 | Append to an explicitly chosen shared page. Check its tags and links, code fences, duplicate protection and unsent drafts. Change the target externally with the picker open and verify the write stops. |
 | 179 | Use matching text in two pages. Send only one excerpt. From the answer open the matching passage, go back, restart and repeat. Move the passage, then remove the page. Verify the warning and original excerpt each time, including an older message without a locator. |
+| 180 | Edit the same Markdown page externally and in Rexy. Change different lines and overlapping properties. Compare, edit the result and save. Change the disk revision during review and verify the second edit survives. |
+| 181 | Keep a failed draft, restart, recover from Source health, then save or discard. Check draft contents do not enter retrieval or backups. Verify that a deleted page does not leave a draft. |
+| 182 | Check a base with a missing page, invalid YAML, missing image, broken relative link and parent cycle. Compare the report with a healthy base. Check that the source names and actions agree with the files. |
+| 183 | Open a broken link in Edit and a missing parent in Properties. Restore the original file from backup. Try a mismatched file and an occupied target first. Recheck after a manual repair and verify the original selection and filter. |
 | 145 | Create a base, import a test file, add an existing item, remove it and add it again. Verify membership, name and available sources after restart. |
 | 146 | Use distinct markers with identical search terms. Ask selected and ask the whole base in separate chats. Compare preview counts, sent sources and answers. Check the previous draft. |
 | 147 | Edit a local note and an imported copy. Undo and redo, navigate away after autosave and inspect the original file. |
