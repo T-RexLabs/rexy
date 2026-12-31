@@ -16,6 +16,7 @@ final class ReadingLocation {
     private(set) var jumpID = UUID()
     var preparedThrough = 0
     var positioned = false
+    var scrolling = false
     // Keep the measured line length across focus changes. The viewport
     // includes scroll bars and padding, the text column excludes both.
     struct SplitSize: Equatable {
@@ -107,7 +108,6 @@ struct ReadingPage: View {
     let operations: [Event]
     @State private var top: Int?
     @State private var copied = false
-    @State private var scrolling = false
     @State private var restoreBlock: Int?
 
     init(location: ReadingLocation, document: ReplyDocument, fonts: FlightDeck.TypeScale.Conversation,
@@ -249,13 +249,20 @@ struct ReadingPage: View {
         .background(FlightDeck.field)
     }
 
-    // Only the unmeasured placeholders observe this cursor. Each pass
-    // starts after the previous one, so slow frames cannot queue up work.
+    // Each batch starts after the previous one. Stop advancing the
+    // preparation cursor while the user is scrolling.
     private func prepare() async {
+        // Yield one refresh interval to the split transition. Task.yield()
+        // alone can schedule the entire first batch before the first paint.
+        if location.preparedThrough == 0 {
+            try? await Task.sleep(for: .milliseconds(16))
+        }
         while location.preparedThrough < document.blocks.count {
             await Task.yield()
             guard !Task.isCancelled else { return }
-            location.preparedThrough += 12
+            // Limit the first batch to one passage worth of blocks while
+            // the workspace is still laying out the split.
+            location.preparedThrough += location.preparedThrough == 0 ? 4 : 12
         }
     }
 
@@ -264,6 +271,7 @@ struct ReadingPage: View {
         let split = expanded ? location.splitSize : nil
         let column = split?.column ?? Self.maxColumn
         let key = min(width, split?.viewport ?? width)
+        @Bindable var location = location
         return ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: fonts.size) {
@@ -273,16 +281,15 @@ struct ReadingPage: View {
                         .equatable()
                         // Cancel offscreen work during gestures. The viewport
                         // can still reveal any passage immediately.
-                        .task(id: scrolling) {
-                            if !scrolling { await prepare() }
+                        .task(id: location.scrolling) {
+                            if !location.scrolling { await prepare() }
                         }
                     if !document.sources.isEmpty {
-                        ReplySources(sources: document.sources, operations: operations)
+                        ReplySources(sources: document.sources, operations: operations).textSelection(.enabled)
                     }
                 }
                 .font(fonts.body)
                 .lineSpacing(fonts.lineSpacing + 1)
-                .textSelection(.enabled)
                 .frame(maxWidth: column, alignment: .leading)
                 .onGeometryChange(for: ReadingLocation.SplitSize.self) {
                     .init(viewport: width, column: $0.size.width)
@@ -300,9 +307,10 @@ struct ReadingPage: View {
             }
             .scrollPosition(id: $top, anchor: .top)
             .measureScrolling(.readerScroll)
-            .trackReading($scrolling)
+            .trackReading($location.scrolling)
             .onDisappear {
                 location.positioned = false
+                location.scrolling = false
                 location.preparedThrough = 0
                 location.splitSize = nil
             }
@@ -319,19 +327,41 @@ struct ReaderPassage<Content: View>: View {
     @ViewBuilder let content: () -> Content
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var visited = false
+    @State private var selectable = false
+    @State private var visible = false
 
     var body: some View {
         let requested = range.contains(target)
-        let keep = visited || requested || voiceOver
+        // Keep a bounded set of prepared passages around the opening
+        // position. Rebuilding tables during the first gesture is expensive.
+        let nearby = abs(range.lowerBound - target) < 48
+        let keep = visited || requested || voiceOver ||
+            (nearby && location.positioned && range.lowerBound < location.preparedThrough)
         let cached = keep ? nil : document.readerHeight(range, width: width)
         // Never rely on an estimate above a requested destination. A change
         // in height there would displace the heading during a gesture.
         if keep || (cached == nil && (range.lowerBound < target || range.lowerBound < location.preparedThrough)) {
+            // Avoid adding and removing native selection views mid-gesture.
+            // Only passages at either end need to observe the scroll phase.
+            let deferSelection = (visible || selectable) && location.scrolling
             content()
+                .environment(\.readerPreview, !selectable && !requested && !voiceOver)
+                .onGeometryChange(for: Bool.self) { proxy in
+                    let frame = proxy.frame(in: .scrollView)
+                    let height = proxy.bounds(of: .scrollView)?.height ?? 0
+                    return frame.maxY > 0 && frame.minY < height
+                } action: { inView in
+                    visible = inView
+                    // A later jump can move the preparation window. Keep
+                    // visited tables, images and diagrams in their state.
+                    if inView { visited = true }
+                }
+                .onChange(of: deferSelection ? nil : visible) { _, value in
+                    if let value { selectable = value }
+                }
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
                     guard size.height > 0, size.width > 0 else { return }
-                    // Preserve interactive state after a visit. Offscreen
-                    // measurement alone should not retain selectable views.
+                    // Preserve the destination when the user jumps again.
                     if requested { visited = true }
                     document.recordReaderHeight(size.height, range: range, width: width)
                     #if DEBUG

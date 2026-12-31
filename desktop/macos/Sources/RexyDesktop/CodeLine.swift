@@ -268,6 +268,21 @@ struct AssistantText: View {
     }
 }
 
+// Keep the table, code and link views intact. Only ordinary text needs
+// to switch between lightweight layout and native selection.
+extension EnvironmentValues {
+    @Entry var readerPreview = false
+}
+
+struct ReaderLabel: View {
+    @Environment(\.readerPreview) private var preview
+    let value: AttributedString
+
+    var body: some View {
+        if preview { Text(value) } else { Text(value).textSelection(.enabled) }
+    }
+}
+
 // A draft keystroke or scroll update must not rebuild completed tables
 // and diagrams. File checks and review availability still update independently.
 struct ReplyBlocks: View, Equatable {
@@ -440,9 +455,10 @@ struct ReplyBlocks: View, Equatable {
     private func paragraph(_ value: String) -> some View {
         let rendered = document.formatted[value] ?? AttributedString(value)
         if rendered.runs.contains(where: { $0.link?.scheme == "rexy-file" }) {
-            ReplyParagraph(rendered: rendered, project: document.project)
+            ReplyParagraph(rendered: rendered, project: document.project).textSelection(.enabled)
         } else if rendered.runs.contains(where: { $0.link != nil }) {
             Text(rendered)
+                .textSelection(.enabled)
                 .tint(FlightDeck.inlineCode)
                 .environment(\.openURL, OpenURLAction { url in
                     if library, url.scheme == "rexy-page", let id = UUID(uuidString: url.lastPathComponent) {
@@ -452,6 +468,8 @@ struct ReplyBlocks: View, Equatable {
                     model.follow(url)
                     return .handled
                 })
+        } else if reader != nil {
+            ReaderLabel(value: rendered)
         } else {
             Text(rendered)
         }

@@ -74,9 +74,11 @@ final class ReadingPerformanceTests: XCTestCase {
     @MainActor
     func testDistantPassageKeepsOnlyGeometryUntilFirstVisit() async throws {
         _ = NSApplication.shared
-        let doc = ReplyDocument(text: "Start\n\nTop\n\nFar", fonts: .init(size: 14), project: nil)
+        let text = (0..<160).map { "Paragraph \($0)" }.joined(separator: "\n\n")
+        let doc = ReplyDocument(text: text, fonts: .init(size: 14), project: nil)
         let location = ReadingLocation(1)
-        location.preparedThrough = 3
+        location.preparedThrough = doc.blocks.count
+        let far = (doc.blocks.count - 1)..<doc.blocks.count
         doc.recordReaderHeight(40, range: 1..<2, width: 540)
         final class Visits { var count = 0; var visible = false }
         let visits = Visits()
@@ -89,7 +91,7 @@ final class ReadingPerformanceTests: XCTestCase {
                         .onDisappear { neighbour.visible = false }
                 }
                 Color.clear.frame(height: 1960)
-                ReaderPassage(range: 2..<3, target: 0, location: location, document: doc, width: 540) {
+                ReaderPassage(range: far, target: 0, location: location, document: doc, width: 540) {
                     Text("Far").frame(height: 180)
                         .onAppear { visits.count += 1; visits.visible = true }
                         .onDisappear { visits.visible = false }
@@ -103,11 +105,12 @@ final class ReadingPerformanceTests: XCTestCase {
         window.orderBack(nil)
         defer { window.orderOut(nil); window.contentView = nil }
         try await Task.sleep(for: .milliseconds(150))
-        XCTAssertEqual(doc.readerHeight(2..<3, width: 540), 180)
+        XCTAssertEqual(doc.readerHeight(far, width: 540), 180)
         XCTAssertFalse(visits.visible)
         XCTAssertFalse(neighbour.visible)
         location.positioned = true
         try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(visits.visible, "Preparation must stop retaining distant content")
         XCTAssertTrue(neighbour.visible, "Cached neighbours must appear even if the user never scrolls")
         func find(_ view: NSView) -> NSScrollView? {
             if let scroll = view as? NSScrollView { return scroll }
@@ -123,6 +126,69 @@ final class ReadingPerformanceTests: XCTestCase {
             XCTAssertEqual(visits.count, 2)
             XCTAssertEqual(scroll.documentView?.frame.height, height)
         }
+    }
+
+    @MainActor
+    func testPreparedPassagesEnableSelectionAtRestWithoutRebuildingContent() async throws {
+        _ = NSApplication.shared
+        final class Selection {
+            var preview: Bool?
+            var appearances = 0
+        }
+        struct Probe: View {
+            @Environment(\.readerPreview) var preview
+            let state: Selection
+            var body: some View {
+                ReaderLabel(value: AttributedString("Selectable text"))
+                    .frame(height: 60)
+                    .onAppear { state.appearances += 1 }
+                    .onChange(of: preview, initial: true) { state.preview = preview }
+            }
+        }
+        let doc = ReplyDocument(text: "Start\n\nNearby\n\nLater", fonts: .init(size: 14), project: nil)
+        let location = ReadingLocation(1)
+        location.positioned = true
+        location.preparedThrough = 3
+        let first = Selection()
+        let next = Selection()
+        let page = ScrollView {
+            VStack(spacing: 0) {
+                ReaderPassage(range: 1..<2, target: 0, location: location, document: doc, width: 540) {
+                    Probe(state: first)
+                }
+                Color.clear.frame(height: 1240)
+                ReaderPassage(range: 2..<3, target: 0, location: location, document: doc, width: 540) {
+                    Probe(state: next)
+                }
+            }
+        }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 500),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: page)
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        func find(_ view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView { return scroll }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        try await Task.sleep(for: .milliseconds(150))
+        let scroll = try XCTUnwrap(find(host))
+        let height = scroll.documentView?.frame.height
+        XCTAssertEqual(first.preview, false)
+        XCTAssertEqual(next.preview, true)
+        location.scrolling = true
+        try await Task.sleep(for: .milliseconds(60))
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 850))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(next.preview, true)
+        location.scrolling = false
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(first.preview, true)
+        XCTAssertEqual(next.preview, false)
+        XCTAssertEqual(next.appearances, 1)
+        XCTAssertEqual(scroll.documentView?.frame.height, height)
     }
 
     @MainActor
