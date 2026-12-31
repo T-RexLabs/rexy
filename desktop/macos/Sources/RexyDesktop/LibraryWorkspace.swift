@@ -350,7 +350,7 @@ struct LibraryWorkspace: View {
         }
         .disabled(model.libraryEditing)
         .buttonStyle(ControlStyle())
-        .padding(.leading, inset + 18).padding(.trailing, 14)
+        .padding(.leading, inset + 18).padding(.trailing, FlightDeck.Control.panelInset)
         .frame(height: headerHeight).background(TitleDragArea())
     }
 

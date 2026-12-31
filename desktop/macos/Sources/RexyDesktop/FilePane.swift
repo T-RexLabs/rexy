@@ -80,8 +80,8 @@ struct FilePane: View {
                     TextPreview(file: file, diff: ["diff", "patch"].contains(file.pathExtension), tabID: tabID)
                         .id(model.tabs.fileRevision)
                 } else if model.root == nil {
-                    ContentUnavailableView("Open a text file", systemImage: "doc.text",
-                        description: Text("Open a project to browse its files."))
+                    EmptyPane(title: "Project files", icon: "doc.text", detail: "Open a project to browse its files.")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
         }

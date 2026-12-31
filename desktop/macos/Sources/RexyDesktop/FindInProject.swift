@@ -41,7 +41,7 @@ struct FindInProject: View {
             Hairline()
             if let issue {
                 Text(issue).font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.warning)
-                    .padding(.top, 10)
+                    .padding(.top, FlightDeck.Spacing.row)
             }
             content
             Hairline()
@@ -90,7 +90,7 @@ struct FindInProject: View {
                 } else if results.partial {
                     Text("No matches in the files searched")
                 } else {
-                    Text("No matching lines")
+                    EmptyPane(title: "No matching lines", icon: "magnifyingglass", detail: "Try a different phrase or check the search options.")
                 }
             }
             .foregroundStyle(FlightDeck.muted)
@@ -103,7 +103,7 @@ struct FindInProject: View {
                             row(hits[index], index: index)
                         }
                     }
-                    .padding(8)
+                    .padding(FlightDeck.Spacing.small)
                 }
                 .onChange(of: selected, initial: true) { reader.scrollTo(selected) }
             }
@@ -112,8 +112,8 @@ struct FindInProject: View {
 
     private func row(_ hit: ProjectSearch.Hit, index: Int) -> some View {
         Button { pending = hit } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: FlightDeck.Spacing.tight) {
+                HStack(spacing: FlightDeck.Spacing.compact) {
                     Text(verbatim: hit.path).lineLimit(1).truncationMode(.middle)
                     Text("L\(hit.line)").foregroundStyle(FlightDeck.muted)
                 }
@@ -123,7 +123,7 @@ struct FindInProject: View {
                     + Text(verbatim: hit.after))
                     .font(FlightDeck.TypeScale.code).lineLimit(1)
             }
-            .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+            .padding(.horizontal, FlightDeck.Spacing.row).frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
             .background(selected == index ? FlightDeck.active : hovered == hit.id ? FlightDeck.panel : .clear,
                         in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
             .contentShape(Rectangle())

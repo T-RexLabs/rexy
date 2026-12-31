@@ -82,13 +82,13 @@ struct QuickOpen: View {
         let items = rows
         let current = selected ?? items.first?.id
         if items.isEmpty {
-            VStack(spacing: 10) {
+            VStack(spacing: FlightDeck.Spacing.row) {
                 if searched != query.lookup {
                     Text("Searching…")
                 } else if index?.entries.isEmpty == true {
-                    Text("No project files")
+                    EmptyPane(title: "No project files", icon: "folder")
                 } else {
-                    Text("No matching files")
+                    EmptyPane(title: "No matching files", icon: "doc.text.magnifyingglass")
                     Button("Find in Project…") { findText(text) }
                         .foregroundStyle(FlightDeck.accent)
                 }
@@ -106,7 +106,7 @@ struct QuickOpen: View {
                             row(entry, status: status, active: current == entry.id)
                         }
                     }
-                    .padding(8)
+                    .padding(FlightDeck.Spacing.small)
                 }
                 .onChange(of: current) { if let current { reader.scrollTo(current) } }
             }
@@ -120,7 +120,7 @@ struct QuickOpen: View {
 
     private func row(_ file: ProjectFileIndex.Entry, status: String, active: Bool) -> some View {
         Button { choose(file) } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: FlightDeck.Spacing.row) {
                 Image(systemName: "doc.text").frame(width: 18)
                     .foregroundStyle(active ? FlightDeck.accent : FlightDeck.muted).accessibilityHidden(true)
                 Text(verbatim: file.name).lineLimit(1).truncationMode(.middle).layoutPriority(1)
@@ -131,7 +131,7 @@ struct QuickOpen: View {
                 Spacer(minLength: 0)
                 Text(status).font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
             }
-            .padding(.horizontal, 12).frame(height: 34)
+            .padding(.horizontal, FlightDeck.Spacing.row).frame(height: 34)
             .background(active ? FlightDeck.active : hovered == file.id ? FlightDeck.panel : .clear,
                         in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
             .contentShape(Rectangle())

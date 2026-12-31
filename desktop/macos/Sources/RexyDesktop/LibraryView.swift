@@ -41,7 +41,7 @@ struct SaveLibraryItem: View {
     }
 
     private var saveBody: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: FlightDeck.Spacing.panel) {
             Label("Save to Library", systemImage: "bookmark").font(FlightDeck.TypeScale.title)
             if !sections.isEmpty {
                 Picker("Save", selection: $section) {
@@ -103,7 +103,7 @@ struct SaveLibraryItem: View {
             }
         }
         .disabled(writing).interactiveDismissDisabled(writing)
-        .padding(22).frame(width: 410).background(FlightDeck.field)
+        .padding(FlightDeck.Spacing.section).frame(width: 410).background(FlightDeck.field)
         .onAppear {
             if item.kind == .reply { sections = LibraryPassages(item.text).sections }
             name = item.name
@@ -179,13 +179,14 @@ struct LibraryView: View {
             } else if loading {
                 ProgressView("Looking for shared files and diagrams…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ContentUnavailableView(items.isEmpty ? "Your Library" : "No matching items", systemImage: "books.vertical",
-                    description: Text(items.isEmpty
+                EmptyPane(title: items.isEmpty ? "Your Library" : "No matching items", icon: "books.vertical",
+                    detail: items.isEmpty
                         ? "Sent images, document excerpts and diagrams appear here. Use the bookmark below a reply to keep a copy."
-                        : "Try another search or clear the filters."))
+                        : "Try another search or clear the filters.")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             Hairline()
-            HStack(spacing: 8) {
+            HStack(spacing: FlightDeck.Spacing.small) {
                 if loading { ProgressView().controlSize(.small) }
                 Text(rows.count == 1 ? "1 item" : "\(rows.count) items")
                 if incomplete { Text("Some items unavailable").foregroundStyle(FlightDeck.warning) }
@@ -198,7 +199,7 @@ struct LibraryView: View {
                 } else {
                     Text("Current connection · Adding to a draft stays local").foregroundStyle(FlightDeck.muted)
                 }
-            }.font(FlightDeck.TypeScale.secondary).padding(.horizontal, 16).frame(height: 46)
+            }.font(FlightDeck.TypeScale.secondary).padding(.horizontal, FlightDeck.Spacing.panel).frame(height: 46)
         }
         .frame(width: min(940, (NSScreen.main?.visibleFrame.width ?? 1060) - 70),
                height: min(620, (NSScreen.main?.visibleFrame.height ?? 760) - 110))
@@ -206,7 +207,7 @@ struct LibraryView: View {
     }
 
     private var filters: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: FlightDeck.Spacing.row) {
             Picker("Items", selection: $savedOnly) {
                 Text("All").tag(false)
                 Text("Saved").tag(true)
@@ -230,18 +231,18 @@ struct LibraryView: View {
             }.iconControl(alphabetical ? "Show recent first" : "Sort by name")
             Button { grid.toggle() } label: { Image(systemName: grid ? "list.bullet" : "square.grid.2x2") }
                 .iconControl(grid ? "List view" : "Grid view")
-        }.padding(.horizontal, 16).padding(.bottom, 12)
+        }.padding(.horizontal, FlightDeck.Spacing.panel).padding(.bottom, FlightDeck.Spacing.row)
     }
 
     private func browser(_ rows: [LibraryItem], current: LibraryItem) -> some View {
         ScrollViewReader { reader in
             ScrollView {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: grid ? 2 : 1), spacing: 4) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: grid ? 2 : 1), spacing: FlightDeck.Spacing.tight) {
                     ForEach(rows) { item in
                         Button { selection = item.id } label: {
-                            HStack(spacing: 10) {
+                            HStack(spacing: FlightDeck.Spacing.row) {
                                 if !grid { Image(systemName: item.kind.symbol).frame(width: 22).foregroundStyle(FlightDeck.muted) }
-                                VStack(alignment: .leading, spacing: 5) {
+                                VStack(alignment: .leading, spacing: FlightDeck.Spacing.compact) {
                                     if grid {
                                         LibraryThumbnail(item: item, origin: origins[item.origin])
                                             .frame(maxWidth: .infinity).frame(height: 80).clipped()
@@ -258,12 +259,12 @@ struct LibraryView: View {
                                 } else if item.saved != nil {
                                     Image(systemName: "bookmark.fill").foregroundStyle(FlightDeck.muted)
                                 }
-                            }.padding(10).contentShape(Rectangle())
+                            }.padding(FlightDeck.Spacing.row).contentShape(Rectangle())
                                 .background(item.id == current.id ? FlightDeck.selection : .clear,
                                             in: RoundedRectangle(cornerRadius: 8))
                         }.buttonStyle(ControlStyle()).id(item.id)
                     }
-                }.padding(8)
+                }.padding(FlightDeck.Spacing.small)
             }.onChange(of: current.id) { reader.scrollTo(current.id) }
         }.frame(width: grid ? 370 : 308)
     }

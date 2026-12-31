@@ -4,7 +4,7 @@ import SwiftUI
 struct ControlStyle: ButtonStyle {
     enum Size {
         case regular, compact
-        var side: CGFloat { self == .regular ? 28 : 24 }
+        var side: CGFloat { self == .regular ? FlightDeck.Control.regular : FlightDeck.Control.compact }
     }
 
     var size: Size = .regular
@@ -43,13 +43,34 @@ extension View {
     }
 }
 
+/// Short guidance for a pane or search result with no content. Keep actions
+/// outside the message so they remain separate keyboard targets.
+struct EmptyPane: View {
+    let title: String
+    let icon: String
+    var detail: String? = nil
+
+    var body: some View {
+        VStack(spacing: FlightDeck.Spacing.small) {
+            Image(systemName: icon).font(FlightDeck.TypeScale.title).accessibilityHidden(true)
+            Text(title).font(FlightDeck.TypeScale.heading).foregroundStyle(FlightDeck.text)
+            if let detail { Text(detail).font(FlightDeck.TypeScale.secondary) }
+        }
+        .foregroundStyle(FlightDeck.muted)
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: 310)
+        .padding(FlightDeck.Spacing.panel)
+    }
+}
+
 /// Keep child actions outside the toggle. The native representation retains
 /// the disclosure triangle role and its expanded state for assistive tools.
 struct SectionDisclosureStyle: DisclosureGroupStyle {
     func makeBody(configuration: Configuration) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Button { configuration.isExpanded.toggle() } label: {
-                HStack(spacing: 6) {
+                HStack(spacing: FlightDeck.Spacing.compact) {
                     Image(systemName: configuration.isExpanded ? "chevron.down" : "chevron.right")
                         .font(FlightDeck.TypeScale.caption.weight(.semibold))
                         .frame(width: 14)
@@ -57,8 +78,8 @@ struct SectionDisclosureStyle: DisclosureGroupStyle {
                     configuration.label.multilineTextAlignment(.leading)
                     Spacer(minLength: 0)
                 }
-                .padding(.horizontal, 3)
-                .padding(.vertical, 4)
+                .padding(.horizontal, FlightDeck.Spacing.tight)
+                .padding(.vertical, FlightDeck.Spacing.tight)
             }
             .buttonStyle(ControlStyle())
             .focusable()

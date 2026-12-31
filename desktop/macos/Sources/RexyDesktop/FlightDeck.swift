@@ -64,12 +64,24 @@ extension FlightDeck {
     }
 
     enum Spacing {
+        static let tight: CGFloat = 4
+        static let small: CGFloat = 8
+        static let section: CGFloat = 24
+        static let major: CGFloat = 32
         static let compact: CGFloat = 6
         static let row: CGFloat = 12
         static let panel: CGFloat = 16
         static let transcript: CGFloat = 20
         static let header: CGFloat = 52
         static let footer: CGFloat = 41
+    }
+
+    enum Control {
+        static let compact: CGFloat = 24
+        static let regular: CGFloat = 28
+        static let row: CGFloat = 32
+        // Center the panel toggle one control width from the pane edge.
+        static let panelInset = regular / 2
     }
 
     static let rule = line.opacity(0.24)

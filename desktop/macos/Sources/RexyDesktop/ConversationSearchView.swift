@@ -42,7 +42,7 @@ struct ConversationSearch: View {
                                 row(result, term: scope.term, selected: result.id == selected?.id)
                             }
                         }
-                        .padding(8)
+                        .padding(FlightDeck.Spacing.small)
                     }
                     .onChange(of: selected?.id) {
                         if let selected { reader.scrollTo(selected.id) }
@@ -88,7 +88,7 @@ struct ConversationSearch: View {
     }
 
     private var filterBar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: FlightDeck.Spacing.small) {
             filterMenu("Project", icon: "folder", value: $filters.project,
                        options: [nil] + model.sortedProjects.map(Optional.some)) {
                 $0.map(projectName) ?? "All projects"
@@ -118,7 +118,7 @@ struct ConversationSearch: View {
             }
         }
         .font(FlightDeck.TypeScale.secondary)
-        .padding(.horizontal, 16).padding(.bottom, 12)
+        .padding(.horizontal, FlightDeck.Spacing.panel).padding(.bottom, FlightDeck.Spacing.row)
     }
 
     private func filterMenu<Value: Equatable>(_ name: String, icon: String, value: Binding<Value>,
@@ -135,14 +135,14 @@ struct ConversationSearch: View {
     }
 
     private func filterLabel(_ title: String, icon: String, active: Bool, menu: Bool = true) -> some View {
-        HStack(spacing: 5) {
+        HStack(spacing: FlightDeck.Spacing.compact) {
             Image(systemName: icon).accessibilityHidden(true)
             Text(verbatim: title).lineLimit(1).truncationMode(.middle)
             if menu {
                 Image(systemName: "chevron.down").font(FlightDeck.TypeScale.caption).accessibilityHidden(true)
             }
         }
-        .padding(.horizontal, 8).frame(height: 26)
+        .padding(.horizontal, FlightDeck.Spacing.small).frame(height: 26)
         .contentShape(Rectangle())
         .foregroundStyle(active ? FlightDeck.accent : FlightDeck.muted)
         .background(active ? FlightDeck.accent.opacity(0.12) : FlightDeck.panel,
@@ -155,11 +155,11 @@ struct ConversationSearch: View {
 
     private func row(_ result: ConversationResult, term: String, selected: Bool) -> some View {
         Button { open(result) } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: FlightDeck.Spacing.row) {
                 Image(systemName: result.pinned ? "pin.fill" : "bubble.left")
                     .foregroundStyle(selected ? FlightDeck.accent : FlightDeck.muted)
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: FlightDeck.Spacing.tight) {
+                    HStack(spacing: FlightDeck.Spacing.small) {
                         highlighted(result.title, term: term)
                             .font(FlightDeck.TypeScale.label).lineLimit(1)
                         if result.hasDraft {
@@ -180,7 +180,7 @@ struct ConversationSearch: View {
                 }
             }
             .foregroundStyle(FlightDeck.muted)
-            .padding(.horizontal, 12).padding(.vertical, 10)
+            .padding(.horizontal, FlightDeck.Spacing.row).padding(.vertical, FlightDeck.Spacing.row)
             .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
             .background(selected ? FlightDeck.active : hovered == result.id ? FlightDeck.panel : .clear,
                         in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
@@ -203,14 +203,14 @@ struct ConversationSearch: View {
     }
 
     private func emptyState(loading: Bool, unavailable: Bool) -> some View {
-        VStack(spacing: 8) {
+        VStack(spacing: FlightDeck.Spacing.small) {
             if loading {
                 Color.clear
             } else if filters.field == .messages && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text("Enter a phrase to search messages")
             } else {
-                Text(unavailable ? "No matches in available conversations" : "No conversations found")
-                    .font(FlightDeck.TypeScale.heading)
+                EmptyPane(title: unavailable ? "No matches in available conversations" : "No conversations found",
+                          icon: "magnifyingglass", detail: "Try a different phrase or clear the filters.")
             }
         }
         .foregroundStyle(FlightDeck.muted)

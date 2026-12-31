@@ -106,7 +106,7 @@ struct CommandPalette: View {
                         navigate: navigate)
             Hairline()
             if rows.isEmpty {
-                Text("No matching commands").foregroundStyle(FlightDeck.muted)
+                EmptyPane(title: "No matching commands", icon: "command", detail: "Try a different command or clear the search.")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollViewReader { reader in
@@ -117,12 +117,12 @@ struct CommandPalette: View {
                                     (index == 0 || rows[index - 1].section != row.section) {
                                     Text(row.section).font(FlightDeck.TypeScale.secondary.weight(.medium))
                                         .foregroundStyle(FlightDeck.muted)
-                                        .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 4)
+                                        .padding(.horizontal, FlightDeck.Spacing.row).padding(.top, FlightDeck.Spacing.small).padding(.bottom, FlightDeck.Spacing.tight)
                                 }
                                 button(row, active: current == row.id).id(row.id)
                             }
                         }
-                        .padding(8)
+                        .padding(FlightDeck.Spacing.small)
                     }
                     .onChange(of: current) {
                         if let current { reader.scrollTo(current) }
@@ -139,7 +139,7 @@ struct CommandPalette: View {
 
     private func button(_ row: PaletteRow, active: Bool) -> some View {
         Button { choose(row.id) } label: {
-            HStack(spacing: 12) {
+            HStack(spacing: FlightDeck.Spacing.row) {
                 Image(systemName: row.info.symbol).frame(width: 18)
                     .foregroundStyle(active ? FlightDeck.accent : FlightDeck.muted)
                     .accessibilityHidden(true)
@@ -152,7 +152,7 @@ struct CommandPalette: View {
                     Text(keys).font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
                 }
             }
-            .padding(.horizontal, 12).frame(height: 34)
+            .padding(.horizontal, FlightDeck.Spacing.row).frame(height: 34)
             .background(active ? FlightDeck.active : hovered == row.id ? FlightDeck.panel : .clear,
                         in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
             .contentShape(Rectangle())

@@ -47,7 +47,7 @@ struct InspectorWorkspace: View {
             }
             .font(FlightDeck.TypeScale.interface)
             .padding(.leading, headerInset + 11)
-            .padding(.trailing, 14)
+            .padding(.trailing, FlightDeck.Control.panelInset)
             .frame(height: headerHeight).background(TitleDragArea())
             Hairline()
             if let picker = model.workspacePicker {
