@@ -117,6 +117,11 @@ fn serve_comparison(
         );
         assert!(!has("workspace.command"));
         assert_eq!(prompt.contains("Code Mode"), has("tools.execute"));
+        assert_eq!(
+            prompt.contains("rexy.each_line"),
+            has("tools.execute") && has("workspace.read")
+        );
+        assert!(!prompt.contains("library.query"));
         if mode == "chat" {
             if let Some(program) = tools.iter().find(|t| t["name"] == "tools.execute") {
                 assert!(!program["description"]

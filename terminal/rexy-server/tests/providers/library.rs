@@ -42,6 +42,14 @@ fn desktop_library_scopes_grants_and_claims_to_one_message() -> Result<(), Failu
         assert_eq!(has("library.query"), access.is_some());
         assert_eq!(has("library.write"), access == Some(true));
         assert!(!has("workspace.read"));
+        let prompt = body["messages"][0]["content"]
+            .as_str()
+            .ok_or("missing prompt")?;
+        assert_eq!(
+            prompt.contains("For library.query"),
+            access.is_some() && has("tools.execute")
+        );
+        assert!(!prompt.contains("rexy.each_line"));
         if cfg!(target_os = "macos") || std::env::var_os("REXY_TEST_LUA_CONFINEMENT").is_some() {
             assert!(has("tools.execute"));
         }

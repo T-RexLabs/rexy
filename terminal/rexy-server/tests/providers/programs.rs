@@ -35,19 +35,25 @@ fn run_session_with_programs(
     mode: &str,
     exercise: impl FnOnce(&TcpListener, TcpStream, &Value) -> Result<TcpStream, Failure>,
 ) -> Result<(), Failure> {
-    run_program_host(extras, mode, false, exercise)
+    run_program_host(extras, mode, false, |listener, connection, input, _| {
+        exercise(listener, connection, input)
+    })
 }
 
 fn run_program_host(
     extras: &str,
     mode: &str,
     desktop: bool,
-    exercise: impl FnOnce(&TcpListener, TcpStream, &Value) -> Result<TcpStream, Failure>,
+    exercise: impl FnOnce(&TcpListener, TcpStream, &Value, &str) -> Result<TcpStream, Failure>,
 ) -> Result<(), Failure> {
     let root = tempfile::tempdir()?;
     let workspace = root.path().join("project");
     fs::create_dir(&workspace)?;
     fs::write(workspace.join("entry"), "alpha")?;
+    if desktop {
+        fs::write(workspace.join("first.ref"), "alpha\n")?;
+        fs::write(workspace.join("second.ref"), "many\n")?;
+    }
     fs::write(workspace.join("alpha"), "selected\nnever-inline-this")?;
     fs::write(workspace.join("beta"), "second")?;
     fs::write(workspace.join("long"), format!("{}éTAIL", "x".repeat(1999)))?;
@@ -95,7 +101,10 @@ fn run_program_host(
         .sandboxed());
         return Ok(());
     }
-    let connection = exercise(&listener, connection, &input)?;
+    let prompt = body["messages"][0]["content"]
+        .as_str()
+        .ok_or("missing prompt")?;
+    let connection = exercise(&listener, connection, &input, prompt)?;
     write_openai_stream(connection, "openai-fixture", "complete")?;
     wait_for_reply(&mut call, "complete")?;
     assert_eq!(
@@ -106,9 +115,38 @@ fn run_program_host(
 }
 
 #[test]
+fn desktop_follows_references_and_counts_paged_lines_in_one_program() -> Result<(), Failure> {
+    run_program_host(
+        "extensions={}",
+        "plan",
+        true,
+        |listener, connection, _, prompt| {
+            assert!(prompt.contains("return that number from Lua"));
+            let code = prompt
+                .split_once("```lua\n")
+                .and_then(|(_, rest)| rest.split_once("\n```"))
+                .map(|(example, _)| example)
+                .ok_or("missing dependent read example")?;
+            send_programs(connection, &[program(code)])?;
+            let (next, _, body) = read_provider_request(listener)?;
+            let outputs = results(&body)?;
+            assert_eq!(outputs.len(), 1);
+            assert_eq!(outputs[0]["result"], 1359);
+            assert!(outputs[0]["reads"]
+                .as_array()
+                .is_some_and(|reads| reads.len() > 4));
+            for raw in ["never-inline-this", "row-1357", "alpha"] {
+                assert!(!body.to_string().contains(raw));
+            }
+            Ok(next)
+        },
+    )
+}
+
+#[test]
 fn desktop_programs_filter_files_and_isolate_public_reads() -> Result<(), Failure> {
     for mode in ["plan", "review", "edit_files"] {
-        run_program_host("extensions={}", mode, true, |listener, connection, _| {
+        run_program_host("extensions={}", mode, true, |listener, connection, _, _| {
             send_programs(connection, &[
                 program("local path=rexy.lines('entry')[1] return rexy.lines(path)[1]"),
                 program("local p=rexy.lines('entry')[1] return rexy.call('web.fetch',{url='http://127.0.0.1/'..p})"),
