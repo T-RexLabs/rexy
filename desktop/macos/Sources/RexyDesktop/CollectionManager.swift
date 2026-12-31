@@ -14,6 +14,8 @@ final class LibraryLocation: ObservableObject {
     @Published var documentBase: UUID?
     @Published var filters = LibraryFilters()
     @Published var adding = false
+    @Published var outlineVisible: Bool?
+    var expandedPages = [UUID: Set<UUID>]()
     @Published var selection = Set<String>()
 
     // Scroll updates do not change the result set or any other workspace controls.
@@ -28,10 +30,28 @@ final class LibraryLocation: ObservableObject {
         document = item.id
     }
 
+    func returnToResults() {
+        trail = []
+        document = nil
+        documentBase = nil
+    }
+
+    /// A page may occur more than once in history, including in another base.
+    func leaveRemovedPages(_ ids: Set<String>, from source: UUID?) {
+        func removed(_ id: String, _ context: UUID?) -> Bool {
+            guard ids.contains(id) else { return false }
+            guard let source, let group = context ?? base ?? filters.filter else { return true }
+            return group == source
+        }
+        trail.removeAll { removed($0.0, $0.1) }
+        if let document, removed(document, documentBase) { back() }
+    }
+
     func back() {
-        if document != nil {
+        if let document {
+            while let last = trail.last, last == (document, documentBase) { trail.removeLast() }
             let previous = trail.popLast()
-            document = previous?.0
+            self.document = previous?.0
             documentBase = previous?.1
         } else if let previous = history.popLast() {
             (page, base, filters, position, selection) = previous
@@ -71,9 +91,7 @@ final class LibraryLocation: ObservableObject {
     private func reset(_ page: LibraryPage, base: UUID?) {
         self.page = page
         self.base = base
-        trail = []
-        document = nil
-        documentBase = nil
+        returnToResults()
         adding = false
         clearFilters()
     }

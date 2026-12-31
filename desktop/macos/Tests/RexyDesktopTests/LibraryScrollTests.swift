@@ -21,8 +21,14 @@ final class LibraryScrollTests: XCTestCase {
         let store = try model.libraryStore()
         var base = KnowledgeCollection(name: "Field guide")
         let count = env["REXY_LIBRARY_LARGE"] == "1" ? 1_000 : 120
+        var root: UUID?
         for index in 0..<count {
-            let item = try store.save(.note("Route \(index)", text: "Trail notes \(index)"), image: nil)
+            var item = try store.save(.note("Route \(index)", text: "Trail notes \(index)"), image: nil)
+            if index == 0 { root = item.page?.id }
+            if index == 1, var page = item.page {
+                page.parent = root
+                item = try store.update(item, title: item.name, text: item.text, properties: page)
+            }
             base.set(item, included: true)
         }
         try store.writeCollections([base])
@@ -38,7 +44,7 @@ final class LibraryScrollTests: XCTestCase {
         window.orderBack(nil)
         defer { window.orderOut(nil); window.contentView = nil; model.tabs.shutDown() }
         func catalog(_ view: NSView) -> NSScrollView? {
-            if let scroll = view as? NSScrollView, scroll.bounds.height > 300 { return scroll }
+            if let scroll = view as? LibraryScrollView, scroll.bounds.height > 300 { return scroll }
             for child in view.subviews {
                 if let found = catalog(child) { return found }
             }
@@ -55,6 +61,17 @@ final class LibraryScrollTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(50))
         }
         let scroll = try XCTUnwrap(catalog(host))
+        // The inline outline yields its width to the catalog in compact windows.
+        let wide = scroll.bounds.width
+        XCTAssertLessThan(wide, 840)
+        window.setContentSize(NSSize(width: 920, height: 800))
+        try await Task.sleep(for: .milliseconds(150))
+        display()
+        XCTAssertGreaterThan(scroll.bounds.width, wide)
+        window.setContentSize(NSSize(width: 1060, height: 800))
+        try await Task.sleep(for: .milliseconds(150))
+        display()
+        XCTAssertEqual(scroll.bounds.width, wide, accuracy: 1)
         let clip = scroll.contentView
         let document = try XCTUnwrap(scroll.documentView)
         XCTAssertGreaterThan(document.frame.height, 2500)

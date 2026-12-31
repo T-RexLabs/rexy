@@ -2,10 +2,11 @@ import Foundation
 
 /// One membership snapshot drives search, breadcrumbs, links and Ask.
 /// A saved copy can belong to several bases. Its chat origin grants no membership.
-struct LibraryScope {
+final class LibraryScope {
     let group: KnowledgeCollection
     let members: [LibraryItem]
     let tree: PageTree
+    lazy var outline = PageOutline(tree)
     let available: Set<String>
 
     init(_ group: KnowledgeCollection, items: [LibraryItem]) {

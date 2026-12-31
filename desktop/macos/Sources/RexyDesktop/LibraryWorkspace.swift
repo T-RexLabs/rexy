@@ -14,6 +14,8 @@ struct LibraryWorkspace: View {
     @State private var origins = [String: SidebarChat]()
     @State private var editing: LibraryItem?
     @State private var properties: LibraryItem?
+    @State private var compact = false
+    @State private var showPagePicker = false
     @State private var change: LibraryChange?
     @State private var notice: String?
     @State private var naming: KnowledgeCollection?
@@ -42,35 +44,78 @@ struct LibraryWorkspace: View {
         return index.scope(groups.first(where: { $0.contains(item) })?.id)
     }
 
+    private var workspace: LibraryScope? {
+        guard !location.adding, location.page != .project else { return nil }
+        if let document { return pageScope(document) }
+        guard let scope, !scope.tree.pages.isEmpty else { return nil }
+        return scope
+    }
+
+    private func showPages(_ context: LibraryScope) -> Bool {
+        location.outlineVisible ?? (document != nil || !context.outline.branches.isEmpty)
+    }
+
+    private func pages(_ context: LibraryScope) -> some View {
+        LibraryPages(scope: context, location: location, current: document?.page?.id, open: { item in
+            showPagePicker = false
+            guard item.id != location.document else { return }
+            editing = nil
+            location.follow(item)
+            location.documentBase = context.group.id
+        }, browse: {
+            showPagePicker = false
+            editing = nil
+            location.returnToResults()
+        }, create: { item in
+            showPagePicker = false
+            manage(.child, [item], context: context.group)
+        }, properties: { item in
+            showPagePicker = false
+            properties = item
+        })
+        .disabled(model.libraryEditing)
+    }
+
+    @ViewBuilder private var content: some View {
+        if let editing, let store = try? model.libraryStore() {
+            LibraryEditor(item: editing, store: store, saved: remember) {
+                self.editing = nil
+                model.libraryEditing = false
+            }
+            .id(editing.id)
+        } else if !loaded && loading {
+            ProgressView().frame(maxHeight: .infinity)
+        } else if location.page == .project {
+            ProjectNotesView(requested: model.requestedNote, reply: model.noteReply)
+                .onDisappear {
+                    model.requestedNote = nil
+                    model.noteReply = nil
+                }
+        } else if let document {
+            detail(document)
+        } else if location.document != nil {
+            if loading || discovering { ProgressView() }
+            else { ContentUnavailableView("Item unavailable", systemImage: "doc.questionmark") }
+        } else if location.page == .bases, location.base == nil {
+            bases
+        } else if location.base != nil && base == nil {
+            if loading { ProgressView() }
+            else { ContentUnavailableView("Knowledge base unavailable", systemImage: "books.vertical") }
+        } else {
+            catalog
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             header
             Hairline()
-            if let editing, let store = try? model.libraryStore() {
-                LibraryEditor(item: editing, store: store, saved: remember) {
-                    self.editing = nil
-                    model.libraryEditing = false
+            HStack(spacing: 0) {
+                if let workspace, !compact, showPages(workspace) {
+                    pages(workspace).frame(width: 248)
+                    Divider()
                 }
-            } else if !loaded && loading {
-                ProgressView().frame(maxHeight: .infinity)
-            } else if location.page == .project {
-                ProjectNotesView(requested: model.requestedNote, reply: model.noteReply)
-                    .onDisappear {
-                        model.requestedNote = nil
-                        model.noteReply = nil
-                    }
-            } else if let document {
-                detail(document)
-            } else if location.document != nil {
-                if loading || discovering { ProgressView() }
-                else { ContentUnavailableView("Item unavailable", systemImage: "doc.questionmark") }
-            } else if location.page == .bases, location.base == nil {
-                bases
-            } else if location.base != nil && base == nil {
-                if loading { ProgressView() }
-                else { ContentUnavailableView("Knowledge base unavailable", systemImage: "books.vertical") }
-            } else {
-                catalog
+                content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
             if let notice, failure == nil, !location.adding, location.document == nil, location.page == .all || base != nil {
                 HStack {
@@ -106,6 +151,10 @@ struct LibraryWorkspace: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .foregroundStyle(FlightDeck.text).background(FlightDeck.background)
         .disabled(importing)
+        .onGeometryChange(for: Bool.self) { $0.size.width < 1020 } action: { value in
+            compact = value
+            showPagePicker = false
+        }
         .sheet(item: $change) { request in
             LibraryChangeEditor(change: request, children: request.remainingChildren(in: index.saved), apply: apply)
         }
@@ -132,7 +181,11 @@ struct LibraryWorkspace: View {
         .sheet(item: $properties) { item in
             if let page = item.page, let context = pageScope(item) {
                 PagePropertiesEditor(item: item, tree: context.tree, page: page) { changes in
-                    remember(try model.libraryStore().update(item, title: item.name, text: item.text, properties: changes))
+                    let updated = try model.libraryStore().update(item, title: item.name, text: item.text, properties: changes)
+                    editing = nil
+                    location.follow(updated)
+                    location.documentBase = context.group.id
+                    remember(updated)
                 }
             }
         }
@@ -170,6 +223,23 @@ struct LibraryWorkspace: View {
                     editing = nil
                     location.back()
                 } label: { Image(systemName: "chevron.left") }.iconControl("Back")
+            }
+            if let workspace {
+                let shown = compact ? showPagePicker : showPages(workspace)
+                Button {
+                    if compact { showPagePicker.toggle() }
+                    else { location.outlineVisible = !shown }
+                } label: {
+                    Label("Pages", systemImage: "list.bullet.indent")
+                        .foregroundStyle(shown ? FlightDeck.accent : FlightDeck.muted)
+                        .padding(.horizontal, 4)
+                }
+                .fixedSize()
+                .accessibilityLabel(shown ? "Hide pages" : "Show pages")
+                .help(shown ? "Hide pages" : "Show pages")
+                .popover(isPresented: $showPagePicker, arrowEdge: .bottom) {
+                    pages(workspace).frame(width: 284, height: 390)
+                }
             }
             let headerBase = displayedBase
             Text(headerBase?.name ?? (location.page == .bases && document == nil ? "Knowledge bases" : "Library"))
@@ -531,8 +601,9 @@ struct LibraryWorkspace: View {
                 location.back()
             } else {
                 location.selection.subtract(request.items.map(\.digest))
-                if [.move, .remove, .delete].contains(request.action), location.document != nil {
-                    location.back()
+                if [.move, .remove, .delete].contains(request.action) {
+                    let source = request.action == .delete ? nil : request.source?.id
+                    location.leaveRemovedPages(Set(request.items.map(\.id)), from: source)
                 }
             }
             guard result.failures.isEmpty else { return }

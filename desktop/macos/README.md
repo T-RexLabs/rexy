@@ -102,6 +102,10 @@ Removing a member or deleting a collection keeps the saved items. Deleting a sav
 
 ### Organize and back up knowledge
 
+Choose **Pages** to show or hide the outline of a knowledge base. In narrow windows it opens over the workspace. Use the up and down arrows to move focus, left and right to close or open a branch, and Return to read a page. Right-click a page to add a subpage or change its properties. A warning marks a missing parent or a cycle. Use **Properties** to choose a new parent.
+
+The outline includes the whole base, even during a search. **Back** retraces your steps. **Back to results** returns directly to your filters, position and checked sources. Browsing pages does not change which sources you ask about.
+
 Open a page from Library or a base. If a page belongs to several bases, use the base picker in the page header when browsing all bases. It determines which links and children you can follow. **Add subpage** creates a child. **Properties** changes the parent, tags, status or description. Choose **No parent** to move a page to the top level. A shared page has one parent across bases. **Filter** combines all selected tags, status and descendants of a parent. **Under** excludes the parent itself.
 
 Use **Copy Markdown link** in the item menu and paste it into another page. Follow the link or use **Backlinks** to return. **Ask → This page** and **Ask → Page and subpages** start a chat with a fixed set of eligible text sources. New children do not join an existing selection automatically. The excerpt limits above still apply.

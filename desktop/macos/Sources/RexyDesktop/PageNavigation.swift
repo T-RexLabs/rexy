@@ -18,18 +18,24 @@ struct PageNavigation: View {
         let links = tree.links(page.id)
         let backlinks = tree.backlinks(page.id)
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                if path.count > 2 {
-                    Menu("…") { destinations(Array(path.dropLast(2))) }.fixedSize().accessibilityLabel("Ancestors")
+            if !path.isEmpty || page.parent != nil {
+                HStack(spacing: 5) {
+                    if path.count > 3 {
+                        Menu("…") { destinations(Array(path.dropLast(3))) }.fixedSize().accessibilityLabel("Ancestors")
+                        Image(systemName: "chevron.right").imageScale(.small)
+                    }
+                    ForEach(path.suffix(3)) { ancestor in
+                        Button(ancestor.name) { follow(ancestor) }.lineLimit(1).help(ancestor.name)
+                        if ancestor.id != path.last?.id { Image(systemName: "chevron.right").imageScale(.small) }
+                    }
+                    if path.isEmpty {
+                        Text("Parent unavailable").foregroundStyle(FlightDeck.warning)
+                    }
                 }
-                ForEach(path.suffix(2)) { ancestor in
-                    Button(ancestor.name) { follow(ancestor) }.lineLimit(1).foregroundStyle(FlightDeck.inlineCode)
-                    Image(systemName: "chevron.right").foregroundStyle(FlightDeck.muted)
-                }
-                if path.isEmpty && page.parent != nil {
-                    Text("Parent unavailable").foregroundStyle(FlightDeck.warning)
-                }
-                Text(verbatim: item.name).font(FlightDeck.TypeScale.title).lineLimit(1).layoutPriority(1)
+                .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.inlineCode)
+            }
+            HStack(spacing: 10) {
+                Text(verbatim: item.name).font(FlightDeck.TypeScale.title).lineLimit(2).help(item.name)
                 Spacer()
                 if item.kind != .image {
                     Button("Edit", action: edit).disabled(selecting)
@@ -96,9 +102,8 @@ struct PagePropertiesEditor: View {
             .map(\.value).sorted { $0.name < $1.name }
     }
 
-    private func parentLabel(_ row: LibraryItem) -> String {
-        guard let id = row.page?.id else { return row.name }
-        guard candidates.filter({ $0.name == row.name }).count > 1 else { return row.name }
+    private func parentLabel(_ row: LibraryItem, repeated: Bool) -> String {
+        guard repeated, let id = row.page?.id else { return row.name }
         let path = tree.ancestors(id).map(\.name) + [row.name]
         return path.joined(separator: " / ") + " · " + id.uuidString.prefix(6)
     }
@@ -107,14 +112,16 @@ struct PagePropertiesEditor: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Page properties").font(FlightDeck.TypeScale.title)
             Text(verbatim: item.name).lineLimit(1)
+            let choices = candidates
+            let names = Dictionary(grouping: choices, by: \.name)
             Form {
                 Picker("Parent", selection: $page.parent) {
                     Text("No parent").tag(UUID?.none)
-                    if let parent = page.parent, !candidates.contains(where: { $0.page?.id == parent }) {
+                    if let parent = page.parent, !choices.contains(where: { $0.page?.id == parent }) {
                         Text("Unavailable parent").tag(Optional(parent))
                     }
-                    ForEach(candidates) { row in
-                        Text(verbatim: parentLabel(row)).tag(row.page?.id)
+                    ForEach(choices) { row in
+                        Text(verbatim: parentLabel(row, repeated: names[row.name]?.count != 1)).tag(row.page?.id)
                     }
                 }
                 TextField("Tags", text: $tags, prompt: Text("Separate tags with commas"))
