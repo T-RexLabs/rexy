@@ -6,6 +6,11 @@ struct ReplyAnchor: Hashable {
     let block: Int
 }
 
+@Observable
+private final class ReaderSize {
+    var value: CGSize?
+}
+
 /// A snapshot of formatting only. File availability, review decisions, loaded
 /// images and the open session remain live in their respective views.
 @MainActor
@@ -30,19 +35,29 @@ final class ReplyDocument {
         case action(DesktopAction)
     }
 
-    private var readerHeights = [Range<Int>: CGSize]()
+    // Only the passage measured offscreen needs to refresh when its
+    // placeholder gets an exact height. Never invalidate the entire reply.
+    private var readerSizes = [Range<Int>: ReaderSize]()
+
+    private func readerSize(_ range: Range<Int>) -> ReaderSize {
+        if let size = readerSizes[range] { return size }
+        let size = ReaderSize()
+        readerSizes[range] = size
+        return size
+    }
 
     func readerHeight(_ range: Range<Int>, width: CGFloat) -> CGFloat? {
-        guard let size = readerHeights[range], size.width == width else { return nil }
+        guard let size = readerSize(range).value, size.width == width else { return nil }
         return size.height
     }
 
     func recordReaderHeight(_ height: CGFloat, range: Range<Int>, width: CGFloat) {
-        readerHeights[range] = CGSize(width: width, height: height)
+        readerSize(range).value = CGSize(width: width, height: height)
     }
 
     private(set) var blocks = [Block]()
     private(set) var headings = [Heading]()
+    var usesLazySections: Bool { blocks.count >= 48 }
     var offersNavigation: Bool { headings.count >= 2 && longReply }
     private(set) var sections = [Range<Int>]()
     let longReply: Bool
@@ -122,6 +137,14 @@ final class ReplyDocument {
             var parts = [Range<Int>]()
             while start < range.upperBound {
                 var end = min(start + 4, range.upperBound)
+                // A table lays out all its cells. Avoid mounting two grids
+                // together or coupling them to a code block during a gesture.
+                for i in start..<end {
+                    if case .table = blocks[i] {
+                        end = i == start ? i + 1 : i
+                        break
+                    }
+                }
                 if let saved, start < saved, saved < end { end = saved }
                 parts.append(start..<end)
                 start = end

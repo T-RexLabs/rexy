@@ -23,6 +23,7 @@ struct ConversationView: View {
     @State private var reading = false
     @State private var geometry = TranscriptGeometry()
     @State private var navigation = ReplyNavigation()
+    @State private var composerHeight: CGFloat = 0
     @State private var contentHeight: CGFloat?
     @AppStorage("desktop.bodySize") private var bodySize = FlightDeck.TypeScale.Conversation.defaultSize
     private var fonts: FlightDeck.TypeScale.Conversation { .init(size: bodySize) }
@@ -46,9 +47,12 @@ struct ConversationView: View {
                 } else {
                     conversation
                 }
-                // Keep the text field and its selection alive while reviewing context.
-                if !retained {
+                // Keep the hidden transcript at the same height without a focusable editor.
+                if retained {
+                    Color.clear.frame(height: composerHeight)
+                } else {
                     ConversationComposer().frame(maxWidth: starting ? 680 : 820)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
                         .task(id: model.attachmentSearch?.id) { model.revealAttachmentMatch() }
                 }
                 if starting && !inLibrary && !model.review.showingDraft { Spacer(minLength: 0) }
@@ -237,7 +241,7 @@ struct ConversationView: View {
                 } action: { frame in
                     let nearBottom = frame.maxY <= viewport.height + 8
                     if atBottom != nearBottom { atBottom = nearBottom }
-                    if contentHeight != frame.height { contentHeight = frame.height }
+                    if following && contentHeight != frame.height { contentHeight = frame.height }
                     let next: Bool
                     if #available(macOS 15, *) {
                         guard reading else { return }

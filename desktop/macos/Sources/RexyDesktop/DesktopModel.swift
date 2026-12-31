@@ -9,6 +9,15 @@ private final class ComposerInput {
     var ranking: [KnowledgeIndex.Ranked]?
 }
 
+// A panel transition or passage jump should refresh only the views that use it.
+@Observable
+private final class WorkspacePresentation {
+    var mode = LayoutMode.chat
+    var target: DesktopModel.MessageLocation?
+    var picker: WorkspacePicker?
+    var composerRequest = UUID()
+}
+
 @MainActor
 final class DesktopModel: ObservableObject {
     @Published private(set) var root: URL?
@@ -126,8 +135,15 @@ final class DesktopModel: ObservableObject {
     @Published var review = ReviewModel()
     @Published var proposing = false
     @Published var tabs = WorkspaceTabs()
-    @Published var layout = LayoutMode.chat
-    @Published var workspacePicker: WorkspacePicker?
+    private let presentation = WorkspacePresentation()
+    var layout: LayoutMode {
+        get { presentation.mode }
+        set { presentation.mode = newValue }
+    }
+    var workspacePicker: WorkspacePicker? {
+        get { presentation.picker }
+        set { presentation.picker = newValue }
+    }
     @Published private(set) var localDraft = false
     @Published var previous: [EarlierChat] = []
     @Published var includePrevious = true
@@ -227,9 +243,15 @@ final class DesktopModel: ObservableObject {
     @Published var renameChat: SidebarChat?
     @Published var renameTitle = ""
     @Published var findRequest = UUID()
-    @Published var messageLocation: MessageLocation?
+    var messageLocation: MessageLocation? {
+        get { presentation.target }
+        set { presentation.target = newValue }
+    }
     @Published var attachmentSearch: (chat: SidebarChat, id: UUID)?
-    @Published var composerRequest = UUID()
+    var composerRequest: UUID {
+        get { presentation.composerRequest }
+        set { presentation.composerRequest = newValue }
+    }
     @Published private(set) var newTurn = UUID()
     @Published var recent: [URL] = [] {
         didSet { historyDefaults.set(recent.map(\.path), forKey: Self.orderKey) }

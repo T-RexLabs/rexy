@@ -39,12 +39,16 @@ struct ReplyTable<Cell: View>: View {
     @State private var sort = ReplySort()
 
     var body: some View {
-        // ViewThatFits otherwise tests the unwrapped width of the longest
-        // cells. Allow seven em per column, plus padding and the sort icon.
-        let readableWidth = CGFloat(rows[0].count) * (bodySize * 7 + 34)
+        // Each row divides the same finite width equally. Avoid measuring
+        // every cell against its peers when a table enters the viewport.
+        let columns = CGFloat(rows[0].count)
+        let readableWidth = columns * (bodySize * 7 + 34)
+        let fullWidth = columns * (245 + 24)
         ViewThatFits(in: .horizontal) {
-            grid.frame(idealWidth: readableWidth)
-            ScrollView(.horizontal) { grid }
+            grid.frame(minWidth: readableWidth, idealWidth: readableWidth, maxWidth: fullWidth)
+            // Some compact tables fit below the wrapping threshold. Size
+            // those columns to their content before allowing overflow.
+            ScrollView(.horizontal) { intrinsicGrid }
         }
         .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
         .clipShape(RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
@@ -52,24 +56,36 @@ struct ReplyTable<Cell: View>: View {
     }
 
     private var grid: some View {
-        Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
-            GridRow {
-                ForEach(rows[0].indices, id: \.self) { column in
-                    header(column)
-                }
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 0) { headers }
+                .background(FlightDeck.panel)
+            ForEach(sort.order(rows), id: \.self) { row in
+                Hairline()
+                HStack(alignment: .top, spacing: 0) { cells(row) }
             }
-            .background(FlightDeck.panel)
+        }
+    }
+
+    private var intrinsicGrid: some View {
+        Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
+            GridRow { headers }.background(FlightDeck.panel)
             ForEach(sort.order(rows), id: \.self) { row in
                 Hairline().gridCellUnsizedAxes(.horizontal)
-                GridRow {
-                    ForEach(rows[row].indices, id: \.self) { column in
-                        cell(rows[row][column])
-                            .frame(maxWidth: 245, alignment: .leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, 12).padding(.vertical, 8)
-                    }
-                }
+                GridRow { cells(row) }
             }
+        }
+    }
+
+    private var headers: some View {
+        ForEach(rows[0].indices, id: \.self) { column in header(column) }
+    }
+
+    private func cells(_ row: Int) -> some View {
+        ForEach(rows[row].indices, id: \.self) { column in
+            cell(rows[row][column])
+                .frame(minWidth: 0, maxWidth: 245, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 12).padding(.vertical, 8)
         }
     }
 
@@ -86,7 +102,7 @@ struct ReplyTable<Cell: View>: View {
                     .font(FlightDeck.TypeScale.caption)
                     .foregroundStyle(active ? FlightDeck.accent : FlightDeck.muted)
             }
-            .frame(maxWidth: 245, alignment: .leading)
+            .frame(minWidth: 0, maxWidth: 245, alignment: .leading)
             .padding(.horizontal, 12).padding(.vertical, 8)
             .contentShape(Rectangle())
         }

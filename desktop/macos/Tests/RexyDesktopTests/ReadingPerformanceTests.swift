@@ -20,6 +20,112 @@ final class ReadingPerformanceTests: XCTestCase {
     }
 
     @MainActor
+    func testTablesMountIndependentlyWithoutLosingHeadingOrJumpTargets() {
+        let text = """
+        ## Start
+
+        Intro
+
+        | Name | Value |
+        | --- | --- |
+        | A | 1 |
+
+        First paragraph
+
+        Second paragraph
+
+        ## End
+        """
+        let doc = ReplyDocument(text: text, fonts: .init(size: 14), project: nil)
+        XCTAssertEqual(doc.passages(startingAt: nil), [0..<2, 2..<3, 3..<5, 5..<6])
+        XCTAssertEqual(doc.passages(startingAt: 4), [0..<2, 2..<3, 3..<4, 4..<5, 5..<6])
+    }
+
+    @MainActor
+    func testWrappingCellsStayAlignedInWideAndScrollingTables() async throws {
+        _ = NSApplication.shared
+        let long = String(repeating: "wide text ", count: 8)
+        let rows = [["One", "Two", "Three"], [long, "A", "B"], ["C", "D", long + "end"]]
+        final class Origins { var x = [String: CGFloat]() }
+        let origins = Origins()
+        let table = ReplyTable(rows: rows, bodySize: 14) { value in
+            Text(verbatim: value).onGeometryChange(for: CGFloat.self) {
+                $0.frame(in: .global).minX
+            } action: { x in origins.x[value] = x }
+        }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.contentView = NSHostingView(rootView: table)
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        for width in [640, 320] {
+            window.setContentSize(NSSize(width: width, height: 480))
+            try await Task.sleep(for: .milliseconds(100))
+            for column in rows[0].indices {
+                let x = try XCTUnwrap(origins.x[rows[1][column]])
+                XCTAssertEqual(x, try XCTUnwrap(origins.x[rows[2][column]]), accuracy: 1)
+            }
+            let step = try XCTUnwrap(origins.x["A"]) - (try XCTUnwrap(origins.x[long]))
+            if width == 640 { XCTAssertEqual(step, 640.0 / 3, accuracy: 1) }
+            else { XCTAssertGreaterThan(step, 320.0 / 3) }
+        }
+    }
+
+    @MainActor
+    func testDistantPassageKeepsOnlyGeometryUntilFirstVisit() async throws {
+        _ = NSApplication.shared
+        let doc = ReplyDocument(text: "Start\n\nTop\n\nFar", fonts: .init(size: 14), project: nil)
+        let location = ReadingLocation(1)
+        location.preparedThrough = 3
+        doc.recordReaderHeight(40, range: 1..<2, width: 540)
+        final class Visits { var count = 0; var visible = false }
+        let visits = Visits()
+        let neighbour = Visits()
+        let page = ScrollView {
+            VStack(spacing: 0) {
+                ReaderPassage(range: 1..<2, target: 0, location: location, document: doc, width: 540) {
+                    Text("Top").frame(height: 40)
+                        .onAppear { neighbour.visible = true }
+                        .onDisappear { neighbour.visible = false }
+                }
+                Color.clear.frame(height: 1960)
+                ReaderPassage(range: 2..<3, target: 0, location: location, document: doc, width: 540) {
+                    Text("Far").frame(height: 180)
+                        .onAppear { visits.count += 1; visits.visible = true }
+                        .onDisappear { visits.visible = false }
+                }
+            }
+        }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 500),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: page)
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(doc.readerHeight(2..<3, width: 540), 180)
+        XCTAssertFalse(visits.visible)
+        XCTAssertFalse(neighbour.visible)
+        location.positioned = true
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(neighbour.visible, "Cached neighbours must appear even if the user never scrolls")
+        func find(_ view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView { return scroll }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        let scroll = try XCTUnwrap(find(host))
+        let height = scroll.documentView?.frame.height
+        for y: CGFloat in [1600, 0, 1600] {
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertTrue(visits.visible)
+            XCTAssertEqual(visits.count, 2)
+            XCTAssertEqual(scroll.documentView?.frame.height, height)
+        }
+    }
+
+    @MainActor
     func testLongReply() async throws {
         let text: String
         if let path = ProcessInfo.processInfo.environment["REXY_READING_FIXTURE"] {
@@ -72,12 +178,13 @@ final class ReadingPerformanceTests: XCTestCase {
             let saved = ReadingLocation(1, block: doc.headings[doc.headings.count / 2].id)
             let reopened = ReadingPage(location: saved, document: doc, fonts: fonts, text: text,
                                        operations: []).environmentObject(model)
-            try await measureView(reopened, name: "reopened", location: saved, doc: doc)
+            try await measureView(reopened, name: "reopened", location: saved, doc: doc, model: model)
         }
     }
 
     @MainActor
-    private func measureView<V: View>(_ root: V, name: String, location: ReadingLocation?, doc: ReplyDocument) async throws {
+    private func measureView<V: View>(_ root: V, name: String, location: ReadingLocation?, doc: ReplyDocument,
+                                      model: DesktopModel? = nil) async throws {
         let size = NSSize(width: 710, height: 800)
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .resizable],
                               backing: .buffered, defer: false)
@@ -115,6 +222,18 @@ final class ReadingPerformanceTests: XCTestCase {
         let earlyJump = clip.bounds.minY
         if let location, doc.headings.count > 3 {
             XCTAssertGreaterThan(earlyJump, 100)
+            if let model {
+                let block = location.block
+                for (mode, width) in [(LayoutMode.workspace, 1150.0), (.split, size.width)] {
+                    model.layout = mode
+                    window.setContentSize(NSSize(width: width, height: size.height))
+                    try await Task.sleep(for: .milliseconds(150))
+                    flush()
+                    XCTAssertEqual(location.block, block)
+                    XCTAssertEqual(content.frame.height, initialHeight, accuracy: 1)
+                    XCTAssertEqual(clip.bounds.minY, earlyJump, accuracy: 1)
+                }
+            }
             location.jump(to: 0)
             try await Task.sleep(for: .milliseconds(150))
             XCTAssertEqual(clip.bounds.minY, 0, accuracy: 1)

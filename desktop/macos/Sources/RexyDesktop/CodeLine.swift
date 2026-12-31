@@ -328,7 +328,7 @@ struct ReplyBlocks: View, Equatable {
             .scrollTargetLayout()
         } else if let navigation, document.longReply, let chat = model.activeChat {
             let spacing = max(10, fonts.size * 0.8)
-            if document.blocks.count >= 48 {
+            if document.usesLazySections {
                 LazyVStack(alignment: .leading, spacing: 0) { sections(navigation, chat, spacing) }
             } else {
                 VStack(alignment: .leading, spacing: 0) { sections(navigation, chat, spacing) }
@@ -347,7 +347,8 @@ struct ReplyBlocks: View, Equatable {
     }
 
     private func sections(_ navigation: ReplyNavigation, _ chat: SidebarChat, _ spacing: CGFloat) -> some View {
-        ForEach(document.sections, id: \.lowerBound) { range in
+        let ranges = document.usesLazySections ? document.passages(startingAt: nil) : document.sections
+        return ForEach(ranges, id: \.lowerBound) { range in
             let anchor = ReplyAnchor(message: sequence, block: range.lowerBound)
             VStack(alignment: .leading, spacing: spacing) {
                 ForEach(range, id: \.self) { i in block(i) }

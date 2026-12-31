@@ -139,7 +139,8 @@ struct ReplyHeaderActions: View {
             let anchor = passage.anchor
             let selected = navigation.selectedBlock(for: passage, target: model.messageLocation)
             if passage.document.offersNavigation {
-                SectionsMenu(document: passage.document, current: selected, compact: width < 440) { block in
+                let heading = passage.document.headings.last { $0.id <= selected }?.id
+                SectionsMenu(document: passage.document, current: heading, compact: width < 440) { block in
                     model.showPassage(anchor.message, section: block)
                 }
                 .fixedSize()

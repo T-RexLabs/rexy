@@ -53,6 +53,8 @@ Filter the collector by `service.name = rexy-desktop`. Keep the build configurat
 | `reading.scroll`, `chat.scroll` | A scroll gesture on macOS 15 or later. Compare display-link callback count, time to the first callback and maximum gap in microseconds, and gaps over 33 ms. These are main-loop callbacks, not a frame-rate measurement. |
 | `ui.main_thread_delay` | Foreground scheduling delay over 32 ms beyond a 50 ms probe interval. Shorter stalls can escape detection. |
 
+On a repeat open, use `reading.geometry` to check when the scroll range is ready. Rexy can reuse measured heights for passages outside the viewport. In that case, `reading.open` can end with `rexy.cancelled=1` when you close the tab without visiting all passages. Exclude cancelled spans from full layout comparisons.
+
 Run one pass without input until the whole page is ready. During scroll gestures on macOS 15 and later, Rexy pauses offscreen layout. The full span includes this wait. Measure scroll responsiveness separately.
 
 Open a long reply, immediately jump to a later section, scroll down and back, expand the reader and restore split view. Compare the first and final layout spans in the same trace. Check concurrent delays and long callback gaps. Verify the heading and scroll position visually. Run again with tracing off to check observer overhead.

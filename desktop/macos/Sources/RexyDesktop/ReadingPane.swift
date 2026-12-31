@@ -15,6 +15,14 @@ final class ReadingLocation {
     var title: String
     private(set) var jumpID = UUID()
     var preparedThrough = 0
+    var positioned = false
+    // Keep the measured line length across focus changes. The viewport
+    // includes scroll bars and padding, the text column excludes both.
+    struct SplitSize: Equatable {
+        let viewport: CGFloat
+        let column: CGFloat
+    }
+    @ObservationIgnored var splitSize: SplitSize?
 
     func jump(to block: Int) {
         self.block = block
@@ -89,6 +97,8 @@ struct ReadingPane: View {
 }
 
 struct ReadingPage: View {
+    private static let outlineWidth: CGFloat = 224
+    private static let maxColumn: CGFloat = 700
     @EnvironmentObject private var model: DesktopModel
     let location: ReadingLocation
     let document: ReplyDocument
@@ -127,7 +137,8 @@ struct ReadingPage: View {
                         outline
                         FlightDeck.rule.frame(width: 1)
                     }
-                    page(width: geometry.size.width)
+                    let width = geometry.size.width - (wide ? Self.outlineWidth + 1 : 0)
+                    page(width: width)
                         .onChange(of: location.jumpID) {
                             if let block = location.block, document.blocks.indices.contains(block) {
                                 restoreBlock = block
@@ -138,6 +149,12 @@ struct ReadingPage: View {
             }
         }
         .background(FlightDeck.background)
+        .task {
+            // Let SwiftUI apply the initial scroll target before deciding
+            // which neighbours to load. Otherwise we also build the top.
+            await Task.yield()
+            if !Task.isCancelled { location.positioned = true }
+        }
         .onAppear {
             location.updateTitle(from: document)
             #if DEBUG
@@ -228,7 +245,7 @@ struct ReadingPage: View {
             .font(FlightDeck.TypeScale.interface)
             .padding(FlightDeck.Spacing.row)
         }
-        .frame(width: 224)
+        .frame(width: Self.outlineWidth)
         .background(FlightDeck.field)
     }
 
@@ -243,12 +260,16 @@ struct ReadingPage: View {
     }
 
     private func page(width: CGFloat) -> some View {
-        ScrollViewReader { proxy in
+        let expanded = model.layout == .workspace
+        let split = expanded ? location.splitSize : nil
+        let column = split?.column ?? Self.maxColumn
+        let key = min(width, split?.viewport ?? width)
+        return ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: fonts.size) {
                     ReplyBlocks(document: document, fonts: fonts, model: model,
                                 sequence: location.sequence, allowReview: false, reading: true,
-                                reader: location, restoreBlock: restoreBlock, readerWidth: width)
+                                reader: location, restoreBlock: restoreBlock, readerWidth: key)
                         .equatable()
                         // Cancel offscreen work during gestures. The viewport
                         // can still reveal any passage immediately.
@@ -262,7 +283,12 @@ struct ReadingPage: View {
                 .font(fonts.body)
                 .lineSpacing(fonts.lineSpacing + 1)
                 .textSelection(.enabled)
-                .frame(maxWidth: 700, alignment: .leading)
+                .frame(maxWidth: column, alignment: .leading)
+                .onGeometryChange(for: ReadingLocation.SplitSize.self) {
+                    .init(viewport: width, column: $0.size.width)
+                } action: { size in
+                    if !expanded && size.column > 0 { location.splitSize = size }
+                }
                 .padding(.horizontal, 24)
                 .padding(.bottom, ReadingPane.pageInset)
                 .frame(maxWidth: .infinity)
@@ -275,7 +301,11 @@ struct ReadingPage: View {
             .scrollPosition(id: $top, anchor: .top)
             .measureScrolling(.readerScroll)
             .trackReading($scrolling)
-            .onDisappear { location.preparedThrough = 0 }
+            .onDisappear {
+                location.positioned = false
+                location.preparedThrough = 0
+                location.splitSize = nil
+            }
         }
     }
 }
@@ -287,31 +317,37 @@ struct ReaderPassage<Content: View>: View {
     let document: ReplyDocument
     let width: CGFloat
     @ViewBuilder let content: () -> Content
-    @State private var mounted = false
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @State private var visited = false
 
     var body: some View {
-        let cached = document.readerHeight(range, width: width)
+        let requested = range.contains(target)
+        let keep = visited || requested || voiceOver
+        let cached = keep ? nil : document.readerHeight(range, width: width)
         // Never rely on an estimate above a requested destination. A change
         // in height there would displace the heading during a gesture.
-        if mounted || range.contains(target) ||
-            (cached == nil && range.lowerBound < target) || range.lowerBound < location.preparedThrough {
+        if keep || (cached == nil && (range.lowerBound < target || range.lowerBound < location.preparedThrough)) {
             content()
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
                     guard size.height > 0, size.width > 0 else { return }
-                    if !mounted { mounted = true }
+                    // Preserve interactive state after a visit. Offscreen
+                    // measurement alone should not retain selectable views.
+                    if requested { visited = true }
                     document.recordReaderHeight(size.height, range: range, width: width)
                     #if DEBUG
                     location.measurement?.laidOut(range, total: document.blocks.count)
                     #endif
                 }
         } else {
+            let positioned = location.positioned
             Color.clear.frame(height: cached ?? CGFloat(range.count) * 92)
                 .onGeometryChange(for: Bool.self) { proxy in
+                    guard positioned else { return false }
                     let frame = proxy.frame(in: .scrollView)
                     let height = proxy.bounds(of: .scrollView)?.height ?? 0
                     return frame.maxY >= -450 && frame.minY <= height + 450
                 } action: { near in
-                    if near { mounted = true }
+                    if near { visited = true }
                 }
                 #if DEBUG
                 .onGeometryChange(for: Bool.self) { $0.size.width > 0 } action: { ready in
