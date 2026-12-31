@@ -15,10 +15,10 @@ struct CodeLine: View {
     }()
 
     var body: some View {
-        Text(colored).textSelection(.enabled)
+        Text(Self.colored(line, tokens: tokens)).textSelection(.enabled)
     }
 
-    private var colored: AttributedString {
+    static func colored(_ line: String, tokens: [Syntax.Token]?) -> AttributedString {
         var result = AttributedString(line)
         guard let tokens, tokens.count <= 1024 else { return result }
         let bytes = line.utf8
@@ -277,6 +277,7 @@ struct ReplyBlocks: View, Equatable {
     let sequence: Int64
     let allowReview: Bool
     var reading = false
+    var readingLimit: Int?
     var library = false
     var openPage: ((UUID) -> Void)? = nil
     var navigation: ReplyNavigation?
@@ -285,13 +286,13 @@ struct ReplyBlocks: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.document === rhs.document && lhs.sequence == rhs.sequence &&
             lhs.model === rhs.model && lhs.allowReview == rhs.allowReview && lhs.reading == rhs.reading && lhs.library == rhs.library &&
-            lhs.navigation === rhs.navigation && lhs.selectedHeading == rhs.selectedHeading
+            lhs.readingLimit == rhs.readingLimit && lhs.navigation === rhs.navigation && lhs.selectedHeading == rhs.selectedHeading
     }
 
     var body: some View {
         if reading {
             VStack(alignment: .leading, spacing: fonts.size) {
-                ForEach(document.blocks.indices, id: \.self) { i in
+                ForEach(document.blocks.indices.prefix(readingLimit ?? document.blocks.count), id: \.self) { i in
                     // Include the leading space in block zero so Top and
                     // restoration reach the same edge as a manual scroll.
                     block(i).frame(maxWidth: .infinity, alignment: .leading)
@@ -511,6 +512,20 @@ struct FencedCode: View {
         return lines
     }
 
+    static let linesPerPart = 64
+
+    // Keep the original line indices for the highlighter. Limit the size
+    // of each selectable text layout when a reply contains an entire file.
+    static func rendered(_ lines: ArraySlice<String>, syntax: Syntax?) -> AttributedString {
+        guard let syntax else { return AttributedString(lines.joined(separator: "\n")) }
+        var result = AttributedString()
+        for index in lines.indices {
+            if index != lines.startIndex { result.append(AttributedString("\n")) }
+            result.append(CodeLine.colored(lines[index], tokens: syntax.lines[index]))
+        }
+        return result
+    }
+
     var body: some View {
         let ext = ["javascript": "js", "typescript": "ts", "python": "py",
                    "rust": "rs", "shell": "sh"][language] ?? language
@@ -525,8 +540,11 @@ struct FencedCode: View {
                 .font(FlightDeck.TypeScale.caption).foregroundStyle(FlightDeck.muted)
                 Divider()
             }
-            ForEach(lines.indices, id: \.self) { i in
-                CodeLine(line: lines[i], tokens: syntax?.lines[i])
+            ForEach(Array(stride(from: 0, to: lines.count, by: Self.linesPerPart)), id: \.self) { start in
+                Text(Self.rendered(lines[start...].prefix(Self.linesPerPart), syntax: syntax))
+                    .lineSpacing(4)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(10)

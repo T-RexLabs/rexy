@@ -83,7 +83,7 @@ struct ReadingPane: View {
     }
 }
 
-private struct ReadingPage: View {
+struct ReadingPage: View {
     @EnvironmentObject private var model: DesktopModel
     let location: ReadingLocation
     let document: ReplyDocument
@@ -92,7 +92,20 @@ private struct ReadingPage: View {
     let operations: [Event]
     @State private var top: Int?
     @State private var copied = false
-    @State private var restored = false
+    @State private var restoredJump: UUID?
+    @State private var loaded: Int?
+
+    // Keep an exact layout above the requested passage. Lazy estimates change
+    // substantially as tables and code scroll into view, moving saved targets.
+    private func initialCount(around block: Int?) -> Int {
+        let total = document.blocks.count
+        let start = block.flatMap { document.blocks.indices.contains($0) ? $0 : nil } ?? 0
+        return total <= 24 ? total : start + min(12, total - start)
+    }
+
+    private var count: Int {
+        min(loaded ?? initialCount(around: location.block), document.blocks.count)
+    }
 
     private var current: Int? {
         document.headings.last { $0.id <= (top ?? 0) }?.id
@@ -110,17 +123,8 @@ private struct ReadingPage: View {
                         FlightDeck.rule.frame(width: 1)
                     }
                     ScrollViewReader { reader in
-                        page.task(id: location.jumpID) {
-                            // Cross-project replay can mount the pane before it has a viewport.
-                            // Ignore the initial top block until the saved target has been laid out.
-                            let saved = location.block
-                            await Task.yield()
-                            guard !Task.isCancelled else { return }
-                            if let saved, document.blocks.indices.contains(saved) {
-                                top = saved
-                                reader.scrollTo(saved, anchor: .top)
-                            }
-                            restored = true
+                        page(viewport: geometry.size.height).task(id: location.jumpID) {
+                            await displayPassage(using: reader)
                         }
                     }
                 }
@@ -130,10 +134,37 @@ private struct ReadingPage: View {
         .onAppear { location.updateTitle(from: document) }
     }
 
+    private func displayPassage(using reader: ScrollViewProxy) async {
+        let saved = location.block
+        let request = location.jumpID
+        loaded = max(count, initialCount(around: saved))
+        // Cross-project replay can mount the pane before it has a viewport.
+        await Task.yield()
+        guard !Task.isCancelled else { return }
+        if let saved, document.blocks.indices.contains(saved) {
+            top = saved
+            reader.scrollTo(saved, anchor: .top)
+        }
+        restoredJump = request
+
+        // Append below the viewport between frames. Bound the number of
+        // layout passes even for very large replies. A new jump cancels this one.
+        let total = document.blocks.count
+        let batch = max(16, (total + 11) / 12)
+        while count < total {
+            do {
+                try await Task.sleep(for: .milliseconds(16))
+            } catch {
+                return
+            }
+            loaded = min(count + batch, total)
+        }
+    }
+
     private func toolbar(wide: Bool) -> some View {
         HStack(spacing: 16) {
             if !wide && document.headings.count > 1 {
-                let menu = SectionsMenu(document: document, current: current, showsTitle: true) { top = $0 }
+                let menu = SectionsMenu(document: document, current: current, showsTitle: true, jump: jump)
                 ViewThatFits(in: .horizontal) {
                     menu.fixedSize()
                     menu
@@ -170,16 +201,24 @@ private struct ReadingPage: View {
         .background(FlightDeck.field)
     }
 
+    private func jump(_ id: Int) {
+        if id >= count {
+            location.jump(to: id)
+        } else {
+            top = id
+        }
+    }
+
     private var outline: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 4) {
-                Button("Sections") { top = 0 }
+                Button("Sections") { jump(0) }
                     .font(FlightDeck.TypeScale.label)
                     .padding(8)
                     .help("Back to top")
                 ForEach(document.headings) { heading in
                     let selected = current == heading.id
-                    Button { top = heading.id } label: {
+                    Button { jump(heading.id) } label: {
                         Text(verbatim: heading.label)
                             .padding(.leading, heading.nested ? 12 : 0)
                             .multilineTextAlignment(.leading)
@@ -202,13 +241,13 @@ private struct ReadingPage: View {
         .background(FlightDeck.field)
     }
 
-    private var page: some View {
+    private func page(viewport: CGFloat) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: fonts.size) {
                 ReplyBlocks(document: document, fonts: fonts, model: model,
-                            sequence: location.sequence, allowReview: false, reading: true)
+                            sequence: location.sequence, allowReview: false, reading: true, readingLimit: count)
                     .equatable()
-                if !document.sources.isEmpty {
+                if count == document.blocks.count && !document.sources.isEmpty {
                     ReplySources(sources: document.sources, operations: operations)
                 }
             }
@@ -217,12 +256,14 @@ private struct ReadingPage: View {
             .textSelection(.enabled)
             .frame(maxWidth: 700, alignment: .leading)
             .padding(.horizontal, 24)
-            .padding(.bottom, ReadingPane.pageInset)
+            // Allow even the last loaded block to align at the top. Otherwise
+            // AppKit clamps early section jumps to the temporary end of the page.
+            .padding(.bottom, count < document.blocks.count ? viewport : ReadingPane.pageInset)
             .frame(maxWidth: .infinity)
         }
         .scrollPosition(id: $top, anchor: .top)
         .onChange(of: top) {
-            if restored, let top { location.block = top }
+            if restoredJump == location.jumpID, let top { location.block = top }
         }
     }
 }

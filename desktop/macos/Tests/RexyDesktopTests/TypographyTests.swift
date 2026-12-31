@@ -1,5 +1,6 @@
 import SwiftUI
 import XCTest
+@testable import RexyClient
 @testable import RexyDesktop
 
 final class TypographyTests: XCTestCase {
@@ -79,6 +80,21 @@ final class TypographyTests: XCTestCase {
         XCTAssertEqual(FencedCode.displayLines("a\n\n"), ["a", ""])
         XCTAssertEqual(FencedCode.displayLines("a"), ["a"])
         XCTAssertTrue(FencedCode.displayLines("").isEmpty)
+    }
+
+    @MainActor
+    func testCodeKeepsHighlightOffsetsAndBlankLinesAcrossParts() throws {
+        let prefix = String(repeating: "line\n", count: FencedCode.linesPerPart)
+        let code = prefix + "let x = 1\n\n  café\n"
+        let lines = FencedCode.displayLines(code)
+        let start = prefix.utf8.count
+        let tokens = Data("\(start) \(start + 3) keyword\n".utf8)
+        let syntax = try XCTUnwrap(Syntax(code, output: tokens))
+        let part = lines.dropFirst(FencedCode.linesPerPart)
+        let colored = FencedCode.rendered(part, syntax: syntax)
+        XCTAssertEqual(String(colored.characters), "let x = 1\n\n  café")
+        XCTAssertEqual(colored.runs.first?.foregroundColor, FlightDeck.accent)
+        XCTAssertEqual(String(colored.characters), String(FencedCode.rendered(part, syntax: nil).characters))
     }
 
     @MainActor

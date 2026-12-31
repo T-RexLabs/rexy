@@ -12,6 +12,7 @@ struct ConversationView: View {
     let headerHeight: CGFloat
     let headerInset: CGFloat
     var inLibrary = false
+    var retained = false
     @EnvironmentObject private var model: DesktopModel
 
     @Environment(\.controlActiveState) private var windowState
@@ -46,13 +47,15 @@ struct ConversationView: View {
                     conversation
                 }
                 // Keep the text field and its selection alive while reviewing context.
-                ConversationComposer().frame(maxWidth: starting ? 680 : 820)
-                    .task(id: model.attachmentSearch?.id) { model.revealAttachmentMatch() }
+                if !retained {
+                    ConversationComposer().frame(maxWidth: starting ? 680 : 820)
+                        .task(id: model.attachmentSearch?.id) { model.revealAttachmentMatch() }
+                }
                 if starting && !inLibrary && !model.review.showingDraft { Spacer(minLength: 0) }
             }
         }
         .background(FlightDeck.background)
-        .disabled(model.connecting)
+        .disabled(model.connecting || retained)
         .overlay(alignment: .top) {
             if model.connecting && model.sessionID != nil {
                 ProgressView().progressViewStyle(.linear).accessibilityLabel("Connecting")
@@ -252,8 +255,8 @@ struct ConversationView: View {
                 }
             }
             .trackReading($reading)
-            .onChange(of: following && windowState == .key ? model.activeChat : nil, initial: true) {
-                model.readReplies(in: following && windowState == .key ? model.activeChat : nil)
+            .onChange(of: !retained && following && windowState == .key ? model.activeChat : nil, initial: true) { _, visibleChat in
+                model.readReplies(in: visibleChat)
             }
             .onDisappear { model.readReplies(in: nil) }
             .onChange(of: reading) {

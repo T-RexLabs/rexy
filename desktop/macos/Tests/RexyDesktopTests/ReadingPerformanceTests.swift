@@ -1,0 +1,120 @@
+import SwiftUI
+import XCTest
+@testable import RexyDesktop
+
+final class ReadingPerformanceTests: XCTestCase {
+    @MainActor
+    func testLongReply() async throws {
+        let text: String
+        if let path = ProcessInfo.processInfo.environment["REXY_READING_FIXTURE"] {
+            text = try String(contentsOfFile: path, encoding: .utf8)
+        } else {
+            text = (1...16).map { index in
+                """
+                ## Section \(index)
+
+                The example below belongs to **section \(index)**.
+
+                ```swift
+                let value = \(index)
+                print(value)
+                ```
+
+                Use the value in the next step.
+
+                Check the result before continuing.
+                """
+            }.joined(separator: "\n\n")
+        }
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = DesktopModel(historyDefaults: defaults)
+        let fonts = FlightDeck.TypeScale.Conversation(size: 14)
+        let start = CACurrentMediaTime()
+        let doc = model.replyCache.document(text, fonts: fonts, project: nil)
+        print("READER blocks=\(doc.blocks.count) headings=\(doc.headings.count) parse=\((CACurrentMediaTime()-start)*1000)")
+        let location = ReadingLocation(1)
+        let chat = ScrollView {
+            VStack(alignment: .leading) {
+                AssistantText(text: text, fonts: fonts, sequence: 1)
+            }.font(fonts.body).textSelection(.enabled).padding(20)
+        }.environmentObject(model)
+        let page = ReadingPage(location: location, document: doc, fonts: fonts, text: text,
+                               operations: []).environmentObject(model)
+        try await measureView(chat, name: "chat", location: nil, doc: doc)
+        try await measureView(page, name: "reading", location: location, doc: doc)
+    }
+
+    @MainActor
+    private func measureView<V: View>(_ root: V, name: String, location: ReadingLocation?, doc: ReplyDocument) async throws {
+        let size = NSSize(width: 710, height: 800)
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .resizable],
+                              backing: .buffered, defer: false)
+        let start = CACurrentMediaTime()
+        let host = NSHostingView(rootView: root)
+        window.contentView = host
+        window.setContentSize(size)
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        func flush() {
+            window.layoutIfNeeded()
+            window.displayIfNeeded()
+            CATransaction.flush()
+        }
+        flush()
+        let initial = (CACurrentMediaTime() - start) * 1000
+        // Request a section beyond the first batch before the page finishes loading.
+        if let location, doc.headings.count > 3 {
+            location.jump(to: doc.headings[doc.headings.count / 2].id)
+        }
+        try await Task.sleep(for: .milliseconds(650))
+        func find(_ view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView, scroll.bounds.height > 300, scroll.bounds.width > 330 { return scroll }
+            for child in view.subviews {
+                if let result = find(child) { return result }
+            }
+            return nil
+        }
+        let scroll = try XCTUnwrap(find(host))
+        let clip = scroll.contentView
+        let content = try XCTUnwrap(scroll.documentView)
+        let initialHeight = content.frame.height
+        print("READER \(name) initial=\(initial) height=\(initialHeight) viewport=\(clip.bounds.size)")
+        XCTAssertGreaterThan(initialHeight, 3000)
+        let earlyJump = clip.bounds.minY
+        if let location, doc.headings.count > 3 {
+            XCTAssertGreaterThan(earlyJump, 100)
+            location.jump(to: 0)
+            try await Task.sleep(for: .milliseconds(150))
+            XCTAssertEqual(clip.bounds.minY, 0, accuracy: 1)
+        }
+        var samples = [Double]()
+        var drift: CGFloat = 0
+        for step in 0...80 {
+            let target = (content.frame.height - clip.bounds.height) * CGFloat(40 - abs(40 - step)) / 40
+            let before = CACurrentMediaTime()
+            clip.scroll(to: NSPoint(x: 0, y: target))
+            scroll.reflectScrolledClipView(clip)
+            flush()
+            await Task.yield()
+            flush()
+            samples.append((CACurrentMediaTime() - before) * 1000)
+            drift = max(drift, abs(clip.bounds.minY - target))
+            try await Task.sleep(for: .milliseconds(4))
+        }
+        samples.sort()
+        print("READER \(name) median=\(samples[40]) p95=\(samples[76]) max=\(samples[80]) drift=\(drift) height=\(content.frame.height)")
+        XCTAssertEqual(content.frame.height, initialHeight, accuracy: 1)
+        XCTAssertLessThanOrEqual(drift, 1)
+        if let location, doc.headings.count > 3 {
+            location.jump(to: doc.headings[doc.headings.count / 2].id)
+            try await Task.sleep(for: .milliseconds(250))
+            XCTAssertEqual(clip.bounds.minY, earlyJump, accuracy: 1)
+            location.jump(to: 0)
+            try await Task.sleep(for: .milliseconds(250))
+            XCTAssertEqual(clip.bounds.minY, 0, accuracy: 1)
+        }
+    }
+}

@@ -114,14 +114,18 @@ struct WorkspaceWindow: View {
     @State private var chatWidth: CGFloat?
     @State private var archive = false
     @State private var sidebarReveal = UUID()
+    @State private var splitReader: UUID?
     @State private var focusAfterTerminalReview = false
     @State private var searchDestination: SearchSheet.Destination?
 
     var body: some View {
         GeometryReader { proxy in
             let showsSidebar = model.showsSidebar
-            let columns = WorkspaceColumns(width: proxy.size.width, showsSidebar: showsSidebar,
-                                           split: !model.showingLibrary && model.layout == .split, sidebarWidth: sidebarWidth,
+            // Keep the already visible transcript at its split width while expanding a reader.
+            // Never mount an invisible chat on launch or for a different tab.
+            let keepTranscript = !model.showingLibrary && model.layout == .workspace && splitReader == model.tabs.active.id
+            let columns = WorkspaceColumns(width: proxy.size.width, showsSidebar: showsSidebar || (keepTranscript && model.sidebarVisible),
+                                           split: !model.showingLibrary && (model.layout == .split || keepTranscript), sidebarWidth: sidebarWidth,
                                            chatWidth: chatWidth)
             HStack(spacing: 0) {
                 if showsSidebar {
@@ -133,9 +137,22 @@ struct WorkspaceWindow: View {
                     LibraryWorkspace(location: model.libraryLocation, headerHeight: headerHeight,
                                      inset: showsSidebar ? 0 : windowInset)
                         .id(model.connectionKey)
-                } else if model.layout != .workspace {
-                    ConversationView(headerHeight: headerHeight, headerInset: showsSidebar ? 0 : windowInset)
+                } else if model.layout != .workspace || keepTranscript {
+                    ConversationView(headerHeight: headerHeight, headerInset: showsSidebar ? 0 : windowInset,
+                                     retained: keepTranscript)
                         .frame(width: columns.chat)
+                        .frame(width: keepTranscript ? 0 : nil)
+                        .opacity(keepTranscript ? 0 : 1)
+                        .allowsHitTesting(!keepTranscript)
+                        .accessibilityHidden(keepTranscript)
+                        .onChange(of: model.tabs.active.id, initial: true) {
+                            if case .reading = model.tabs.active.content {
+                                splitReader = model.tabs.active.id
+                            } else {
+                                splitReader = nil
+                            }
+                        }
+                        .onDisappear { splitReader = nil }
                     if model.layout == .split {
                         WorkspaceDivider(name: "Conversation width", width: columns.chat, range: columns.chatRange,
                                          preference: $chatWidth)
