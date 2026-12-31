@@ -290,7 +290,7 @@ struct ProjectNotesView: View {
             HStack {
                 Text(verbatim: note.path).font(FlightDeck.TypeScale.heading).lineLimit(1).truncationMode(.middle)
                 Spacer()
-                if let chat = destination, !revision.isEmpty {
+                if let chat = destination, !revision.isEmpty, model.libraryDiscussion == nil {
                     let source = ConnectedNote(name: alias, path: note.path, revision: revision)
                     let enabled = model.knowledge.notes.contains(source)
                     Toggle("Match whole note", isOn: Binding(get: { enabled }, set: {

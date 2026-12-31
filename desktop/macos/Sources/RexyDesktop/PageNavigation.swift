@@ -33,9 +33,9 @@ struct PageNavigation: View {
         let single = tree.sources(page.id, descendants: false)
         let branch = tree.sources(page.id, descendants: true)
         return Menu("Ask") {
-            Button("This page") { model.askKnowledgeBase(base, sources: single) }.disabled(single.isEmpty)
+            Button("This page") { model.askKnowledgeBase(base, sources: single, page: item.name) }.disabled(single.isEmpty)
             if branch != single {
-                Button("Page and subpages (\(branch.count))") { model.askKnowledgeBase(base, sources: branch) }
+                Button("Page and subpages (\(branch.count))") { model.askKnowledgeBase(base, sources: branch, page: item.name) }
             }
         }.fixedSize().disabled(model.activeChat == nil || model.busy || model.localDraft || model.disconnected || branch.isEmpty)
     }

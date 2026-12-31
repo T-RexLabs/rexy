@@ -180,6 +180,12 @@ final class DesktopModel: ObservableObject {
     var searchFocus: SearchFocus?
     var libraryFocus: SearchFocus?
     @Published var showingLibrary = false
+    // A reply may open a workspace tab. Reopening Library in the same chat restores its panel.
+    @Published private var discussion: LibraryDiscussion?
+    var libraryDiscussion: LibraryDiscussion? {
+        get { showingLibrary ? discussion : nil }
+        set { discussion = newValue }
+    }
     @Published var pickingLibrary = false
     @Published var libraryEditing = false
     var libraryLocation = LibraryLocation()
@@ -395,6 +401,13 @@ final class DesktopModel: ObservableObject {
     }
 
     func revealWorkspace() {
+        if libraryDiscussion != nil {
+            guard !libraryEditing else {
+                error = "Finish saving the page before opening a workspace tab."
+                return
+            }
+            showingLibrary = false
+        }
         if workspacePicker != nil { workspacePicker = nil }
         if layout == .chat { layout = .split }
     }
@@ -942,9 +955,9 @@ final class DesktopModel: ObservableObject {
                                   suggestActions: suggestActions, pending: pending, includePrevious: includePrevious)
     }
 
-    func select(_ id: String, showReview: Bool = false) {
+    func select(_ id: String, showReview: Bool = false, library: LibrarySwitch? = nil) {
         guard !libraryEditing else { return }
-        showingLibrary = false
+        if library == nil { showingLibrary = false }
         if disconnected {
             reconnect(to: id)
             return
@@ -965,13 +978,14 @@ final class DesktopModel: ObservableObject {
                 saveTabs()
                 keepDraft()
                 leaveChat()
-                activate(initial, on: workspace)
+                // Keep the old pane intact if opening fails. Never reopen Library after a user exit.
+                activate(initial, on: workspace, library: library)
                 if showReview { showEdits() }
             } catch { self.error = error.localizedDescription }
         }
     }
 
-    private func activate(_ initial: Initial, on server: Workspace) {
+    private func activate(_ initial: Initial, on server: Workspace, library: LibrarySwitch? = nil) {
         waiting = []
         queueVersion = UUID()
         cancelModelRefresh()
@@ -979,7 +993,15 @@ final class DesktopModel: ObservableObject {
         workspacePicker = nil
         fileImport = nil
         if messageLocation?.session != id || messageLocation?.project != root?.path { messageLocation = nil }
-        showingLibrary = false
+        switch library {
+        case .ask(let next, _):
+            next.configure(in: historyDefaults, key: knowledgeKey(next.chat))
+            discussion = next
+        case .close: discussion = nil
+        case nil:
+            discussion = nil
+            showingLibrary = false
+        }
         sessionID = nil
         sessions = initial.sessions
         catalog = initial.catalog
@@ -1003,7 +1025,11 @@ final class DesktopModel: ObservableObject {
         suggestActions = content?.suggestActions ?? false
         pending = saved?.pending
         draft = content?.text ?? ""
-        annotations = content?.annotations ?? []
+        if case .ask(_, let attachment?) = library {
+            annotations = [attachment]
+        } else {
+            annotations = content?.annotations ?? []
+        }
         tabs.appWindow.stop()
         tabs = saved?.tabs ?? WorkspaceTabs()
         if saved == nil, let root { tabs.restore(key: tabKey(id), root: root) }

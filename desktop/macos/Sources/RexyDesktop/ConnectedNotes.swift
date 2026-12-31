@@ -55,6 +55,7 @@ extension DesktopModel {
 
     func setNote(_ note: ConnectedNote, enabled: Bool, in chat: SidebarChat) {
         guard activeChat == chat, hasProject, !busy else { return }
+        if enabled { libraryDiscussion = nil }
         var notes = connectedNotes(in: chat).filter { $0.id != note.id }
         if enabled { notes.append(note) }
         historyDefaults.set(notes.isEmpty ? nil : try? JSONEncoder().encode(notes), forKey: knowledgeKey(chat) + ".notes")

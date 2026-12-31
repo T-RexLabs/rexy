@@ -169,6 +169,11 @@ struct LibraryDetail: View {
                         }.buttonStyle(ControlStyle()).help("Select several items to add together")
                         Spacer()
                         if !selecting {
+                            if leave != nil && (navigation == nil || file.options.count > 1) {
+                                Button(file.options.count > 1 ? "Ask about this part" : "Ask Rexy") {
+                                    model.askAboutSnapshot(file)
+                                }.buttonStyle(ControlStyle()).disabled(model.disconnected || model.localDraft)
+                            }
                             Button("Add to draft") { onAttach(file) }.buttonStyle(.borderedProminent)
                         }
                     }.disabled(destination == nil || model.busy || model.editingWebNote)

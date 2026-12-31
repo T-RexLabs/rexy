@@ -11,12 +11,15 @@ struct KnowledgeChip: View {
         let current = model.generating ? model.activeChat.flatMap { model.libraryGrants[$0] } : nil
         let matches = model.draftMatches
         let count = matches.filter { !state.excluded.contains($0.id) }.count
-        let status = state.loading ? "Loading sources…" : state.failure ?? (state.unavailable.isEmpty ? names : "Check project notes")
+        let source = model.libraryDiscussion != nil ? "Excerpts only" : names
+        let status = state.loading ? "Loading sources…" : state.failure ?? (state.unavailable.isEmpty ? source : "Check project notes")
         return HStack(spacing: 5) {
             Button { reviewing.toggle() } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "books.vertical")
-                    Text(verbatim: status).lineLimit(1).truncationMode(.tail)
+                    if model.libraryDiscussion == nil || (state.access == .excerpts && current == nil) {
+                        Text(verbatim: status).lineLimit(1).truncationMode(.tail)
+                    }
                     if let current {
                         Text(current.write ? "· Can edit" : "· Can read").fixedSize()
                     } else if state.access != .excerpts {
@@ -24,7 +27,11 @@ struct KnowledgeChip: View {
                     } else if model.matchingDraft {
                         Text("· Matching…").fixedSize()
                     } else if state.index != nil && !model.draft.isEmpty {
-                        Text(count == 1 ? "· 1 excerpt" : "· \(count) excerpts").fixedSize()
+                        if count == 0 && model.libraryDiscussion != nil {
+                            Text("· None selected").foregroundStyle(FlightDeck.warning)
+                        } else {
+                            Text(count == 1 ? "· 1 excerpt" : "· \(count) excerpts").fixedSize()
+                        }
                     }
                     if state.index?.incomplete == true || !state.unavailable.isEmpty { Image(systemName: "exclamationmark.triangle") }
                     Image(systemName: "chevron.down")
@@ -106,28 +113,42 @@ struct KnowledgeChip: View {
                             }.frame(maxWidth: .infinity, alignment: .leading)
                         }.frame(maxHeight: 290)
                     }
-                    HStack {
-                        Button("Knowledge bases…") {
-                            reviewing = false
-                            model.runCommand(.collections)
-                        }
-                        if model.hasProject {
-                            Button("Project notes…") {
-                                reviewing = false
-                                model.runCommand(.projectNotes)
-                            }
-                        }
-                        Spacer()
-                        Button("Turn off", action: turnOff)
+                    if model.libraryDiscussion == nil {
+                        settings
                     }
                 }.buttonStyle(.automatic).foregroundStyle(FlightDeck.text)
                     .padding(16).frame(width: 380).background(FlightDeck.field)
             }
-            Button(action: turnOff) { Image(systemName: "xmark").frame(width: 22, height: 22) }
-                .help("Turn off retrieval in this chat").accessibilityLabel("Turn off retrieval in this chat")
+            if model.openingExcerpt != nil {
+                Button("Include first excerpt") {
+                    model.includeOpeningExcerpt()
+                    reviewing = true
+                }.help("Preview the opening passage for this draft")
+            }
+            if model.libraryDiscussion == nil {
+                Button(action: turnOff) { Image(systemName: "xmark").frame(width: 22, height: 22) }
+                    .help("Turn off retrieval in this chat").accessibilityLabel("Turn off retrieval in this chat")
+            }
         }
         .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.inlineCode)
         .buttonStyle(ControlStyle()).disabled(model.busy)
+    }
+
+    private var settings: some View {
+        HStack {
+            Button("Knowledge bases…") {
+                reviewing = false
+                model.runCommand(.collections)
+            }
+            if model.hasProject {
+                Button("Project notes…") {
+                    reviewing = false
+                    model.runCommand(.projectNotes)
+                }
+            }
+            Spacer()
+            Button("Turn off", action: turnOff)
+        }
     }
 
     private func noteSettings(_ state: ChatKnowledge) -> some View {

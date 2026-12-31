@@ -80,9 +80,15 @@ The server checks each matching note again before sending. If the note changes, 
 
 1. Open **Knowledge bases** in Library. Choose **New base** and give it a name. Existing collections appear here.
 2. Choose **Add → From Library**. Check the items and choose **Add**. For linked items, **Save and add** creates local copies. Cancel keeps the base unchanged. Images require manual attachment.
-3. Choose **Ask this base** for a fresh conversation or check individual sources and choose **Ask selected**. A filter can hide selected sources. **Ask selected** includes only visible selections. Clear the search to see them again. The previous conversation keeps its draft and settings.
+3. Choose **Ask this base** for a conversation beside your Library or check individual sources and choose **Ask selected**. A filter can hide selected sources. **Ask selected** includes only visible selections. Clear the search to see them again. The previous conversation keeps its draft and settings.
 4. To keep working in the current conversation, use **Use in this chat** in the base menu. Choose **Chat matching** for this conversation. **Keywords + meaning** also checks related English words. Ordinary new chats start with retrieval off.
-5. Type a question. Open the collection name above the composer to inspect matches or leave out a source. Send shares the selected excerpts in the message. Open **Full request** afterwards to check the text. Use **×** to turn off all retrieval for this chat.
+5. Type a question. Open **Excerpts only** above the message field to inspect matches or leave out a source. In full chat, open the collection name. Send shares the selected excerpts in the message. Open **Full request** afterwards to check the text. In full chat, use **×** on the collection to turn off retrieval.
+
+Open the source name above a Library discussion to see which items Rexy can use. Select an item to read it. Browsing does not grant access. When you ask about a single source and no words match, choose **Include first excerpt** to preview the opening passage if it fits. Editing the question resets this choice. A branch or base with no matches sends no excerpts.
+
+To share one passage, choose **Edit**, highlight the text and choose **Ask about selection**. For a document outside a base, choose **Ask Rexy**. For long documents, select a part and choose **Ask about this part**. These actions put a removable copy in a new draft without enabling a base. Nothing goes to the provider until you send.
+
+Choose **Hide discussion** to make room for the document, then **Show chat** to return. Asking about the same sources reopens the discussion. Asking about different sources starts a separate chat. **Open in full chat** continues the discussion outside Library. **Close discussion** keeps Library open and restores your earlier chat and draft. Sent discussions remain in the sidebar.
 
 Use the item menu for **Rename**, **Edit** or **Duplicate as note**. A duplicate has independent text and no subpages. Edits to a shared page appear in all its bases.
 

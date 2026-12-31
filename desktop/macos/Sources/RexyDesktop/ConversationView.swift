@@ -11,6 +11,7 @@ private final class TranscriptGeometry {
 struct ConversationView: View {
     let headerHeight: CGFloat
     let headerInset: CGFloat
+    var inLibrary = false
     @EnvironmentObject private var model: DesktopModel
 
     @Environment(\.controlActiveState) private var windowState
@@ -27,11 +28,13 @@ struct ConversationView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            GeometryReader { frame in
-                header(width: frame.size.width)
+            if !inLibrary {
+                GeometryReader { frame in
+                    header(width: frame.size.width)
+                }
+                .frame(height: headerHeight)
+                Hairline()
             }
-            .frame(height: headerHeight)
-            Hairline()
             if model.connecting {
                 ProgressView("Opening workspace…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.sessionID == nil {
@@ -45,7 +48,7 @@ struct ConversationView: View {
                 // Keep the text field and its selection alive while reviewing context.
                 ConversationComposer().frame(maxWidth: starting ? 680 : 820)
                     .task(id: model.attachmentSearch?.id) { model.revealAttachmentMatch() }
-                if starting && !model.review.showingDraft { Spacer(minLength: 0) }
+                if starting && !inLibrary && !model.review.showingDraft { Spacer(minLength: 0) }
             }
         }
         .background(FlightDeck.background)
@@ -56,6 +59,19 @@ struct ConversationView: View {
         if model.loadingTranscript && !model.disconnected {
             ProgressView("Opening conversation…").controlSize(.small)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if starting && inLibrary {
+            VStack(spacing: 10) {
+                Image(systemName: "text.quote").font(FlightDeck.TypeScale.title)
+                let attached = model.libraryDiscussion?.group == nil
+                Text(attached ? "Ask about an attachment" : "Ask about your sources")
+                    .font(FlightDeck.TypeScale.heading).foregroundStyle(FlightDeck.text)
+                Text(attached ? "Only the items you attach go with your question."
+                     : "Check the excerpts above the message field before sending. Browsing other pages keeps the same sources.")
+                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 280)
+            }
+            .foregroundStyle(FlightDeck.muted)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if starting {
             Spacer(minLength: 0)
             if model.draft.isEmpty && model.annotations.isEmpty && model.options == ComposerOptions() {

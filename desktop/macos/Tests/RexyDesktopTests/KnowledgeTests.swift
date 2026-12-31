@@ -258,9 +258,32 @@ final class KnowledgeTests: XCTestCase {
         let draft = model.draft
         model.runCommand(.library)
         XCTAssertTrue(model.showingLibrary)
-        model.askKnowledgeBase(group, sources: [item.digest])
+        let location = model.libraryLocation
+        location.follow(item)
+        location.filters.query = "Orchid"
+        location.selection = [item.digest]
+        model.askKnowledgeBase(group, sources: [item.digest], page: item.name)
         try await wait { !model.busy && model.activeChat != original && !model.knowledgeBlocked }
-        XCTAssertFalse(model.showingLibrary)
+        XCTAssertTrue(model.showingLibrary)
+        XCTAssertEqual(model.libraryDiscussion?.original, original)
+        XCTAssertTrue(model.draftMatches.isEmpty)
+        model.draft = "Summarize this"
+        try await wait { !model.knowledgeBlocked }
+        XCTAssertTrue(model.includedMatches.isEmpty)
+        model.includeOpeningExcerpt()
+        XCTAssertEqual(model.includedMatches.map(\.id), [item.digest])
+        model.excludeSources([item.digest])
+        XCTAssertTrue(model.includedMatches.isEmpty)
+        model.excludeSources([])
+        model.draft = "Summarize this?"
+        try await wait { !model.knowledgeBlocked }
+        XCTAssertTrue(model.includedMatches.isEmpty)
+        location.follow(other)
+        model.libraryDiscussion?.hidden = true
+        model.askKnowledgeBase(group, sources: [item.digest])
+        XCTAssertFalse(model.busy)
+        XCTAssertEqual(model.libraryDiscussion?.hidden, false)
+        XCTAssertEqual(model.draft, "Summarize this?")
         let scoped = try XCTUnwrap(model.activeChat)
         XCTAssertEqual(model.selectedSources(in: scoped), [item.digest])
         model.draft = "When does Orchid ship?"
@@ -268,8 +291,44 @@ final class KnowledgeTests: XCTestCase {
         XCTAssertTrue(model.message.contains("April 27"))
         XCTAssertFalse(model.message.contains("October"))
         try model.checkKnowledge()
-        model.select(original.id)
+        model.askKnowledgeBase(group, sources: nil)
+        try await wait { !model.busy && model.activeChat != scoped && !model.knowledgeBlocked }
+        XCTAssertEqual(model.libraryDiscussion?.original, original)
+        XCTAssertEqual(model.draft, "")
+        XCTAssertNil(model.selectedSources(in: try XCTUnwrap(model.activeChat)))
+        model.draft = "Summarize this"
+        try await wait { !model.knowledgeBlocked }
+        XCTAssertTrue(model.includedMatches.isEmpty)
+        XCTAssertNil(model.openingExcerpt)
+        let full = try XCTUnwrap(model.activeChat)
+        model.revealWorkspace()
+        XCTAssertFalse(model.showingLibrary)
+        XCTAssertNil(model.libraryDiscussion)
+        model.runCommand(.library)
+        XCTAssertEqual(model.libraryDiscussion?.chat, full)
+        let file = try FileSnapshot("Itinerary", kind: "Text", parts: [DocumentPart("Selection", "Orchid returns at noon")])
+        model.askAboutSnapshot(file)
+        try await wait { !model.busy && model.activeChat != full }
+        XCTAssertEqual(model.libraryDiscussion?.original, original)
+        XCTAssertNil(model.knowledge.index)
+        XCTAssertTrue(model.enabledCollections(in: try XCTUnwrap(model.activeChat)).isEmpty)
+        XCTAssertEqual(model.annotations.count, 1)
+        XCTAssertTrue(model.message.contains("Orchid returns at noon"))
+        XCTAssertFalse(model.message.contains("April 27"))
+        model.runCommand(.reviewContext)
+        XCTAssertTrue(model.showingLibrary)
+        XCTAssertTrue(model.review.showingDraft)
+        model.review.showingDraft = false
+        model.annotations = []
+        XCTAssertEqual(model.message, "")
+        model.closeDiscussion()
         try await wait { !model.busy && model.activeChat == original && !model.knowledgeBlocked }
+        XCTAssertTrue(model.showingLibrary)
+        XCTAssertNil(model.libraryDiscussion)
+        XCTAssertTrue(model.libraryLocation === location)
+        XCTAssertEqual(location.document, other.id)
+        XCTAssertEqual(location.filters.query, "Orchid")
+        XCTAssertEqual(location.selection, [item.digest])
         XCTAssertEqual(model.draft, draft)
         XCTAssertNil(model.selectedSources(in: original))
         XCTAssertTrue(model.message.contains("October"))

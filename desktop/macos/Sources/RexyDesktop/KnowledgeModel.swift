@@ -36,19 +36,56 @@ extension DesktopModel {
     }
 
     // Create a separate session before activating retrieval. Never repurpose the current draft.
-    func askKnowledgeBase(_ group: KnowledgeCollection, sources: Set<String>?) {
-        guard let chat = activeChat, !busy, !disconnected, !localDraft else { return }
+    func askKnowledgeBase(_ group: KnowledgeCollection, sources: Set<String>?, page: String? = nil) {
+        guard let chat = activeChat, showingLibrary, !busy, !disconnected, !localDraft,
+              !libraryEditing, sources?.isEmpty != true else { return }
+        if let current = libraryDiscussion, current.chat == chat, current.group == group.id,
+           current.sources == sources, enabledCollections(in: chat) == [group.id],
+           selectedSources(in: chat) == sources {
+            showDiscussion()
+            return
+        }
         let target = SidebarChat(url: chat.url, id: UUID().uuidString, connection: chat.connection)
-        let key = knowledgeKey(target)
-        if let sources { historyDefaults.set(Array(sources), forKey: key + ".selection") }
-        historyDefaults.set(true, forKey: key + ".semantic")
-        historyDefaults.set([group.id.uuidString], forKey: key)
-        select(target.id)
+        let discussion = LibraryDiscussion(original: libraryDiscussion?.original ?? chat, chat: target,
+                                           group: group.id, sources: sources, page: page)
+        select(target.id, library: .ask(discussion))
+    }
+
+    // A quote is an ordinary removable attachment. It grants no access to the page or its base.
+    func askAboutSnapshot(_ file: FileSnapshot) {
+        guard let chat = activeChat, showingLibrary, !busy, !disconnected, !localDraft,
+              !libraryEditing, !file.emptyText else { return }
+        let attachment = file.annotation
+        guard canSendImages || attachment.image == nil else {
+            error = "Choose an image-capable model first."
+            return
+        }
+        do {
+            _ = try Prompt(Annotation.message("", with: [attachment]), images: [attachment].compactMap(\.image))
+        } catch {
+            self.error = error.localizedDescription
+            return
+        }
+        let target = SidebarChat(url: chat.url, id: UUID().uuidString, connection: chat.connection)
+        let discussion = LibraryDiscussion(original: libraryDiscussion?.original ?? chat, chat: target,
+                                           group: nil, sources: nil, page: nil)
+        select(target.id, library: .ask(discussion, attachment))
+    }
+
+    func showDiscussion() {
+        libraryDiscussion?.hidden = false
+        composerRequest = UUID()
+    }
+
+    func closeDiscussion() {
+        guard let current = libraryDiscussion, current.chat == activeChat, !busy, !disconnected else { return }
+        select(current.original.id, library: .close)
     }
 
     func setCollections(_ ids: Set<UUID>, in chat: SidebarChat) {
         guard activeChat == chat else { return }
         libraryGrants[chat] = nil
+        if ids != enabledCollections(in: chat) { libraryDiscussion = nil }
         if ids.isEmpty || ids != enabledCollections(in: chat) {
             historyDefaults.removeObject(forKey: knowledgeKey(chat) + ".selection")
         }
@@ -145,6 +182,25 @@ extension DesktopModel {
             guard !Task.isCancelled else { return }
             self?.knowledgeRank = rows
         }
+    }
+
+    // A generic question may share no words with the page. Offer one passage, never
+    // send it automatically. Any draft edit or index refresh resets this choice.
+    var openingExcerpt: KnowledgeIndex.Ranked? {
+        guard let discussion = libraryDiscussion, discussion.chat == activeChat,
+              knowledge.access == .excerpts, let index = knowledge.index,
+              let ids = discussion.sources, ids.count == 1, ids == index.selection,
+              ids.isDisjoint(with: knowledge.excluded), knowledgeRank?.isEmpty == true,
+              !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let first = index.passages.firstIndex(where: { ids.contains($0.id) }) else { return nil }
+        let candidate = KnowledgeIndex.Ranked(position: first, exact: 0, identifier: false, evidence: nil)
+        let budget = 4096 - baseMessage(with: annotations).utf8.count
+        return index.pick([candidate], budget: budget).isEmpty ? nil : candidate
+    }
+
+    func includeOpeningExcerpt() {
+        guard let openingExcerpt else { return }
+        knowledgeRank = [openingExcerpt]
     }
 
     var matchingDraft: Bool { knowledge.index != nil && knowledgeRank == nil }

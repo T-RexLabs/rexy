@@ -4,6 +4,67 @@ import XCTest
 
 final class LibraryScrollTests: XCTestCase {
     @MainActor
+    func testDiscussionMovesOverCatalogWithoutLosingDraft() async throws {
+        guard let server = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else {
+            throw XCTSkip("Set REXY_TEST_SERVER to the matching executable.")
+        }
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        let project = directory.appendingPathComponent("Sample")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let model = DesktopModel(server: URL(fileURLWithPath: server),
+                                 sessionsDirectory: directory.appendingPathComponent("Sessions"), historyDefaults: defaults)
+        model.openProject(project, offline: true)
+        for _ in 0..<200 where model.busy { try await Task.sleep(for: .milliseconds(50)) }
+        let original = try XCTUnwrap(model.activeChat)
+        let store = try model.libraryStore()
+        let item = try store.save(.note("Station", text: "Trail marker"), image: nil)
+        var group = KnowledgeCollection(name: "Field guide")
+        group.set(item, included: true)
+        try store.writeCollections([group])
+        model.runCommand(.library)
+        let location = model.libraryLocation
+        location.open(.bases, base: group.id)
+        location.selection = [item.digest]
+        model.askKnowledgeBase(group, sources: location.selection)
+        for _ in 0..<200 where model.busy || model.knowledgeBlocked { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertNotEqual(model.activeChat, original)
+        model.draft = "Identify this marker"
+        let host = NSHostingView(rootView: LibraryWorkspace(location: location, headerHeight: 52, inset: 0)
+            .environmentObject(model).defaultAppStorage(defaults))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 740),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil; model.tabs.shutDown() }
+        func catalog(_ view: NSView) -> LibraryScrollView? {
+            if let scroll = view as? LibraryScrollView { return scroll }
+            return view.subviews.lazy.compactMap(catalog).first
+        }
+        for width in [1200, 900, 1200] {
+            window.setContentSize(NSSize(width: width, height: 740))
+            for _ in 0..<40 {
+                try await Task.sleep(for: .milliseconds(25))
+                window.layoutIfNeeded()
+                if let list = catalog(host), abs(list.bounds.width - (width == 900 ? 900 : 768)) < 80 { break }
+            }
+            let list = try XCTUnwrap(catalog(host))
+            if width == 900 { XCTAssertGreaterThan(list.bounds.width, 820) }
+            else { XCTAssertLessThan(list.bounds.width, 800) }
+            XCTAssertEqual(model.draft, "Identify this marker")
+            XCTAssertEqual(location.selection, [item.digest])
+            XCTAssertEqual(model.libraryDiscussion?.chat, model.activeChat)
+        }
+        await model.workspace?.close()
+    }
+
+    @MainActor
     func testLibraryScrolling() async throws {
         let env = ProcessInfo.processInfo.environment
         guard env["REXY_LIBRARY_BENCHMARK"] == "1" else {

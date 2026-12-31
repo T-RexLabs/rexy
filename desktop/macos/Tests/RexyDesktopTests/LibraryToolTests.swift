@@ -36,6 +36,27 @@ final class LibraryToolTests: XCTestCase {
 
     private func error(_ value: PageResult) -> String? { (value["error"] as? PageResult)?["code"] as? String }
 
+    @MainActor func testDiscussionSourcesFollowMembershipWithoutWideningBranch() throws {
+        let parent = try add("East station", "root")
+        let child = try add("Reef", "Pine", parent: parent.page?.id)
+        let sibling = try add("Reef", "Birch")
+        let chat = SidebarChat(url: root, id: "discussion", connection: "offline")
+        let original = SidebarChat(url: root, id: "original", connection: "offline")
+        let branch = LibraryDiscussion(original: original, chat: chat, group: group.id,
+                                       sources: [parent.digest, child.digest], page: parent.name)
+        let whole = LibraryDiscussion(original: original, chat: chat, group: group.id, sources: nil, page: nil)
+        let later = try add("Later", "New child", parent: parent.page?.id)
+        let items = [parent, child, sibling, later]
+        let current = LibraryScope(group, items: items)
+        XCTAssertEqual(branch.items(in: current).map(\.id), [parent.id, child.id])
+        XCTAssertEqual(whole.items(in: current).count, 4)
+        group.set(child, included: false)
+        XCTAssertEqual(branch.items(in: LibraryScope(group, items: items)).map(\.id), [parent.id])
+        var other = group
+        other.id = UUID()
+        XCTAssertTrue(branch.items(in: LibraryScope(other, items: items)).isEmpty)
+    }
+
     @MainActor func testCatalogScopeAndBackHistory() throws {
         let east = try add("East station", "root")
         let child = try add("Reef", "Pine", parent: east.page?.id, tags: ["field", "routes"])

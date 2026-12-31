@@ -115,6 +115,39 @@ struct LibraryWorkspace: View {
     }
 
     var body: some View {
+        GeometryReader { frame in
+            let discussion = model.libraryDiscussion
+            let visible = discussion?.hidden == false
+            let width = min(480, max(400, frame.size.width * 0.36))
+            let overlay = frame.size.width - width < 660
+            ZStack(alignment: .trailing) {
+                workspaceBody
+                    .padding(.trailing, visible && !overlay ? width : 0)
+                    .disabled(visible && overlay)
+                    .accessibilityHidden(visible && overlay)
+                if visible, let discussion {
+                    if overlay {
+                        Color.black.opacity(0.25).onTapGesture { model.libraryDiscussion?.hidden = true }
+                    }
+                    LibraryDiscussionPane(discussion: discussion, scope: index.scope(discussion.group),
+                                          headerHeight: headerHeight) { item in
+                        editing = nil
+                        if location.adding || location.page == .project || (base != nil && base?.id != discussion.group) {
+                            location.visit(.bases, base: discussion.group)
+                        }
+                        location.follow(item)
+                        location.documentBase = discussion.group
+                        if overlay { model.libraryDiscussion?.hidden = true }
+                    }
+                    .id(discussion.chat.id)
+                    .frame(width: width)
+                    .overlay(alignment: .leading) { Rectangle().fill(FlightDeck.line).frame(width: 1) }
+                }
+            }
+        }
+    }
+
+    private var workspaceBody: some View {
         VStack(spacing: 0) {
             header
             Hairline()
@@ -276,9 +309,16 @@ struct LibraryWorkspace: View {
                     } label: { Label("Add", systemImage: "plus") }.fixedSize().disabled(!loaded || loading)
                 }
             }
-            Button { model.showingLibrary = false } label: {
-                Image(systemName: "xmark")
-            }.iconControl("Return to conversation")
+            if model.libraryDiscussion?.hidden == true {
+                Button(action: model.showDiscussion) {
+                    Label("Show chat", systemImage: "bubble.left").foregroundStyle(FlightDeck.accent)
+                }.fixedSize()
+            }
+            if model.libraryDiscussion?.hidden != false {
+                Button { model.showingLibrary = false } label: {
+                    Image(systemName: "xmark")
+                }.iconControl("Return to conversation")
+            }
         }
         .disabled(model.libraryEditing)
         .buttonStyle(ControlStyle())
@@ -670,7 +710,10 @@ struct LibraryWorkspace: View {
         guard let chat = model.activeChat else { return }
         do {
             try model.commitImport(files, for: chat)
-            model.showingLibrary = false
+            order = []
+            staged = [:]
+            if model.libraryDiscussion != nil { model.showDiscussion() }
+            else { model.showingLibrary = false }
         } catch { failure = error.localizedDescription }
     }
 

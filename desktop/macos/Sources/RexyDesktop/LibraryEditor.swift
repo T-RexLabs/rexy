@@ -52,6 +52,7 @@ struct LibraryEditor: View {
     @StateObject private var controls = PageWritingControls()
     @State private var failure: String?
     @State private var discard = false
+    @State private var selectionAvailable = false
     @State private var pending: Task<Void, Never>?
     @FocusState private var naming: Bool
 
@@ -69,6 +70,11 @@ struct LibraryEditor: View {
                         .textFieldStyle(.plain).font(FlightDeck.TypeScale.title)
                     Text(dirty ? "Unsaved" : "Saved")
                         .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
+                    if !reading && selectionAvailable {
+                        Button("Ask about selection", action: askSelection)
+                            .disabled(dirty || model.busy || model.activeChat == nil || model.disconnected || model.localDraft)
+                            .help("Attach only the selected text to a new discussion")
+                    }
                     if reading {
                         Button("Edit") { reading = false }
                     }
@@ -105,6 +111,10 @@ struct LibraryEditor: View {
                 PageText(text: $draft.text, size: size, markdown: markdown, focus: !(item.name == "Untitled" && item.text.isEmpty),
                          controls: controls, links: markdown && scope != nil)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .onReceive(NotificationCenter.default.publisher(for: NSTextView.didChangeSelectionNotification)) { event in
+                        guard let view = controls.view, event.object as? PageTextView === view else { return }
+                        selectionAvailable = view.selectedRange().length > 0
+                    }
             }
             if let failure {
                 HStack {
@@ -127,6 +137,19 @@ struct LibraryEditor: View {
             Button("Cancel", role: .cancel) {}
             Button("Discard", role: .destructive, action: done)
         }
+    }
+
+    private func askSelection() {
+        guard let view = controls.view else { return }
+        let text = (view.string as NSString).substring(with: view.selectedRange())
+        do {
+            let file = try FileSnapshot(item.name, kind: "Text", parts: [DocumentPart("Selection", text)])
+            guard file.options.count == 1 else {
+                model.error = "Select up to 3,500 bytes to include the whole passage."
+                return
+            }
+            model.askAboutSnapshot(file)
+        } catch { model.error = error.localizedDescription }
     }
 
     private func visit(_ target: LibraryItem) {

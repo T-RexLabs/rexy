@@ -191,10 +191,13 @@ extension DesktopModel {
     func runCommand(_ command: DesktopCommand, remember: Bool = false) {
         guard command.info(self).enabled else { return }
         if showingLibrary {
-            if libraryEditing && command != .sidebar { return }
+            let chatCommands: Set<DesktopCommand> = [.pause, .resume, .retry, .compose, .plan, .goal, .attach, .reviewContext]
+            let inDiscussion = libraryDiscussion != nil && chatCommands.contains(command)
+            if inDiscussion && libraryDiscussion?.hidden == true { showDiscussion() }
+            if libraryEditing && command != .sidebar && !inDiscussion { return }
             switch command {
             case .sidebar, .library, .collections, .projectNotes, .palette, .search, .memory: break
-            default: showingLibrary = false
+            default: if !inDiscussion { showingLibrary = false }
             }
         }
         if remember { recordCommand(command) }

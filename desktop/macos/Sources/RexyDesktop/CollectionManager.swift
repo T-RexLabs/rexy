@@ -125,7 +125,7 @@ struct BaseControls: View {
                 }.labelsHidden().pickerStyle(.segmented).frame(width: 162)
                 Spacer()
                 Menu {
-                    if let chat {
+                    if let chat, model.libraryDiscussion == nil {
                         Toggle("Use in this chat", isOn: Binding(get: { enabled }, set: { on in
                             var ids = model.enabledCollections(in: chat)
                             if on { ids.insert(group.id) } else { ids.remove(group.id) }
@@ -150,7 +150,7 @@ struct BaseControls: View {
                 Button(location.selection.isEmpty ? "Ask this base" : "Ask selected (\(chosen.count))") {
                     model.askKnowledgeBase(group, sources: location.selection.isEmpty ? nil : chosen)
                 }.buttonStyle(.borderedProminent)
-                    .help("Start a new chat with matching text from these sources")
+                    .help("Ask Rexy beside the Library with these sources")
                     .disabled(chat == nil || model.busy || model.localDraft || model.disconnected ||
                               (location.selection.isEmpty ? available.isEmpty : chosen.isEmpty || chosen.count != selected.count))
             }
