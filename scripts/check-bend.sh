@@ -45,10 +45,15 @@ fi
 "$bend" "$mutant/check.bend" -o "$build_dir/inverted-check"
 [[ $("$build_dir/inverted-check" a a) == fail ]]
 [[ $("$build_dir/inverted-check" a b) == pass ]]
-if check_proof "$mutant"; then
+if check_proof "$mutant" > "$build_dir/mutation.log" 2>&1; then
     echo "The task proof accepted inverted verdicts" >&2
     exit 1
 fi
+cat "$build_dir/mutation.log"
+# A tool failure or a missing import is not a successful mutation test.
+grep -Fq 'SOME PROOFS FAIL' "$build_dir/mutation.log"
+grep -Fq 'Location: remaining_flat' "$build_dir/mutation.log"
+echo "The task law rejected the inverted verdict mapping."
 
 "$bend" "$task/check.bend" -o "$build_dir/task-generated.c"
 cmp "$task/generated.c" "$build_dir/task-generated.c"
