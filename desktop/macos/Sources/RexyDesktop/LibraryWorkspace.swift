@@ -13,7 +13,7 @@ struct LibraryWorkspace: View {
     @State private var discovered = false
     @State private var origins = [String: SidebarChat]()
     @State private var editing: LibraryItem?
-    @State private var properties: LibraryItem?
+    @State private var expandedProperties = false
     @State private var compact = false
     @State private var showPagePicker = false
     @State private var change: LibraryChange?
@@ -71,14 +71,22 @@ struct LibraryWorkspace: View {
             manage(.child, [item], context: context.group)
         }, properties: { item in
             showPagePicker = false
-            properties = item
+            location.follow(item)
+            location.documentBase = context.group.id
+            edit(item, properties: true)
         })
         .disabled(model.libraryEditing)
     }
 
     @ViewBuilder private var content: some View {
-        if let editing, let store = try? model.libraryStore() {
-            LibraryEditor(item: editing, store: store, saved: remember) {
+        if let editing, let page = editing.page, let store = try? model.libraryStore() {
+            LibraryEditor(item: editing, draft: PageDraft(editing, page: page),
+                          expanded: $expandedProperties, reading: expandedProperties,
+                          scope: pageScope(editing), shared: groups.filter { $0.contains(editing) }.count > 1,
+                          store: store, saved: remember, follow: { target in
+                self.editing = nil
+                location.follow(target)
+            }) {
                 self.editing = nil
                 model.libraryEditing = false
             }
@@ -177,17 +185,6 @@ struct LibraryWorkspace: View {
         }
         .task(id: discovering) {
             if discovering { await discoverLinked() }
-        }
-        .sheet(item: $properties) { item in
-            if let page = item.page, let context = pageScope(item) {
-                PagePropertiesEditor(item: item, tree: context.tree, page: page) { changes in
-                    let updated = try model.libraryStore().update(item, title: item.name, text: item.text, properties: changes)
-                    editing = nil
-                    location.follow(updated)
-                    location.documentBase = context.group.id
-                    remember(updated)
-                }
-            }
         }
         .sheet(item: $naming) { group in
             CollectionNameEditor(group: group) { changed in
@@ -457,7 +454,7 @@ struct LibraryWorkspace: View {
     private func pageNavigation(_ item: LibraryItem) -> PageNavigation? {
         guard let context = pageScope(item), let page = item.page else { return nil }
         return PageNavigation(tree: context.tree, item: item, page: page, base: context.group, follow: location.follow,
-                              create: { manage(.child, [item], context: context.group) }, properties: { properties = item },
+                              create: { manage(.child, [item], context: context.group) }, properties: { edit(item, properties: true) },
                               edit: { edit(item) }, selecting: !order.isEmpty)
     }
 
@@ -476,7 +473,8 @@ struct LibraryWorkspace: View {
             .id(item.id + (item.page?.revision ?? ""))
     }
 
-    private func edit(_ item: LibraryItem) {
+    private func edit(_ item: LibraryItem, properties: Bool = false) {
+        expandedProperties = properties
         editing = item
     }
 

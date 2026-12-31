@@ -135,8 +135,12 @@ struct MarkdownPage {
 extension LibraryItem {
     var pageLink: String? {
         guard let page else { return nil }
+        return Self.markdownLink(label: name, filename: page.filename)
+    }
+
+    static func markdownLink(label name: String, filename: String) -> String {
         let label = name.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "[", with: "\\[").replacingOccurrences(of: "]", with: "\\]")
-        return "[\(label)](\(page.filename))"
+        return "[\(label)](\(filename))"
     }
 }

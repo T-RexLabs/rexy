@@ -1,62 +1,136 @@
 import SwiftUI
 
+/// A single revision protects both the Markdown body and its frontmatter.
+struct PageDraft: Equatable {
+    var title: String
+    var text: String
+    var page: PageProperties
+    var tags: String
+
+    init(_ item: LibraryItem, page: PageProperties) {
+        title = item.name
+        text = item.text
+        self.page = page
+        tags = page.tags.joined(separator: ", ")
+    }
+
+    var properties: PageProperties {
+        var result = page
+        if tags != page.tags.joined(separator: ", ") {
+            result.tags = tags.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+        }
+        return result
+    }
+
+    func changed(from item: LibraryItem) -> Bool {
+        title.trimmingCharacters(in: .whitespacesAndNewlines) != item.name ||
+            !text.utf8.elementsEqual(item.text.utf8) || properties != item.page
+    }
+
+    func copy() -> LibraryItem {
+        let fields = properties
+        var item = LibraryItem.note(String((title.isEmpty ? "Untitled" : title).prefix(95)) + " copy", text: text)
+        item.page = PageProperties(tags: fields.tags, status: fields.status, description: fields.description)
+        return item
+    }
+}
+
 struct LibraryEditor: View {
     @EnvironmentObject private var model: DesktopModel
+    @AppStorage("desktop.bodySize") private var size = FlightDeck.TypeScale.Conversation.defaultSize
     @State var item: LibraryItem
+    @State var draft: PageDraft
+    @Binding var expanded: Bool
+    @State var reading: Bool
+    let scope: LibraryScope?
+    let shared: Bool
     let store: LibraryStore
     let saved: (LibraryItem) -> Void
+    let follow: (LibraryItem) -> Void
     let done: () -> Void
-    @State private var title = ""
-    @State private var text = ""
+    @StateObject private var controls = PageWritingControls()
     @State private var failure: String?
-    @State private var ready = false
     @State private var discard = false
     @State private var pending: Task<Void, Never>?
-    @FocusState private var focused: Bool
     @FocusState private var naming: Bool
 
-    private var dirty: Bool { ready && (item.name != title.trimmingCharacters(in: .whitespacesAndNewlines) || !item.text.utf8.elementsEqual(text.utf8)) }
+    private var dirty: Bool { draft.changed(from: item) }
+    private var markdown: Bool { item.kind != .code && item.kind != .diagram }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                TextField("Title", text: $title).focused($naming).textFieldStyle(.plain).font(FlightDeck.TypeScale.title)
-                Text(dirty ? "Unsaved" : "Saved").foregroundStyle(FlightDeck.muted)
-                Button("Done") {
-                    if save() { done() }
-                }.keyboardShortcut("s", modifiers: .command)
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                if let scope, let page = item.page {
+                    PagePath(tree: scope.tree, page: page, follow: visit)
+                }
+                HStack(spacing: 10) {
+                    TextField("Title", text: $draft.title).focused($naming)
+                        .textFieldStyle(.plain).font(FlightDeck.TypeScale.title)
+                    Text(dirty ? "Unsaved" : "Saved")
+                        .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
+                    if reading {
+                        Button("Edit") { reading = false }
+                    }
+                    Button {
+                        if reading && expanded {
+                            if save() { done() }
+                        } else {
+                            expanded.toggle()
+                        }
+                    } label: {
+                        Label("Properties", systemImage: expanded ? "chevron.down" : "chevron.right")
+                            .foregroundStyle(expanded ? FlightDeck.accent : FlightDeck.text)
+                    }
+                    Button("Done") {
+                        if save() { done() }
+                    }.keyboardShortcut("s", modifiers: .command).foregroundStyle(FlightDeck.accent)
+                }
+                if let scope, let page = item.page {
+                    PageRelations(tree: scope.tree, page: page, metadata: !expanded, follow: visit)
+                }
+            }
+            .buttonStyle(ControlStyle(size: .compact))
+            if expanded {
+                PagePropertiesEditor(tree: scope?.tree, shared: shared, page: $draft.page, tags: $draft.tags)
+            }
+            if markdown && !reading {
+                PageWritingBar(controls: controls, scope: scope, page: item.page?.id)
             }
             Hairline()
-            TextEditor(text: $text)
-                .font(item.kind == .code ? FlightDeck.TypeScale.code : FlightDeck.TypeScale.interface)
-                .lineSpacing(5).scrollContentBackground(.hidden).focused($focused)
-                .accessibilityLabel("Document text")
+            if reading {
+                PropertyPreview(text: draft.text, code: item.kind == .code, size: size, scope: scope, follow: visit)
+                    .id(scope?.group.id)
+            } else {
+                PageText(text: $draft.text, size: size, markdown: markdown, focus: !(item.name == "Untitled" && item.text.isEmpty),
+                         controls: controls, links: markdown && scope != nil)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
             if let failure {
                 HStack {
                     Text(failure).foregroundStyle(FlightDeck.warning)
                     Spacer()
                     Button("Discard…") { discard = true }
-                    Button("Save a copy") { saveCopy() }.disabled(text.utf8.count > FileSnapshot.textLimit)
+                    Button("Save a copy") { saveCopy() }.disabled(draft.text.utf8.count > FileSnapshot.textLimit)
                 }
             }
-        }.padding(24).frame(maxWidth: 860)
-            .onAppear {
-                title = item.name
-                text = item.text
-                ready = true
-                if item.name == "Untitled" && item.text.isEmpty { naming = true }
-                else { focused = true }
-            }
-            .onChange(of: title) { schedule() }
-            .onChange(of: text) { schedule() }
-            .onDisappear {
-                pending?.cancel()
-                model.libraryEditing = false
-            }
-            .alert("Discard unsaved edits?", isPresented: $discard) {
-                Button("Cancel", role: .cancel) {}
-                Button("Discard", role: .destructive, action: done)
-            }
+        }
+        .padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(FlightDeck.field)
+        .onAppear { naming = item.name == "Untitled" && item.text.isEmpty }
+        .onChange(of: draft) { schedule() }
+        .onDisappear {
+            pending?.cancel()
+            model.libraryEditing = false
+        }
+        .alert("Discard unsaved edits?", isPresented: $discard) {
+            Button("Cancel", role: .cancel) {}
+            Button("Discard", role: .destructive, action: done)
+        }
+    }
+
+    private func visit(_ target: LibraryItem) {
+        if save() { follow(target) }
     }
 
     private func schedule() {
@@ -72,7 +146,8 @@ struct LibraryEditor: View {
     private func save() -> Bool {
         guard dirty else { return true }
         do {
-            item = try store.update(item, title: title, text: text)
+            item = try store.update(item, title: draft.title, text: draft.text, properties: draft.properties)
+            if let page = item.page { draft.page = page }
             failure = nil
             model.libraryEditing = false
             saved(item)
@@ -84,12 +159,47 @@ struct LibraryEditor: View {
     }
 
     private func saveCopy() {
-        guard text.utf8.count <= FileSnapshot.textLimit else { return }
         pending?.cancel()
         do {
-            let copy = LibraryItem.note(String((title.isEmpty ? "Untitled" : title).prefix(95)) + " copy", text: text)
-            saved(try store.save(copy, image: nil))
+            saved(try store.save(draft.copy(), image: nil))
             done()
         } catch { failure = error.localizedDescription }
+    }
+}
+
+/// Keep the rendered body stable while frontmatter fields change.
+private struct PropertyPreview: View {
+    let text: String
+    let code: Bool
+    let size: Double
+    let scope: LibraryScope?
+    let follow: (LibraryItem) -> Void
+    @State private var document: ReplyDocument?
+    @State private var unavailable = false
+
+    var body: some View {
+        let fonts = FlightDeck.TypeScale.Conversation(size: size)
+        ScrollView {
+            if unavailable {
+                Text("This page is unavailable in this base.").foregroundStyle(FlightDeck.warning)
+            }
+            if text.isEmpty {
+                Text("Choose Edit to write in this note.").foregroundStyle(FlightDeck.muted)
+            } else if code {
+                Text(verbatim: text).font(fonts.code).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else if let document {
+                PageReadingBody(document: document, fonts: fonts) { id in
+                    if let target = scope?.tree.pages[id] { follow(target) }
+                    else { unavailable = true }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: size) {
+            if !code {
+                document = ReplyDocument(text: text, fonts: fonts, project: nil, pageLinks: scope != nil)
+            }
+        }
     }
 }

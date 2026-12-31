@@ -110,7 +110,7 @@ struct LibraryPages: View {
             Button("Open") { open(item) }
             if item.kind != .image {
                 Button("Add subpage…") { create(item) }
-                Button("Properties…") { properties(item) }
+                Button("Properties") { properties(item) }
             }
         }
     }

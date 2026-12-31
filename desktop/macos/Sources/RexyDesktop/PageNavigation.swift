@@ -13,46 +13,19 @@ struct PageNavigation: View {
     let selecting: Bool
 
     var body: some View {
-        let path = tree.ancestors(page.id)
-        let children = tree.subpages(page.id)
-        let links = tree.links(page.id)
-        let backlinks = tree.backlinks(page.id)
         VStack(alignment: .leading, spacing: 4) {
-            if !path.isEmpty || page.parent != nil {
-                HStack(spacing: 5) {
-                    if path.count > 3 {
-                        Menu("…") { destinations(Array(path.dropLast(3))) }.fixedSize().accessibilityLabel("Ancestors")
-                        Image(systemName: "chevron.right").imageScale(.small)
-                    }
-                    ForEach(path.suffix(3)) { ancestor in
-                        Button(ancestor.name) { follow(ancestor) }.lineLimit(1).help(ancestor.name)
-                        if ancestor.id != path.last?.id { Image(systemName: "chevron.right").imageScale(.small) }
-                    }
-                    if path.isEmpty {
-                        Text("Parent unavailable").foregroundStyle(FlightDeck.warning)
-                    }
-                }
-                .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.inlineCode)
-            }
+            PagePath(tree: tree, page: page, follow: follow)
             HStack(spacing: 10) {
                 Text(verbatim: item.name).font(FlightDeck.TypeScale.title).lineLimit(2).help(item.name)
                 Spacer()
                 if item.kind != .image {
                     Button("Edit", action: edit).disabled(selecting)
-                    Button("Properties", action: properties)
+                    Button("Properties", action: properties).disabled(selecting)
                     Button("Add subpage", action: create)
                     askMenu
                 }
             }
-            if !children.isEmpty || !links.isEmpty || !backlinks.isEmpty || !page.tags.isEmpty || !page.status.isEmpty {
-                HStack(spacing: 12) {
-                    related("Subpages", children)
-                    related("Links", links)
-                    related("Backlinks", backlinks)
-                    if !page.status.isEmpty { Text(verbatim: page.status).foregroundStyle(FlightDeck.inlineCode) }
-                    Text(verbatim: page.tags.map { "#" + $0 }.joined(separator: "  ")).lineLimit(1)
-                }.font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
-            }
+            PageRelations(tree: tree, page: page, metadata: true, follow: follow)
         }.buttonStyle(ControlStyle(size: .compact))
     }
 
@@ -65,6 +38,56 @@ struct PageNavigation: View {
                 Button("Page and subpages (\(branch.count))") { model.askKnowledgeBase(base, sources: branch) }
             }
         }.fixedSize().disabled(model.activeChat == nil || model.busy || model.localDraft || model.disconnected || branch.isEmpty)
+    }
+}
+
+struct PagePath: View {
+    let tree: PageTree
+    let page: PageProperties
+    let follow: (LibraryItem) -> Void
+
+    var body: some View {
+        let path = tree.ancestors(page.id)
+        if !path.isEmpty || page.parent != nil {
+            HStack(spacing: 5) {
+                if path.count > 3 {
+                    Menu("…") {
+                        ForEach(path.dropLast(3)) { item in Button(item.name) { follow(item) } }
+                    }.fixedSize().accessibilityLabel("Ancestors")
+                    Image(systemName: "chevron.right").imageScale(.small)
+                }
+                ForEach(path.suffix(3)) { ancestor in
+                    Button(ancestor.name) { follow(ancestor) }.lineLimit(1).help(ancestor.name)
+                    if ancestor.id != path.last?.id { Image(systemName: "chevron.right").imageScale(.small) }
+                }
+                if path.isEmpty {
+                    Text("Parent unavailable").foregroundStyle(FlightDeck.warning)
+                }
+            }
+            .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.inlineCode)
+        }
+    }
+}
+
+struct PageRelations: View {
+    let tree: PageTree
+    let page: PageProperties
+    let metadata: Bool
+    let follow: (LibraryItem) -> Void
+
+    var body: some View {
+        let children = tree.subpages(page.id)
+        let links = tree.links(page.id)
+        let backlinks = tree.backlinks(page.id)
+        if !children.isEmpty || !links.isEmpty || !backlinks.isEmpty || (metadata && (!page.tags.isEmpty || !page.status.isEmpty)) {
+            HStack(spacing: 12) {
+                related("Subpages", children)
+                related("Links", links)
+                related("Backlinks", backlinks)
+                if metadata && !page.status.isEmpty { Text(verbatim: page.status).foregroundStyle(FlightDeck.inlineCode) }
+                if metadata { Text(verbatim: page.tags.map { "#" + $0 }.joined(separator: "  ")).lineLimit(1) }
+            }.font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
+        }
     }
 
     @ViewBuilder
@@ -88,64 +111,67 @@ struct PageNavigation: View {
 }
 
 struct PagePropertiesEditor: View {
-    @Environment(\.dismiss) private var dismiss
-    let item: LibraryItem
-    let tree: PageTree
-    @State var page: PageProperties
-    let save: (PageProperties) throws -> Void
-    @State private var tags = ""
-    @State private var error: String?
+    let tree: PageTree?
+    let shared: Bool
+    @Binding var page: PageProperties
+    @Binding var tags: String
 
     private var candidates: [LibraryItem] {
+        guard let tree else { return [] }
         let invalid = tree.branch(page.id)
         return tree.pages.filter { !invalid.contains($0.key) && $0.value.kind != .image }
             .map(\.value).sorted { $0.name < $1.name }
     }
 
     private func parentLabel(_ row: LibraryItem, repeated: Bool) -> String {
-        guard repeated, let id = row.page?.id else { return row.name }
+        guard repeated, let tree, let id = row.page?.id else { return row.name }
         let path = tree.ancestors(id).map(\.name) + [row.name]
         return path.joined(separator: " / ") + " · " + id.uuidString.prefix(6)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Page properties").font(FlightDeck.TypeScale.title)
-            Text(verbatim: item.name).lineLimit(1)
-            let choices = candidates
-            let names = Dictionary(grouping: choices, by: \.name)
-            Form {
-                Picker("Parent", selection: $page.parent) {
-                    Text("No parent").tag(UUID?.none)
-                    if let parent = page.parent, !choices.contains(where: { $0.page?.id == parent }) {
-                        Text("Unavailable parent").tag(Optional(parent))
-                    }
-                    ForEach(choices) { row in
-                        Text(verbatim: parentLabel(row, repeated: names[row.name]?.count != 1)).tag(row.page?.id)
+        VStack(alignment: .leading, spacing: 10) {
+            if shared {
+                Label("Changes apply in every base that shares this page.", systemImage: "square.stack")
+                    .foregroundStyle(FlightDeck.muted)
+            }
+            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 8) {
+                if tree != nil {
+                    GridRow {
+                        Text("Parent").foregroundStyle(FlightDeck.muted)
+                        let choices = candidates
+                        let names = Dictionary(grouping: choices, by: \.name)
+                        Picker("Parent", selection: $page.parent) {
+                            Text("No parent").tag(UUID?.none)
+                            if let parent = page.parent, !choices.contains(where: { $0.page?.id == parent }) {
+                                Text("Unavailable parent").tag(Optional(parent))
+                            }
+                            ForEach(choices) { row in
+                                Text(verbatim: parentLabel(row, repeated: names[row.name]?.count != 1)).tag(row.page?.id)
+                            }
+                        }.labelsHidden().pickerStyle(.menu).buttonStyle(.borderless)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: 280, alignment: .leading)
                     }
                 }
-                TextField("Tags", text: $tags, prompt: Text("Separate tags with commas"))
-                TextField("Status", text: $page.status, prompt: Text("Draft, published…"))
-                TextField("Description", text: $page.description, axis: .vertical).lineLimit(2...4)
+                GridRow {
+                    Text("Tags").foregroundStyle(FlightDeck.muted)
+                    TextField("Tags", text: $tags, prompt: Text("Separate tags with commas"))
+                }
+                GridRow {
+                    Text("Status").foregroundStyle(FlightDeck.muted)
+                    TextField("Status", text: $page.status, prompt: Text("Draft, published…"))
+                }
+                GridRow {
+                    Text("Description").foregroundStyle(FlightDeck.muted)
+                    TextField("Description", text: $page.description, axis: .vertical).lineLimit(1...3)
+                }
             }
-            Text("Moving a page keeps its subpages and links. Shared pages change in every base.")
-                .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
-            if let error { Text(error).foregroundStyle(FlightDeck.warning) }
-            HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Save") {
-                    do {
-                        if tags != page.tags.joined(separator: ", ") {
-                            page.tags = tags.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-                                .filter { !$0.isEmpty }
-                        }
-                        try save(page)
-                        dismiss()
-                    } catch { self.error = error.localizedDescription }
-                }.keyboardShortcut(.defaultAction)
-            }
-        }.frame(width: 410).padding(24).onAppear { tags = page.tags.joined(separator: ", ") }
+            .textFieldStyle(.plain)
+        }
+        .font(FlightDeck.TypeScale.interface)
+        .padding(14)
+        .background(FlightDeck.panel, in: RoundedRectangle(cornerRadius: 8))
     }
 }
 

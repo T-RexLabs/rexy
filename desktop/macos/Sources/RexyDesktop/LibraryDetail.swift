@@ -149,13 +149,7 @@ struct LibraryDetail: View {
                 } else {
                     ScrollView {
                         if let document, file.options.count <= 1 || leave != nil {
-                            VStack(alignment: .leading, spacing: fonts.size) {
-                                ReplyBlocks(document: document, fonts: fonts, model: model,
-                                            sequence: 0, allowReview: false, reading: true, library: true, openPage: openPage)
-                                    .equatable()
-                            }
-                            .textSelection(.enabled).font(fonts.body).lineSpacing(fonts.lineSpacing)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            PageReadingBody(document: document, fonts: fonts, openPage: openPage)
                         } else {
                             Text(verbatim: leave == nil ? file.preview : item.text)
                                 .font(item.kind == .code ? FlightDeck.TypeScale.code : FlightDeck.TypeScale.interface)
@@ -253,5 +247,22 @@ struct LibraryDetail: View {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do { try data.write(to: url, options: .atomic) }
         catch { self.error = error.localizedDescription }
+    }
+}
+
+struct PageReadingBody: View {
+    @EnvironmentObject private var model: DesktopModel
+    let document: ReplyDocument
+    let fonts: FlightDeck.TypeScale.Conversation
+    let openPage: ((UUID) -> Void)?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: fonts.size) {
+            ReplyBlocks(document: document, fonts: fonts, model: model,
+                        sequence: 0, allowReview: false, reading: true, library: true, openPage: openPage)
+                .equatable()
+        }
+        .textSelection(.enabled).font(fonts.body).lineSpacing(fonts.lineSpacing)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
