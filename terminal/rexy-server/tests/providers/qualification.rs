@@ -192,7 +192,7 @@ fn a_combined_failure_gets_one_private_retry_on_the_same_snapshot() -> Result<()
     assert_eq!(retry["host_retry"]["code"], "task_rule_controls_failed");
     assert_eq!(retry["baseline_revision"], first["baseline_revision"]);
     assert_eq!(retry["coverage"], draft["coverage"]);
-    draft["counterexamples"] = json!([[bad, good], [good, bad]]);
+    draft["counterexamples"] = json!([[bad, null], [null, bad]]);
     reply(connection, &body, &draft)?;
     assert_eq!(fixture.finish()?["state"], "verified");
     Ok(())

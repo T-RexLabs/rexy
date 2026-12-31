@@ -221,7 +221,7 @@ class WorkFirstProvider(Provider):
             "accepted": True, "rules": rules, "coverage": coverage,
             "passing": [{"kind": "process", "exit_code": 0, "stdout": ""}] * 2,
             "counterexamples": [
-                [{"kind": "process", "exit_code": int(index == failed), "stdout": ""}
+                [{"kind": "process", "exit_code": 1, "stdout": ""} if index == failed else None
                  for index in range(len(rules))]
                 for failed in range(len(rules))
             ],

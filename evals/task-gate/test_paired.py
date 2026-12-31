@@ -58,6 +58,19 @@ class PairedTests(unittest.TestCase):
             self.assertEqual(row[index]["exit_code"], int(index == 2))
         self.assertEqual(draft["counterexamples"][1][1]["stdout"], "")
 
+    def test_compact_controls_fit_the_private_reply_budget(self):
+        rules = [{"predicate": {"kind": "cli", "exit_code": 0, "stdout": str(i) * 1024}}
+                 for i in range(8)]
+        plan = {"rules": rules, "coverage": []}
+        full = review(plan)
+        compact = review(plan, compact=True)
+        self.assertGreater(len(json.dumps(full)), 65_536)
+        self.assertLess(len(json.dumps(compact)), 65_536)
+        for row, expected in zip(compact["counterexamples"], full["counterexamples"], strict=True):
+            self.assertEqual(row.count(None), 7)
+            self.assertEqual([v if v is not None else compact["passing"][i]
+                              for i, v in enumerate(row)], expected)
+
     def test_verification_only_reports_retain_failures_and_original_arms(self):
         sessions = {}
         for stage in ("timing", "probe"):

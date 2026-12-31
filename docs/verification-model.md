@@ -38,6 +38,9 @@ For self-modifying harness work, the target of evaluation is a candidate build. 
 
 The bundled v14 policy requires an isolated negative example for each host-owned
 rule before admission. Only one measured value can change from the passing row.
+In a host-owned counterexample, JSON `null` copies the passing observation at
+the same position. An all-null row still passes and is rejected as a control.
+This shorthand is unavailable in real evidence and in the passing row.
 For exact or pattern-based command output, the example must retain the expected
 exit code. A failed build cannot demonstrate a content check. A rejected plan can
 use the existing single private retry with the same baseline and requirements.

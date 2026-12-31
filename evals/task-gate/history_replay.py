@@ -30,7 +30,7 @@ def sample_stdout(predicate):
     return "\n".join(lines)
 
 
-def review(plan, samples=None):
+def review(plan, samples=None, *, compact=False):
     # Reconstruct synthetic controls only. Rexy measures real baselines again.
     passing = []
     for rule in plan["rules"]:
@@ -53,7 +53,9 @@ def review(plan, samples=None):
             wrong = dict(value, exit_code=int(value["exit_code"] == 0))
         else:
             wrong = dict(value, stdout="" if value["stdout"] else "unexpected")
-        controls.append(passing[:index] + [wrong] + passing[index + 1:])
+        row = [None] * len(passing) if compact else passing.copy()
+        row[index] = wrong
+        controls.append(row)
     return {"accepted": True, "rules": plan["rules"], "coverage": plan["coverage"],
             "passing": passing, "counterexamples": controls}
 
@@ -111,7 +113,7 @@ class Replay(rpc["ScriptedProvider"]):
 
 
 def replay(root, repo, trial, plan, variant, target, scratch, *, handler=Replay,
-           binary=ROOT / "target/debug/rexy-server", samples=None):
+           binary=ROOT / "target/debug/rexy-server", samples=None, compact=False):
     workspace = root / "workspace"
     root.mkdir(mode=0o700)
     if "inputs" in trial["case"]:
@@ -123,7 +125,7 @@ def replay(root, repo, trial, plan, variant, target, scratch, *, handler=Replay,
         provider.edited = False
         provider.read_first = trial["case"].get("inputs", [])
         provider.prompt = trial["case"]["prompt"]
-        provider.review = review(plan, samples)
+        provider.review = review(plan, samples, compact=compact)
         provider.patch = source_patch(workspace, target, variant)
         provider.repair = None
         if variant == "repair":
@@ -248,7 +250,8 @@ def main():
     if trial["server"] != digest(args.server.read_bytes()):
         raise ValueError("Use the original server build for replay")
     with database(args.trial.resolve()) as db:
-        original = certificates(db, trial["source"], trial["updates"], registry(args.trial))[0]
+        artifacts = registry(args.trial)
+        original = certificates(db, trial["source"], trial["updates"], artifacts)[0]
         plan = payload(db, original["task"])
     output = args.output.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -283,7 +286,8 @@ def main():
                         mutate(target, case)
             samples = json.loads(args.samples.read_text()) if args.samples else None
             result = replay(output / variant, args.source, trial, plan, variant, target, scratch,
-                            binary=args.server.resolve(), samples=samples)
+                            binary=args.server.resolve(), samples=samples,
+                            compact=artifacts["revision"].startswith("14-"))
         if (result["attempt"] != 1 or result["evidence"] == original["evidence"] or
                 any(result[key] != original[key] for key in ("task", "contract", "probe_policy"))):
             raise ValueError("Replay plan or approved contract changed")

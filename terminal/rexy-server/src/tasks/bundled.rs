@@ -22,7 +22,7 @@ const POLICY: &str = r#"Independently review Rexy's completion rules, or plan th
 The conversation includes user turns referring to sources and prior assistant replies marked as context. Use a prior assistant proposal to interpret a subsequent user's explicit confirmation of that proposal, including a short reply such as "sounds good, build it". The latest user message still controls the scope. An unconfirmed or rejected assistant proposal cannot authorize additional work. Assistant reply sequence numbers are never rule sources; cite the user turn that authorized the outcome or an eligible workspace observation. If the dialogue is incomplete or truncated, do not assume approval of missing content.
 Return a verification plan for the requested outcome. Each rule must be an observable example of the requested result: running the program with an input and getting the exact output or output with a stated property, or text the user asked to appear in a file. Reject rules that describe code, tests, or prose the worker plans to write. You can refine or add rules using the same schema and existing source sequences. If the proposed rules cover only the request's own examples, add a varied input that a hardcoded solution would fail. Use cli with exact stdout only when the request determines the whole output, and stderr when the request specifies an error message. When the request states a property of the output and leaves its formatting open, use cli_matches with stdout_patterns: regular expressions that must each match somewhere in stdout. Replace an exact stdout that fixes a formatting choice the request left open with cli_matches, and keep that choice out of the patterns. Use cli_status with baseline passes only to keep an existing test suite passing, with the same command the worker proposed. Use file_contains only for text the request asks to appear; each fragment must appear verbatim in its rule's source. For product-facing commands, modules, functions, and options, use only the user-authorized scope. An independent local probe can use tools already available in the verification environment to observe that behavior; those tools are not product dependencies. Keep the build command in the build field, and keep the total at eight rules or fewer.
 Every rule needs baseline: fails for the requested change, which is missing now, or passes for existing behavior that must keep working. Rexy runs checks on the current workspace before work starts. For a mapped broad task, a reviewer-only check that disagrees with its baseline causes rejection rather than dropping a required observation. Do not guess at the workspace's current output.
-In the reply's text field return only JSON: {"accepted":true,"rules":[...],"passing":[...],"counterexamples":[[...]]}. The passing array must match the expected value of every final rule in order. A counterexample is a synthetic control, not a measured result. Each array must have one observation per rule, and every rule must have a differing observation in at least one counterexample. For host_owned reviews, include one counterexample per rule. Start from the passing observations and change only that rule. Keep the expected exit code for cli and cli_matches and supply incorrect output that the rule rejects. For cli_status change only the exit code. A build failure does not count. Keep samples short.
+In the reply's text field return only JSON: {"accepted":true,"rules":[...],"passing":[...],"counterexamples":[[...]]}. The passing array must match the expected value of every final rule in order. A counterexample is a synthetic control, not a measured result. Each array must have one observation per rule, and every rule must have a differing observation in at least one counterexample. For host_owned reviews, include one counterexample per rule. Change only that rule and use null at every unchanged position. For two rules the rows are [[wrong_first,null],[null,wrong_second]], where each wrong value is a sample object. Never use null in passing. Keep the expected exit code for cli and cli_matches and supply incorrect output that the rule rejects. For cli_status change only the exit code. A build failure does not count. Keep samples short.
 When the user requests new regression tests, map their addition and execution separately from product behavior. A working fix with the original tests unchanged must fail. Check that the added tests run and reproduce the defect on the original code when required. An existing suite exiting successfully cannot establish this. When an explanation is required, challenge it with correct numbers and a contradictory conclusion. Check direction and factual claims against the source. Keyword presence cannot establish consistency. If a necessary observation is unavailable, reject with unavailable_probe.
 For file_text and file_contains rules use {"kind":"file","text":"..."} with example file contents. For cli, cli_status, and cli_matches rules use {"kind":"process","exit_code":0,"stdout":"...","stderr":"..."}; stderr is compared only when the rule has stderr, a cli_status rule compares only exit_code, and a cli_matches rule compares exit_code and whether each pattern matches the sample stdout. A build failure is {"kind":"build_failed","diagnostic":"..."}.
 For a new project, a build, help output or successful test command with no tests is not evidence of the requested behavior. For local services, use a bounded behavioral probe that builds in private scratch, starts the service and exercises a local client in the same isolated invocation, checks the requested responses, and stops the service. Do not require external network access, a host service or app-authored tests to certify themselves. An independently collected build failure can be a failing baseline when the requested executable does not exist yet. Rexy independently parses recognized inline interpreter scripts before any build. A syntax or unavailable-interpreter failure is not a product observation. Keep an executable public probe intact when it already establishes the requested behavior; refine only where needed. A supplied baseline_revision identifies the frozen pre-change snapshot, not any implementation changes made since the proposal.
@@ -138,7 +138,7 @@ struct Evaluation {
     #[serde(default)]
     passing: Vec<Sample>,
     #[serde(default)]
-    counterexamples: Vec<Vec<Sample>>,
+    counterexamples: Vec<Vec<Option<Sample>>>,
     #[serde(default)]
     coverage: Vec<harness_runtime::model::task_profile::CoverageItem>,
     #[serde(default)]
@@ -257,6 +257,37 @@ fn observe_all(samples: Vec<Sample>, rules: &[Rule]) -> Vec<Value> {
         .collect()
 }
 
+/// A null in a private counterexample copies the passing observation at that
+/// position. Bound the matrix before expanding any repeated observation.
+fn observe_controls(
+    rows: Vec<Vec<Option<Sample>>>,
+    rules: &[Rule],
+    passing: &[Value],
+) -> Result<Vec<Vec<Value>>, Rejection> {
+    if rows.len() > super::MAX_RULES {
+        return Err(review_failure("Too many counterexamples."));
+    }
+    let mut controls = Vec::new();
+    for row in rows {
+        if row.len() > super::MAX_RULES {
+            return Err(review_failure("Too many counterexample values."));
+        }
+        let mut values = Vec::new();
+        for (index, sample) in row.into_iter().enumerate() {
+            let value = match sample {
+                Some(sample) => sample.observe(rules.get(index).map(|rule| &rule.predicate)),
+                None => passing
+                    .get(index)
+                    .ok_or_else(|| review_failure("No matching passing observation."))?
+                    .clone(),
+            };
+            values.push(value);
+        }
+        controls.push(values);
+    }
+    Ok(controls)
+}
+
 pub(super) fn evaluate(
     profile: &ModelProfile,
     input: Vec<u8>,
@@ -274,8 +305,9 @@ pub(super) fn evaluate(
             detail: Some("The review input exceeded the bounded context size. Shorten source excerpts and labels and group related requirement families without dropping required behavior or checks.".into()),
         });
     }
-    let mapped = serde_json::from_str::<serde_json::Value>(&text)
-        .is_ok_and(|value| value.get("coverage").is_some() || value["host_owned"] == true);
+    let (mapped, host_owned) = serde_json::from_str::<serde_json::Value>(&text)
+        .map(|value| (value.get("coverage").is_some(), value["host_owned"] == true))
+        .unwrap_or_default();
     let request = model::Request {
         schema: model::SCHEMA,
         session: "task-rule-review".into(),
@@ -292,7 +324,7 @@ pub(super) fn evaluate(
         tools: Vec::new(),
         turn_tools: Vec::new(),
         memory: Vec::new(),
-        max_output_tokens: if mapped { 16_384 } else { 8_192 },
+        max_output_tokens: if mapped || host_owned { 16_384 } else { 8_192 },
         images: std::collections::BTreeMap::new(),
         response_cache: None,
     };
@@ -344,14 +376,13 @@ pub(super) fn evaluate(
         ));
     }
     let rules: Vec<Rule> = result.rules.into_iter().map(Into::into).collect();
+    let passing = observe_all(result.passing, &rules);
+    let references = if host_owned { passing.as_slice() } else { &[] };
+    let counterexamples = observe_controls(result.counterexamples, &rules, references)?;
     Ok(super::Evaluation {
         accepted: result.accepted,
-        passing: observe_all(result.passing, &rules),
-        counterexamples: result
-            .counterexamples
-            .into_iter()
-            .map(|case| observe_all(case, &rules))
-            .collect(),
+        passing,
+        counterexamples,
         rules,
         coverage: result.coverage,
         reconciliation: result.reconciliation,
@@ -463,6 +494,21 @@ mod tests {
             predicate,
             baseline: None,
         }
+    }
+
+    #[test]
+    fn a_control_reference_can_only_copy_the_same_passing_position() {
+        let values = [
+            Value::Status { exit_code: 0 },
+            Value::Status { exit_code: 2 },
+        ];
+        assert_eq!(
+            observe_controls(vec![vec![None, None]], &[], &values),
+            Ok(vec![values.to_vec()])
+        );
+        assert!(observe_controls(vec![vec![None]], &[], &[]).is_err());
+        let rows = (0..=super::super::MAX_RULES).map(|_| vec![None]).collect();
+        assert!(observe_controls(rows, &[], &values).is_err());
     }
 
     #[test]
