@@ -8,6 +8,14 @@ final class ProjectRestorationTests: XCTestCase {
     var project: URL { root.appendingPathComponent("Project", isDirectory: true) }
     var link: URL { root.appendingPathComponent("Link", isDirectory: true) }
 
+    func testRebuiltDevelopmentAppRequiresExplicitConnectionTest() throws {
+        let original = Data([1])
+        try ProviderKeys.checkRestore(build: nil, saved: nil)
+        try ProviderKeys.checkRestore(build: original, saved: original)
+        XCTAssertThrowsError(try ProviderKeys.checkRestore(build: original, saved: nil))
+        XCTAssertThrowsError(try ProviderKeys.checkRestore(build: Data([2]), saved: original))
+    }
+
     override func setUpWithError() throws {
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: project)

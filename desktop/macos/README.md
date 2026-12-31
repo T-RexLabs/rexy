@@ -15,7 +15,7 @@ open build/Rexy.app
 
 The script builds the Swift app, Rexy server, task checker, sandboxed Lua runner and local Tree-sitter helper, generates a Dock icon from the chat avatar and signs the bundle locally. To run the Swift package in Xcode, open `desktop/macos/Package.swift`. Set `REXY_DESKTOP_SERVER` and `REXY_DESKTOP_HIGHLIGHT` to the absolute paths of the matching helpers in `build/Rexy.app/Contents/Helpers`.
 
-The default ad hoc signature changes when you rebuild the executable. If macOS lists Rexy as enabled but Rexy Settings still reports no Accessibility access, remove the old entry in the system permission pane and add the current `build/Rexy.app`. To use an installed signing identity across builds, run `REXY_DESKTOP_SIGN_IDENTITY="Apple Development: Your Name (TEAMID)" desktop/macos/build.sh`.
+The default ad hoc signature changes when you rebuild the executable. When reopening an API conversation with a new development build, choose **Test connection** to request access to the saved key or **Cancel** to return to the previous chat. If macOS lists Rexy as enabled but Rexy Settings still reports no Accessibility access, remove the old entry in the system permission pane and add the current `build/Rexy.app`. To use an installed signing identity across builds, run `REXY_DESKTOP_SIGN_IDENTITY="Apple Development: Your Name (TEAMID)" desktop/macos/build.sh`.
 
 ## Try the workspace
 

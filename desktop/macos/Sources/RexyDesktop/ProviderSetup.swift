@@ -1,3 +1,4 @@
+import LocalAuthentication
 import RexyClient
 import Security
 import SwiftUI
@@ -10,11 +11,43 @@ enum ProviderKeys {
          kSecAttrAccount as String: provider]
     }
 
-    static func read(_ provider: String) throws -> String {
+    // A rebuilt ad hoc app has a new Keychain identity. The legacy login
+    // Keychain may prompt even when LAContext disallows interaction.
+    private static let developmentBuild: Data? = {
+        var code: SecCode?
+        var executable: SecStaticCode?
+        var info: CFDictionary?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code,
+              SecCodeCopyStaticCode(code, [], &executable) == errSecSuccess, let executable,
+              SecCodeCopySigningInformation(executable, [], &info) == errSecSuccess,
+              let values = info as? [String: Any],
+              let flags = values[kSecCodeInfoFlags as String] as? UInt32,
+              SecCodeSignatureFlags(rawValue: flags).contains(.adhoc) else { return nil }
+        return values[kSecCodeInfoUnique as String] as? Data
+    }()
+
+    static func checkRestore(build: Data?, saved: Data?) throws {
+        if let build, saved != build {
+            throw ClientError("This build needs access to the saved key. Choose Test connection to continue.")
+        }
+    }
+
+    private static func buildKey(_ slot: String) -> String { "desktop.keyBuild." + slot }
+
+    static func read(_ provider: String, interactive: Bool) throws -> String {
         var request = query(provider)
+        if !interactive {
+            try checkRestore(build: developmentBuild, saved: UserDefaults.standard.data(forKey: buildKey(provider)))
+            let context = LAContext()
+            context.interactionNotAllowed = true
+            request[kSecUseAuthenticationContext as String] = context
+        }
         request[kSecReturnData as String] = true
         var item: CFTypeRef?
         let status = SecItemCopyMatching(request as CFDictionary, &item)
+        if !interactive && (status == errSecInteractionNotAllowed || status == errSecAuthFailed) {
+            throw ClientError("Choose Test connection to allow access to the saved key in Keychain.")
+        }
         if status == errSecItemNotFound {
             throw ClientError("The saved key is missing. Load or enter a key to reconnect.")
         }
@@ -22,6 +55,7 @@ enum ProviderKeys {
               let value = String(data: data, encoding: .utf8) else {
             throw ClientError("Couldn’t read this key. Unlock Keychain or enter a new API key.")
         }
+        if interactive { UserDefaults.standard.set(developmentBuild, forKey: buildKey(provider)) }
         return value
     }
 
@@ -36,6 +70,7 @@ enum ProviderKeys {
             status = SecItemAdd(request.merging(attributes) { _, value in value } as CFDictionary, nil)
         }
         guard status == errSecSuccess else { throw ClientError("Unlock Keychain and try saving the key again.") }
+        UserDefaults.standard.set(developmentBuild, forKey: buildKey(provider))
     }
 
     static func remove(_ provider: String) throws {
@@ -43,6 +78,7 @@ enum ProviderKeys {
         guard result == errSecSuccess || result == errSecItemNotFound else {
             throw ClientError("Couldn’t remove the key. Unlock Keychain and try again.")
         }
+        UserDefaults.standard.removeObject(forKey: buildKey(provider))
     }
 }
 
@@ -178,7 +214,9 @@ struct ProviderSetup: View {
             }
             if let recovery = model.connectionRecovery, let target = model.providerTarget,
                recovery.slot == connection, issue == nil, verified == nil, operation == nil {
-                Text(model.projectLabel(target) + " · " + recovery.reason)
+                let reason = provider != .chatgpt && !useSaved
+                    ? "Load or enter a key to reconnect." : recovery.reason
+                Text(model.projectLabel(target) + " · " + reason)
                     .foregroundStyle(FlightDeck.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -305,7 +343,7 @@ struct ProviderSetup: View {
             let choice = provider
             var secret = key
             let slot = try ProviderProfile.connectionName(choice, name: name)
-            if useSaved { secret = try await Task.detached { try ProviderKeys.read(slot) }.value }
+            if useSaved { secret = try await Task.detached { try ProviderKeys.read(slot, interactive: true) }.value }
             let config = try DesktopModel.support().appendingPathComponent("Providers/" + slot)
             let profile = try ProviderProfile(provider: choice, config: config, apiKey: secret, name: name)
             try Task.checkCancellation()

@@ -188,7 +188,7 @@ extension DesktopModel {
         guard try ProviderProfile.connectionName(provider, name: name) == slot else {
             throw ClientError("Check the saved connection name.")
         }
-        let key = provider == .chatgpt ? "" : try await Task.detached { try ProviderKeys.read(slot) }.value
+        let key = provider == .chatgpt ? "" : try await Task.detached { try ProviderKeys.read(slot, interactive: false) }.value
         let config = try Self.support().appendingPathComponent("Providers/" + slot)
         let profile = try ProviderProfile(provider: provider, config: config, apiKey: key, name: name)
         if provider == .chatgpt {
