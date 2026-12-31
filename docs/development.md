@@ -138,3 +138,14 @@ Use one persistence technology first. A single local database with transactions 
 ## Intent artifact integration
 
 Follow the [source-code review procedure](intent-integration.md) for handwritten code. Use the pinned quality gate and include the manual review findings in the milestone report.
+
+### Desktop Code Mode benchmark
+
+This optional check makes paid live calls. Use an authorized account and an approved spend scope. Build the macOS app first. Run each command with the model used for the comparison.
+
+```sh
+python3 scripts/benchmark-desktop-code-mode.py --provider chatgpt --model "$MODEL"
+python3 scripts/benchmark-desktop-code-mode.py --provider openai --env-file "$ENV_FILE" --model "$MODEL"
+```
+
+The script uses the bundled server in desktop Plan mode. It creates temporary synthetic projects and restarts the server between clarification turns. It writes one JSON record per turn. Compare model requests, top-level calls, local reads (including version checks), token usage and final tool history bytes. The exposure flag tracks a known discarded string in saved model inputs. It does not detect every possible disclosure. The disabled baseline should expose that string. The linked-file run must reduce calls, input tokens and result bytes. A correct answer with unnecessary program calls still fails. Use `--cases clarify changed` for focused trials. Exercise the native transcript separately using the [walkthrough](../desktop/macos/walkthrough-checks.md).
