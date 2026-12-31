@@ -2,35 +2,42 @@ import SwiftUI
 
 #if DEBUG
 
-/// A reader is ready in stages. Measure delivery of geometry for the content,
-/// not just the synchronous call that selects a tab.
+/// Record the requested passage and the entire layout separately. Blocks
+/// can arrive out of order or reuse heights without creating their views.
 @MainActor
 final class ReadingMeasurement {
     private let load: DesktopSpan
-    private var first: DesktopSpan?
-    private var batch: DesktopSpan?
+    private let first: DesktopSpan?
+    private let geometry: DesktopSpan?
+    private let target: Int
+    private var measured = IndexSet()
+    private var rendered = IndexSet()
+    private var reused = IndexSet()
 
-    init?() {
+    init?(target: Int? = nil) {
         guard let span = DesktopTelemetry.begin(.reading) else { return nil }
         load = span
         first = span.child(.firstLayout)
+        geometry = span.child(.geometry)
+        self.target = target ?? 0
     }
 
-    func appending() {
-        if batch == nil { batch = load.child(.batch) }
-    }
-
-    func laidOut(visible: Int, total: Int) {
-        first?.end([.blocks: visible])
-        first = nil
-        batch?.end([.blocks: visible])
-        batch = nil
-        if visible == total { load.end([.blocks: total, .cancelled: 0]) }
+    func laidOut(_ range: Range<Int>, total: Int, cached: Bool = false) {
+        guard rendered.count < total else { return }
+        if cached {
+            reused.insert(integersIn: range)
+        } else {
+            rendered.insert(integersIn: range)
+            if range.contains(target) { first?.end([.blocks: range.count]) }
+        }
+        measured.insert(integersIn: range)
+        if measured.count == total { geometry?.end([.blocks: total, .reused: reused.count]) }
+        if rendered.count == total { load.end([.blocks: total, .cancelled: 0]) }
     }
 
     func interrupt() {
         first?.end([.cancelled: 1])
-        batch?.end([.cancelled: 1])
+        geometry?.end([.cancelled: 1])
         load.end([.cancelled: 1])
     }
 }
@@ -45,6 +52,7 @@ final class ScrollMeasurement: NSObject {
     private var previous = DispatchTime.now().uptimeNanoseconds
     private var ticks = 0
     private var longGaps = 0
+    private var firstTick = 0
     private var peak: UInt64 = 0
 
     init?(_ operation: DesktopOperation) {
@@ -61,6 +69,7 @@ final class ScrollMeasurement: NSObject {
     @objc private func tick() {
         ticks += 1
         sample()
+        if ticks == 1 { firstTick = Int(peak / 1_000) }
     }
 
     private func sample() {
@@ -75,7 +84,7 @@ final class ScrollMeasurement: NSObject {
         link?.invalidate()
         link = nil
         sample()
-        span.end([.displayTicks: ticks, .peakGap: Int(peak / 1_000), .longGaps: longGaps])
+        span.end([.displayTicks: ticks, .firstTick: firstTick, .peakGap: Int(peak / 1_000), .longGaps: longGaps])
     }
 }
 #endif

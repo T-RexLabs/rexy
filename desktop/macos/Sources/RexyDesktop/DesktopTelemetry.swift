@@ -10,8 +10,8 @@ enum DesktopOperation: String, Sendable {
     case render = "reply.prepare"
     case library = "library.load"
     case reading = "reading.open"
+    case geometry = "reading.geometry"
     case firstLayout = "reading.first_layout"
-    case batch = "reading.batch_layout"
     case expand = "reading.expand"
     case split = "reading.restore_split"
     case readerScroll = "reading.scroll"
@@ -20,9 +20,10 @@ enum DesktopOperation: String, Sendable {
 }
 
 enum DesktopCount: String, Sendable {
-    case blocks, headings, rows, cancelled
+    case blocks, headings, rows, cancelled, reused
     case displayTicks = "display_ticks"
     case longGaps = "gaps_over_33ms"
+    case firstTick = "first_tick_us"
     case peakGap = "max_gap_us"
 }
 

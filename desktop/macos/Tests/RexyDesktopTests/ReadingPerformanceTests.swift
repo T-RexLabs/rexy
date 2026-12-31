@@ -4,6 +4,22 @@ import XCTest
 
 final class ReadingPerformanceTests: XCTestCase {
     @MainActor
+    func testPassagesPreserveExactTargetsAndOnlyReuseMatchingLayout() throws {
+        let text = (0..<40).map { $0 == 19 ? "## Next" : "Paragraph \($0)" }.joined(separator: "\n\n")
+        let doc = ReplyDocument(text: text, fonts: .init(size: 14), project: nil)
+        let ranges = doc.passages(startingAt: 13)
+        XCTAssertEqual(ranges.flatMap(Array.init), Array(doc.blocks.indices))
+        XCTAssertTrue(ranges.allSatisfy { $0.count <= 4 })
+        XCTAssertTrue(ranges.contains { $0.lowerBound == 13 })
+        XCTAssertTrue(ranges.contains { $0.lowerBound == 19 })
+        let range = try XCTUnwrap(ranges.first)
+        doc.recordReaderHeight(245, range: range, width: 720)
+        XCTAssertEqual(doc.readerHeight(range, width: 720), 245)
+        XCTAssertNil(doc.readerHeight(range, width: 510))
+        XCTAssertNil(doc.readerHeight(0..<3, width: 720))
+    }
+
+    @MainActor
     func testLongReply() async throws {
         let text: String
         if let path = ProcessInfo.processInfo.environment["REXY_READING_FIXTURE"] {
@@ -23,7 +39,14 @@ final class ReadingPerformanceTests: XCTestCase {
                 Use the value in the next step.
 
                 Check the result before continuing.
-                """
+                """ + (index.isMultiple(of: 3) ? """
+
+
+                | Field | Description |
+                | --- | --- |
+                | Section | \(index) |
+                | Note | This table changes the height of only some sections. |
+                """ : "")
             }.joined(separator: "\n\n")
         }
         _ = NSApplication.shared
@@ -45,6 +68,12 @@ final class ReadingPerformanceTests: XCTestCase {
                                operations: []).environmentObject(model)
         try await measureView(chat, name: "chat", location: nil, doc: doc)
         try await measureView(page, name: "reading", location: location, doc: doc)
+        if doc.headings.count > 3 {
+            let saved = ReadingLocation(1, block: doc.headings[doc.headings.count / 2].id)
+            let reopened = ReadingPage(location: saved, document: doc, fonts: fonts, text: text,
+                                       operations: []).environmentObject(model)
+            try await measureView(reopened, name: "reopened", location: saved, doc: doc)
+        }
     }
 
     @MainActor
@@ -65,8 +94,8 @@ final class ReadingPerformanceTests: XCTestCase {
         }
         flush()
         let initial = (CACurrentMediaTime() - start) * 1000
-        // Request a section beyond the first batch before the page finishes loading.
-        if let location, doc.headings.count > 3 {
+        // Exercise both an early jump and restoration without any second jump.
+        if let location, name == "reading", doc.headings.count > 3 {
             location.jump(to: doc.headings[doc.headings.count / 2].id)
         }
         try await Task.sleep(for: .milliseconds(650))

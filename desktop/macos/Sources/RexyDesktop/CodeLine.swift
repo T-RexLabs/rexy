@@ -277,7 +277,9 @@ struct ReplyBlocks: View, Equatable {
     let sequence: Int64
     let allowReview: Bool
     var reading = false
-    var readingLimit: Int?
+    var reader: ReadingLocation?
+    var restoreBlock: Int?
+    var readerWidth: CGFloat = 0
     var library = false
     var openPage: ((UUID) -> Void)? = nil
     var navigation: ReplyNavigation?
@@ -286,33 +288,50 @@ struct ReplyBlocks: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.document === rhs.document && lhs.sequence == rhs.sequence &&
             lhs.model === rhs.model && lhs.allowReview == rhs.allowReview && lhs.reading == rhs.reading && lhs.library == rhs.library &&
-            lhs.readingLimit == rhs.readingLimit && lhs.navigation === rhs.navigation && lhs.selectedHeading == rhs.selectedHeading
+            lhs.reader === rhs.reader && lhs.restoreBlock == rhs.restoreBlock &&
+            lhs.readerWidth == rhs.readerWidth &&
+            lhs.navigation === rhs.navigation && lhs.selectedHeading == rhs.selectedHeading
     }
 
     var body: some View {
-        if reading {
+        if let reader {
+            let ranges = document.passages(startingAt: restoreBlock)
             VStack(alignment: .leading, spacing: fonts.size) {
-                ForEach(document.blocks.indices.prefix(readingLimit ?? document.blocks.count), id: \.self) { i in
-                    // Include the leading space in block zero so Top and
-                    // restoration reach the same edge as a manual scroll.
+                ForEach(ranges, id: \.lowerBound) { range in
+                    ReaderPassage(range: range, target: restoreBlock ?? 0, location: reader,
+                                  document: document, width: readerWidth) {
+                        VStack(alignment: .leading, spacing: fonts.size) {
+                            ForEach(range, id: \.self) { i in
+                                block(i).frame(maxWidth: .infinity, alignment: .leading)
+                                    .onGeometryChange(for: Bool.self) { proxy in
+                                        let frame = proxy.frame(in: .scrollView)
+                                        let edge: CGFloat = i == 0 ? ReadingPane.pageInset + 1 : 1
+                                        return frame.minY <= edge && frame.maxY > edge
+                                    } action: { leading in
+                                        if leading { reader.block = i }
+                                    }
+                            }
+                        }
+                    }
+                    .padding(.top, range.lowerBound == 0 ? ReadingPane.pageInset : 0)
+                    .id(range.lowerBound)
+                }
+            }
+            .scrollTargetLayout()
+        } else if reading {
+            VStack(alignment: .leading, spacing: fonts.size) {
+                ForEach(document.blocks.indices, id: \.self) { i in
                     block(i).frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.top, i == 0 && !library ? ReadingPane.pageInset : 0)
                         .id(i)
                 }
             }
             .scrollTargetLayout()
         } else if let navigation, document.longReply, let chat = model.activeChat {
             let spacing = max(10, fonts.size * 0.8)
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(document.sections, id: \.lowerBound) { range in
-                    let anchor = ReplyAnchor(message: sequence, block: range.lowerBound)
-                    VStack(alignment: .leading, spacing: spacing) {
-                        ForEach(range, id: \.self) { i in block(i) }
-                    }
-                    .padding(.bottom, range.upperBound == document.blocks.count ? 0 : spacing)
-                    .id(anchor)
-                    .modifier(TrackSection(navigation: navigation, chat: chat, document: document, anchor: anchor))
-                }
+            if document.blocks.count >= 48 {
+                LazyVStack(alignment: .leading, spacing: 0) { sections(navigation, chat, spacing) }
+            } else {
+                VStack(alignment: .leading, spacing: 0) { sections(navigation, chat, spacing) }
             }
         } else {
             VStack(alignment: .leading, spacing: max(10, fonts.size * 0.8)) {
@@ -324,6 +343,18 @@ struct ReplyBlocks: View, Equatable {
                     }
                 }
             }
+        }
+    }
+
+    private func sections(_ navigation: ReplyNavigation, _ chat: SidebarChat, _ spacing: CGFloat) -> some View {
+        ForEach(document.sections, id: \.lowerBound) { range in
+            let anchor = ReplyAnchor(message: sequence, block: range.lowerBound)
+            VStack(alignment: .leading, spacing: spacing) {
+                ForEach(range, id: \.self) { i in block(i) }
+            }
+            .padding(.bottom, range.upperBound == document.blocks.count ? 0 : spacing)
+            .id(anchor)
+            .modifier(TrackSection(navigation: navigation, chat: chat, document: document, anchor: anchor))
         }
     }
 

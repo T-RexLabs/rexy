@@ -456,7 +456,7 @@ final class WorkspaceTabs {
         cancelLookup()
         #if DEBUG
         if case .reading(let location) = tab.content, active.id != tab.id {
-            location.measurement = ReadingMeasurement()
+            location.measurement = ReadingMeasurement(target: location.block)
         }
         #endif
         active = tab

@@ -15,6 +15,16 @@ Advanced shows the HTTP status of the last export or a connection failure. A suc
 
 The settings are local to the app. They apply across projects. Applying a different destination resets the saved switch. Turning tracing off discards queued spans and cancels in-flight requests. Data already received by a collector stays under its operator's control.
 
+For a temporary local collector, run [Jaeger](https://www.jaegertracing.io/) with Docker. Both ports listen only on this Mac. The collector stores traces in memory.
+
+~~~sh
+docker run -d --name rexy-jaeger \
+  -p 127.0.0.1:4318:4318 -p 127.0.0.1:16686:16686 \
+  jaegertracing/jaeger:2.15.0
+~~~
+
+Open [Jaeger Search](http://127.0.0.1:16686/search?service=rexy-desktop) to inspect spans. Use `docker stop rexy-jaeger` to stop the collector and discard its traces. Use `docker start rexy-jaeger` to restart it.
+
 For a single launch, quit the previous instance and run the development executable from the repository root.
 
 ~~~sh
@@ -36,11 +46,14 @@ Filter the collector by `service.name = rexy-desktop`. Keep the build configurat
 | `desktop.startup` | App initialization to the first workspace appearance. Excludes process launch and later history replay. |
 | `chat.history`, `chat.replay` | Local history loading or initial server replay, with a row count. |
 | `reply.prepare` | A cache miss while preparing a reply, with block and heading counts. |
-| `reading.open` | Time to layout of the complete set of blocks. Check `rexy.cancelled` before comparing opens. |
-| `reading.first_layout`, `reading.batch_layout` | Child spans for initial and subsequent layout callbacks. Block counts are cumulative. These callbacks do not guarantee that pixels reached the display. |
+| `reading.open` | Time until every passage reports its actual content layout, including offscreen work. |
+| `reading.geometry` | Time until all passages have a measured height. Check `rexy.cancelled` and `rexy.reused` first. The latter counts blocks with a previously measured layout at this width. Their views can load on approach. |
+| `reading.first_layout` | Geometry for the passage containing the requested block. The count is for that passage alone. This callback does not guarantee that pixels reached the display. |
 | `reading.expand`, `reading.restore_split` | Time from the workspace focus command until the reader reports a width change. |
-| `reading.scroll`, `chat.scroll` | A scroll gesture on macOS 15 or later. Compare display-link callback count, maximum gap in microseconds and gaps over 33 ms. These are main-loop callbacks, not a frame-rate measurement. |
+| `reading.scroll`, `chat.scroll` | A scroll gesture on macOS 15 or later. Compare display-link callback count, time to the first callback and maximum gap in microseconds, and gaps over 33 ms. These are main-loop callbacks, not a frame-rate measurement. |
 | `ui.main_thread_delay` | Foreground scheduling delay over 32 ms beyond a 50 ms probe interval. Shorter stalls can escape detection. |
+
+Run one pass without input until the whole page is ready. During scroll gestures on macOS 15 and later, Rexy pauses offscreen layout. The full span includes this wait. Measure scroll responsiveness separately.
 
 Open a long reply, immediately jump to a later section, scroll down and back, expand the reader and restore split view. Compare the first and final layout spans in the same trace. Check concurrent delays and long callback gaps. Verify the heading and scroll position visually. Run again with tracing off to check observer overhead.
 

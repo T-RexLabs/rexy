@@ -288,7 +288,8 @@ struct ConversationView: View {
                 reading = false
                 following = true
             }
-            .task(id: ScrollTarget(viewport: viewport, contentHeight: contentHeight, location: model.messageLocation,
+            .task(id: ScrollTarget(viewport: viewport, contentHeight: following ? contentHeight : nil,
+                                   location: model.messageLocation,
                                    last: model.transcript.messages.last?.sequence,
                                    draft: model.transcript.draft?.utf8.count,
                                    progress: model.progress, reviewing: model.review.pending > 0)) {
@@ -734,7 +735,7 @@ private struct DecisionCard: View {
     }
 }
 
-private extension View {
+extension View {
     @ViewBuilder
     func trackReading(_ reading: Binding<Bool>) -> some View {
         if #available(macOS 15, *) {

@@ -14,6 +14,7 @@ final class ReadingLocation {
     #endif
     var title: String
     private(set) var jumpID = UUID()
+    var preparedThrough = 0
 
     func jump(to block: Int) {
         self.block = block
@@ -96,19 +97,19 @@ struct ReadingPage: View {
     let operations: [Event]
     @State private var top: Int?
     @State private var copied = false
-    @State private var restoredJump: UUID?
-    @State private var loaded: Int?
+    @State private var scrolling = false
+    @State private var restoreBlock: Int?
 
-    // Keep an exact layout above the requested passage. Lazy estimates change
-    // substantially as tables and code scroll into view, moving saved targets.
-    private func initialCount(around block: Int?) -> Int {
-        let total = document.blocks.count
-        let start = block.flatMap { document.blocks.indices.contains($0) ? $0 : nil } ?? 0
-        return total <= 24 ? total : start + min(12, total - start)
-    }
-
-    private var count: Int {
-        min(loaded ?? initialCount(around: location.block), document.blocks.count)
+    init(location: ReadingLocation, document: ReplyDocument, fonts: FlightDeck.TypeScale.Conversation,
+         text: String, operations: [Event]) {
+        self.location = location
+        self.document = document
+        self.fonts = fonts
+        self.text = text
+        self.operations = operations
+        let saved = location.block.flatMap { document.blocks.indices.contains($0) ? $0 : nil }
+        _restoreBlock = State(initialValue: saved)
+        _top = State(initialValue: saved)
     }
 
     private var current: Int? {
@@ -126,11 +127,13 @@ struct ReadingPage: View {
                         outline
                         FlightDeck.rule.frame(width: 1)
                     }
-                    ScrollViewReader { reader in
-                        page(viewport: geometry.size.height).task(id: location.jumpID) {
-                            await displayPassage(using: reader)
+                    page(width: geometry.size.width)
+                        .onChange(of: location.jumpID) {
+                            if let block = location.block, document.blocks.indices.contains(block) {
+                                restoreBlock = block
+                                top = block
+                            }
                         }
-                    }
                 }
             }
         }
@@ -138,7 +141,7 @@ struct ReadingPage: View {
         .onAppear {
             location.updateTitle(from: document)
             #if DEBUG
-            if location.measurement == nil { location.measurement = ReadingMeasurement() }
+            if location.measurement == nil { location.measurement = ReadingMeasurement(target: restoreBlock) }
             #endif
         }
         #if DEBUG
@@ -153,36 +156,6 @@ struct ReadingPage: View {
             location.measurement = nil
         }
         #endif
-    }
-
-    private func displayPassage(using reader: ScrollViewProxy) async {
-        let saved = location.block
-        let request = location.jumpID
-        loaded = max(count, initialCount(around: saved))
-        // Cross-project replay can mount the pane before it has a viewport.
-        await Task.yield()
-        guard !Task.isCancelled else { return }
-        if let saved, document.blocks.indices.contains(saved) {
-            top = saved
-            reader.scrollTo(saved, anchor: .top)
-        }
-        restoredJump = request
-
-        // Append below the viewport between frames. Bound the number of
-        // layout passes even for very large replies. A new jump cancels this one.
-        let total = document.blocks.count
-        let batch = max(16, (total + 11) / 12)
-        while count < total {
-            do {
-                try await Task.sleep(for: .milliseconds(16))
-            } catch {
-                return
-            }
-            #if DEBUG
-            location.measurement?.appending()
-            #endif
-            loaded = min(count + batch, total)
-        }
     }
 
     private func toolbar(wide: Bool) -> some View {
@@ -225,13 +198,7 @@ struct ReadingPage: View {
         .background(FlightDeck.field)
     }
 
-    private func jump(_ id: Int) {
-        if id >= count {
-            location.jump(to: id)
-        } else {
-            top = id
-        }
-    }
+    private func jump(_ id: Int) { location.jump(to: id) }
 
     private var outline: some View {
         ScrollView {
@@ -265,43 +232,94 @@ struct ReadingPage: View {
         .background(FlightDeck.field)
     }
 
-    private func page(viewport: CGFloat) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: fonts.size) {
-                ReplyBlocks(document: document, fonts: fonts, model: model,
-                            sequence: location.sequence, allowReview: false, reading: true, readingLimit: count)
-                    .equatable()
-                if count == document.blocks.count && !document.sources.isEmpty {
-                    ReplySources(sources: document.sources, operations: operations)
-                }
-            }
-            #if DEBUG
-            .background {
-                if DesktopTelemetry.current != nil {
-                    let visible = count
-                    Color.clear
-                        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
-                            guard size.width > 0, size.height > 0 else { return }
-                            location.measurement?.laidOut(visible: visible, total: document.blocks.count)
-                        }
-                        .id(visible)
-                }
-            }
-            #endif
-            .font(fonts.body)
-            .lineSpacing(fonts.lineSpacing + 1)
-            .textSelection(.enabled)
-            .frame(maxWidth: 700, alignment: .leading)
-            .padding(.horizontal, 24)
-            // Allow even the last loaded block to align at the top. Otherwise
-            // AppKit clamps early section jumps to the temporary end of the page.
-            .padding(.bottom, count < document.blocks.count ? viewport : ReadingPane.pageInset)
-            .frame(maxWidth: .infinity)
+    // Only the unmeasured placeholders observe this cursor. Each pass
+    // starts after the previous one, so slow frames cannot queue up work.
+    private func prepare() async {
+        while location.preparedThrough < document.blocks.count {
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            location.preparedThrough += 12
         }
-        .scrollPosition(id: $top, anchor: .top)
-        .measureScrolling(.readerScroll)
-        .onChange(of: top) {
-            if restoredJump == location.jumpID, let top { location.block = top }
+    }
+
+    private func page(width: CGFloat) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: fonts.size) {
+                    ReplyBlocks(document: document, fonts: fonts, model: model,
+                                sequence: location.sequence, allowReview: false, reading: true,
+                                reader: location, restoreBlock: restoreBlock, readerWidth: width)
+                        .equatable()
+                        // Cancel offscreen work during gestures. The viewport
+                        // can still reveal any passage immediately.
+                        .task(id: scrolling) {
+                            if !scrolling { await prepare() }
+                        }
+                    if !document.sources.isEmpty {
+                        ReplySources(sources: document.sources, operations: operations)
+                    }
+                }
+                .font(fonts.body)
+                .lineSpacing(fonts.lineSpacing + 1)
+                .textSelection(.enabled)
+                .frame(maxWidth: 700, alignment: .leading)
+                .padding(.horizontal, 24)
+                .padding(.bottom, ReadingPane.pageInset)
+                .frame(maxWidth: .infinity)
+                .onGeometryChange(for: Bool.self) { $0.size.width > 0 } action: { ready in
+                    if ready, let restoreBlock, restoreBlock > 0 {
+                        proxy.scrollTo(restoreBlock, anchor: .top)
+                    }
+                }
+            }
+            .scrollPosition(id: $top, anchor: .top)
+            .measureScrolling(.readerScroll)
+            .trackReading($scrolling)
+            .onDisappear { location.preparedThrough = 0 }
+        }
+    }
+}
+
+struct ReaderPassage<Content: View>: View {
+    let range: Range<Int>
+    let target: Int
+    let location: ReadingLocation
+    let document: ReplyDocument
+    let width: CGFloat
+    @ViewBuilder let content: () -> Content
+    @State private var mounted = false
+
+    var body: some View {
+        let cached = document.readerHeight(range, width: width)
+        // Never rely on an estimate above a requested destination. A change
+        // in height there would displace the heading during a gesture.
+        if mounted || range.contains(target) ||
+            (cached == nil && range.lowerBound < target) || range.lowerBound < location.preparedThrough {
+            content()
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                    guard size.height > 0, size.width > 0 else { return }
+                    if !mounted { mounted = true }
+                    document.recordReaderHeight(size.height, range: range, width: width)
+                    #if DEBUG
+                    location.measurement?.laidOut(range, total: document.blocks.count)
+                    #endif
+                }
+        } else {
+            Color.clear.frame(height: cached ?? CGFloat(range.count) * 92)
+                .onGeometryChange(for: Bool.self) { proxy in
+                    let frame = proxy.frame(in: .scrollView)
+                    let height = proxy.bounds(of: .scrollView)?.height ?? 0
+                    return frame.maxY >= -450 && frame.minY <= height + 450
+                } action: { near in
+                    if near { mounted = true }
+                }
+                #if DEBUG
+                .onGeometryChange(for: Bool.self) { $0.size.width > 0 } action: { ready in
+                    if ready, cached != nil {
+                        location.measurement?.laidOut(range, total: document.blocks.count, cached: true)
+                    }
+                }
+                #endif
         }
     }
 }

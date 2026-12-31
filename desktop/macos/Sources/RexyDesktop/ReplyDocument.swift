@@ -30,6 +30,17 @@ final class ReplyDocument {
         case action(DesktopAction)
     }
 
+    private var readerHeights = [Range<Int>: CGSize]()
+
+    func readerHeight(_ range: Range<Int>, width: CGFloat) -> CGFloat? {
+        guard let size = readerHeights[range], size.width == width else { return nil }
+        return size.height
+    }
+
+    func recordReaderHeight(_ height: CGFloat, range: Range<Int>, width: CGFloat) {
+        readerHeights[range] = CGSize(width: width, height: height)
+    }
+
     private(set) var blocks = [Block]()
     private(set) var headings = [Heading]()
     var offersNavigation: Bool { headings.count >= 2 && longReply }
@@ -99,7 +110,24 @@ final class ReplyDocument {
             }
         }
         // Short replies can still open in the reader, which uses the same labels.
-        if !streaming && (longReply || headings.count > 1) { indexSections() }
+        if !streaming && (longReply || !headings.isEmpty) { indexSections() }
+    }
+
+    // Bound the work to reveal a passage, even in a long section without
+    // subheadings. A saved block must itself be a scroll target on first layout.
+    func passages(startingAt saved: Int?) -> [Range<Int>] {
+        let ranges = sections.isEmpty ? [blocks.indices] : sections
+        return ranges.flatMap { range -> [Range<Int>] in
+            var start = range.lowerBound
+            var parts = [Range<Int>]()
+            while start < range.upperBound {
+                var end = min(start + 4, range.upperBound)
+                if let saved, start < saved, saved < end { end = saved }
+                parts.append(start..<end)
+                start = end
+            }
+            return parts
+        }
     }
 
     private func indexSections() {
@@ -114,7 +142,6 @@ final class ReplyDocument {
             }
             headings[i].nested = heading.level > (level ?? 1)
         }
-        guard longReply else { return }
         let starts = [0] + headings.map(\.id).filter { $0 > 0 }
         sections = zip(starts, starts.dropFirst() + [blocks.count]).map { $0..<$1 }
     }
