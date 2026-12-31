@@ -10,7 +10,11 @@ final class LibraryLocation: ObservableObject {
     let connection: String
     @Published var page = LibraryPage.all
     @Published var base: UUID?
-    @Published var document: String?
+    @Published var passage: LibraryPassage?
+    @Published var reveal = UUID()
+    @Published var document: String? {
+        didSet { if document != oldValue { passage = nil } }
+    }
     @Published var documentBase: UUID?
     @Published var filters = LibraryFilters()
     @Published var adding = false

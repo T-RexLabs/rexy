@@ -187,35 +187,37 @@ struct KnowledgeChip: View {
 struct KnowledgeSources: View {
     let sources: [KnowledgeIndex.Source]
     let citations: [NoteCitation]
+    var pages = [LibraryCitation]()
 
     var body: some View {
         let linked = citations.filter { citation in
             sources.indices.contains(citation.row) &&
                 sources[citation.row].collection == citation.note.name && sources[citation.row].name == citation.note.path
         }
-        let saved = sources.enumerated().compactMap { row, source in
-            linked.contains { $0.row == row } ? nil : source
-        }
+        let saved = sources.indices.filter { row in !linked.contains { $0.row == row } }
         ForEach(linked, id: \.note.id) { citation in
             CitationButton(citation: citation, excerpt: sources[citation.row].text)
         }
         if !saved.isEmpty { librarySources(saved) }
     }
 
-    private func librarySources(_ sources: [KnowledgeIndex.Source]) -> some View {
+    private func librarySources(_ rows: [Int]) -> some View {
         DisclosureGroup {
             VStack(alignment: .leading, spacing: 10) {
-                ForEach(sources.indices, id: \.self) { i in
+                ForEach(rows, id: \.self) { i in
                     let source = sources[i]
                     VStack(alignment: .leading, spacing: 4) {
                         Text(verbatim: source.name + " · " + source.collection)
                             .foregroundStyle(FlightDeck.inlineCode)
                         Text(verbatim: source.text).textSelection(.enabled)
+                        if let page = pages.first(where: { $0.row == i && $0.matches(source) }) {
+                            OpenSentPage(citation: page, excerpt: source.text)
+                        }
                     }
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
         } label: {
-            Label(sources.count == 1 ? "1 Library source" : "\(sources.count) Library sources",
+            Label(rows.count == 1 ? "1 Library excerpt sent" : "\(rows.count) Library excerpts sent",
                   systemImage: "books.vertical").foregroundStyle(FlightDeck.inlineCode)
         }.font(FlightDeck.TypeScale.secondary)
     }

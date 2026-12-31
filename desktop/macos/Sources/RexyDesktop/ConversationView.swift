@@ -408,6 +408,19 @@ struct ConversationView: View {
                           hasReview: request.map { !model.review.linkedEdits(for: $0.sequence).isEmpty } ?? false,
                           sequence: event.sequence, navigation: navigation)
             .id(model.activeChat)
+            if let request, let text = request.text, let record = KnowledgeIndex.unpack(text) {
+                ForEach(model.sentPages(request.messageId), id: \.row) { page in
+                    if record.sources.indices.contains(page.row), page.matches(record.sources[page.row]) {
+                        let source = record.sources[page.row]
+                        OpenSentPage(citation: page, excerpt: source.text, title: source.name)
+                            .help(Text(verbatim: source.collection + " · " + source.text))
+                    }
+                }
+            }
+            if let receipt = model.libraryReceipt, let chat = model.activeChat,
+               receipt.reply == "\(chat.reference)/\(event.sequence)" {
+                OpenFiledPage(receipt: receipt).id(receipt.id)
+            }
             HStack(spacing: 12) {
                 Button { copyText(event) } label: { Image(systemName: "square.on.square") }
                     .disabled(event.text?.isEmpty != false)
@@ -878,7 +891,8 @@ struct UserMessage: View {
                         Text(verbatim: paragraphs[index])
                     }
                     if let record {
-                        KnowledgeSources(sources: record.sources, citations: model.citations(for: messageID))
+                        KnowledgeSources(sources: record.sources, citations: model.citations(for: messageID),
+                                         pages: model.sentPages(messageID))
                     }
                     DisclosureGroup {
                         Text(verbatim: text).font(fonts.code)

@@ -202,6 +202,7 @@ final class DesktopModel: ObservableObject {
         get { input.ranking }
         set { input.ranking = newValue }
     }
+    @Published var libraryReceipt: LibraryReceipt?
     @Published var librarySave: LibraryItem?
     @Published var searchMode: SearchMode?
     @Published var editingGoal = false
@@ -1494,6 +1495,7 @@ final class DesktopModel: ObservableObject {
         }
 
         let citations = proposal == nil ? includedCitations : []
+        let pages = proposal == nil ? includedPages : []
         let destination = activeChat
         let original = previous?.messageId ?? revision.flatMap { sourceRequest(for: $0) }
         if tabs.appWindow.control != nil { tabs.appWindow.resume() }
@@ -1549,6 +1551,7 @@ final class DesktopModel: ObservableObject {
                 knowledge.access = .excerpts
                 if let destination {
                     saveCitations(citations, message: prompt.id, chat: destination)
+                    savePages(pages, message: prompt.id, chat: destination)
                 }
                 if !redirect { progress = progress ?? "Waiting to start" }
                 tabs.rememberImages(submitted, message: prompt.id)

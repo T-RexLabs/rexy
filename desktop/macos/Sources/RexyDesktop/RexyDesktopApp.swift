@@ -204,7 +204,7 @@ struct WorkspaceWindow: View {
             if !model.showingLibrary { finishLibrary() }
         }
         .sheet(item: $model.librarySave) { item in
-            SaveLibraryItem(item: item, image: nil) { _ in }.environmentObject(model)
+            SaveLibraryItem(item: item, image: nil, fromReply: true) { _ in }.environmentObject(model)
         }
         .sheet(item: $model.searchMode, onDismiss: finishSearch) { mode in
             SearchSheet(mode: mode, archive: archive) { result in

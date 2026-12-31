@@ -99,6 +99,7 @@ extension DesktopModel {
         historyDefaults.removeObject(forKey: knowledgeKey(chat) + ".selection")
         historyDefaults.removeObject(forKey: knowledgeKey(chat) + ".notes")
         historyDefaults.removeObject(forKey: knowledgeKey(chat) + ".citations")
+        historyDefaults.removeObject(forKey: knowledgeKey(chat) + ".pages")
         historyDefaults.removeObject(forKey: knowledgeKey(chat))
         historyDefaults.removeObject(forKey: knowledgeKey(chat) + ".semantic")
         historyDefaults.removeObject(forKey: knowledgeKey(chat) + ".excluded")

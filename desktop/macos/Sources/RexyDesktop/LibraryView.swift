@@ -6,7 +6,22 @@ struct SaveLibraryItem: View {
     @Environment(\.dismiss) private var dismiss
     let item: LibraryItem
     let image: String?
+    var fromReply = false
     let saved: (LibraryItem) -> Void
+    @State private var filing: LibraryFiling?
+    @State private var writing = false
+
+    private var canSave: Bool {
+        if fromReply {
+            guard let filing else { return false }
+            if filing.append { return filing.target != nil && !model.libraryEditing }
+            if let existing = filing.existing {
+                return filing.groups.contains { $0.id == filing.base && !$0.contains(existing) }
+            }
+        }
+        return !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            name.count <= 100 && !name.contains(where: \.isNewline)
+    }
     @State private var name = ""
     @State private var sections = [LibraryPassages.Passage]()
     @State private var section: Int?
@@ -36,9 +51,16 @@ struct SaveLibraryItem: View {
                     }
                 }.onChange(of: section) { name = selected.name; error = nil }
             }
-            TextField("Name", text: $name).focused($focused)
-            Text("This copy stays on this Mac even if you delete the conversation.")
-                .foregroundStyle(FlightDeck.muted).fixedSize(horizontal: false, vertical: true)
+            if fromReply {
+                FilingDestination(item: selected, filing: $filing, error: $error)
+            }
+            if filing?.append == true {
+                Text("Adds this content to the end of the page.").foregroundStyle(FlightDeck.muted)
+            } else if filing?.existing == nil {
+                TextField("Name", text: $name).focused($focused)
+                Text("This copy stays on this Mac even if you delete the conversation.")
+                    .foregroundStyle(FlightDeck.muted).fixedSize(horizontal: false, vertical: true)
+            }
             if model.hasProject && item.kind != .image && item.origin == model.activeChat?.reference {
                 Button("Save to Project Notes…") {
                     model.noteReply = selected.text
@@ -47,23 +69,40 @@ struct SaveLibraryItem: View {
                 }
                     .disabled(!DesktopCommand.projectNotes.info(model).enabled)
             }
+            if filing?.append == true && model.libraryEditing {
+                Text("Finish editing the page first.").foregroundStyle(FlightDeck.warning)
+            }
             if let error { Text(error).foregroundStyle(FlightDeck.error) }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Save") {
+                Button(filing?.append == true ? "Append" : "Save") {
                     var copy = selected
                     copy.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                    do {
-                        saved(try model.libraryStore().save(copy, image: image))
-                        dismiss()
-                    } catch { self.error = error.localizedDescription }
+                    writing = true
+                    Task {
+                        defer { writing = false }
+                        do {
+                            let store = try model.libraryStore()
+                            if let filing {
+                                let result = try await Task.detached { [copy] in try filing.file(copy, in: store) }.value
+                                model.libraryReceipt = LibraryReceipt(reply: item.reference, item: result,
+                                                                      base: filing.base, appended: filing.append)
+                                model.libraryRevision = UUID()
+                                if !model.showingLibrary, filing.base != nil { model.refreshKnowledge() }
+                                saved(result)
+                            } else if !fromReply {
+                                saved(try store.save(copy, image: image))
+                            }
+                            dismiss()
+                        } catch { self.error = error.localizedDescription }
+                    }
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                          name.count > 100 || name.contains(where: \.isNewline))
+                .disabled(!canSave)
             }
         }
+        .disabled(writing).interactiveDismissDisabled(writing)
         .padding(22).frame(width: 410).background(FlightDeck.field)
         .onAppear {
             if item.kind == .reply { sections = LibraryPassages(item.text).sections }

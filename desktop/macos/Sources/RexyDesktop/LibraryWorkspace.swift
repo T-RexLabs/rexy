@@ -144,6 +144,10 @@ struct LibraryWorkspace: View {
                     .overlay(alignment: .leading) { Rectangle().fill(FlightDeck.line).frame(width: 1) }
                 }
             }
+            .onChange(of: location.reveal) {
+                editing = nil
+                if overlay, visible { model.libraryDiscussion?.hidden = true }
+            }
         }
     }
 
@@ -201,6 +205,12 @@ struct LibraryWorkspace: View {
         }
         .task(id: revision) { await load() }
         .onChange(of: model.libraryRevision) { revision = UUID() }
+        .onChange(of: model.libraryReceipt?.id) {
+            if let editing, !model.libraryEditing, let receipt = model.libraryReceipt,
+               receipt.appended, receipt.matches(editing) {
+                self.editing = nil
+            }
+        }
         .onChange(of: location.adding) { _, adding in
             if adding && loaded && !discovered && !discovering { discovering = true }
         }
@@ -506,6 +516,7 @@ struct LibraryWorkspace: View {
                       navigation: location.adding ? nil : pageNavigation(item), edit: { edit(item) },
                       manage: { manage($0, [item], context: pageScope(item)?.group) },
                       inBase: pageScope(item) != nil, choosing: location.adding,
+                      passage: location.passage, closePassage: { location.passage = nil },
                       openPage: { id in
                           if let target = pageScope(item)?.tree.pages[id] { location.follow(target) }
                           else { failure = "This page is unavailable in this base." }

@@ -401,11 +401,20 @@ extension KnowledgeTests {
         try await wait { !model.knowledgeBlocked }
         XCTAssertEqual(model.knowledge.unavailable, [note.id])
         XCTAssertEqual(model.message, model.draft)
+        let saved = try model.libraryStore().save(.note("Weather", text: "Rowan marker"), image: nil)
+        var group = KnowledgeCollection(name: "Field")
+        group.set(saved, included: true)
+        let index = try KnowledgeIndex(pages: [saved], group: group, vectors: nil)
+        let locator = try XCTUnwrap(LibraryCitation(index.passages[0], row: 0, groups: index.groups))
+        model.savePages([locator], message: "one", chat: chat)
+        XCTAssertEqual(model.sentPages("one"), [locator])
+        XCTAssertTrue(model.sentPages("other").isEmpty)
         model.saveCitations([citation], message: "one", chat: chat)
         model.startInCurrentProject()
         try await wait { !model.busy && model.activeChat != chat }
         XCTAssertTrue(model.connectedNotes(in: try XCTUnwrap(model.activeChat)).isEmpty)
         XCTAssertTrue(model.citations(for: "one").isEmpty)
+        XCTAssertTrue(model.sentPages("one").isEmpty)
         model.select(chat.id)
         try await wait { model.activeChat == chat && !model.busy && !model.knowledgeBlocked }
         XCTAssertEqual(model.connectedNotes(in: chat), [note])
@@ -413,7 +422,9 @@ extension KnowledgeTests {
         XCTAssertNil(model.knowledge.index)
         XCTAssertTrue(model.connectedNotes(in: chat).isEmpty)
         XCTAssertEqual(model.citations(for: "one"), [citation])
+        XCTAssertEqual(model.sentPages("one"), [locator])
         model.forgetKnowledge(chat)
+        XCTAssertTrue(model.sentPages("one").isEmpty)
         XCTAssertTrue(model.citations(for: "one").isEmpty)
         await model.workspace?.close()
     }

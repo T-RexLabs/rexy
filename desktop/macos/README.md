@@ -40,6 +40,7 @@ Use **+ → Library** or type `@` at the start of the composer or after a space 
 
 - **Linked** items come from visible conversations on the current connection. These include sent images, document excerpts and diagrams. Rexy uses the submitted content. It does not reopen paths, fetch remote images or give the destination chat access to another project.
 - **Save to Library** keeps a separate local copy. Use the bookmark under a reply to save it or choose one heading. Right-click a heading, code block or diagram to save it directly. Choose the bookmark in a linked preview to keep a copy. Delete saved copies from the item menu. Deleting the source chat removes its links. Saved copies and copies already attached to other messages remain.
+- Choose **Library only** or a knowledge base. **New page** can go at the top level or under a parent. **Open saved copy** takes you back to a previously saved page. **Use saved copy** adds the edited copy to another base. **Append to page** adds the original answer or selected content at the end of a text page. All bases that share that page see the edit. Use the link below the reply to open it.
 - Choose **Add to draft** for one item or **Select** for several. If a reply is too long, choose the part to attach. Review the draft before sending. You can export the complete item or copy a reference from the item menu. Paste the reference into Library search on the same Mac and connection to locate it. Click the conversation name to open the original message.
 
 ### Read registered Markdown notes
@@ -83,6 +84,8 @@ The server checks each matching note again before sending. If the note changes, 
 3. Choose **Ask this base** for a conversation beside your Library or check individual sources and choose **Ask selected**. A filter can hide selected sources. **Ask selected** includes only visible selections. Clear the search to see them again. The previous conversation keeps its draft and settings.
 4. To keep working in the current conversation, use **Use in this chat** in the base menu. Choose **Chat matching** for this conversation. **Keywords + meaning** also checks related English words. Ordinary new chats start with retrieval off.
 5. Type a question. Open **Excerpts only** above the message field to inspect matches or leave out a source. In full chat, open the collection name. Send shares the selected excerpts in the message. Open **Full request** afterwards to check the text. In full chat, use **×** on the collection to turn off retrieval.
+
+For new messages with Library excerpts, select **Source** under the answer to see the sent passage in the page’s Markdown. The link identifies input sent to the model. It does not certify the answer. After edits Rexy flags the revision and highlights only an unambiguous match. Expand the excerpt in the question to see the original text even after removal. Older messages without a local link still show their excerpts.
 
 Open the source name above a Library discussion to see which items Rexy can use. Select an item to read it. Browsing does not grant access. When you ask about a single source and no words match, choose **Include first excerpt** to preview the opening passage if it fits. Editing the question resets this choice. A branch or base with no matches sends no excerpts.
 

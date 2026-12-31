@@ -55,6 +55,7 @@ struct KnowledgeIndex: Sendable {
         let collection: String
         let item: LibraryItem
         let excerpt: String
+        var offset: Int?
         var citation: NoteCitation?
         var related: SemanticIndex.Evidence?
         var line: String {
@@ -122,15 +123,14 @@ struct KnowledgeIndex: Sendable {
             let words = Self.terms(text)
             guard !words.isEmpty else { continue }
             var match = Match(id: key, collection: collection, item: item, excerpt: text)
-            if let note {
-                guard let range = item.text.range(of: text, options: .literal, range: cursor..<item.text.endIndex) else {
-                    incomplete = true
-                    continue
-                }
-                let offset = item.text.utf8.distance(from: item.text.startIndex, to: range.lowerBound)
-                match.citation = NoteCitation(note: note, offset: offset)
-                cursor = range.upperBound
+            guard let range = item.text.range(of: text, options: .literal, range: cursor..<item.text.endIndex) else {
+                incomplete = true
+                continue
             }
+            let offset = item.text.utf8.distance(from: item.text.startIndex, to: range.lowerBound)
+            match.offset = offset
+            if let note { match.citation = NoteCitation(note: note, offset: offset) }
+            cursor = range.upperBound
             for word in words { postings[word, default: []].append(passages.count) }
             if embed && vocabulary.count < SemanticIndex.passageLimit { vocabulary.append(words) }
             passages.append(match)
