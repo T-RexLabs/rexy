@@ -20,31 +20,31 @@ struct DesktopSettings: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 6) {
-                RexyWordmark().padding(9)
+            VStack(alignment: .leading, spacing: FlightDeck.Spacing.compact) {
+                RexyWordmark().padding(FlightDeck.Spacing.compact)
                 ForEach(sections, id: \.self) { name in
                     Button { section = name } label: {
-                        Text(name).padding(7).frame(maxWidth: .infinity, alignment: .leading)
+                        Text(name).padding(FlightDeck.Spacing.compact).frame(maxWidth: .infinity, alignment: .leading)
                             .background(name == section ? FlightDeck.active : .clear,
                                         in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
                             .contentShape(Rectangle())
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(ControlStyle())
                     .accessibilityAddTraits(section == name ? .isSelected : [])
                 }
                 Spacer()
-            }.padding(12).frame(width: 184).background(FlightDeck.panel)
-            VStack(alignment: .leading, spacing: 20) {
+            }.padding(FlightDeck.Spacing.row).frame(width: 184).background(FlightDeck.panel)
+            VStack(alignment: .leading, spacing: FlightDeck.Spacing.transcript) {
                 Text(section).font(FlightDeck.TypeScale.title)
                 Hairline()
                 content
                 Spacer()
-            }.padding(24).frame(maxWidth: .infinity, alignment: .leading)
+            }.padding(FlightDeck.Spacing.section).frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(width: 668, height: 504)
         .background(FlightDeck.field).foregroundStyle(FlightDeck.text)
         .preferredColorScheme(.dark).tint(FlightDeck.accent)
         .sheet(isPresented: $setup, onDismiss: model.finishSetup) {
-            ProviderSetup().environmentObject(model)
+            ProviderSetup(managing: true).environmentObject(model)
         }
     }
 
@@ -62,7 +62,7 @@ struct DesktopSettings: View {
                     Circle().fill(color).frame(width: 18, height: 18)
                 }
             }
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: FlightDeck.Spacing.small) {
                 HStack {
                     Text("Conversation text").accessibilityHidden(true)
                     Spacer()
@@ -77,18 +77,26 @@ struct DesktopSettings: View {
             Text(AssistantText.render("# Preview · \(Int(bodySize)) pt\nSelect the `h1` heading.", fonts: fonts))
                 .font(fonts.body).lineSpacing(fonts.lineSpacing)
         case "Providers":
-            Label(model.historyDefaults.string(forKey: "desktop.defaultConnection") ?? "No default connection", systemImage: "network")
-            Text("Current chat · " + (model.activeConnection ?? (model.localDraft ? "Local draft" : model.offline ? "Offline test" : "Rexy configuration")))
-            Text("Test the connection, change your default model, manage saved keys or sign out of ChatGPT.")
+            let current = model.activeConnection.map(Provider.label) ??
+                (model.localDraft ? "Local draft" : model.offline ? "Offline test" : "Rexy configuration")
+            LabeledContent("Current chat", value: current)
+            Hairline()
+            Picker("New chats", selection: Binding(
+                get: { model.historyDefaults.string(forKey: "desktop.defaultConnection") ?? "" },
+                set: { model.historyDefaults.set($0, forKey: "desktop.defaultConnection"); model.objectWillChange.send() }
+            )) {
+                if model.historyDefaults.string(forKey: "desktop.defaultConnection") == nil {
+                    Text("No default").tag("")
+                }
+                ForEach(model.savedProviderSlots, id: \.self) { Text(Provider.label($0)).tag($0) }
+            }
+            .disabled(model.savedProviderSlots.isEmpty)
+            Text("Existing conversations keep their provider. Use the model menu in chat to switch.")
+                .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
             Button("Manage Connections…") {
                 model.providerTarget = model.root
                 setup = true
-            }.disabled(model.busy || model.showingProviders)
-            ForEach(Provider.allCases, id: \.self) { provider in
-                if let id = UserDefaults.standard.string(forKey: "desktop.model." + provider.rawValue) {
-                    Text("\(provider.name) · \(id)").lineLimit(1)
-                }
-            }
+            }.disabled(!model.canSwitchProvider || model.showingProviders)
         case "Models":
             Text("Current conversation")
             ModelMenu().frame(maxWidth: 350)

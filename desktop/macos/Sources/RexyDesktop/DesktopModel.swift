@@ -38,7 +38,7 @@ final class DesktopModel: ObservableObject {
 
     func connectionName(for choice: Provider) -> String {
         if let reviewTarget { return reviewTarget.connectionName }
-        let prior = connectionRecovery?.slot ?? providerTarget.flatMap { projects[$0.path]?.connection }
+        let prior = connectionRecovery?.slot ?? targetSlot
         guard let prior, prior.hasPrefix(choice.rawValue + "-") else { return "" }
         let name = String(prior.dropFirst(choice.rawValue.count + 1))
         return (try? ProviderProfile.connectionName(choice, name: name)) == prior ? name : ""
@@ -55,11 +55,23 @@ final class DesktopModel: ObservableObject {
         if let provider = reviewTarget?.provider { return provider }
         if let recovery = connectionRecovery, let raw = recovery.slot.split(separator: "-").first,
            let choice = Provider(rawValue: String(raw)) { return choice }
-        let saved = providerTarget.flatMap { projects[$0.path]?.provider }
+        let saved = targetSlot?.components(separatedBy: "-").first
         return Provider(rawValue: saved ?? UserDefaults.standard.string(forKey: "lastProvider") ?? "") ?? .chatgpt
         #endif
     }
-    var activeConnection: String? { activeProfile?.connection }
+    // Stable storage identity, independent of the current inference provider.
+    private(set) var historyConnection: String?
+    private(set) var historyRecovery: (slot: String, reason: String)?
+    var activeConnection: String? { historyRecovery?.slot ?? activeProfile?.connection }
+    var targetSlot: String? {
+        guard let target = providerTarget else { return nil }
+        if target == root { return activeConnection }
+        let history = projects[target.path]
+        return history?.providerSlot(for: historyTarget ?? history?.lastSession)
+    }
+    var canSwitchProvider: Bool {
+        !busy && !generating && !paused && !stopping && waiting.isEmpty && editor == nil && !hasWorkRunning(in: root)
+    }
     struct Setup {
         let profile: ProviderProfile
         let selected: String
@@ -119,7 +131,7 @@ final class DesktopModel: ObservableObject {
     @Published private(set) var localDraft = false
     @Published var previous: [EarlierChat] = []
     @Published var includePrevious = true
-    var connectionKey: String { activeConnection ?? (offline ? "offline" : "configured") }
+    var connectionKey: String { historyConnection ?? (offline ? "offline" : "configured") }
 
     private func draftKey(_ url: URL, _ connection: String) -> String {
         connection + ":" + url.path
@@ -533,9 +545,13 @@ final class DesktopModel: ObservableObject {
     func setupProvider(for target: URL?, review: PendingReview? = nil,
                        recovery: (slot: String, reason: String)? = nil) {
         guard !busy, !showingProviders else { return }
-        historyTarget = target == root && providerFailure != nil ? sessionID : nil
+        if target == root && !canSwitchProvider {
+            error = "Finish pending work before changing providers."
+            return
+        }
+        historyTarget = target == root && historyConnection != nil ? sessionID : nil
         reviewTarget = review
-        connectionRecovery = recovery
+        connectionRecovery = recovery ?? (target == root ? historyRecovery : nil)
         providerTarget = target
         showingProviders = true
     }
@@ -548,7 +564,10 @@ final class DesktopModel: ObservableObject {
             reviewTarget = nil
             connectionRecovery = nil
         }
-        guard let setup = pendingProfile else { return }
+        guard let setup = pendingProfile else {
+            if providerTarget == root, !draft.isEmpty { composerRequest = UUID() }
+            return
+        }
         if let reviewTarget, let providerTarget {
             guard setup.profile.connection == reviewTarget.connection else {
                 error = "Connect to \(reviewTarget.source) to open this proposal."
@@ -556,7 +575,7 @@ final class DesktopModel: ObservableObject {
             }
             openProject(providerTarget, offline: false, setup: setup, requested: reviewTarget.session, showReview: true)
         } else if let providerTarget {
-            let requested = projects[providerTarget.path]?.connection == setup.profile.connection ? historyTarget : nil
+            let requested = historyTarget ?? (providerTarget == root && historyConnection != nil ? sessionID : nil)
             if localDraft && providerTarget == root {
                 openProject(providerTarget, offline: false, setup: setup, requested: UUID().uuidString, moving: true)
             } else {
@@ -582,41 +601,60 @@ final class DesktopModel: ObservableObject {
 
     func reconnect(to id: String? = nil) {
         guard disconnected, let root else { return }
+        if historyRecovery != nil {
+            if let id, id != sessionID { openUsingConnection(root, requested: id) }
+            else { setupProvider(for: root) }
+            return
+        }
         openProject(root, offline: offline, requested: id ?? sessionID, retry: true)
     }
 
     func openProject(_ folder: URL, offline: Bool, setup: Setup? = nil, requested: String? = nil,
                      retry: Bool = false, showReview: Bool = false, moving: Bool = false, local: Bool = false,
-                     showFiles: Bool = false) {
+                     showFiles: Bool = false, library: LibrarySwitch? = nil) {
         guard !busy else { return }
         let url = Workspace.projectRoot(folder)
         let profile = retry ? activeProfile : setup?.profile
         let sameFolder = url.path == root?.path
-        let sameProject = sameFolder && self.offline == offline && activeConnection == profile?.connection
-        let nextConnection = profile?.connection ?? (offline ? "offline" : "configured")
+        let historySlot = profile.flatMap { profile in
+            if moving && !localDraft { return historyConnection ?? profile.connection }
+            if let reviewTarget, reviewTarget.session == requested { return reviewTarget.connection ?? profile.connection }
+            return projectHistory(folder, project: url).connection ?? profile.connection
+        }
+        let sameProject = sameFolder && self.offline == offline && historyConnection == historySlot
+        let nextConnection = historySlot ?? (offline ? "offline" : "configured")
+        let switching = activeConnection != profile?.connection
+        if let running = serverInUse(at: url, connection: nextConnection), running.providerSlot != profile?.connection {
+            error = "Finish work in this project before switching providers."
+            return
+        }
+        if sameProject && switching && (paused || stopping || !waiting.isEmpty) {
+            error = "Finish pending work before switching providers."
+            return
+        }
         if moving && (generating || paused || stopping) {
             error = "Finish this request before moving the conversation."
             return
         }
         let projectConnection = sameFolder ? connectionKey : projects[url.path]?.connectionKey
-        let replacingServer = retry || (sameProject && setup?.selected.isEmpty == false)
+        let replacingServer = retry || (sameProject && (switching || setup?.selected.isEmpty == false))
         if hasWorkRunning(in: url) && (replacingServer || projectConnection != nextConnection) {
             error = "Finish work in this project before changing its connection."
             return
         }
-        if sameProject && (setup == nil || setup?.selected == "") && !disconnected && !retry {
+        if sameProject && !switching && (setup == nil || setup?.selected == "") && !disconnected && !retry {
             localDraft = local
             adoptLinkedHistory(folder, project: url)
             if let requested {
-                select(requested, showReview: showReview)
+                select(requested, showReview: showReview, library: library)
             } else if let history = projects[url.path], let sessionID,
                       history.hidden.contains(sessionID) || history.archived.contains(sessionID) || history.relocated?.contains(sessionID) == true {
-                let connection = activeConnection ?? (offline ? "offline" : "configured")
+                let connection = historyConnection ?? (offline ? "offline" : "configured")
                 select(history.preferredSession(in: sessions, connection: connection) ?? UUID().uuidString)
             }
             return
         }
-        if !sameProject && editor != nil {
+        if (!sameProject || switching) && editor != nil {
             error = "Finish editing the note before switching conversations."
             return
         }
@@ -636,10 +674,17 @@ final class DesktopModel: ObservableObject {
                                                             attributes: [.posixPermissions: 0o700])
                 }
                 var state = try sessionsDirectory()
-                if let profile { state.appendPathComponent(profile.connection, isDirectory: true) }
+                if let historySlot {
+                    _ = try ProviderProfile.parseSlot(historySlot)
+                    state.appendPathComponent(historySlot, isDirectory: true)
+                    if (try? state.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
+                        throw ClientError("Cannot open a linked history folder.")
+                    }
+                }
                 // Two servers cannot own the same project database. Release that lock only
                 // for a reconnect, and restore the old session if the replacement fails.
                 if sameProject {
+                    saveTabs()
                     stream?.cancel()
                     await workspace?.close()
                     workspace = nil
@@ -660,11 +705,11 @@ final class DesktopModel: ObservableObject {
                         history.connection = nextConnection
                         history.lastSession = saved.lastSession
                     }
-                    let selected = requested == nil && setup?.selected != "" ? setup?.selected : nil
+                    let selected = setup?.selected.isEmpty == false ? setup?.selected : nil
                     // An unsent chat has no archived messages to carry its manual title.
                     let title = moving ? sessions.first(where: { $0.id == sessionID })?.title : nil
                     initial = try await prepare(server, offline: offline, selected: selected, session: requested,
-                                                history: history, connection: profile?.connection, movedTitle: title,
+                                                history: history, connection: historySlot, movedTitle: title,
                                                 project: moving ? nil : url)
                     if moving, let choices = catalog?.choices, let incoming = initial.catalog?.choices,
                        incoming.current != choices.current || incoming.currentEffort != choices.currentEffort,
@@ -682,8 +727,7 @@ final class DesktopModel: ObservableObject {
                         )
                         candidate = restored
                         let original = try await prepare(restored, offline: offline, session: sessionID)
-                        keepDraft()
-                        install(restored, root: url, initial: original)
+                        replaceProvider(on: restored, initial: original)
                         candidate = nil
                     }
                     throw error
@@ -694,18 +738,29 @@ final class DesktopModel: ObservableObject {
                 let previous = workspace
                 stream?.cancel()
                 if !sameProject && !moving { leaveChat() }
+                let preserveChat = sameProject && sessionID == initial.session && !disconnected && library == nil
                 if sameProject {
-                    keepDraft()
+                    if sessionID != initial.session { editor = nil }
+                    if !preserveChat { keepDraft() }
                 } else {
                     switchDrafts(to: url, connection: nextConnection, movingTo: moving ? initial.session : nil)
                 }
                 if !retry { localDraft = local }
                 self.offline = offline
+                historyConnection = historySlot
+                historyRecovery = nil
                 activeProfile = profile
                 provider = profile?.provider
                 if !retry { providerModels = setup?.models ?? [] }
                 adoptLinkedHistory(folder, project: url)
-                install(server, root: url, initial: initial)
+                if preserveChat {
+                    replaceProvider(on: server, initial: initial)
+                } else {
+                    install(server, root: url, initial: initial, library: library)
+                }
+                if sameProject && requested == initial.session && setup?.selected.isEmpty == false {
+                    composerRequest = UUID()
+                }
                 if showFiles { browseProjectFiles() }
                 if moving { checkpointDrafts() }
                 if showReview { showEdits() }
@@ -723,6 +778,50 @@ final class DesktopModel: ObservableObject {
                 self.error = error.localizedDescription
             }
         }
+    }
+
+    // Use the same owner-checked, read-only path as conversation search.
+    // Wait for the complete transcript before leaving the current workspace.
+    func showLocalHistory(_ url: URL, storage: String, id: String, slot: String, reason: String) async {
+        guard editor == nil, !hasWorkRunning(in: url) else {
+            error = "Finish pending work before opening saved history."
+            return
+        }
+        do {
+            _ = try ProviderProfile.parseSlot(storage)
+            var saved = Transcript()
+            repeat {
+                let page = try await StoredMessages.read(binary: serverURL(), sessions: sessionsDirectory(),
+                                                         project: url, connection: storage, id: id, after: saved.cursor)
+                saved.receiveHistory(page)
+                if !page.more { break }
+            } while true
+            let previousServer = workspace
+            stream?.cancel()
+            saveTabs()
+            if url == root && connectionKey == storage {
+                keepDraft()
+            } else {
+                leaveChat()
+                switchDrafts(to: url, connection: storage, movingTo: nil)
+            }
+            workspace = nil
+            historyConnection = storage
+            activeProfile = nil
+            providerModels = []
+            provider = (try? ProviderProfile.parseSlot(slot))?.provider
+            historyRecovery = (slot, reason)
+            offline = false
+            localDraft = false
+            root = url
+            repository = nil
+            pendingReviews = nil
+            activate(Initial(session: id, sessions: [], catalog: nil, access: .readOnly), on: nil)
+            transcript = saved
+            loadingTranscript = false
+            projects[url.path]?.lastSession = id
+            if let previousServer { await releaseIfIdle(previousServer) }
+        } catch { self.error = error.localizedDescription }
     }
 
     private struct Initial {
@@ -749,16 +848,19 @@ final class DesktopModel: ObservableObject {
         } else {
             defaultAccess = .readOnly
         }
-        var access = try await server.open(id, defaultAccess: defaultAccess)
+        let access = try await server.open(id, defaultAccess: defaultAccess)
         if let title = movedTitle ?? history.pendingTitle(id, connection: connection ?? (offline ? "offline" : "configured")) {
             try await server.rename(id, title: title)
         }
         var snapshot = offline ? nil : try await server.catalog(id)
-        // Keep a resumed conversation's model intact. A different setup choice starts a fresh chat.
-        if let selected, snapshot?.choices.current != selected {
-            id = UUID().uuidString
-            access = try await server.open(id, defaultAccess: defaultAccess)
-            snapshot = try await server.catalog(id)
+        // A saved model can be pinned to the previous account. Resolve the
+        // new server's own connection even when both accounts use the same ID.
+        if let selected, let choices = snapshot?.choices,
+           choices.current != selected || !choices.models.contains(where: { $0.connection == choices.currentConnection }) {
+            guard let entry = choices.models.first(where: { $0.id == selected }) else {
+                throw ClientError("This model is unavailable. Choose a different model.")
+            }
+            snapshot = try await server.selectModel(entry, in: id)
             guard snapshot?.choices.current == selected else {
                 throw ClientError("Rexy couldn’t confirm the requested model. Reconnect the provider.")
             }
@@ -766,12 +868,12 @@ final class DesktopModel: ObservableObject {
         return Initial(session: id, sessions: try await server.sessions(), catalog: snapshot, access: access)
     }
 
-    private func install(_ server: Workspace, root url: URL, initial: Initial) {
+    private func install(_ server: Workspace, root url: URL, initial: Initial, library: LibrarySwitch? = nil) {
         workspace = server
         root = url
         repository = nil
         recent = [url] + recent.filter { $0.path != url.path }
-        activate(initial, on: server)
+        activate(initial, on: server, library: library)
     }
 
     func browseProjectFiles() {
@@ -784,7 +886,7 @@ final class DesktopModel: ObservableObject {
         do {
             let project = Workspace.projectRoot(url)
             let initial = try await prepare(server, offline: offline, history: projectHistory(url, project: project),
-                                            connection: activeConnection, project: project)
+                                            connection: historyConnection, project: project)
             install(server, root: project, initial: initial)
         } catch { self.error = error.localizedDescription }
     }
@@ -866,7 +968,7 @@ final class DesktopModel: ObservableObject {
     }
 
     private func tabKey(_ id: String) -> String {
-        tabKey(id, project: root?.path ?? "", connection: activeConnection ?? (offline ? "offline" : "configured"))
+        tabKey(id, project: root?.path ?? "", connection: historyConnection ?? (offline ? "offline" : "configured"))
     }
 
     func saveTabs() {
@@ -959,6 +1061,11 @@ final class DesktopModel: ObservableObject {
     func select(_ id: String, showReview: Bool = false, library: LibrarySwitch? = nil) {
         guard !libraryEditing else { return }
         if library == nil { showingLibrary = false }
+        if let root, let item = projects[root.path], historyConnection != nil,
+           id != sessionID, let slot = desiredSlot(in: item, for: id), slot != activeConnection {
+            openUsingConnection(root, requested: id, showReview: showReview, library: library)
+            return
+        }
         if disconnected {
             reconnect(to: id)
             return
@@ -973,7 +1080,7 @@ final class DesktopModel: ObservableObject {
             do {
                 let initial = try await prepare(workspace, offline: offline, session: id,
                                                 history: root.flatMap { projects[$0.path] } ?? ProjectHistory(),
-                                                connection: activeConnection, project: root)
+                                                connection: historyConnection, project: root)
                 stream?.cancel()
                 editor = nil
                 saveTabs()
@@ -986,7 +1093,7 @@ final class DesktopModel: ObservableObject {
         }
     }
 
-    private func activate(_ initial: Initial, on server: Workspace, library: LibrarySwitch? = nil) {
+    private func activate(_ initial: Initial, on server: Workspace?, library: LibrarySwitch? = nil) {
         waiting = []
         queueVersion = UUID()
         cancelModelRefresh()
@@ -1006,7 +1113,7 @@ final class DesktopModel: ObservableObject {
         sessionID = nil
         sessions = initial.sessions
         catalog = initial.catalog
-        connectionIssue = nil
+        connectionIssue = historyRecovery?.reason
         error = archiveUnreadable ? "Couldn’t restore local drafts. The saved copy is unchanged." : nil
         progress = nil
         stopping = false
@@ -1048,8 +1155,25 @@ final class DesktopModel: ObservableObject {
         inputTokens = nil
         lastFactCount = 0
         tokenLimit = nil
+        guard let server else { return }
         recordHistory()
         refreshGit()
+        observe(server, session: id)
+    }
+
+    // Only the transport changed. Retain the transcript cursor, workspace,
+    // draft selection and review state, including unsent revision feedback.
+    private func replaceProvider(on server: Workspace, initial: Initial) {
+        cancelModelRefresh()
+        workspace = server
+        catalog = initial.catalog
+        review.access = initial.access
+        sessions = initial.sessions
+        error = nil
+        observe(server, session: initial.session)
+    }
+
+    private func observe(_ server: Workspace, session id: String) {
         stream = Task { [weak self] in
             var replaying = true
             var refreshSessions = false
@@ -1607,7 +1731,7 @@ extension DesktopModel {
     func reviewLabel(_ target: PendingReview) -> String {
         let project = reviewProject(target)
         var chat = "Chat"
-        if project == root, offline == target.offline, activeConnection == target.connection,
+        if project == root, offline == target.offline, historyConnection == target.connection,
            let row = projects[project.path]?.rows.first(where: { $0.id == target.session }) {
             chat = row.name
         }
@@ -1617,7 +1741,7 @@ extension DesktopModel {
     func openPendingReview(_ target: PendingReview) {
         guard !busy, !disconnected, pendingReviews?.contains(target) == true else { return }
         let project = reviewProject(target)
-        if project == root, offline == target.offline, activeConnection == target.connection {
+        if project == root, offline == target.offline, historyConnection == target.connection {
             if target.session == sessionID {
                 showEdits(review.items.first { $0.state == .pending })
             } else {
@@ -1625,7 +1749,9 @@ extension DesktopModel {
             }
             return
         }
-        if target.connection != nil {
+        if target.connection != nil, projects[project.path]?.connection == target.connection {
+            openUsingConnection(project, requested: target.session, showReview: true)
+        } else if target.connection != nil {
             setupProvider(for: project, review: target)
         } else {
             openProject(project, offline: target.offline, requested: target.session, showReview: true)
@@ -1863,9 +1989,11 @@ extension DesktopModel {
     private func deletionReplacement(current: Bool, item: ProjectHistory, excluding ids: Set<String>) async throws -> Initial? {
         guard current else { return nil }
         guard let workspace else { throw ClientError("Reconnect before deleting the open conversation.") }
-        let next = item.visible(search: "", archive: false).first { !ids.contains($0.id) && !item.isIncoming($0.id) }
+        let next = item.visible(search: "", archive: false).first {
+            !ids.contains($0.id) && !item.isIncoming($0.id) && item.providerSlot(for: $0.id) == activeConnection
+        }
         return try await prepare(workspace, offline: offline, session: next?.id ?? UUID().uuidString,
-                                 history: item, connection: activeConnection, project: root)
+                                 history: item, connection: historyConnection, project: root)
     }
 
     private func forgetVisit(_ visit: SidebarChat) {

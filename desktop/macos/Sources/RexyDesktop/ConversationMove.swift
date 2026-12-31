@@ -270,6 +270,7 @@ extension DesktopModel {
                 try writeEarlier(entries, to: id, connection: source.connection)
                 var destination = projects[target.path] ?? ProjectHistory()
                 destination.connection = item.connection
+                if let slot = item.providerSlot(for: source.id) { destination.route(id, to: slot) }
                 destination.provider = item.provider
                 if destination.localOnly == nil { destination.localOnly = item.localOnly }
                 destination.receive(row, as: id)

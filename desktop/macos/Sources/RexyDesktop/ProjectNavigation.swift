@@ -40,7 +40,8 @@ extension DesktopModel {
     }
 
     func startInCurrentProject() {
-        if pristine {
+        let preferred = historyDefaults.string(forKey: "desktop.defaultConnection")
+        if pristine && (historyConnection == nil || preferred == nil || activeConnection == preferred) {
             revealConversation()
             composerRequest = UUID()
         } else {
@@ -95,13 +96,17 @@ extension DesktopModel {
 
     func openOriginalReview(_ chat: EarlierChat) {
         let target = URL(fileURLWithPath: chat.path, isDirectory: true)
-        let setup = activeProfile.map { Setup(profile: $0, selected: "", models: providerModels) }
-        openProject(target, offline: offline, setup: setup, requested: chat.id, showReview: true)
+        if projects[target.path]?.connection == historyConnection, historyConnection != nil {
+            openUsingConnection(target, requested: chat.id, showReview: true)
+        } else {
+            let setup = activeProfile.map { Setup(profile: $0, selected: "", models: providerModels) }
+            openProject(target, offline: offline, setup: setup, requested: chat.id, showReview: true)
+        }
     }
 
     func moveConversation(to folder: URL, showFiles: Bool = false) {
         let target = Workspace.projectRoot(folder)
-        guard !busy, target != root, sessionID != nil else { return }
+        guard !busy, !disconnected, target != root, sessionID != nil else { return }
         if let activeChat, !confirmTerminalClosure([activeChat]) { return }
         // Keep the connection of this conversation even if the destination
         // normally uses another account. Never replay a chat to its default.
@@ -112,7 +117,16 @@ extension DesktopModel {
                     moving: true, local: localDraft, showFiles: showFiles)
     }
 
-    func openUsingConnection(_ folder: URL, requested: String? = nil, showReview: Bool = false, appDefault: Bool = false) {
+    func desiredSlot(in history: ProjectHistory, for id: String?) -> String? {
+        let fallback = historyDefaults.string(forKey: "desktop.defaultConnection")
+        if let id, history.rows.contains(where: { $0.id == id }) {
+            return history.providerSlot(for: id) ?? fallback
+        }
+        return fallback ?? history.connection
+    }
+
+    func openUsingConnection(_ folder: URL, requested: String? = nil, showReview: Bool = false,
+                             appDefault: Bool = false, library: LibrarySwitch? = nil) {
         guard !busy else { return }
         let url = Workspace.projectRoot(folder)
         let history = appDefault ? nil : projects[url.path]
@@ -128,7 +142,10 @@ extension DesktopModel {
             openProject(folder, offline: true, requested: requested, showReview: showReview)
             return
         }
-        let slot = history?.connection ?? historyDefaults.string(forKey: "desktop.defaultConnection")
+        let indexed = history ?? ProjectHistory()
+        let resume = indexed.visible(search: "", archive: false)
+        let id = requested ?? resume.first(where: { $0.id == indexed.lastSession })?.id ?? resume.first?.id
+        let slot = desiredSlot(in: indexed, for: id) ?? projects[url.path]?.connection
         guard let slot else {
             if let history, history.provider != nil, history.localOnly != true {
                 setupProvider(for: folder)
@@ -138,9 +155,9 @@ extension DesktopModel {
             openProject(folder, offline: true, requested: requested, showReview: showReview, local: true)
             return
         }
-        if slot == activeConnection, let activeProfile, !disconnected, providerFailure == nil {
+        if slot == activeConnection, let activeProfile, !disconnected {
             let setup = Setup(profile: activeProfile, selected: "", models: providerModels)
-            openProject(folder, offline: false, setup: setup, requested: requested, showReview: showReview)
+            openProject(folder, offline: false, setup: setup, requested: id, showReview: showReview, library: library)
             return
         }
         connecting = true
@@ -148,10 +165,16 @@ extension DesktopModel {
             do {
                 let setup = try await restoredConnection(slot)
                 connecting = false
-                openProject(folder, offline: false, setup: setup, requested: requested, showReview: showReview)
+                openProject(folder, offline: false, setup: setup, requested: id, showReview: showReview, library: library)
             } catch {
+                if let id, let storage = indexed.connection,
+                   indexed.rows.contains(where: { $0.id == id }), !indexed.isIncoming(id) {
+                    await showLocalHistory(url, storage: storage, id: id, slot: slot, reason: error.localizedDescription)
+                    connecting = false
+                    return
+                }
                 connecting = false
-                if appDefault && root == nil {
+                if appDefault && root == nil && projects[url.path]?.connection == nil {
                     openProject(folder, offline: true, requested: requested, local: true)
                 } else {
                     setupProvider(for: url, recovery: (slot, error.localizedDescription))
@@ -179,14 +202,44 @@ extension DesktopModel {
         }
     }
 
-    private func restoredConnection(_ slot: String) async throws -> Setup {
-        let parts = slot.split(separator: "-", maxSplits: 1)
-        guard let raw = parts.first, let provider = Provider(rawValue: String(raw)) else {
-            throw ClientError("Choose a provider for this conversation.")
+    var savedProviderSlots: [String] {
+        Provider.allCases.flatMap { provider in
+            let names = historyDefaults.stringArray(forKey: "connections." + provider.rawValue) ?? []
+            return ([""] + names).compactMap { name -> String? in
+                guard let slot = try? ProviderProfile.connectionName(provider, name: name),
+                      historyDefaults.string(forKey: "desktop.model." + slot) != nil,
+                      provider != .chatgpt || historyDefaults.string(forKey: "desktop.account." + slot) != nil
+                else { return nil }
+                return slot
+            }
         }
-        let name = parts.count == 2 ? String(parts[1]) : ""
-        guard try ProviderProfile.connectionName(provider, name: name) == slot else {
-            throw ClientError("Check the saved connection name.")
+    }
+
+    func switchProvider(to slot: String) {
+        guard canSwitchProvider, let root, let sessionID, historyConnection != nil, slot != activeConnection,
+              savedProviderSlots.contains(slot) else { return }
+        connecting = true
+        Task {
+            do {
+                let setup = try await restoredConnection(slot)
+                guard let model = historyDefaults.string(forKey: "desktop.model." + slot),
+                      setup.models.contains(where: { $0.id == model }) else {
+                    throw ClientError("Choose an available model for this connection.")
+                }
+                connecting = false
+                openProject(root, offline: false,
+                            setup: Setup(profile: setup.profile, selected: model, models: setup.models), requested: sessionID)
+            } catch {
+                connecting = false
+                setupProvider(for: root, recovery: (slot, error.localizedDescription))
+            }
+        }
+    }
+
+    private func restoredConnection(_ slot: String) async throws -> Setup {
+        let (provider, name) = try ProviderProfile.parseSlot(slot)
+        if provider != .chatgpt, historyDefaults.string(forKey: "desktop.model." + slot) == nil {
+            throw ClientError("No API key is saved for this connection. Load or enter a key to reconnect.")
         }
         let key = provider == .chatgpt ? "" : try await Task.detached { try ProviderKeys.read(slot, interactive: false) }.value
         let config = try Self.support().appendingPathComponent("Providers/" + slot)

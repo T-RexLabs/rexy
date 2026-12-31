@@ -1619,6 +1619,89 @@ extension WorkspaceTabsTests {
     }
 
     @MainActor
+    func testManagedSwitchKeepsChatAndOfflineHistoryDoesNotSend() async throws {
+        guard let path = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else {
+            throw XCTSkip("Set REXY_TEST_SERVER to the matching executable.")
+        }
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        let project = root.appendingPathComponent("Sample", isDirectory: true)
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let server = URL(fileURLWithPath: path)
+        let first = try await namedSetup(server, root: root)
+        let second = try ProviderProfile(provider: .openai, config: root.appendingPathComponent("other"),
+                                         apiKey: "fixture", name: "Other")
+        try await second.configure(binary: server, model: "another-model")
+        let model = DesktopModel(server: server, sessionsDirectory: root.appendingPathComponent("Sessions"),
+                                 historyDefaults: defaults)
+        model.openProject(project, offline: false, setup: first)
+        try await waitFor { !model.connecting }
+        let id = try XCTUnwrap(model.sessionID)
+        let tab = model.tabs.active.id
+        model.draft = "Keep this local"
+        let note = Annotation(tabID: tab, control: "Local note")
+        model.attach(note)
+        model.setupProvider(for: model.root)
+        model.showingProviders = false
+        model.finishSetup()
+        XCTAssertFalse(model.connecting)
+        model.setupProvider(for: model.root)
+        model.pendingProfile = .init(profile: second, selected: "another-model", models: [])
+        model.showingProviders = false
+        model.finishSetup()
+        try await waitFor { !model.connecting }
+        XCTAssertNil(model.error)
+        XCTAssertEqual(model.activeConnection, "openai-other")
+        XCTAssertEqual(model.connectionKey, "openai-team")
+        XCTAssertEqual(model.catalog?.choices.current, "another-model")
+        XCTAssertEqual(model.sessionID, id)
+        XCTAssertEqual(model.tabs.active.id, tab)
+        XCTAssertEqual(model.annotations.map(\.id), [note.id])
+        XCTAssertEqual(model.draft, "Keep this local")
+        let url = try XCTUnwrap(model.root)
+        let history = try XCTUnwrap(model.projects[url.path])
+        XCTAssertEqual(history.providerSlot(for: id), second.connection)
+        XCTAssertEqual(history.providerSlot(for: "different"), first.profile.connection)
+        defaults.set(first.profile.connection, forKey: "desktop.defaultConnection")
+        XCTAssertEqual(model.desiredSlot(in: history, for: UUID().uuidString), first.profile.connection)
+        XCTAssertEqual(model.desiredSlot(in: history, for: id), second.connection)
+        let roundTrip = try JSONDecoder().decode(ProjectHistory.self, from: JSONEncoder().encode(history))
+        XCTAssertEqual(roundTrip.providerSlot(for: id), second.connection)
+        await model.workspace?.close()
+        try await waitFor { model.disconnected }
+        model.openUsingConnection(url, requested: id)
+        try await waitFor { !model.connecting }
+        XCTAssertEqual(model.historyRecovery?.slot, second.connection)
+        XCTAssertTrue(model.historyRecovery?.reason.contains("No API key") == true)
+        XCTAssertNil(model.workspace)
+        XCTAssertTrue(model.disconnected)
+        XCTAssertFalse(model.showingProviders)
+        XCTAssertEqual(model.sessionID, id)
+        XCTAssertEqual(model.draft, "Keep this local")
+        XCTAssertEqual(model.annotations.map(\.id), [note.id])
+        XCTAssertEqual(model.projects[url.path], history)
+        model.reconnect()
+        XCTAssertTrue(model.showingProviders)
+        XCTAssertEqual(model.connectionName(for: .openai), "other")
+        model.pendingProfile = first
+        model.showingProviders = false
+        model.finishSetup()
+        try await waitFor { !model.connecting }
+        XCTAssertFalse(model.disconnected)
+        XCTAssertEqual(model.activeConnection, "openai-team")
+        XCTAssertEqual(model.sessionID, id)
+        XCTAssertEqual(model.draft, "Keep this local")
+        XCTAssertTrue(model.transcript.messages.isEmpty)
+        await model.workspace?.close()
+    }
+
+    @MainActor
     func testReconnectKeepsNamedProviderWithoutInference() async throws {
         guard let path = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else {
             throw XCTSkip("Set REXY_TEST_SERVER to the matching rexy-server executable.")

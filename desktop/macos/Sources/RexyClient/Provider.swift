@@ -44,6 +44,16 @@ public struct ProviderProfile: Sendable {
         return provider.rawValue + "-" + name.lowercased()
     }
 
+    public static func parseSlot(_ slot: String) throws -> (provider: Provider, name: String) {
+        let parts = slot.split(separator: "-", maxSplits: 1)
+        let name = parts.count == 2 ? String(parts[1]) : ""
+        guard let raw = parts.first, let provider = Provider(rawValue: String(raw)),
+              try connectionName(provider, name: name) == slot else {
+            throw ClientError("Check the saved connection name.")
+        }
+        return (provider, name)
+    }
+
     public func account(binary: URL) async throws -> String? {
         guard provider == .chatgpt else { return nil }
         let data = try await run(binary, ["accounts"], timeout: 10, failure: "Rexy couldn’t read the account vault.")

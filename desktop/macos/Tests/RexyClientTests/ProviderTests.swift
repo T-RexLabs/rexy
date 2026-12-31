@@ -11,6 +11,31 @@ final class ProviderTests: XCTestCase {
 
     override func tearDownWithError() throws { try FileManager.default.removeItem(at: dir) }
 
+    func testLegacyProviderRoutingAndDeletionStayScopedToHistory() throws {
+        let legacy = Data(#"{"connection":"chatgpt","provider":"chatgpt","rows":[],"pinned":[],"hidden":[],"archived":[],"favorite":false,"collapsed":false}"#.utf8)
+        var history = try JSONDecoder().decode(ProjectHistory.self, from: legacy)
+        XCTAssertEqual(history.providerSlot(for: "one"), "chatgpt")
+        history.route("one", to: "openai-team")
+        XCTAssertEqual(history.connectionKey, "chatgpt")
+        XCTAssertEqual(history.providerSlot(for: "one"), "openai-team")
+        XCTAssertEqual(history.providerSlot(for: "two"), "chatgpt")
+        history.connection = "anthropic"
+        XCTAssertEqual(history.providerSlot(for: "one"), "anthropic")
+        history.forget("one", connection: "anthropic")
+        history.connection = "chatgpt"
+        XCTAssertEqual(history.providerSlot(for: "one"), "openai-team")
+        history.forget("one", connection: "chatgpt")
+        XCTAssertEqual(history.providerSlot(for: "one"), "chatgpt")
+    }
+
+    func testOnlyCanonicalSavedSlotsCanSelectAHistoryDirectory() throws {
+        XCTAssertEqual(try ProviderProfile.parseSlot("openai-team-alpha").name, "team-alpha")
+        XCTAssertEqual(try ProviderProfile.parseSlot("chatgpt").provider, .chatgpt)
+        for slot in ["", ".", "..", "configured", "offline", "openai-", "openai-Team", "chatgpt-team", "openai-../team"] {
+            XCTAssertThrowsError(try ProviderProfile.parseSlot(slot), slot)
+        }
+    }
+
     func testProviderEnvironmentIsScoped() throws {
         let base = ["OPENAI_BASE_URL": "https://example.invalid", "OPENAI_API_PROTOCOL": "override",
                     "ANTHROPIC_API_KEY": "other", "HOME": "/user", "REXY_EMBEDDED_SETUP": "1"]

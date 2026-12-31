@@ -1,27 +1,43 @@
 import RexyClient
 import SwiftUI
 
+extension Provider {
+    static func label(_ slot: String) -> String {
+        guard let (provider, name) = try? ProviderProfile.parseSlot(slot) else { return "Unknown connection" }
+        return name.isEmpty ? provider.name : provider.name + " · " + name
+    }
+}
+
 struct ModelMenu: View {
     @EnvironmentObject private var model: DesktopModel
 
     @State private var switchTarget: ModelCatalog.Entry?
 
+    @State private var savedTarget: String?
+
     private var account: String? {
-        guard let profile = model.activeProfile else { return nil }
-        let parts = profile.connection.split(separator: "-", maxSplits: 1)
-        return profile.provider.name + (parts.count == 2 ? " · " + parts[1] : "")
+        model.activeConnection.map(Provider.label)
     }
 
     private var title: String {
         if model.localDraft { return "Connect provider" }
         if model.offline { return "Offline" }
-        guard let choices = model.catalog?.choices else { return "Reconnect" }
+        guard let choices = model.catalog?.choices else { return account ?? "Reconnect" }
         let current = choices.models.first { $0.id == choices.current && $0.connection == choices.currentConnection }
         return (account ?? current?.provider ?? model.provider?.name ?? "Rexy") + " · " + choices.current
     }
 
     var body: some View {
         Menu {
+            if model.historyConnection != nil {
+                ForEach(model.savedProviderSlots.filter { $0 != model.activeConnection }, id: \.self) { slot in
+                    Button("Switch to " + Provider.label(slot) + "…") { savedTarget = slot }
+                        .disabled(!model.canSwitchProvider)
+                }
+            }
+            Button("Connect Provider…") { model.setupProvider(for: model.root) }
+                .disabled(!model.canSwitchProvider)
+            Divider()
             if let choices = model.catalog?.choices {
                 if let notice = choices.notice { Text(notice) }
                 if let account { Text(account) }
@@ -53,15 +69,14 @@ struct ModelMenu: View {
                     .disabled(model.disconnected || model.refreshing)
                 Divider()
             }
-            Button("Connect Provider…") { model.setupProvider(for: model.root) }
             if let root = model.root {
                 Button("Use Rexy Configuration") { model.openProject(root, offline: false) }
                 if !model.offline { Button("Open Offline") { model.openProject(root, offline: true) } }
             }
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: FlightDeck.Spacing.compact) {
                 Image(systemName: model.refreshing ? "arrow.clockwise" : "sparkles")
-                Text(model.offline ? title : model.catalog?.choices.current ?? title)
+                Text(title)
                     .lineLimit(1).truncationMode(.middle)
             }
             .font(FlightDeck.TypeScale.secondary)
@@ -69,10 +84,18 @@ struct ModelMenu: View {
         .menuStyle(.borderlessButton).tint(FlightDeck.muted)
         .accessibilityLabel(title)
         .menuIndicator(.visible)
-        .frame(maxWidth: 168, alignment: .leading)
+        .frame(maxWidth: 242, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
+        .layoutPriority(-1)
         .disabled(model.busy || model.generating || model.paused || !model.waiting.isEmpty)
         .help(title + " · Choose a model or connect a provider")
+        .confirmationDialog("Switch this chat to another provider?", isPresented: Binding(
+            get: { savedTarget != nil }, set: { if !$0 { savedTarget = nil } }
+        ), presenting: savedTarget) { slot in
+            Button("Switch to " + Provider.label(slot)) { model.switchProvider(to: slot) }
+        } message: { slot in
+            Text("Your next message or retry can share this conversation, attachments, enabled sources and project context with \(Provider.label(slot)). Switching sends nothing.")
+        }
         .confirmationDialog("Switch provider for this conversation?", isPresented: Binding(
             get: { switchTarget != nil }, set: { if !$0 { switchTarget = nil } }
         ), presenting: switchTarget) { entry in

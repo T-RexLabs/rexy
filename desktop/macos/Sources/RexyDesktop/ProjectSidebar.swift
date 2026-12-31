@@ -21,14 +21,15 @@ extension DesktopModel {
     }
 
     func recordHistory() {
-        guard let root, let sessionID else { return }
+        guard historyRecovery == nil, let root, let sessionID else { return }
         let key = root.path
         var item = projects[key] ?? ProjectHistory()
         if item.connectionKey != connectionKey {
             item.rows = []
         }
         item.removedFromSidebar = nil
-        item.connection = activeConnection
+        item.connection = historyConnection
+        if let slot = activeProfile?.connection { item.route(sessionID, to: slot) }
         item.localOnly = localDraft
         let visibleSessions = sessions.filter { session in
             session.id == sessionID || session.title != nil || session.preview != nil ||
@@ -44,7 +45,7 @@ extension DesktopModel {
             if item.movedTitles == nil { item.movedTitles = [:] }
             item.movedTitles?[sessionID] = title
         }
-        item.record(visibleSessions, active: sessionID, provider: offline ? "offline" : provider?.rawValue ?? "configured",
+        item.record(visibleSessions, active: sessionID, provider: offline ? "offline" : historyConnection?.components(separatedBy: "-").first ?? "configured",
                     firstMessage: transcript.messages.first(where: { $0.kind == "user" })?.text)
         if projects[key] != item { projects[key] = item }
     }
@@ -144,11 +145,11 @@ struct ProjectSidebar: View {
                 ForEach(urls, id: \.path) { url in
                     // A chat group can span many screens. Estimate individual rows, not whole projects.
                     group(url, model.projects[url.path] ?? ProjectHistory())
-                    Color.clear.frame(height: 13)
+                    Color.clear.frame(height: FlightDeck.Spacing.row)
                 }
                 if archive || urls.contains(where: { model.projects[$0.path]?.archived.isEmpty == false }) {
                     Button(archive ? "Back to conversations" : "Archived conversations") { archive.toggle() }
-                        .font(FlightDeck.TypeScale.secondary).padding(10).foregroundStyle(FlightDeck.muted)
+                        .font(FlightDeck.TypeScale.secondary).padding(FlightDeck.Spacing.row).foregroundStyle(FlightDeck.muted)
                 }
             }
         }
@@ -187,7 +188,7 @@ struct ProjectSidebar: View {
 
     private var pendingScope: PendingScope {
         let pending = model.pendingReviews?.filter {
-            $0.project == model.root?.path && $0.offline == model.offline && $0.connection == model.activeConnection
+            $0.project == model.root?.path && $0.offline == model.offline && $0.connection == model.historyConnection
         }
         let ids = Set(pending?.map(\.session) ?? [])
         let catalog = Set(model.sessions.map(\.id))
@@ -248,7 +249,7 @@ struct ProjectSidebar: View {
                     .iconControl("New chat in " + model.projectLabel(url)).disabled(model.busy)
             }
         }
-        .padding(.horizontal, 9).frame(height: 30)
+        .padding(.horizontal, FlightDeck.Spacing.small).frame(height: FlightDeck.Control.row)
         .contextMenu {
             if !model.isChats(url) {
                 Button("Rename in Sidebar…") {
@@ -356,10 +357,10 @@ struct ProjectSidebar: View {
         let unsent = draft?.unsent == true
         let count = countedServer == currentServer && !selected ? counts[row.id] : nil
         let pending = current ? count ?? model.lastPendingCount(row.id) ?? 0 : 0
-        return HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Circle().fill(unread ? FlightDeck.accent : .clear).frame(width: 6, height: 6).padding(.horizontal, 7)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 5) {
+        return HStack(alignment: .firstTextBaseline, spacing: FlightDeck.Spacing.compact) {
+            Circle().fill(unread ? FlightDeck.accent : .clear).frame(width: 6, height: 6).padding(.horizontal, FlightDeck.Spacing.small)
+            VStack(alignment: .leading, spacing: FlightDeck.Spacing.tight) {
+                HStack(spacing: FlightDeck.Spacing.compact) {
                     Text(verbatim: name).lineLimit(1).foregroundStyle(selected ? FlightDeck.text : FlightDeck.muted)
                     Spacer(minLength: 0)
                     if pinned { Image(systemName: "pin.fill").font(FlightDeck.TypeScale.caption) }
@@ -373,7 +374,7 @@ struct ProjectSidebar: View {
                     }
                 }
                 if unsent || pending > 0 {
-                    HStack(spacing: 8) {
+                    HStack(spacing: FlightDeck.Spacing.small) {
                         if unsent {
                             Text(attachmentCount == 0 ? "Draft" : "Draft · \(attachmentCount) attached")
                         }
@@ -384,7 +385,7 @@ struct ProjectSidebar: View {
             }
         }
         .help(name)
-        .padding(.horizontal, 10).padding(.vertical, 6).frame(minHeight: 30)
+        .padding(.horizontal, FlightDeck.Spacing.small).padding(.vertical, FlightDeck.Spacing.compact).frame(minHeight: FlightDeck.Control.row)
         .background(selected ? FlightDeck.active : .clear, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
         .contentShape(Rectangle())
     }

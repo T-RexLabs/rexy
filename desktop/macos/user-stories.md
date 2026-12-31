@@ -8,11 +8,14 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 
 | ID | I want to… | Task |
 | --- | --- | --- |
-| 13 | Get an idea down before setup. | Write two short drafts before connecting an account. Send just the first one. |
-| 14 | Know who will answer. | Use the same account in two projects. Check which model will receive each message. |
+| 13 | Get an idea down before setup. | Write two short drafts before connecting an account. Cancel setup, reconnect and send just the first one. |
+| 14 | Know who will answer. | Use the same account in two projects. Identify the provider and model before each send. Set a default for new chats without changing existing conversations. |
+| 191 | Change provider without losing my place. | Start a conversation, open a page and attach a note to a follow-up. Switch providers, check the context and ask about the first reply. Switch back. |
+| 192 | Read my work when an account is unavailable. | Reopen a conversation after removing its key. Read the exchange, write a draft, cancel setup and recover with a different provider. |
+| 193 | Recognize the same controls throughout Rexy. | Use the sidebar, search, Library, settings and chat at narrow and wide sizes. Try an empty search. Use the keyboard to open and close details. |
 | 15 | Work in the right folder. | Start with the existing website. Set up a second, empty project for an experiment. |
-| 16 | Move a discussion as its scope changes. | Bring a general chat into the website project, move it to the experiment, then take it out of both. Keep your draft. |
-| 35 | Keep decisions across moves. | Continue the original discussion in a different project. Find out which earlier decisions Rexy can use and which files it can change. |
+| 16 | Move a discussion as its scope changes. | Bring a general chat into the website project, move it to the experiment, then take it out of both. Keep your draft and provider. |
+| 35 | Keep decisions across moves. | Continue the original discussion in a different project. Check the account and find out which earlier decisions Rexy can use and which files it can change. |
 | 18 | Predict the next send. | Get a plan for one message. Identify the chat’s file access before sending it and after the reply. Ask for two ordinary edits without repeating the permission choice. |
 | 85 | Set a project default deliberately. | Let this chat edit files. Start another chat and check its access. Set a default for future chats, return to both earlier chats and check their individual choices. |
 | 86 | Hand off a problem. | Give a harness enough information to identify a conversation and a specific reply without sharing the transcript or account. Find the conversation again from another chat using the copied reference. |
@@ -246,13 +249,13 @@ See the [portable format and query contract](knowledge-contract.md). Search and 
 | ID | I want to… | Task |
 | --- | --- | --- |
 | 9 | Resume an interrupted draft. | Leave a message and notes unfinished, switch chats and quit. Continue after reopening. |
-| 1 | Resume yesterday’s work. | Find yesterday’s project, discussion, page and outstanding decisions. |
+| 1 | Resume yesterday’s work. | Find yesterday’s project, discussion, provider, page and outstanding decisions. |
 | 34 | Understand the state of a reopened chat. | Determine what Rexy can change now, what it changed already and what still needs your decision. |
 | 10 | Find a discussion from memory. | Find a phrase that might be in an old answer or an unsent note. Go straight to the matching message or attachment and return to your draft. |
 | 21 | Delete a conversation permanently. | Start to delete the wrong conversation and cancel. Delete the intended one. Check that the other chat, draft and project files are intact after reopening. |
 | 69 | Find the next reply. | Start a new chat, leave while Rexy replies and return later. Tell which chat is open and which still needs reading. |
 | 70 | Organize several chats together. | Select a range in either direction, exclude one conversation, pin the rest and cancel a bulk deletion. Keep your place and draft. |
-| 22 | Recover when work stops. | After an interruption, work out what happened and finish once. Keep the next draft intact. |
+| 22 | Recover when work stops. | After an interruption, work out what happened and finish once. Keep the next draft intact. Check that reconnecting alone does not retry. |
 | 93 | Use a small control without aiming at its symbol. | Open two tabs. Close one near the edge of its close button. Clear a search without leaving it, then close search. Edit or remove one attachment without opening its neighbor. Tell which actions are available before clicking. |
 | 94 | Explore details without losing my place. | Open and close a section using its title, the space next to it and the keyboard. Check which sections are open. Use an action inside an open section without collapsing it. Start a project chat without toggling its group. |
 | 23 | Use the app with a keyboard and larger text. | Repeat the search, annotation and review tasks in a narrow window without a mouse. |

@@ -107,7 +107,7 @@ enum DesktopCommand: String, CaseIterable, Identifiable {
         case .pause: return Info(.chat, "Pause Request", "pause", "stop interrupt", enabled: work && model.generating)
         case .openProject: return Info(.project, "Open Project…", "folder", "folder workspace", .init("o"), enabled: ready)
         case .newProject: return Info(.project, "New Project…", "folder.badge.plus", "create folder", enabled: ready)
-        case .provider: return Info(.project, "Connect Provider…", "person.crop.circle", "account sign in api key model", enabled: ready)
+        case .provider: return Info(.project, "Connect Provider…", "person.crop.circle", "account sign in api key model", enabled: model.canSwitchProvider)
         case .offline: return Info(.project, "Open Test Project Offline…", "folder", enabled: ready)
         case .configuration: return Info(.project, "Use Rexy Configuration…", "gearshape", enabled: ready)
         case .files: return Info(.project, "Project Files", "folder", "browse explorer tree", enabled: project)

@@ -35,7 +35,7 @@ struct ConversationView: View {
                 .frame(height: headerHeight)
                 Hairline()
             }
-            if model.connecting {
+            if model.connecting && model.sessionID == nil {
                 ProgressView("Opening workspace…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.sessionID == nil {
                 welcome
@@ -52,6 +52,12 @@ struct ConversationView: View {
             }
         }
         .background(FlightDeck.background)
+        .disabled(model.connecting)
+        .overlay(alignment: .top) {
+            if model.connecting && model.sessionID != nil {
+                ProgressView().progressViewStyle(.linear).accessibilityLabel("Connecting")
+            }
+        }
     }
 
     @ViewBuilder
@@ -60,18 +66,11 @@ struct ConversationView: View {
             ProgressView("Opening conversation…").controlSize(.small)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if starting && inLibrary {
-            VStack(spacing: 10) {
-                Image(systemName: "text.quote").font(FlightDeck.TypeScale.title)
-                let attached = model.libraryDiscussion?.group == nil
-                Text(attached ? "Ask about an attachment" : "Ask about your sources")
-                    .font(FlightDeck.TypeScale.heading).foregroundStyle(FlightDeck.text)
-                Text(attached ? "Only the items you attach go with your question."
-                     : "Check the excerpts above the message field before sending. Browsing other pages keeps the same sources.")
-                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: 280)
-            }
-            .foregroundStyle(FlightDeck.muted)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            let attached = model.libraryDiscussion?.group == nil
+            EmptyPane(title: attached ? "Ask about an attachment" : "Ask about your sources", icon: "text.quote",
+                      detail: attached ? "Only the items you attach go with your question."
+                          : "Check the excerpts above the message field before sending. Browsing other pages keeps the same sources.")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if starting {
             Spacer(minLength: 0)
             if model.draft.isEmpty && model.annotations.isEmpty && model.options == ComposerOptions() {
@@ -97,12 +96,12 @@ struct ConversationView: View {
                     Image(systemName: "chevron.right")
                 }
                 .font(FlightDeck.TypeScale.secondary)
-                .padding(.horizontal, 10).padding(.vertical, 7)
+                .padding(.horizontal, FlightDeck.Spacing.row).padding(.vertical, FlightDeck.Spacing.small)
                 .foregroundStyle(FlightDeck.accent)
                 .background(FlightDeck.panel, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
             }
             .buttonStyle(.plain)
-            .padding(.horizontal, 16)
+            .padding(.horizontal, FlightDeck.Spacing.panel)
         }
     }
 
@@ -113,8 +112,8 @@ struct ConversationView: View {
     }
 
     private func header(width: CGFloat) -> some View {
-        let hasConversation = model.sessionID != nil && !model.connecting
-        return HStack(spacing: 10) {
+        let hasConversation = model.sessionID != nil
+        return HStack(spacing: FlightDeck.Spacing.row) {
             if !model.showsSidebar {
                 PanelButton(icon: "sidebar.left", title: "Show sidebar", action: model.toggleSidebar)
             }
@@ -153,19 +152,19 @@ struct ConversationView: View {
                         action: model.toggleWorkspace)
         }
         .foregroundStyle(FlightDeck.muted)
-        .padding(.leading, model.showsSidebar ? 20 : headerInset)
-        .padding(.trailing, 14)
+        .padding(.leading, model.showsSidebar ? FlightDeck.Spacing.transcript : headerInset)
+        .padding(.trailing, FlightDeck.Control.panelInset)
         .frame(height: headerHeight)
         .background(TitleDragArea())
     }
 
     private var welcome: some View {
-        VStack(spacing: 16) {
+        VStack(spacing: FlightDeck.Spacing.panel) {
             RexyWordmark(large: true)
             if let error = model.error { Text(error).foregroundStyle(FlightDeck.warning) }
             Button("New Chat") { model.newChat() }
         }
-        .padding(30)
+        .padding(FlightDeck.Spacing.major)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -178,11 +177,11 @@ struct ConversationView: View {
     private func messages(viewport: CGSize) -> some View {
         ScrollViewReader { reader in
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: FlightDeck.Spacing.transcript) {
                     let rows = model.transcript.rows
                     let recent = TranscriptPosition.recentStart(in: rows, limit: TranscriptPosition.rowLimit)
                     if recent > 0 || !model.previous.isEmpty {
-                        LazyVStack(alignment: .leading, spacing: 18) {
+                        LazyVStack(alignment: .leading, spacing: FlightDeck.Spacing.transcript) {
                             PreviousConversation(fonts: fonts)
                             messages(rows, in: 0..<recent)
                         }
@@ -195,7 +194,7 @@ struct ConversationView: View {
                                 AssistantText(text: draft, fonts: fonts, streaming: true)
                             }
                             if model.stopping || model.transcript.draft?.isEmpty != false || model.tabs.appWindow.control != nil {
-                                HStack(spacing: 8) {
+                                HStack(spacing: FlightDeck.Spacing.small) {
                                     if let request = model.tabs.appWindow.control, let plan = request.proposal {
                                         if !request.running {
                                             Label("Review in App Window", systemImage: "macwindow")
@@ -276,7 +275,7 @@ struct ConversationView: View {
                     .buttonStyle(.plain)
                     .help("Jump to latest")
                     .accessibilityLabel("Jump to latest")
-                    .padding(.trailing, 16).padding(.bottom, 8)
+                    .padding(.trailing, FlightDeck.Spacing.panel).padding(.bottom, FlightDeck.Spacing.small)
                 }
             }
             .onChange(of: model.sessionID, initial: true) {
@@ -316,7 +315,7 @@ struct ConversationView: View {
 
     private func messages(_ rows: [ConversationRow], in range: Range<Int>) -> some View {
         ForEach(range.map { (index: $0, row: rows[$0]) }, id: \.row.id) { index, row in
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: FlightDeck.Spacing.transcript) {
                 let request = ConversationRow.reviewRequest(at: index, in: rows)
                 Group {
                     if row.first.kind == "assistant" {
@@ -421,7 +420,7 @@ struct ConversationView: View {
                receipt.reply == "\(chat.reference)/\(event.sequence)" {
                 OpenFiledPage(receipt: receipt).id(receipt.id)
             }
-            HStack(spacing: 12) {
+            HStack(spacing: FlightDeck.Spacing.row) {
                 Button { copyText(event) } label: { Image(systemName: "square.on.square") }
                     .disabled(event.text?.isEmpty != false)
                     .buttonStyle(ControlStyle())
@@ -491,7 +490,7 @@ private struct ConversationComposer: View {
         func deliveryButton(_ action: DesktopModel.Delivery, _ title: String, help: String) -> some View {
             let primary = action == model.returnAction
             return Button { model.send(delivery: action) } label: {
-                HStack(spacing: 4) {
+                HStack(spacing: FlightDeck.Spacing.tight) {
                     Text(title)
                     if primary { Image(systemName: "return").imageScale(.small).accessibilityHidden(true) }
                 }
@@ -503,7 +502,7 @@ private struct ConversationComposer: View {
             .disabled(!canSend)
         }
         return VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: FlightDeck.Spacing.row) {
                 if !model.waiting.isEmpty {
                     WaitingMessages().id(model.activeChat)
                 }
@@ -541,7 +540,8 @@ private struct ConversationComposer: View {
                         }
                         return .handled
                     }
-                    .help(model.generating ? "Return to queue after this reply · Steer to change the current request" :
+                    .help(model.disconnected ? "Reconnect to send · Shift Return for a new line" :
+                          model.generating ? "Return to queue after this reply · Steer to change the current request" :
                           model.paused ? "Return to steer and resume · Resume keeps the draft" :
                           "Return to send · Shift Return for a new line")
                     .task(id: model.sessionID) {
@@ -568,13 +568,18 @@ private struct ConversationComposer: View {
                         }
                     }
                     .onChange(of: model.composerRequest) {
-                        // Returning from Resume or a sheet can select the entire unsent follow-up.
-                        if !composing { positionedSession = nil }
-                        composing = true
+                        // Restore focus after SwiftUI has re-enabled the field.
+                        let session = model.sessionID
+                        Task { @MainActor in
+                            await Task.yield()
+                            guard model.sessionID == session, !model.connecting, !model.showingProviders else { return }
+                            if !composing { positionedSession = nil }
+                            composing = true
+                        }
                     }
                     .lineLimit(2...8)
                     .onPasteCommand(of: [.image]) { _ in model.pasteImage() }
-                    .padding(.horizontal, 5).padding(.vertical, 6)
+                    .padding(.horizontal, FlightDeck.Spacing.compact).padding(.vertical, FlightDeck.Spacing.compact)
                 HStack {
                     ComposerAddMenu(model: model, editingGoal: $model.editingGoal)
                         .frame(width: 24, height: 24)
@@ -618,7 +623,7 @@ private struct ConversationComposer: View {
                         }
                         .keyboardShortcut(.return, modifiers: .command)
                         .disabled(!canSend || model.sending)
-                        .help(bytes > 4096 ? "Shorten your message to send" :
+                        .help(model.disconnected ? "Reconnect before sending" : bytes > 4096 ? "Shorten your message to send" :
                             model.sendHint)
                         .accessibilityLabel(model.options.plan ? "Request plan once" : "Send message")
                     }
@@ -628,7 +633,7 @@ private struct ConversationComposer: View {
             .buttonStyle(.plain)
             .dropDestination(for: URL.self) { urls, _ in model.prepareFiles(urls) }
             .disabled(model.busy)
-            .padding(.horizontal, 10).padding(.top, 11).padding(.bottom, 9)
+            .padding(.horizontal, FlightDeck.Spacing.row).padding(.vertical, FlightDeck.Spacing.small)
             .background(LinearGradient(colors: [FlightDeck.composer.opacity(0.8), FlightDeck.composer.opacity(0.64)],
                                        startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: FlightDeck.Radius.composer))
             .overlay(RoundedRectangle(cornerRadius: FlightDeck.Radius.composer)
@@ -667,7 +672,7 @@ private struct ConversationComposer: View {
             .frame(minHeight: FlightDeck.Spacing.footer)
         }
         .padding(.horizontal, FlightDeck.Spacing.panel)
-        .padding(.top, 8)
+        .padding(.top, FlightDeck.Spacing.small)
     }
 }
 
@@ -695,9 +700,9 @@ private struct DecisionCard: View {
     }
 
     private func reviewLink(_ edit: EditSummary) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: FlightDeck.Spacing.small) {
             Button { model.showEdits(edit) } label: {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: FlightDeck.Spacing.tight) {
                     HStack {
                         Image(systemName: "doc.text")
                         Text("#\(edit.id)").monospacedDigit().foregroundStyle(FlightDeck.muted)
@@ -713,7 +718,7 @@ private struct DecisionCard: View {
                     }
                 }
                 .font(FlightDeck.TypeScale.interface)
-                .padding(10)
+                .padding(FlightDeck.Spacing.row)
                 .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
             }
             .buttonStyle(.plain)
@@ -776,8 +781,8 @@ private struct ChatStart: View {
     @State private var emptyFolder: URL?
 
     var body: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 10) {
+        VStack(spacing: FlightDeck.Spacing.row) {
+            HStack(spacing: FlightDeck.Spacing.row) {
                 RexyAvatar(scale: 1.25)
                 Text(model.hasProject ? model.projectName : "What can I help with?")
                     .font(FlightDeck.TypeScale.brand).lineLimit(1).truncationMode(.middle)
@@ -789,12 +794,12 @@ private struct ChatStart: View {
                     Text("This folder is empty. What would you like to build?").foregroundStyle(FlightDeck.muted)
                 } else {
                     Button("Browse files", systemImage: "folder") { model.browseProjectFiles() }
-                        .buttonStyle(.plain).foregroundStyle(FlightDeck.muted)
+                        .buttonStyle(ControlStyle()).foregroundStyle(FlightDeck.muted)
                 }
             }
         }
         .font(FlightDeck.TypeScale.secondary)
-        .padding(.horizontal, 16)
+        .padding(.horizontal, FlightDeck.Spacing.panel)
         .task(id: model.root) {
             guard model.hasProject, let root = model.root else { return }
             let empty = await Task.detached { Self.isEmpty(root) }.value
@@ -883,7 +888,7 @@ struct UserMessage: View {
         let summary = Self.summary(terminal ?? compact ?? knowledge ?? text, offline: offline) ?? terminal ?? compact ?? knowledge
         let first = compact == nil ? nil : sequence.flatMap { SharedExcerpt.parse(text, sequence: $0).first }
         let image = text.hasPrefix("[Image #1]") || text.contains("\n\n[Image #1]")
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: FlightDeck.Spacing.tight) {
             if let summary {
                 VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
                     let paragraphs = TranscriptProse.paragraphs(summary)
@@ -911,7 +916,7 @@ struct UserMessage: View {
                 }.buttonStyle(ControlStyle(size: .compact))
             }
         }
-        .padding(.vertical, 10).padding(.horizontal, 14)
+        .padding(.vertical, FlightDeck.Spacing.row).padding(.horizontal, 14)
         .background(FlightDeck.panel, in: UnevenRoundedRectangle(
             topLeadingRadius: 17, bottomLeadingRadius: 17, bottomTrailingRadius: 5, topTrailingRadius: 17))
         .padding(.leading, 48)

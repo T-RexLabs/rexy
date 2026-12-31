@@ -49,7 +49,10 @@ public actor Workspace {
     private let identity = UUID()
     private var ready = Set<String>()
 
-    private init(connection: Connection) {
+    public nonisolated let providerSlot: String?
+
+    private init(connection: Connection, providerSlot: String?) {
+        self.providerSlot = providerSlot
         self.connection = connection
     }
 
@@ -69,7 +72,7 @@ public actor Workspace {
             guard server.version == 7, try DirectoryID(URL(fileURLWithPath: server.workspace)) == selected else {
                 throw ClientError("The server opened a different project or protocol version.")
             }
-            return Workspace(connection: channel)
+            return Workspace(connection: channel, providerSlot: profile?.connection)
         } catch {
             await channel.close()
             throw error

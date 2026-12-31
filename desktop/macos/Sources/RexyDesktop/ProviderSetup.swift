@@ -83,6 +83,7 @@ enum ProviderKeys {
 }
 
 struct ProviderSetup: View {
+    var managing = false
     @EnvironmentObject private var model: DesktopModel
     @Environment(\.dismiss) private var dismiss
     @State private var provider = Provider.chatgpt
@@ -106,11 +107,17 @@ struct ProviderSetup: View {
     @State private var advanced = false
     @State private var verified: ProviderProfile?
 
+    private var primaryAction: String {
+        if managing { return "Save Connection" }
+        guard let current = model.targetSlot else { return "Save and Continue" }
+        return connection == current ? "Reconnect" : "Switch Provider"
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: FlightDeck.Spacing.panel) {
             HStack {
                 RexyAvatar()
-                Text("Connect a provider").font(FlightDeck.TypeScale.title)
+                Text(managing ? "Manage connections" : model.targetSlot == nil ? "Connect a provider" : "Provider for this chat").font(FlightDeck.TypeScale.title)
             }
             Picker("Provider", selection: $provider) {
                 ForEach(Provider.allCases, id: \.self) { choice in
@@ -121,7 +128,7 @@ struct ProviderSetup: View {
             .disabled(operation != nil || model.reviewTarget != nil)
             .onAppear {
                 provider = model.preferredProvider
-                useAsDefault = !model.settingUpProject || model.historyDefaults.string(forKey: "desktop.defaultConnection") == nil
+                useAsDefault = model.historyDefaults.string(forKey: "desktop.defaultConnection") == nil
             }
             .onChange(of: provider, initial: true) {
                 names = UserDefaults.standard.stringArray(forKey: namesKey) ?? []
@@ -133,7 +140,7 @@ struct ProviderSetup: View {
             if let target = model.reviewTarget {
                 Text("Connect to \(target.source) to review the pending changes in chat \(target.session.prefix(8)).")
             }
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: FlightDeck.Spacing.row) {
                 if provider == .chatgpt {
                     if let account {
                         HStack {
@@ -169,7 +176,7 @@ struct ProviderSetup: View {
                         .onSubmit { discover(login: false) }
                     }
                     DisclosureGroup(name.isEmpty ? "Connection options" : "Connection · " + name, isExpanded: $advanced) {
-                        VStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: FlightDeck.Spacing.small) {
                             HStack {
                                 TextField("Connection name (optional)", text: $name)
                                     .onChange(of: name) {
@@ -186,7 +193,7 @@ struct ProviderSetup: View {
                                 }
                             }.disabled(model.reviewTarget != nil)
                             if !useSaved { Button("Load from .env…") { loadKey() } }
-                        }.padding(.top, 6)
+                        }.padding(.top, FlightDeck.Spacing.compact)
                     }
                     .disclosureGroupStyle(SectionDisclosureStyle())
                     Text("API usage is billed separately. Rexy saves your key in Keychain when you continue.")
@@ -205,7 +212,7 @@ struct ProviderSetup: View {
                 }
             }
             .disabled(operation != nil)
-            .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+            .padding(FlightDeck.Spacing.panel).frame(maxWidth: .infinity, alignment: .leading)
             .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
             if operation != nil {
                 HStack { ProgressView().controlSize(.small); Text(status) }
@@ -220,12 +227,11 @@ struct ProviderSetup: View {
                     .foregroundStyle(FlightDeck.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if model.settingUpProject && model.reviewTarget == nil {
+            if model.reviewTarget == nil {
                 Toggle("Use for new chats and projects", isOn: $useAsDefault)
             }
-            Text(model.settingUpProject
-                 ? "When you send a message, Rexy can share project context with \(provider.name)."
-                 : "Sending shares this conversation and its attachments with \(provider.name).")
+            Text(managing ? "Saving a connection leaves the current chat on its provider."
+                 : "Your next message or retry can share this conversation, attachments, enabled sources and project context with \(provider.name). Connecting sends no messages.")
                 .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
             HStack {
                 Button(operation == nil ? "Cancel" : "Stop") {
@@ -233,7 +239,7 @@ struct ProviderSetup: View {
                 }
                 .keyboardShortcut(.cancelAction).disabled(saving)
                 Spacer()
-                Button("Save and Continue") {
+                Button(primaryAction) {
                     save()
                 }
                 .keyboardShortcut(.defaultAction)
@@ -242,7 +248,7 @@ struct ProviderSetup: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
-        .padding(24).frame(width: 472)
+        .padding(FlightDeck.Spacing.section).frame(width: 472)
         .background(FlightDeck.panel)
         .foregroundStyle(FlightDeck.text)
         .interactiveDismissDisabled(operation != nil)
@@ -382,7 +388,9 @@ struct ProviderSetup: View {
             }
             UserDefaults.standard.set(provider.rawValue, forKey: "lastProvider")
             UserDefaults.standard.set(selected, forKey: preference)
-            model.pendingProfile = DesktopModel.Setup(profile: verified, selected: selected, models: models)
+            if !managing {
+                model.pendingProfile = DesktopModel.Setup(profile: verified, selected: selected, models: models)
+            }
             dismiss()
         }
     }

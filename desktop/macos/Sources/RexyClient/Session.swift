@@ -138,6 +138,14 @@ public struct Transcript: Sendable {
 
     public init() {}
 
+    public mutating func receiveHistory(_ page: StoredMessages) {
+        for event in page.events where event.sequence > cursor && (event.kind == "user" || event.kind == "assistant") {
+            messages.append(event)
+            ConversationRow.append(event, to: &rows)
+        }
+        cursor = max(cursor, page.through)
+    }
+
     public mutating func receive(_ page: EventPage) {
         guard page.through >= cursor else { return }
         replaying = page.more

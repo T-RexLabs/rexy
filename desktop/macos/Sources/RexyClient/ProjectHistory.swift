@@ -53,6 +53,7 @@ public struct ProjectHistory: Codable, Equatable, Sendable {
     }
 
     public mutating func forget(_ id: String, connection: String) {
+        providerOverrides?[connection]?[id] = nil
         draftDates?[id] = nil
         setUnread(false, for: id, connection: connection)
         pending?[connection]?.incoming.removeAll { $0.id == id }
@@ -120,7 +121,26 @@ public struct ProjectHistory: Codable, Equatable, Sendable {
     }
 
     public var localOnly: Bool?
+    // The original connection names the on-disk history. Changing who answers
+    // must never change where we find messages, drafts, tabs or Library items.
     public var connection: String?
+    private var providerOverrides: [String: [String: String]]?
+
+    public func providerSlot(for id: String?) -> String? {
+        guard let connection, let id else { return connection }
+        return providerOverrides?[connection]?[id] ?? connection
+    }
+
+    public mutating func route(_ id: String, to slot: String) {
+        guard let connection else { return }
+        if slot == connection {
+            providerOverrides?[connection]?[id] = nil
+        } else {
+            if providerOverrides == nil { providerOverrides = [:] }
+            providerOverrides?[connection, default: [:]][id] = slot
+        }
+    }
+
     public var provider: String?
     public var projectName: String?
     public var favorite = false

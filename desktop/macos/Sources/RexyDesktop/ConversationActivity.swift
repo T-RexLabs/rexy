@@ -177,11 +177,11 @@ struct ActivityRow: View {
 
     private var details: some View {
         DisclosureGroup {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: FlightDeck.Spacing.small) {
                 ForEach(events) { event in
                     let success = event.outcome == "succeeded"
                     let warning = !success && !event.superseded
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    HStack(alignment: .firstTextBaseline, spacing: FlightDeck.Spacing.small) {
                         Image(systemName: warning ? "exclamationmark.triangle" : success ? "checkmark" : "arrow.turn.down.right")
                             .foregroundStyle(warning ? FlightDeck.warning : FlightDeck.muted)
                             .accessibilityHidden(true)
@@ -197,7 +197,7 @@ struct ActivityRow: View {
                     .accessibilityElement(children: .combine)
                 }
             }
-            .padding(.vertical, 6)
+            .padding(.vertical, FlightDeck.Spacing.compact)
             .frame(maxWidth: .infinity, alignment: .leading)
         } label: {
             Label(Self.summary(events), systemImage: "checklist").lineLimit(2)
@@ -214,7 +214,7 @@ struct RequestControls: View {
 
     var body: some View {
         if model.disconnected || model.paused || model.generating || model.providerFailure != nil {
-            HStack(spacing: 10) {
+            HStack(spacing: FlightDeck.Spacing.row) {
                 if model.steering {
                     Text("Steering…")
                 } else if model.disconnected {
@@ -254,8 +254,21 @@ struct RequestRecovery: View {
             Label("Steering…", systemImage: "arrow.turn.down.right")
                 .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
         } else if model.paused || model.providerFailure != nil || model.disconnected {
-            VStack(alignment: .leading, spacing: 7) {
-                if let issue = model.connectionIssue {
+            VStack(alignment: .leading, spacing: FlightDeck.Spacing.small) {
+                if let recovery = model.historyRecovery {
+                    HStack {
+                        Label(Provider.label(recovery.slot) + " unavailable", systemImage: "bolt.slash")
+                            .font(FlightDeck.TypeScale.label)
+                        Spacer()
+                        Button("Reconnect…") { model.reconnect() }
+                    }
+                    Text("Reconnect or choose another provider to send. Your draft stays on this Mac.")
+                        .foregroundStyle(FlightDeck.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    DisclosureGroup("Connection details") {
+                        Text(recovery.reason).textSelection(.enabled).foregroundStyle(FlightDeck.muted)
+                    }.disclosureGroupStyle(SectionDisclosureStyle())
+                } else if let issue = model.connectionIssue {
                     HStack {
                         Text("Disconnected").help(issue).accessibilityHint(issue)
                         Spacer()
@@ -292,16 +305,16 @@ struct RequestRecovery: View {
                 }
                 if model.paused && model.draft.isEmpty && model.annotations.isEmpty {
                     Text("Resume or type a correction to steer this request.").foregroundStyle(FlightDeck.muted)
-                } else if !model.draft.isEmpty || !model.annotations.isEmpty {
+                } else if model.historyRecovery == nil && (!model.draft.isEmpty || !model.annotations.isEmpty) {
                     Text(model.paused ? "Resume keeps your draft. Steer sends it and resumes." : "Your draft stays unsent.").foregroundStyle(FlightDeck.muted)
                 }
             }
             .font(FlightDeck.TypeScale.interface)
             .foregroundStyle(FlightDeck.warning)
             .disabled(model.busy)
-            .padding(12)
+            .padding(FlightDeck.Spacing.row)
             .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
-            .padding(.horizontal, 16)
+            .padding(.horizontal, FlightDeck.Spacing.panel)
             .frame(maxWidth: 820)
         }
     }
