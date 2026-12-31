@@ -201,9 +201,19 @@ public struct ProjectHistory: Codable, Equatable, Sendable {
         }
     }
 
+    private func includes(_ id: String, archive: Bool) -> Bool {
+        relocated?.contains(id) != true && !hidden.contains(id) && archived.contains(id) == archive
+    }
+
+    // Collapsed folders need a badge, but no sorting or draft lookups.
+    public func unreadCount(archive: Bool) -> Int {
+        guard let ids = unread?[connectionKey], !ids.isEmpty else { return 0 }
+        return rows.lazy.filter { ids.contains($0.id) && includes($0.id, archive: archive) }.count
+    }
+
     public func visible(search: String, archive: Bool, matching: Set<String> = []) -> [Row] {
         let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matches = rows.filter { relocated?.contains($0.id) != true && !hidden.contains($0.id) && archived.contains($0.id) == archive &&
+        let matches = rows.filter { includes($0.id, archive: archive) &&
             (term.isEmpty || matching.contains($0.id) || $0.name.localizedStandardContains(term)) }
         let sorted = matches.sorted {
             let left = $0.activity ?? draftDates?[$0.id] ?? .distantPast

@@ -113,6 +113,7 @@ struct WorkspaceWindow: View {
     @State private var sidebarWidth: CGFloat?
     @State private var chatWidth: CGFloat?
     @State private var archive = false
+    @State private var sidebarReveal = UUID()
     @State private var focusAfterTerminalReview = false
     @State private var searchDestination: SearchSheet.Destination?
 
@@ -124,7 +125,7 @@ struct WorkspaceWindow: View {
                                            chatWidth: chatWidth)
             HStack(spacing: 0) {
                 if showsSidebar {
-                    sidebar.frame(width: columns.sidebar).disabled(model.libraryEditing)
+                    sidebar(width: columns.sidebar).frame(width: columns.sidebar).disabled(model.libraryEditing)
                     WorkspaceDivider(name: "Sidebar width", width: columns.sidebar, range: columns.sidebarRange,
                                      preference: $sidebarWidth)
                 }
@@ -270,7 +271,13 @@ struct WorkspaceWindow: View {
         searchDestination = nil
         defer { model.searchFocus = nil }
         switch destination {
-        case .chat(let result): model.openSearchResult(result)
+        case .chat(let result):
+            archive = model.projects[result.id.url.path]?.archived.contains(result.id.id) == true
+            model.openSearchResult(result)
+            sidebarReveal = UUID()
+        case .project(let url, let move):
+            model.chooseProject(url, move: move)
+            if move == nil { sidebarReveal = UUID() }
         case .file(let result): model.openProjectFile(result)
         case .command(let command): model.runCommand(command, remember: true)
         case nil:
@@ -284,7 +291,7 @@ struct WorkspaceWindow: View {
         WorkspaceTitleBar.leading + (model.tabs.appWindow.active ? WorkspaceTitleBar.buttonSize + 4 : 0)
     }
 
-    private var sidebar: some View {
+    private func sidebar(width: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
                 Spacer()
@@ -293,89 +300,47 @@ struct WorkspaceWindow: View {
             .padding(.trailing, 4)
             .frame(height: headerHeight)
             .background(TitleDragArea())
-            Button {
-                model.runCommand(.newChat)
-            } label: {
-                HStack {
-                    Image(systemName: "square.and.pencil").font(FlightDeck.TypeScale.icon).frame(width: 20)
-                    Text("New chat").fontWeight(.medium)
-                    Spacer()
-                    Text("⌘ N").font(FlightDeck.TypeScale.caption).foregroundStyle(FlightDeck.muted)
-                }
-                .frame(height: 34)
-                .contentShape(Rectangle())
+            Button { model.runCommand(.newChat) } label: {
+                navigationLabel("New chat", icon: "square.and.pencil", shortcut: "⌘ N")
             }
-            .buttonStyle(ControlStyle())
-            .padding(.top, 5)
             .disabled(model.busy)
-            .padding(.horizontal, 9)
+            .padding(.top, FlightDeck.Spacing.tight)
             Button { model.runCommand(.search) } label: {
-                HStack {
-                    Image(systemName: "magnifyingglass").font(FlightDeck.TypeScale.icon).frame(width: 20)
-                    Text("Search")
-                    Spacer()
-                    Text("⌘ K").font(FlightDeck.TypeScale.caption).foregroundStyle(FlightDeck.muted)
-                }
-                .frame(height: 34)
-                .contentShape(Rectangle())
+                navigationLabel("Search", icon: "magnifyingglass", shortcut: "⌘ K")
             }
-            .buttonStyle(ControlStyle())
             .accessibilityLabel("Search conversations")
-            .padding(.horizontal, 9)
             Button { model.runCommand(.library) } label: {
-                HStack {
-                    Image(systemName: "books.vertical").font(FlightDeck.TypeScale.icon).frame(width: 20)
-                    Text("Library")
-                    Spacer()
-                }
-                .frame(height: 34)
-                .contentShape(Rectangle())
+                navigationLabel("Library", icon: "books.vertical")
+                    .background(model.showingLibrary ? FlightDeck.active : .clear,
+                                in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
             }
-            .buttonStyle(ControlStyle())
-            .background(model.showingLibrary ? FlightDeck.selection : .clear, in: RoundedRectangle(cornerRadius: 8))
             .accessibilityAddTraits(model.showingLibrary ? .isSelected : [])
-            .padding(.horizontal, 9)
-            HStack {
-                Text("Conversations").font(FlightDeck.TypeScale.secondary.weight(.semibold))
-                Spacer()
-                projectMenu
-            }
-            .foregroundStyle(FlightDeck.muted)
-            .padding(.horizontal, 9)
-            .frame(height: 31)
-            .padding(.top, 10)
-            ProjectSidebar(archive: $archive)
+            ProjectSidebar(archive: $archive, reveal: sidebarReveal, compact: width < 236)
+                .padding(.top, FlightDeck.Spacing.small)
             Hairline().padding(.horizontal, -10)
             SettingsLink {
-                HStack {
-                    Image(systemName: "gearshape").font(FlightDeck.TypeScale.icon).frame(width: 20)
-                    Text("Settings")
-                    Spacer()
-                    Text("⌘ ,").font(FlightDeck.TypeScale.caption).foregroundStyle(FlightDeck.muted)
-                }
-                .contentShape(Rectangle())
+                navigationLabel("Settings", icon: "gearshape", shortcut: "⌘ ,")
             }
-            .buttonStyle(ControlStyle())
-            .padding(.horizontal, 9)
             .frame(height: 48)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ControlStyle())
         .padding(.horizontal, 10)
         .background(LinearGradient(colors: [FlightDeck.panel, FlightDeck.field.opacity(0.65)],
                                    startPoint: .topLeading, endPoint: .bottomTrailing))
     }
 
-    private var projectMenu: some View {
-        Menu {
-            CommandButton(model: model, command: .openProject)
-            CommandButton(model: model, command: .newProject)
-        } label: {
-            Image(systemName: "folder.badge.plus")
+    private func navigationLabel(_ title: String, icon: String, shortcut: String? = nil) -> some View {
+        HStack(spacing: FlightDeck.Spacing.small) {
+            Image(systemName: icon).font(FlightDeck.TypeScale.icon).frame(width: 20)
+            Text(verbatim: title).fontWeight(.medium)
+            Spacer(minLength: 0)
+            if let shortcut {
+                Text(verbatim: shortcut).font(FlightDeck.TypeScale.caption).foregroundStyle(FlightDeck.muted)
+            }
         }
-        .menuStyle(.borderlessButton).tint(FlightDeck.muted).menuIndicator(.hidden).fixedSize()
-        .disabled(model.connecting || model.sending)
-        .accessibilityLabel("Add project")
-        .help("Open or create a project")
+        .padding(.horizontal, FlightDeck.Spacing.small)
+        .frame(height: FlightDeck.Control.row)
+        .contentShape(Rectangle())
     }
 }
 

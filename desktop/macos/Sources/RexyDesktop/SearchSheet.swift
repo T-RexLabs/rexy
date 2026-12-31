@@ -27,6 +27,7 @@ struct SearchFocus {
 struct SearchSheet: View {
     enum Destination {
         case chat(ConversationResult)
+        case project(URL, ProjectMove?)
         case command(DesktopCommand)
         case file(ProjectFileTarget)
     }
@@ -49,11 +50,18 @@ struct SearchSheet: View {
         }
     }
 
+    private var initialProject: URL? {
+        if case .group(let url) = mode { return url }
+        return nil
+    }
+
     private var search: some View {
         Group {
             switch mode {
-            case .conversations:
-                ConversationSearch(archive: archive, commands: { text in
+            case .projects(let move):
+                ProjectFinder(move: move) { open(.project($0, move)) }
+            case .conversations, .group:
+                ConversationSearch(project: initialProject, archive: archive, commands: { text in
                     commandQuery = text
                     mode = .commands
                 }) { open(.chat($0)) }
@@ -61,6 +69,10 @@ struct SearchSheet: View {
                 CommandPalette(query: commandQuery) { command in
                     switch command {
                     case .search: mode = .conversations
+                    case .findProject:
+                        guard command.info(model).enabled else { return }
+                        model.recordCommand(command)
+                        mode = .projects(nil)
                     case .memory:
                         guard command.info(model).enabled else { return }
                         model.recordCommand(command)

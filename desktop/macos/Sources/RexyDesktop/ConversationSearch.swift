@@ -72,6 +72,15 @@ struct ConversationResult: Identifiable, Equatable {
     let hasDraft: Bool
     var match: ConversationMatch?
     var attachmentID: UUID?
+
+    static func duplicateTitles(in results: [Self]) -> Set<SidebarChat> {
+        struct Key: Hashable {
+            let folder: URL
+            let title: String
+        }
+        let groups = Dictionary(grouping: results) { Key(folder: $0.id.url, title: $0.title) }
+        return Set(groups.values.filter { $0.count > 1 }.flatMap { $0.map(\.id) })
+    }
 }
 
 extension ComposerDraft {

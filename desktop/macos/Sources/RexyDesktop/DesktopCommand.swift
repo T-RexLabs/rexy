@@ -1,9 +1,11 @@
 import RexyClient
 import SwiftUI
 
-enum SearchMode: String, Identifiable {
+enum SearchMode: Hashable, Identifiable {
     case conversations, commands, files, projectText
-    var id: String { rawValue }
+    case group(URL)
+    case projects(ProjectMove?)
+    var id: Self { self }
 }
 
 // Stable identifiers are the only command history we store. Resolve labels,
@@ -11,7 +13,7 @@ enum SearchMode: String, Identifiable {
 enum DesktopCommand: String, CaseIterable, Identifiable {
     case palette, search, library, collections, memory, projectNotes, newChat, rename, move, attach, goal, plan, compose
     case reconnect, resume, retry, pause
-    case openProject, newProject, provider, offline, configuration, files, quickOpen, findInProject, openFile, find, revealFile
+    case openProject, findProject, newProject, provider, offline, configuration, files, quickOpen, findInProject, openFile, find, revealFile
     case chatFiles, attachReference, reviewContext, copyContext
     case changes, preview, browser, address, annotate, interact, reload, phone, desktop
     case terminal, terminalLines, terminalScreen, appWindow, sidebar, workspace, expand, reopen, close, next, previous
@@ -105,6 +107,8 @@ enum DesktopCommand: String, CaseIterable, Identifiable {
         case .resume: return Info(.chat, "Resume Request", "play", "continue", enabled: work && model.paused && model.providerFailure == nil)
         case .retry: return Info(.chat, "Retry Request", "arrow.clockwise", enabled: work && model.providerFailure != nil)
         case .pause: return Info(.chat, "Pause Request", "pause", "stop interrupt", enabled: work && model.generating)
+        case .findProject: return Info(.project, "Find Project…", "folder", "switch recent folder",
+                                       enabled: ready && !model.libraryEditing)
         case .openProject: return Info(.project, "Open Project…", "folder", "folder workspace", .init("o"), enabled: ready)
         case .newProject: return Info(.project, "New Project…", "folder.badge.plus", "create folder", enabled: ready)
         case .provider: return Info(.project, "Connect Provider…", "person.crop.circle", "account sign in api key model", enabled: model.canSwitchProvider)
@@ -183,7 +187,7 @@ extension DesktopModel {
         return file
     }
 
-    private func presentSearch(_ mode: SearchMode) {
+    func presentSearch(_ mode: SearchMode) {
         if searchMode == nil { searchFocus = SearchFocus() }
         searchMode = mode
     }
@@ -196,7 +200,7 @@ extension DesktopModel {
             if inDiscussion && libraryDiscussion?.hidden == true { showDiscussion() }
             if libraryEditing && command != .sidebar && !inDiscussion { return }
             switch command {
-            case .sidebar, .library, .collections, .projectNotes, .palette, .search, .memory: break
+            case .sidebar, .library, .collections, .projectNotes, .palette, .search, .findProject, .memory: break
             default: if !inDiscussion { showingLibrary = false }
             }
         }
@@ -241,6 +245,7 @@ extension DesktopModel {
         case .reconnect: reconnect()
         case .resume, .retry: resumeGeneration()
         case .pause: pauseGeneration()
+        case .findProject: presentSearch(.projects(nil))
         case .openProject: pickProject()
         case .newProject: pickProject(create: true)
         case .provider: setupProvider(for: root)

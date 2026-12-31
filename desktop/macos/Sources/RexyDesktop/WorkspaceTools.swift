@@ -217,7 +217,13 @@ struct ProjectChoices: View {
             Button("Remove from Project") { move(to: chats) }
             Divider()
         }
-        ForEach(model.sortedProjects.filter { !model.isChats($0) && $0 != origin }, id: \.path) { url in
+        let destinations = model.projectMatches("", excluding: origin)
+        if destinations.count > 6, let chat = source ?? model.activeChat {
+            Button("Find project…") {
+                model.presentSearch(.projects(ProjectMove(chat: chat, background: source != nil, showFiles: showFiles)))
+            }
+        }
+        ForEach(destinations.prefix(6), id: \.path) { url in
             Button(model.projectLabel(url)) { move(to: url) }.help(url.path)
         }
         Divider()

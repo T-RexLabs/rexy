@@ -15,8 +15,8 @@ struct ConversationSearch: View {
     let commands: (String) -> Void
     let open: (ConversationResult) -> Void
 
-    init(archive: Bool, commands: @escaping (String) -> Void, open: @escaping (ConversationResult) -> Void) {
-        _filters = State(initialValue: ConversationFilters(archive: archive))
+    init(project: URL?, archive: Bool, commands: @escaping (String) -> Void, open: @escaping (ConversationResult) -> Void) {
+        _filters = State(initialValue: ConversationFilters(project: project, archive: archive))
         self.commands = commands
         self.open = open
     }
@@ -24,6 +24,7 @@ struct ConversationSearch: View {
     var body: some View {
         let scope = ConversationSearchScope(model, query: query, filters: filters)
         let results = scope.results(messages: scanned == scope ? messages : [:])
+        let duplicates = ConversationResult.duplicateTitles(in: results)
         let selected = results.first { $0.id == selection } ?? results.first
         let loading = scope.searchesMessages && (scanned != scope || searching)
         let unavailable = scanned == scope && incomplete
@@ -39,7 +40,7 @@ struct ConversationSearch: View {
                     ScrollView {
                         LazyVStack(spacing: 2) {
                             ForEach(results) { result in
-                                row(result, term: scope.term, selected: result.id == selected?.id)
+                                row(result, term: scope.term, duplicate: duplicates.contains(result.id), selected: result.id == selected?.id)
                             }
                         }
                         .padding(FlightDeck.Spacing.small)
@@ -153,7 +154,7 @@ struct ConversationSearch: View {
         model.isChats(url) ? "No project" : model.projectLabel(url)
     }
 
-    private func row(_ result: ConversationResult, term: String, selected: Bool) -> some View {
+    private func row(_ result: ConversationResult, term: String, duplicate: Bool, selected: Bool) -> some View {
         Button { open(result) } label: {
             HStack(alignment: .firstTextBaseline, spacing: FlightDeck.Spacing.row) {
                 Image(systemName: result.pinned ? "pin.fill" : "bubble.left")
@@ -161,7 +162,7 @@ struct ConversationSearch: View {
                 VStack(alignment: .leading, spacing: FlightDeck.Spacing.tight) {
                     HStack(spacing: FlightDeck.Spacing.small) {
                         highlighted(result.title, term: term)
-                            .font(FlightDeck.TypeScale.label).lineLimit(1)
+                            .font(FlightDeck.TypeScale.label).lineLimit(1).truncationMode(.middle)
                         if result.hasDraft {
                             Text("Draft").foregroundStyle(FlightDeck.accent).font(FlightDeck.TypeScale.caption)
                         }
@@ -173,6 +174,15 @@ struct ConversationSearch: View {
                         }
                     }
                     .font(FlightDeck.TypeScale.secondary)
+                    if duplicate {
+                        HStack(spacing: FlightDeck.Spacing.small) {
+                            if let date = result.activity {
+                                Text(date, format: .dateTime.hour().minute().second())
+                            }
+                            Text(verbatim: "#" + result.id.reference.suffix(6))
+                        }
+                        .font(FlightDeck.TypeScale.caption.monospacedDigit())
+                    }
                     if let match = result.match, match.excerpt != result.title {
                         highlighted(match.excerpt, term: term).lineLimit(2)
                             .font(FlightDeck.TypeScale.secondary).multilineTextAlignment(.leading)

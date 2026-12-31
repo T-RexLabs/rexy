@@ -248,6 +248,11 @@ See the [portable format and query contract](knowledge-contract.md). Search and 
 
 | ID | I want to… | Task |
 | --- | --- | --- |
+| 194 | Reach projects past a long history. | Start with months of chats. Find a pinned project, a recent project and an empty folder without scrolling through unrelated conversations. Open an older general chat. |
+| 195 | Tell similar destinations apart. | Find a project by the end of its name. Distinguish two same-day conversations with the same title. Move the intended one to a similarly named folder. |
+| 196 | See where I landed. | Open an older conversation from Search, return from Library and reopen the sidebar. Scroll away while another chat updates. |
+| 197 | Manage a range across screens. | Select 30 chats, scroll beyond the first one, check the project and count, and cancel. Try a different group and verify the selection. |
+| 198 | Recognize the same row at different widths. | Resize the sidebar with Library selected, then with an unread reply, a draft and a pinned chat. Distinguish selection from new activity. |
 | 9 | Resume an interrupted draft. | Leave a message and notes unfinished, switch chats and quit. Continue after reopening. |
 | 1 | Resume yesterday’s work. | Find yesterday’s project, discussion, provider, page and outstanding decisions. |
 | 34 | Understand the state of a reopened chat. | Determine what Rexy can change now, what it changed already and what still needs your decision. |

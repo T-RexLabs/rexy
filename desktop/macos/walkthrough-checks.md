@@ -6,6 +6,11 @@ Use disposable folders, synthetic content and a local page with a stylesheet, a 
 
 | ID | Check after the attempt |
 | --- | --- |
+| 194 | Seed 100 general chats and 30 projects with 30 chats each. At 1024 × 680 and 1440 × 900 verify Projects is reachable on the first screen. Check pins, a current chat outside the recent five, project disclosure and direct access to older chats. Open an empty folder without creating an unrelated chat. |
+| 195 | Give projects a long shared prefix. Find one by suffix and another by path. Try arrows, Control-N/P, Return and Escape. Check same-title search results show enough information to choose. Cancel a move before completing one in disposable data. Verify ownership and draft. |
+| 196 | Start with the target offscreen or folded. Search for the active chat and then another project. Verify one reveal on navigation, move, restore and Library return. Scroll elsewhere and confirm a status update does not pull the list back. |
+| 197 | Expand all rows. Shift-click in both directions and adjust with Command-click. Scroll past the group heading. Check the persistent count, group, menu and Escape. Cross projects, cancel deletion and check that hidden or unrelated rows were never included. |
+| 198 | Compare 184, 260 and 320 pt widths with overlay and always-visible scrollbars. Check at least 8 pt inside highlights, a clear gap to the track, aligned leading edges and distinct focus, disclosure and unread states. At 22 pt conversation text, check names, actions and keyboard access. |
 | 1 | On relaunch, identify the chat, project, connection, page and pending decisions. Distinguish a saved address from a loaded page. |
 | 2 | Give a local URL in chat. Open it without configuring an extra mode. Repeat the action and keep the existing selection. Preserve unrelated tabs and typed addresses. |
 | 3 | Select a heading, check its identity, add a note and locate it from chat. Verify what text, geometry and images would leave the Mac. Remove the note without sending it. |
