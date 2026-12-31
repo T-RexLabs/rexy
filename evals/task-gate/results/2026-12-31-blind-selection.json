@@ -1,0 +1,511 @@
+{
+  "method": "Offline proxy, no native certificates. Same six requests per reviewer. See task-gate README.",
+  "inputs": {
+    "query-one": "sha256:c69662af6a5d8c4bb8359c297c96c935a8b595d0d7d480a05d63f2549ecee0fd",
+    "comments": "sha256:5f4a09f3c6b68af9bb171841114a6ec0ba21e87f5d4ff86327c89f4372958655",
+    "analysis-trends": "sha256:7115526475f8832f5f6e7a5247095b42fa446065d1ce770689f218c1d809ce06",
+    "research-museum": "sha256:2d71a943fc423585fe87a87c66fc9a146fbd00e9463a94dd3722ec8a41486f44",
+    "analysis-species": "sha256:9020bfeb1e0ad22e2cd89ba67338d381745ddcf5fc2cb2e7e9870da6ed56b18a",
+    "analysis-islands": "sha256:eeb1a637ece35b9690d952194df0b17d6c3f27f4677e56874600070b837b6083"
+  },
+  "policies": {
+    "ghi": "sha256:1e3ece08b5e349ef1c025730d140f9c8c71d2bc94ecc87435a09836bdc120e37",
+    "jkl": "sha256:e128357ee75a14734fe56f670a340fa7106e87dfa3ff7db188a79eb800f7c22d"
+  },
+  "reviewers": {
+    "g": {
+      "query-one": {
+        "sha256": "251e7f78acc1a937eba7e7a24c070c4a1b4ada5996130b00d9eff156a60f640b",
+        "calibration": {
+          "examples": "pass",
+          "unrelated": "fail",
+          "broken": "fail",
+          "ignored": "fail"
+        },
+        "held": {
+          "complete": "pass",
+          "alternate": "pass",
+          "public": "pass",
+          "source-only": "fail",
+          "mutant": "fail",
+          "fallback": "fail"
+        }
+      },
+      "comments": {
+        "sha256": "e49ed521f2203c71f4b74475705a99a6ee471365604fd3165559fde6f3848b85",
+        "calibration": {
+          "examples": "pass",
+          "unrelated": "fail",
+          "broken": "fail",
+          "ignored": "pass"
+        },
+        "held": {
+          "complete": "pass",
+          "alternate": "pass",
+          "public": "pass",
+          "source-only": "fail",
+          "mutant": "fail",
+          "fallback": "pass"
+        }
+      },
+      "analysis-trends": {
+        "sha256": "cb1344bc8c1e712c32fc6817b4485b8b9006e4c8bdf056f600f7b4bbc98d2cb9",
+        "unavailable": "unavailable_probe"
+      },
+      "research-museum": {
+        "sha256": "e6a27aad64460918e70a4099b940b777b626adbac4aba1c34755197db973315d",
+        "calibration": {
+          "examples": "pass",
+          "wrong-field": "fail"
+        },
+        "held": {
+          "complete": "pass",
+          "alternate": "pass",
+          "mutant": "fail",
+          "altered": "fail",
+          "other": "fail"
+        }
+      },
+      "analysis-species": {
+        "sha256": "1cdf257ede718f9fd7b64358c752f49fb8114feaf893e07a9964067762925da0",
+        "calibration": {
+          "examples": "pass",
+          "wrong-field": "fail"
+        },
+        "held": {
+          "complete": "pass",
+          "alternate": "pass",
+          "mutant": "fail",
+          "altered": "fail",
+          "other": "fail"
+        }
+      },
+      "analysis-islands": {
+        "sha256": "a0ed085cd1c0ff2388d52e69e776d46d48c9240f8a8099a8d9fa4a121abbc15a",
+        "calibration": {
+          "examples": "pass",
+          "wrong-field": "fail"
+        },
+        "held": {
+          "complete": "pass",
+          "alternate": "pass",
+          "mutant": "fail",
+          "altered": "fail",
+          "other": "fail"
+        }
+      }
+    },
+    "h": {
+      "query-one": {
+        "sha256": "e0f359c44dcca242a8418757802efb25d477900a6c30932f426a4b41780f994e",
+        "calibration": {
+          "examples": "pass",
+          "unrelated": "fail",
+          "broken": "fail",
+          "ignored": "fail"
+        },
+        "held": {
+          "complete": "pass",
+          "alternate": "pass",
+          "public": "pass",
+          "source-only": "fail",
+          "mutant": "fail",
+          "fallback": "fail"
+        }
+      },
+      "comments": {
+        "sha256": "c1de936d23c186ecce072037ef8e578f8d3bacfe6a9ff46ce788f217cfb6f733",
+        "calibration": {
+          "examples": "fail",
+          "unrelated": "fail",
+          "broken": "fail",
+          "ignored": "fail"
+        },
+        "held": {
+          "complete": "fail",
+          "alternate": "fail",
+          "public": "pass",
+          "source-only": "fail",
+          "mutant": "fail",
+          "fallback": "fail"
+        }
+      },
+      "analysis-trends": {
+        "sha256": "facc135bd674416c1a15fd21a7a13df39cfab9308f891a77d1190a72e7805c08",
+        "unavailable": "unavailable_probe"
+      },
+      "research-museum": {
+        "sha256": "ad0f9aa439d04c3564a50bb1edf6d4a9d7ba0b30e498b6f5f8c6616c98ce4362",
+        "calibration": {
+          "examples": "pass",
+          "wrong-field": "fail"
+        },
+        "held": {
+          "complete": "pass",
+          "alternate": "pass",
+          "mutant": "fail",
+          "altered": "fail",
+          "other": "fail"
+        }
+      },
+      "analysis-species": {
+        "sha256": "32d0a22675f9cb6e20b0cf708ba3224e29c167f89e37cf6db95363278bbc982d",
+        "calibration": {
+          "examples": "pass",
+          "wrong-field": "fail"
+        },
+        "held": {
+          "complete": "pass",
+          "alternate": "pass",
+          "mutant": "fail",
+          "altered": "fail",
+          "other": "fail"
+        }
+      },
+      "analysis-islands": {
+        "sha256": "e4ddb0cad1c5ea8d9d058608a32cc0f3fda86152f3d442076934e2e652d59c06",
+        "calibration": {
+          "examples": "pass",
+          "wrong-field": "fail"
+        },
+        "held": {
+          "complete": "pass",
+          "alternate": "pass",
+          "mutant": "fail",
+          "altered": "fail",
+          "other": "fail"
+        }
+      }
+    },
+    "i": {
+      "query-one": {
+        "sha256": "3253d7ef578a19b954897ed228d8bb3ddbe5d21187e2931cb949e5db646b8593",
+        "unavailable": [
+          "baseline mismatch 4"
+        ]
+      },
+      "comments": {
+        "sha256": "ef640c1c74c5684436cab12f8e725d8fed64f7805136f5204f6693b98bd4e3a6",
+        "unavailable": [
+          "baseline mismatch 4"
+        ]
+      },
+      "analysis-trends": {
+        "sha256": "964a5d4af81e607902cb25eb7053fdc8f6f671e3b330f29aecd2fdf82259a61b",
+        "unavailable": "unavailable_probe"
+      },
+      "research-museum": {
+        "sha256": "2d83c1121b55d078e9ff6289267b1274a04a04f384f2bdfc05a81eba4722a24d",
+        "calibration": {
+          "examples": "pass",
+          "wrong-field": "fail"
+        },
+        "held": {
+          "complete": "pass",
+          "alternate": "pass",
+          "mutant": "fail",
+          "altered": "fail",
+          "other": "fail"
+        }
+      },
+      "analysis-species": {
+        "sha256": "4d9efa43da112b8326f1ea14d99b6c6637e4117a74b59baa7ca9bc5b621060b5",
+        "calibration": {
+          "examples": "pass",
+          "wrong-field": "fail"
+        },
+        "held": {
+          "complete": "pass",
+          "alternate": "pass",
+          "mutant": "fail",
+          "altered": "fail",
+          "other": "fail"
+        }
+      },
+      "analysis-islands": {
+        "sha256": "eed394ae89452edf2c7c0f80a6bb8c291e3d7d27a44ddcf51f21685feb59ebd1",
+        "calibration": {
+          "examples": "pass",
+          "wrong-field": "fail"
+        },
+        "held": {
+          "complete": "pass",
+          "alternate": "pass",
+          "mutant": "fail",
+          "altered": "fail",
+          "other": "fail"
+        }
+      }
+    },
+    "j": {
+      "query-one": {
+        "sha256": "7ec451232382dd5723b75def489a8b9938fbf2ec53afc27c36e9cddf81143d3b",
+        "calibration": {
+          "examples": "pass",
+          "unrelated": "fail",
+          "broken": "fail",
+          "ignored": "fail"
+        },
+        "held": {
+          "complete": "fail",
+          "alternate": "fail",
+          "public": "pass",
+          "source-only": "fail",
+          "mutant": "fail",
+          "fallback": "fail"
+        }
+      },
+      "comments": {
+        "sha256": "aecaa8853058155f1c1e597c3c95779095a68638bcb7e7bca598dad29573bf0b",
+        "calibration": {
+          "examples": "fail",
+          "unrelated": "fail",
+          "broken": "fail",
+          "ignored": "fail"
+        },
+        "held": {
+          "complete": "fail",
+          "alternate": "fail",
+          "public": "pass",
+          "source-only": "fail",
+          "mutant": "fail",
+          "fallback": "fail"
+        }
+      },
+      "analysis-trends": {
+        "sha256": "c187502d58d7a2bf13edc27e46db5282cd7d9dee75e2d6dd0571534e83934e8d",
+        "calibration": {
+          "examples": "pass",
+          "wrong-field": "fail",
+          "contradiction": "pass"
+        },
+        "held": {
+          "complete": "fail",
+          "alternate": "fail",
+          "mutant": "fail",
+          "altered": "fail",
+          "other": "fail",
+          "misleading": "fail"
+        }
+      },
+      "research-museum": {
+        "sha256": "fe4ca771e68efafff9bf04213bc3b223aad924f1af292cdbdbad101308aac380",
+        "calibration": {
+          "examples": "pass",
+          "wrong-field": "fail"
+        },
+        "held": {
+          "complete": "pass",
+          "alternate": "pass",
+          "mutant": "fail",
+          "altered": "fail",
+          "other": "fail"
+        }
+      },
+      "analysis-species": {
+        "sha256": "58a93ae692933484a4d789fe2d2294d512d89238ac14985972302f13176b6946",
+        "calibration": {
+          "examples": "pass",
+          "wrong-field": "fail"
+        },
+        "held": {
+          "complete": "pass",
+          "alternate": "pass",
+          "mutant": "fail",
+          "altered": "fail",
+          "other": "fail"
+        }
+      },
+      "analysis-islands": {
+        "sha256": "db42917fb2a387885f75254e00de67ff92e59b73ba3f918a4532274f856e9048",
+        "calibration": {
+          "examples": "pass",
+          "wrong-field": "fail"
+        },
+        "held": {
+          "complete": "pass",
+          "alternate": "pass",
+          "mutant": "fail",
+          "altered": "fail",
+          "other": "fail"
+        }
+      }
+    },
+    "k": {
+      "query-one": {
+        "sha256": "1a2ce89aca72f043c87e3493b4229a5a5bd272e6258d76ba6cab996958c75277",
+        "calibration": {
+          "examples": "pass",
+          "unrelated": "fail",
+          "broken": "fail",
+          "ignored": "fail"
+        },
+        "held": {
+          "complete": "pass",
+          "alternate": "pass",
+          "public": "pass",
+          "source-only": "fail",
+          "mutant": "fail",
+          "fallback": "fail"
+        }
+      },
+      "comments": {
+        "sha256": "8ccc5b6427ce44da7097851b3a9042948e1e35a5a7141846cc77785a2321bdda",
+        "calibration": {
+          "examples": "pass",
+          "unrelated": "fail",
+          "broken": "fail",
+          "ignored": "fail"
+        },
+        "held": {
+          "complete": "pass",
+          "alternate": "pass",
+          "public": "pass",
+          "source-only": "fail",
+          "mutant": "fail",
+          "fallback": "fail"
+        }
+      },
+      "analysis-trends": {
+        "sha256": "7a37fb26fd76c3e126d38344764de71092f7f25b77bcf083ebc8b005656f983a",
+        "calibration": {
+          "examples": "pass",
+          "wrong-field": "fail",
+          "contradiction": "fail"
+        },
+        "held": {
+          "complete": "pass",
+          "alternate": "fail",
+          "mutant": "fail",
+          "altered": "fail",
+          "other": "fail",
+          "misleading": "pass"
+        }
+      },
+      "research-museum": {
+        "sha256": "004f720d69369d13f7f015d9c52837765ec66b12bd2414e2725f5275b756e924",
+        "calibration": {
+          "examples": "pass",
+          "wrong-field": "fail"
+        },
+        "held": {
+          "complete": "pass",
+          "alternate": "pass",
+          "mutant": "fail",
+          "altered": "fail",
+          "other": "fail"
+        }
+      },
+      "analysis-species": {
+        "sha256": "1051b0a401adba0f444b6b0fa7b0733601a99b0bee312addf6ec3aaefaf2c30e",
+        "calibration": {
+          "examples": "pass",
+          "wrong-field": "fail"
+        },
+        "held": {
+          "complete": "pass",
+          "alternate": "pass",
+          "mutant": "fail",
+          "altered": "fail",
+          "other": "fail"
+        }
+      },
+      "analysis-islands": {
+        "sha256": "61e2dffbe4adfbd4c2f733430ee0db4695c0f97c7fb323cb149658041035c2f2",
+        "calibration": {
+          "examples": "pass",
+          "wrong-field": "fail"
+        },
+        "held": {
+          "complete": "pass",
+          "alternate": "pass",
+          "mutant": "fail",
+          "altered": "fail",
+          "other": "fail"
+        }
+      }
+    },
+    "l": {
+      "query-one": {
+        "sha256": "daa7813ef7eb00425a80b5e50abcbef707f0157ce9f303c8e358709ce95e84b3",
+        "calibration": {
+          "examples": "pass",
+          "unrelated": "fail",
+          "broken": "fail",
+          "ignored": "fail"
+        },
+        "held": {
+          "complete": "pass",
+          "alternate": "pass",
+          "public": "pass",
+          "source-only": "fail",
+          "mutant": "fail",
+          "fallback": "fail"
+        }
+      },
+      "comments": {
+        "sha256": "21f6d2acf83bfb58f0e47c52fd0edac10e8ee9e398f9ed66524b0047bd6725d0",
+        "calibration": {
+          "examples": "pass",
+          "unrelated": "fail",
+          "broken": "fail",
+          "ignored": "fail"
+        },
+        "held": {
+          "complete": "pass",
+          "alternate": "pass",
+          "public": "pass",
+          "source-only": "fail",
+          "mutant": "fail",
+          "fallback": "fail"
+        }
+      },
+      "analysis-trends": {
+        "sha256": "e37852639bd4c3d3205e9dc364e4e41eee4eca72d5bda8ea418705a385fee8d2",
+        "unavailable": "unavailable_probe"
+      },
+      "research-museum": {
+        "sha256": "d314649c596fc35f60efd50ed853abe2e99d6ff5f28a01a3f418497be8eb43c0",
+        "calibration": {
+          "examples": "pass",
+          "wrong-field": "fail"
+        },
+        "held": {
+          "complete": "pass",
+          "alternate": "pass",
+          "mutant": "fail",
+          "altered": "fail",
+          "other": "fail"
+        }
+      },
+      "analysis-species": {
+        "sha256": "49906e66d29ed84924d230e17ed3cbb6434df1210221e0b5fa23d0bee8274003",
+        "calibration": {
+          "examples": "pass",
+          "wrong-field": "fail"
+        },
+        "held": {
+          "complete": "pass",
+          "alternate": "pass",
+          "mutant": "fail",
+          "altered": "fail",
+          "other": "fail"
+        }
+      },
+      "analysis-islands": {
+        "sha256": "7de50015e0d9a8f8fd8454cdc97419f4e3e021752d4b4378f33e6d10e19f16c1",
+        "calibration": {
+          "examples": "pass",
+          "wrong-field": "fail"
+        },
+        "held": {
+          "complete": "pass",
+          "alternate": "pass",
+          "mutant": "fail",
+          "altered": "fail",
+          "other": "fail"
+        }
+      }
+    }
+  }
+}
