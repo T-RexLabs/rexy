@@ -157,10 +157,95 @@ fn tool_names(messages: &[Message]) -> HashMap<&str, String> {
         .collect()
 }
 
-/// Keep the latest full copy for citation and deadline recovery. Identical
-/// historical results stay identical even after a later edit. Only the host's
-/// separate revision check can say whether they still describe the file.
-pub(super) fn reference_repeated_reads(messages: &mut [Message]) {
+/// Leave two completed exchanges and all ongoing work intact. Advance in
+/// groups so a new reply does not invalidate the provider prefix each time.
+fn archived_prefix(messages: &[Message]) -> usize {
+    const KEEP: usize = 2;
+    const GROUP: usize = 3;
+
+    #[derive(Deserialize)]
+    struct Output<'a> {
+        #[serde(borrow)]
+        content: Finish<'a>,
+    }
+    #[derive(Deserialize)]
+    struct Finish<'a> {
+        finish: &'a str,
+    }
+
+    let mut replies = Vec::new();
+    for (index, message) in messages.iter().enumerate() {
+        if message.kind == "model_output"
+            && !message.truncated
+            && serde_json::from_str::<Output>(&message.text)
+                .is_ok_and(|output| output.content.finish == "reply")
+        {
+            replies.push(index);
+        }
+    }
+    let count = replies.len().saturating_sub(KEEP) / GROUP * GROUP;
+    if count == 0 {
+        0
+    } else {
+        replies[count - 1]
+    }
+}
+
+/// A request that names a file or cites its result retains the original
+/// observation, even if the file no longer exists. Never infer freshness.
+fn archived_read(text: &str, question: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Page {
+        path: String,
+        first: u64,
+        last: u64,
+        truncated: bool,
+        next: Option<serde::de::IgnoredAny>,
+        #[serde(rename = "text")]
+        _body: serde::de::IgnoredAny,
+    }
+
+    let page = serde_json::from_str::<Page>(text).ok()?;
+    let filename = page.path.rsplit('/').next()?;
+    if page.truncated || page.next.is_some() || question.contains(filename) {
+        return None;
+    }
+    let reference = serde_json::json!({
+        "path": page.path, "first": page.first, "last": page.last,
+        "omitted": "Historical text. Reread for current content. A user message naming the file or #result restores the original."
+    }).to_string();
+    (reference.len() < text.len()).then_some(reference)
+}
+
+/// Shorten only the desktop model input. The durable ledger and normal
+/// checkpoints keep their original observations for later questions.
+pub(super) fn project_file_reads(messages: &mut [Message], protect_sources: bool) {
+    const LARGE_READ: usize = 2 * 1024;
+    let cutoff = if !protect_sources
+        && messages
+            .iter()
+            .any(|m| m.kind == "tool_result" && m.text.len() >= LARGE_READ)
+    {
+        archived_prefix(messages)
+    } else {
+        0
+    };
+    let question = messages
+        .iter()
+        .rev()
+        .find(|m| matches!(m.kind.as_str(), "message" | "user_answer"))
+        .map_or("", |m| m.text.as_str());
+    let cited: HashSet<i64> = question
+        .split('#')
+        .skip(1)
+        .filter_map(|suffix| {
+            suffix
+                .split(|c: char| !c.is_ascii_digit())
+                .next()?
+                .parse()
+                .ok()
+        })
+        .collect();
     let names = tool_names(messages);
     let mut latest = HashMap::new();
     let mut replacements = Vec::new();
@@ -176,6 +261,10 @@ pub(super) fn reference_repeated_reads(messages: &mut [Message]) {
         if name.is_none_or(|name| name != "workspace.read") {
             continue;
         }
+        // An explicitly cited copy may itself precede another archived copy.
+        if cited.contains(&message.sequence) {
+            continue;
+        }
         if let Some(sequence) = latest.get(message.text.as_str()) {
             let reference = format!("[Identical file read to tool_result #{sequence}]");
             if reference.len() < message.text.len() {
@@ -183,6 +272,11 @@ pub(super) fn reference_repeated_reads(messages: &mut [Message]) {
             }
         } else {
             latest.insert(message.text.as_str(), message.sequence);
+            if index < cutoff && message.text.len() >= LARGE_READ {
+                if let Some(reference) = archived_read(&message.text, question) {
+                    replacements.push((index, reference));
+                }
+            }
         }
     }
     for (index, reference) in replacements {

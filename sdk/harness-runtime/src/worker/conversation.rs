@@ -566,7 +566,7 @@ fn prepare_project_context(request: &mut Request) -> bool {
     request
         .messages
         .sort_by_key(|item| item.kind == super::work::WORK_STATE);
-    super::compaction::reference_repeated_reads(&mut request.messages);
+    super::compaction::project_file_reads(&mut request.messages, state["continuation"].is_object());
     true
 }
 
@@ -1067,6 +1067,98 @@ mod tests {
         let mut next = request(vec![user, result, latest]);
         append_context(&current, &mut next);
         assert_eq!(next, current);
+    }
+
+    fn desktop_history(turns: i64) -> Request {
+        let mut history = vec![note(0, "work_state", r#"{"host":{"desktop":"project"}}"#)];
+        for turn in 1..=turns {
+            let seq = turn * 4;
+            let mut intent = note(seq - 2, "tool_intent", r#"{"name":"workspace.read"}"#);
+            intent.action_id = Some(turn.to_string());
+            let mut page = note(
+                seq - 1,
+                "tool_result",
+                &serde_json::json!({
+                    "path": format!("src/file-{turn}.rs"), "first": 1, "last": 100,
+                    "text": "source".repeat(900), "truncated": false, "next": null,
+                    "revision": turn.to_string()
+                })
+                .to_string(),
+            );
+            page.action_id.clone_from(&intent.action_id);
+            page.action_state = Some("succeeded".into());
+            history.extend([
+                note(seq - 3, "message", "Inspect next file"),
+                intent,
+                page,
+                note(
+                    seq,
+                    "model_output",
+                    r#"{"content":{"finish":"reply","text":"Done"}}"#,
+                ),
+            ]);
+        }
+        request(history)
+    }
+
+    #[test]
+    fn desktop_long_reads_keep_recent_turns_and_restore_named_evidence() {
+        let mut input = desktop_history(32);
+        input.messages.push(note(
+            129,
+            "message",
+            "Check file-1.rs and #7 from the original reads",
+        ));
+        let original = input.messages[1..].to_vec();
+        assert!(super::prepare_project_context(&mut input));
+        for (before, after) in original.iter().zip(&input.messages) {
+            if before.kind != "tool_result" || before.sequence <= 7 || before.sequence > 120 {
+                assert_eq!(before, after);
+            } else {
+                assert_eq!(before.sequence, after.sequence);
+                assert_eq!(before.action_id, after.action_id);
+                assert!(after.text.len() < 300 && after.text.contains("omitted"));
+                assert!(after
+                    .text
+                    .contains(&format!("src/file-{}.rs", (before.sequence + 1) / 4)));
+            }
+        }
+    }
+
+    #[test]
+    fn desktop_long_reads_respect_cited_duplicates_and_continuation() {
+        let mut input = desktop_history(5);
+        let mut continuing = input.clone();
+        continuing.messages[0].text = r#"{"host":{"desktop":"project"},"continuation":{}}"#.into();
+        let original = continuing.messages[1..].to_vec();
+        super::prepare_project_context(&mut continuing);
+        assert_eq!(&continuing.messages[..original.len()], &original);
+
+        input.messages[7].text = input.messages[3].text.clone();
+        input
+            .messages
+            .push(note(21, "message", "Check #3, then #110."));
+        super::prepare_project_context(&mut input);
+        assert_eq!(input.messages[2], original[2]);
+        assert!(input.messages[6].text.contains("omitted"));
+        assert!(input.messages[10].text.contains("omitted"));
+    }
+
+    #[test]
+    fn desktop_long_reads_ignore_partial_failed_or_active_work() {
+        let mut input = desktop_history(5);
+        let mut pending = input.clone();
+        pending.messages[20].text = r#"{"content":{"finish":"commentary"}}"#.into();
+        let original = pending.messages[1..].to_vec();
+        super::prepare_project_context(&mut pending);
+        assert_eq!(&pending.messages[..original.len()], &original);
+
+        input.messages[3].truncated = true;
+        input.messages[7].action_state = Some("failed".into());
+        input.messages[11].text = input.messages[11].text.replace("false", "true");
+        let original = input.messages[1..].to_vec();
+        super::prepare_project_context(&mut input);
+        assert_eq!(&input.messages[..original.len()], &original);
     }
 
     #[test]

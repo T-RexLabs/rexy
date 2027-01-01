@@ -230,6 +230,47 @@ distinct result reduced `context_tool_bytes` from 1,007 to 850 for ChatGPT
 and 899 to 742 for the API on reopening. Both returned 17 and 93 without
 another tool call. This compaction affects the model input only.
 
+### Long conversations with large file reads
+
+The desktop project harness shortens older, complete `workspace.read` text
+results of at least 2 KiB in the model input. It keeps the latest two
+completed replies and ongoing work intact. It advances the cutoff in groups
+of three replies to avoid rewriting the cached prefix every turn. It skips
+this step during roadmap continuation. Failed, partial and paginated results
+do not qualify. The normal context window and checkpoint limits still apply.
+
+To reproduce the native comparison, use a fresh read-only project chat with
+`gpt-6.3-astra` for each provider and build. Use six CSV files, each with a
+header and 103 data rows. Put verified totals of 17, 24, 31, 38, 45 and 52
+in the last rows. Request two full files per turn with direct reads and ask
+for only the totals. Without tools, ask five separate questions about the
+sum, lowest batch number, range, sorted totals and median. Compare the
+`harness.model` spans on turns 6–8 with the earlier requests.
+
+On baseline `2e12f50`, even the median question carried all six files.
+The first five inputs matched on both builds. Turn six reduced projected tool
+history from 26,985 to 990 bytes. Turn eight used 4,828 input tokens instead
+of 16,758. Each eight-turn run used 11 model calls and six reads. Both
+providers returned the same correct answers.
+
+| Provider | Total input tokens, before → after | Uncached input tokens, before → after | Elapsed, turns 6–8 |
+| --- | ---: | ---: | ---: |
+| ChatGPT | 145,569 → 109,779 | 143,649 → 107,859 | 10.21 → 7.91 s |
+| OpenAI API | 145,569 → 109,779 | 17,499 → 18,171 | 5.21 → 4.29 s |
+
+These are single runs. The API reused 3,997 of 4,759 input tokens on the
+first shortened request and 4,703 of 4,789 on the next. Count cache misses
+separately when comparing costs.
+
+For a recovery check, change one unseen reference in the first file without
+changing its size or timestamp. Ask for the original reference by filename.
+Both providers recovered it without tools. Asking for the current value
+caused one fresh read on each. On the next unrelated question, tool history
+fell back to 1,209 bytes, including the new 219-byte read. Naming a file
+or citing a result such as `#7` keeps matching observations in the input if
+they are still available in the conversation projection. This does not verify
+the current file revision.
+
 ### Search artefacts
 
 Time scope button presses with `search.switch_artefacts` and
