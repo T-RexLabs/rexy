@@ -253,6 +253,10 @@ For the native scroll check, run `REXY_LIBRARY_BENCHMARK=1 swift test --package-
 | 235 | Compare a labelled DOT edge, D2 flow and PlantUML reply arrow with their source. Expand and export a diagram. Try an include directive, styling and an unfinished fence. Compare simple mathematical notation with an unsupported command. |
 | 236 | Start the gallery on a missing image. Advance to a valid image, open audio and check that playback starts only on request. Check a zero-duration asset and switch projects. Check web images without loading them. |
 | 237 | Reuse a heading from the reader. Check duplicate titles, a full composer and an existing draft. Reopen a reply with a malformed choice and a proposed action and verify that nothing runs. |
+| 254 | Filter North, sort costs 11 and 2, open the reader, and check both panes. Verify a no-match filter, a link with a hidden URL, an escaped pipe, reset, another reply, and the message limit. |
+| 255 | Compare positive, zero and negative values. Try a column with mixed currencies, incomplete values or duplicate labels. Reorder and filter bars, then return to the original table. |
+| 256 | Change two tasks, append unfinished tasks to an existing draft, then complete the list and reset. Verify the draft and event count. |
+| 257 | Inspect a chart point, switch panes and add the value. Open Data, sort values, check Source and return to Chart. Check that the answer is unchanged and no turn was submitted. |
 
 ## Record the result
 

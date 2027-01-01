@@ -215,6 +215,18 @@ final class DesktopModel: ObservableObject {
         layout = layout == .workspace ? .split : .workspace
     }
 
+    private(set) var followUpRequest: UUID?
+
+    func focusFollowUp() {
+        let request = UUID()
+        followUpRequest = request
+        if let sessionID, layout == .workspace {
+            expandedSelection = (sessionID, NSRange(location: draft.utf16.count, length: 0))
+        }
+        revealConversation()
+        composerRequest = request
+    }
+
     func takeComposerSelection() -> NSRange? {
         defer { expandedSelection = nil }
         guard let saved = expandedSelection, saved.session == sessionID,

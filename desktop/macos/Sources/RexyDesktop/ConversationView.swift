@@ -578,6 +578,7 @@ private struct ConversationComposer: View {
                         if let range = restoredSelection, NSMaxRange(range) <= length {
                             restoredSelection = nil
                             editor.setSelectedRange(range)
+                            editor.scrollRangeToVisible(range)
                         } else if length > 0, editor.selectedRange().length == length {
                             editor.setSelectedRange(NSRange(location: length, length: 0))
                         }
@@ -585,11 +586,21 @@ private struct ConversationComposer: View {
                     .onChange(of: model.composerRequest) {
                         // Restore focus after SwiftUI has re-enabled the field.
                         let session = model.sessionID
+                        let request = model.composerRequest
                         Task { @MainActor in
                             await Task.yield()
                             guard model.sessionID == session, !model.connecting, !model.showingProviders else { return }
                             if !composing { positionedSession = nil }
                             composing = true
+                            guard request == model.followUpRequest else { return }
+                            // The field editor must be mounted and laid out at the new draft height.
+                            await Task.yield()
+                            guard composing, request == model.composerRequest, model.sessionID == session,
+                                  let editor = NSApp.keyWindow?.firstResponder as? NSTextView,
+                                  editor.isEditable, editor.string == model.draft, !editor.hasMarkedText() else { return }
+                            let end = NSRange(location: editor.string.utf16.count, length: 0)
+                            editor.setSelectedRange(end)
+                            editor.scrollRangeToVisible(end)
                         }
                     }
                     .lineLimit(2...8)

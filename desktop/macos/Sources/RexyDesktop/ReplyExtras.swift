@@ -51,7 +51,16 @@ struct ReplySeries: Decodable {
     struct Point: Decodable {
         let label: String
         let value: Double
+        var numberText: String {
+            let number = String(value)
+            return number.hasSuffix(".0") ? String(number.dropLast(2)) : number
+        }
+        var caption: String {
+            label + " · " + numberText
+        }
     }
+    func point(_ label: String?) -> Point? { data.first { $0.label == label } }
+
     let type: Kind
     let title: String
     let data: [Point]
@@ -74,14 +83,14 @@ struct ReplySeries: Decodable {
 struct ReplyPlot: View {
     let series: ReplySeries
     let source: String
-    @State private var selected: String?
-    private enum Mode: String, CaseIterable { case chart = "Chart", data = "Data", source = "Source" }
-    @State private var mode: Mode
-
-    init(series: ReplySeries, source: String, showSource: Bool = false) {
-        self.series = series
-        self.source = source
-        _mode = State(initialValue: showSource ? .source : .chart)
+    var showSource = false
+    var shared: ReplyInspection?
+    var add: ((String) -> Void)? = nil
+    @State private var local = ReplyInspection()
+    private var state: ReplyInspection { shared ?? local }
+    private var mode: ReplyInspection.Mode {
+        get { state.mode ?? (showSource ? .source : .chart) }
+        nonmutating set { state.mode = newValue }
     }
     @State private var expanded = false
 
@@ -107,8 +116,8 @@ struct ReplyPlot: View {
     }
 
     private var modes: some View {
-        Picker("Chart view", selection: $mode) {
-            ForEach(Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        Picker("Chart view", selection: Binding(get: { mode }, set: { mode = $0 })) {
+            ForEach(ReplyInspection.Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
         }.labelsHidden().pickerStyle(.segmented).fixedSize()
     }
 
@@ -132,14 +141,32 @@ struct ReplyPlot: View {
     }
 
     private func plot(height: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            graph(height: height, selection: selected)
-                .chartXSelection(value: $selected)
+        @Bindable var state = state
+        return VStack(alignment: .leading, spacing: 8) {
+            graph(height: height, selection: state.point)
+                .chartXSelection(value: $state.point)
                 .onAppear { DesktopTelemetry.interaction(.chart) }
-            Text(verbatim: series.data.first(where: { $0.label == selected }).map {
-                "\($0.label) · \($0.value.formatted(.number.precision(.significantDigits(1...15))))"
-            } ?? "Select a value to inspect it")
-            .lineLimit(2).font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
+            HStack(spacing: 6) {
+                Menu {
+                    ForEach(series.data, id: \.label) { point in
+                        Button { state.point = point.label } label: { Text(verbatim: point.caption) }
+                    }
+                } label: {
+                    Text(verbatim: series.point(state.point)?.caption ?? "Inspect a value")
+                        .lineLimit(2)
+                }
+                .menuStyle(.borderlessButton).fixedSize(horizontal: false, vertical: true)
+                .tint(FlightDeck.muted)
+                .accessibilityLabel("Inspect a value")
+                .accessibilityValue(series.point(state.point)?.caption ?? "No selection")
+                Spacer(minLength: 0)
+                if let add, let point = series.point(state.point) {
+                    Button {
+                        add(series.title + " · " + point.caption)
+                    } label: { Image(systemName: "text.badge.plus") }
+                    .iconControl("Add value to message", size: .compact)
+                }
+            }.font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
         }
     }
 
@@ -159,8 +186,9 @@ struct ReplyPlot: View {
             if mode == .source {
                 FencedCode(language: "json", source: source, showsHeader: false)
             } else if mode == .data {
-                ReplyTable(rows: [["Label", "Value"]] + series.data.map { [$0.label, String($0.value)] },
-                           bodySize: NSFont.systemFontSize, cell: { Text(verbatim: $0).textSelection(.enabled) })
+                ReplyTable(rows: [["Label", "Value"]] + series.data.map { [$0.label, $0.numberText] },
+                           bodySize: NSFont.systemFontSize, cell: { Text(verbatim: $0).textSelection(.enabled) },
+                           add: add, shared: state)
             } else {
                 plot(height: 190)
             }
@@ -199,6 +227,14 @@ struct ReplyChecklist: View {
         }
     }
 
+    static func markdown(_ entries: [Entry], changes: Set<Int>, remaining: Bool) -> String {
+        entries.enumerated().compactMap { i, entry in
+            let done = entry.checked != changes.contains(i)
+            if remaining && done { return nil }
+            return "- [\(done ? "x" : " ")] \(entry.label)"
+        }.joined(separator: "\n")
+    }
+
     let entries: [Entry]
     let formatted: [String: AttributedString]
     @EnvironmentObject private var model: DesktopModel
@@ -223,14 +259,29 @@ struct ReplyChecklist: View {
                 }.toggleStyle(.checkbox)
             }
             HStack {
-                Text("\(entries.indices.filter(checked).count) of \(entries.count) · Local only")
+                let completed = entries.indices.filter(checked).count
+                Text("\(completed) of \(entries.count) · Local only")
                     .help("Checks last while this conversation is open. Copy the list to keep them.")
-                Spacer()
-                Button("Copy checklist") {
-                    let text = entries.indices.map { "- [\(checked($0) ? "x" : " ")] \(entries[$0].label)" }.joined(separator: "\n")
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(text, forType: .string)
-                }.buttonStyle(ControlStyle(size: .compact))
+                Spacer(minLength: 0)
+                Button {
+                    _ = CopyCodeButton.copy(Self.markdown(entries, changes: changes, remaining: false))
+                } label: { Image(systemName: "doc.on.doc") }
+                .iconControl("Copy checklist", size: .compact)
+                Menu {
+                    if shared != nil {
+                        Button("Add remaining tasks to message") {
+                            model.appendReplyText(Self.markdown(entries, changes: changes, remaining: true), separateBlock: true)
+                        }.disabled(completed == entries.count)
+                        Button("Add checklist to message") {
+                            model.appendReplyText(Self.markdown(entries, changes: changes, remaining: false), separateBlock: true)
+                        }
+                    }
+                    Button("Reset checklist") { changes = [] }.disabled(changes.isEmpty)
+                } label: {
+                    Image(systemName: "ellipsis").frame(width: 24, height: 22).contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .accessibilityLabel("Checklist actions").help("Checklist actions")
             }.font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
         }
         .environment(\.openURL, OpenURLAction { url in

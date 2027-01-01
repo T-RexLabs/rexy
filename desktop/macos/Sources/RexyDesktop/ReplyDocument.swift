@@ -249,6 +249,15 @@ final class ReplyCache {
         entries.totalCostLimit = 1_048_576
     }
 
+    private var inspections = [ReplyAnchor: ReplyInspection]()
+
+    func inspection(at anchor: ReplyAnchor) -> ReplyInspection {
+        if let state = inspections[anchor] { return state }
+        let state = ReplyInspection()
+        inspections[anchor] = state
+        return state
+    }
+
     private var selections = [ReplyAnchor: ReplySelection]()
 
     func selection(at anchor: ReplyAnchor) -> ReplySelection {
@@ -259,14 +268,15 @@ final class ReplyCache {
     }
 
     func reset() {
+        inspections.removeAll()
         selections.removeAll()
         entries.removeAllObjects()
     }
 
     func document(_ text: String, fonts: FlightDeck.TypeScale.Conversation, project: URL?) -> ReplyDocument {
         if self.project != project || size != fonts.size {
-            if self.project != project { selections.removeAll() }
-            entries.removeAllObjects()
+            if self.project != project { reset() }
+            else { entries.removeAllObjects() }
             self.project = project
             size = fonts.size
         }

@@ -32,16 +32,20 @@ struct ReplyChoice: Decodable, Equatable {
 extension DesktopModel {
     /// Use the same budget as Send, including existing attachments and retrieval context.
     @discardableResult
-    func appendReplyText(_ text: String) -> Bool {
+    func appendReplyText(_ text: String, separateBlock: Bool = false) -> Bool {
         guard !text.isEmpty else { return false }
-        let proposed = draft + (draft.isEmpty || draft.hasSuffix("\n") ? "" : "\n") + text
+        var proposed = draft
+        if !proposed.isEmpty {
+            if !proposed.hasSuffix("\n") { proposed += "\n" }
+            if separateBlock && !proposed.hasSuffix("\n\n") { proposed += "\n" }
+        }
+        proposed += text
         guard proposed.utf8.count <= 4096, message(with: annotations, draft: proposed).utf8.count <= 4096 else {
             error = "This selection exceeds the message limit. Copy a shorter passage or shorten your draft."
             return false
         }
         draft = proposed
-        revealConversation()
-        composerRequest = UUID()
+        focusFollowUp()
         DesktopTelemetry.interaction(.replyReuse)
         return true
     }

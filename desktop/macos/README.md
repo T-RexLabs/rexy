@@ -278,9 +278,11 @@ Desktop stores its own setup choices under `~/Library/Application Support/RexyDe
 
 ## Explore replies and linked pages
 
-Use the arrow above the composer to return to the latest message. Open the menu beside a heading to copy, save or add that section to the composer. The section includes the original Markdown up to the next heading. Use the context menu on a sorted table to copy or save the displayed order.
+Use the arrow above the composer to return to the latest message. Open the menu beside a heading to copy, save or add that section to the composer. The section includes the original Markdown up to the next heading. Use **Filter rows** to narrow a table by visible text. Click a heading to sort, reverse the order or restore it. **Table actions** lets you copy the matching rows as Markdown, save them to Library or add them to the composer. The original reply stays intact.
 
-In chat or Reading view, check off tasks and choose **Copy checklist** to keep your progress. Selections stay local while the conversation is open. An optional question can offer 2 to 8 distinct answers. Choose one, or several if the question permits it, and select **Add to message**. Review the text alongside your draft before you send it.
+For up to 96 rows with distinct labels in the first column, choose **Compare columns** to plot one numeric column. Each bar keeps its original value. A shared zero line separates losses and gains. Missing values, mixed units and ambiguous separators stay in the table. Use **Return to table** to keep the current filter and order or **Reset table** to start over.
+
+In chat or Reading view, check off tasks and choose **Copy checklist** to keep your progress. Open **Checklist actions** to add the full list or just unfinished tasks to a draft, or reset your checks. Selections stay local while the conversation is open. An optional question can offer 2 to 8 distinct answers. Choose one, or several if the question permits it, and select **Add to message**. Review the text alongside your draft before you send it.
 
 ```choice
 {"question":"Which view should we use next?","options":["Weekly","Monthly"],"multiple":false}
@@ -290,7 +292,7 @@ Expand supporting notes to see the evidence. A `details` fence uses the first li
 
 Use Mermaid for general diagrams. Rexy also renders simple DOT edge lists, D2 flows such as `Build -> Test: check` and PlantUML sequence messages between `@startuml` and `@enduml`. Inspect the source, enlarge the diagram or export a PDF. Use `$$E = mc^2$$` or a `math` or `latex` fence for simple equations with subscripts, powers and common symbols. Unsupported syntax stays available as source.
 
-A `chart` fence accepts a single bar, line, area or point series with up to 96 unique labels. Select a value, switch to **Data** to sort the numbers or inspect **Source**. Export saves the chart as a PNG. If an answer uses a `json` fence for the same data, the source stays visible until you choose **Chart**.
+A `chart` fence accepts a single bar, line, area or point series with up to 96 unique labels. Click a point or choose **Inspect a value**. **Add value to message** includes the chart title, label and value. Switch to **Data** to sort the numbers or inspect **Source**. Chat and Reading view share the selection and view mode. Export saves the chart as a PNG. If an answer uses a `json` fence for the same data, the source stays visible until you choose **Chart**.
 
 ```chart
 {"type":"area","title":"Builds","data":[{"label":"Monday","value":2},{"label":"Tuesday","value":5}]}

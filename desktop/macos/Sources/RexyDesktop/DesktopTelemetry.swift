@@ -68,6 +68,8 @@ enum DesktopOperation: String, Sendable {
     case pdfPage = "reply.pdf_page"
     case mediaLoad = "reply.load_media"
     case replyReuse = "reply.reuse"
+    case tableFilter = "reply.table.filter"
+    case tableCompare = "reply.table.compare"
     case chart = "reply.chart"
     case diagram = "reply.diagram"
     case stall = "ui.main_thread_delay"

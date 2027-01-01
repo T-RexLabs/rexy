@@ -591,3 +591,16 @@ Stories 249–253 were checked with the native macOS app at 1160 × 770. A tempo
 | 251 | With two distant heading notes, choosing the first note from Interact returned to Summit Willow and retained Echo Point. A separate gesture test verified that visiting an earlier target retained its move and the redo for another target. |
 | 252 | Renaming the active terminal to Trail build kept the same process through a chat switch. A two-terminal test checked that the other shell had a separate query and neither terminal appeared in saved tabs. |
 | 253 | The toolbar worked on the first attempt but Command-F did not. After binding the shortcut, the field found both matches above the viewport. The message initially showed raw coordinates and a terminal wrapper. The revised summary showed both labels, notes and the named selection. The adjacent private line was absent from the message. Both providers returned Summit Willow, Echo Point and RIDGE_842. |
+
+## Comparing and reusing response data
+
+Stories 254–257 were exercised in the native macOS app with ChatGPT and the OpenAI API using gpt-6.3-astra. An isolated startup driver submitted a request for a four-route table, three tasks and a visits chart. It opened Reading view after the filter and sort, and checked that edits to the draft left the original answer and message count unchanged. Native controls were exercised on each live reply. Repeat runs used the same app with the driver selecting the values. Window sizes were 1160 × 770 and 1040 × 770.
+
+| Story | Observation |
+| --- | --- |
+| 254 | The original table kept its sort inside one view. Filtering North now gave three rows. Sorting Cost kept Moss, Birch and Cedar in that order in both panes. Searching East gave zero matches and changing the query restored the rows. A narrow table initially scrolled and then wrapped Region. After adjusting compact spacing, all four short headings fit. |
+| 255 | The comparison control offered Cost and Delta. Choosing Delta showed 6, 0 and −3 around a common baseline. Switching back retained the three sorted rows. The comparison is computed on this Mac after the response finishes. Tests cover ambiguous numbers, duplicate names, missing values and mixed units. |
+| 256 | Checking Weather changed both panes to two of three tasks complete. Only Confirm route went into the existing draft. The first version joined the checklist directly to the table. Follow-ups now separate Markdown blocks with a blank line. |
+| 257 | The selected value survived switching through Data and Source and back to Chart. The draft retained its initial text and received the chart title, Moss and 20. The first long draft showed the beginning. The final API run showed the last value with the insertion point at the end. Neither provider received another message. |
+
+Inspection state belongs to a message and block in the open conversation. It clears with the reply cache on conversation changes. The two new optional telemetry events record filter and comparison interactions without recording text or values. The native controls reuse the composer budget and Library save path. There is no change to the server, tools or verification contracts.

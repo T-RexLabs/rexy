@@ -10,13 +10,15 @@ final class TranscriptScrollTests: XCTestCase {
     @MainActor
     func testResponsiveTableOnlyScrollsWhenColumnsDoNotFit() {
         _ = NSApplication.shared
+        checkTable(["Cedar", "North", "11", "-3"], overflowsWhenNarrow: false)
         checkTable(["North", "Rock and gravel", "3.2 km"], overflowsWhenNarrow: false)
         checkTable(["Northern lake circuit", "Exposed rock and gravel paths", "3.2 kilometres"], overflowsWhenNarrow: true)
     }
 
     @MainActor
     private func checkTable(_ values: [String], overflowsWhenNarrow: Bool) {
-        let rows = [["Trail", "Surface", "Length"], values]
+        let headers = values.count == 4 ? ["Route", "Region", "Cost", "Delta"] : ["Trail", "Surface", "Length"]
+        let rows = [headers, values]
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 240),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         let host = NSHostingView(rootView: ReplyTable(rows: rows, bodySize: 14) { Text(verbatim: $0) })

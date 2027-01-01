@@ -390,6 +390,16 @@ struct ReplyBlocks: View, Equatable {
         }
     }
 
+    private var addToDraft: ((String) -> Void)? {
+        guard !library, sequence > 0 else { return nil }
+        return { _ = model.appendReplyText($0, separateBlock: true) }
+    }
+
+    private func inspection(_ index: Int) -> ReplyInspection? {
+        guard !library, sequence > 0 else { return nil }
+        return model.replyCache.inspection(at: ReplyAnchor(message: sequence, block: index))
+    }
+
     @ViewBuilder
     private func block(_ i: Int) -> some View {
         switch document.blocks[i] {
@@ -420,7 +430,9 @@ struct ReplyBlocks: View, Equatable {
             ReplyTable(rows: rows, bodySize: fonts.size, cell: { paragraph($0) },
                        save: library || sequence <= 0 ? nil : { text in
                            model.saveReply(sequence, kind: .document, part: i, name: "Table", source: text)
-                       })
+                       },
+                       add: addToDraft,
+                       formatted: document.formatted, shared: inspection(i), complete: library || sequence > 0)
         case .image(let alt, let url):
             if library { Label(alt.isEmpty ? "External image" : alt, systemImage: "photo") }
             else { ReplyImage(url: url, alt: alt).id(url) }
@@ -445,15 +457,15 @@ struct ReplyBlocks: View, Equatable {
         case .detail(let detail):
             ReplyDisclosure(detail: detail).id(detail.text)
         case .plot(let series, let source):
-            ReplyPlot(series: series, source: source).id(source)
+            ReplyPlot(series: series, source: source, shared: inspection(i), add: addToDraft).id(source)
                 .contextMenu { saveVisual("chart", source, name: series.title, index: i) }
         case .chartSource(let series, let source):
-            ReplyPlot(series: series, source: source, showSource: true).id(source)
+            ReplyPlot(series: series, source: source, showSource: true, shared: inspection(i), add: addToDraft).id(source)
                 .contextMenu { saveVisual("json", source, name: series.title, index: i) }
         case .checklist(let entries):
             let anchor = ReplyAnchor(message: sequence, block: i)
             ReplyChecklist(entries: entries, formatted: document.formatted,
-                           shared: library ? nil : model.replyCache.selection(at: anchor)).id(entries.map(\.label))
+                           shared: library || sequence <= 0 ? nil : model.replyCache.selection(at: anchor)).id(entries.map(\.label))
         case .resource(let resource):
             ReplyPreview(item: resource, project: document.project).id(resource.url)
         case .diagram(let source):
