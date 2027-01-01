@@ -28,8 +28,9 @@ struct ConversationSearch: View {
     }
 
     var body: some View {
+        let visibleScope = showResults && !location.artefacts ? scope : nil
         VStack(spacing: 0) {
-            header
+            header(visibleScope)
             Hairline()
             SearchInput(location: location, showResults: $showResults) { key in
                 if location.artefacts { matches?.navigate(key, location: location, model: model) }
@@ -44,8 +45,8 @@ struct ConversationSearch: View {
                     .padding(.horizontal, FlightDeck.Spacing.section)
                     .padding(.top, FlightDeck.Spacing.row)
                 ZStack {
-                    if !location.artefacts || parked != nil {
-                        conversations
+                    if let displayed = visibleScope ?? parked {
+                        conversations(displayed)
                             .opacity(location.artefacts ? 0 : 1)
                             .allowsHitTesting(!location.artefacts)
                             .accessibilityHidden(location.artefacts)
@@ -64,12 +65,12 @@ struct ConversationSearch: View {
         .foregroundStyle(FlightDeck.text)
         .buttonStyle(.plain)
         .onChange(of: location.artefacts) {
-            if !location.artefacts {
-                parked = nil
-                links.clear()
-            }
+            if !location.artefacts, parked != nil { parked = nil }
         }
-        .onChange(of: model.connectionKey) { parked = nil }
+        .onChange(of: model.connectionKey) {
+            parked = nil
+            links.clear()
+        }
         .onChange(of: location.query) {
             location.selection = nil
             location.selectedItem = nil
@@ -87,8 +88,7 @@ struct ConversationSearch: View {
         .onChange(of: location.order) { location.selection = nil }
     }
 
-    private var conversations: some View {
-        let scope = location.artefacts ? (parked ?? self.scope) : self.scope
+    private func conversations(_ scope: ConversationSearchScope) -> some View {
         let results = rows(scope)
         let loading = scope.searchesMessages && (scanned != scope || searching)
         let unavailable = scanned == scope && incomplete
@@ -124,13 +124,14 @@ struct ConversationSearch: View {
         }
     }
 
-    private func scopeButton(_ title: String, artefacts: Bool) -> some View {
+    private func scopeButton(_ title: String, artefacts: Bool, visibleScope: ConversationSearchScope? = nil) -> some View {
         let active = location.artefacts == artefacts
         return Button {
             guard !active else { return }
             showResults = true
             DesktopTelemetry.interaction(artefacts ? .switchArtefacts : .switchConversations)
-            parked = artefacts && location.query.isEmpty ? scope : nil
+            if artefacts { location.prepareSavedRead(model) }
+            parked = location.query.isEmpty ? visibleScope : nil
             location.artefacts = artefacts
         } label: {
             Text(verbatim: title).font(FlightDeck.TypeScale.secondary)
@@ -144,7 +145,7 @@ struct ConversationSearch: View {
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
-    private var header: some View {
+    private func header(_ visibleScope: ConversationSearchScope?) -> some View {
         HStack(spacing: FlightDeck.Spacing.row) {
             if !model.showsSidebar {
                 PanelButton(icon: "sidebar.left", title: "Show sidebar", action: model.toggleSidebar)
@@ -152,7 +153,7 @@ struct ConversationSearch: View {
             Text("Search").font(FlightDeck.TypeScale.title)
             HStack(spacing: FlightDeck.Spacing.tight) {
                 scopeButton("Conversations", artefacts: false)
-                scopeButton("Artefacts", artefacts: true)
+                scopeButton("Artefacts", artefacts: true, visibleScope: visibleScope)
             }
             .padding(FlightDeck.Spacing.tight)
             .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
@@ -183,7 +184,7 @@ struct ConversationSearch: View {
                     ForEach(results) { result in
                         SearchResultRow(result: result, project: projectName(result.id.url), term: term,
                                         duplicate: duplicates.contains(result.id), selected: result.id == selected?.id,
-                                        previews: previews, loading: loading || location.artefacts,
+                                        previews: previews, loading: loading,
                                         first: result.id == results.first?.id) {
                             choose(result)
                         }
@@ -497,8 +498,8 @@ private struct SearchResultRow: View {
         }
         .onHover { hovered = $0 }
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .task(id: loading || result.match != nil || result.draftPreview != nil) {
-            guard !loading, snippet == nil else { return }
+        .task(id: loading || snippet != nil || model.conversationSearch.artefacts) {
+            guard !loading, snippet == nil, !model.conversationSearch.artefacts else { return }
             let text = try? await previews.load(result, model: model, first: first)
             if !Task.isCancelled, let text {
                 preview = text

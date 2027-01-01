@@ -416,6 +416,10 @@ index is created.
 An early check took 224 ms to scan 27 chats even though none contained linked
 items. Discovery therefore runs only in Artefacts. Opening a saved hit avoids
 a second linked scan. A linked preview reads only its eligible conversation.
+Within a Search visit, a complete bounded scan can also serve repeat scope
+switches. A message, changed sources or another connection invalidates it.
+Each switch reads saved copies again while the new scope opens. Search and
+Library build the index of eligible chat references off the main actor.
 
 The native check used the same word in a note and a shared document. Both
 appeared in Search at 1400 × 840 and 970 × 660. Filtering to Linked left the

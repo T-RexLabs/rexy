@@ -59,9 +59,42 @@ struct ArtefactSearch: View {
         let revision: UUID
         let projects: [String: ProjectHistory]
         let recent: [URL]
+        let linkRevision: UUID
     }
 
-    // Retain only complete link scans during a document visit. Saved items
+    // Start the disk read when the user requests Artefacts, so it overlaps
+    // the UI transition. Only the matching visit can consume it.
+    @MainActor
+    final class SavedRead {
+        let connection: String
+        let revision: UUID
+        let span: DesktopSpan?
+        private let task: Task<(items: [LibraryItem], incomplete: Bool), Error>
+
+        init(_ model: DesktopModel) {
+            connection = model.connectionKey
+            revision = model.libraryRevision
+            span = DesktopTelemetry.begin(.savedSearch)
+            let store = Result { try model.libraryStore() }
+            task = Task.detached(priority: .userInitiated) {
+                try Task.checkCancellation()
+                return try store.get().entries()
+            }
+        }
+
+        func cancel() {
+            task.cancel()
+            span?.end([.cancelled: 1])
+        }
+
+        func value() async throws -> (items: [LibraryItem], incomplete: Bool) {
+            try await withTaskCancellationHandler { try await task.value } onCancel: { [task] in task.cancel() }
+        }
+
+        deinit { task.cancel() }
+    }
+
+    // Retain only complete link scans during one Search visit. Saved items
     // are always read again because an edit can replace or remove a copy.
     final class Links {
         private var entry: (sources: Sources, items: [LibraryItem])?
@@ -77,7 +110,7 @@ struct ArtefactSearch: View {
         }
 
         func store(_ items: [LibraryItem], for sources: Sources) {
-            // Large histories remain searchable. Limit only what survives Back.
+            // Large histories remain searchable. Limit only what survives navigation.
             clear()
             guard items.count <= 1024 else { return }
             var remaining = 8 * 1024 * 1024
@@ -133,7 +166,7 @@ struct ArtefactSearch: View {
 
     var body: some View {
         let sources = Sources(connection: model.connectionKey, revision: model.libraryRevision,
-                              projects: model.projects, recent: model.recent)
+                              projects: model.projects, recent: model.recent, linkRevision: location.linkRevision)
         let request = Request(connection: model.connectionKey, query: location.query,
                               filters: location.artefactFilters, snapshot: snapshot)
         let visible = matches?.visible(in: location, connection: model.connectionKey) ?? []
@@ -174,7 +207,7 @@ struct ArtefactSearch: View {
             location.selectedItem = nil
             location.focusRequest = UUID()
         }
-        .task(id: sources) { await load(model.libraryOrigins(), sources: sources) }
+        .task(id: sources) { await load(sources: sources) }
         .task(id: request) { await filter(request) }
     }
 
@@ -258,22 +291,23 @@ struct ArtefactSearch: View {
         snapshot = UUID()
     }
 
-    private func load(_ chats: [LibraryOrigin], sources: Sources) async {
+    private func load(sources: Sources) async {
         discovering = true
         incomplete = false
         matches = nil
         items = []
         snapshot = nil
-        let read = DesktopTelemetry.begin(.savedSearch)
-        let lookup = await Task.detached {
-            Dictionary(chats.map { ($0.chat.reference, $0) }, uniquingKeysWith: { first, _ in first })
-        }.value
-        guard !Task.isCancelled else { read?.end([.cancelled: 1]); return }
+        let pending = location.takeSavedRead(connection: sources.connection, revision: sources.revision)
+            ?? SavedRead(model)
+        let read = pending.span
+        guard let (chats, lookup) = try? await model.libraryHistory().index(), !Task.isCancelled else {
+            read?.end([.cancelled: 1])
+            return
+        }
         origins = lookup
         var saved = [LibraryItem]()
         do {
-            let store = try model.libraryStore()
-            let entries = try await Task.detached { try store.entries() }.value
+            let entries = try await pending.value()
             if !Task.isCancelled {
                 saved = entries.items
                 incomplete = entries.incomplete

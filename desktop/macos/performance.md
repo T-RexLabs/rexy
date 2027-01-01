@@ -154,7 +154,9 @@ the previous item matches and the list requests a scroll to it. Exclude
 cancelled restores. A fallback row does not count as a restored selection.
 
 Compare `search.artefacts.saved` and `search.artefacts.linked` separately.
-The latter includes all eligible chat reads. `search.artefacts.filter` covers
+The saved span starts when the read is requested, which can overlap the
+scope transition. It includes the wait for the origin index and the main
+actor. The linked span includes all eligible chat reads. `search.artefacts.filter` covers
 one in-memory query, including the return to the main actor. Check cancellation
 when changing scopes. Conversation-only open must emit none of these spans.
 
@@ -216,8 +218,9 @@ Back always reads saved items again. `rexy.reused = 1` on
 `search.artefacts.saved` means Search could reuse the completed linked scan.
 It must match the connection, Library revision, project histories and recent
 folders. An interrupted or incomplete scan starts over. Reuse is limited to
-1,024 linked items and 8 MiB of linked text. Switching to Conversations or
-leaving the Search visit clears the retained scan.
+1,024 linked items and 8 MiB of linked text. A switch to Conversations keeps
+the completed scan for this visit. A new user or assistant message invalidates
+it even if the chat was already unread. Leaving Search clears the scan.
 
 To reproduce the invalidation check, select the second result with Control-N.
 Press Return, go Back, then press Return again. Verify the same document ID.
@@ -288,6 +291,52 @@ and opening documents (3). The two scope medians increased by less than
 1 ms. The 50 ms probe cannot establish a frame rate or exclude shorter
 stalls. All five returns restored the selected item, checked saved items
 again and reused the completed link scan.
+
+### Repeated scope switches
+
+Use the native debug app with the 37-chat fixture at 1400 × 840. Alternate
+five fresh launches per build. Open Search with Command-K. Visit Artefacts
+four times, switching back to Conversations between visits. Search for a
+linked document, open it, go Back and open a saved item. Keep the fixture
+and trace settings identical. The baseline repeated the full linked scan
+on every switch, even when nothing had changed.
+
+These local medians use OTEL spans collected in Jaeger. Measure from
+the start of the switch span to the end of the first and last successful
+filter before the next input. The first filter can show saved matches
+while linked discovery continues. The callback and filter boundaries
+measure different work. Neither measures screen paint.
+
+| Duration in ms | 3b01a34 | With reuse |
+| --- | ---: | ---: |
+| First visit to first filter | 60.9 | 35.8 |
+| First visit to last filter | 285.5 | 264.3 |
+| Repeat visit to first filter | 50.2 | 35.1 |
+| Repeat visit to last filter | 268.5 | 35.1 |
+| Artefacts callback, 20 switches | 30.1 | 31.4 |
+| Conversations callback, 15 switches | 31.8 | 22.2 |
+| Cold field editor handoff, AppKit probe | 76.7 | 70.6 |
+| Open linked item | 86.2 | 86.5 |
+| Back to selected result | 89.4 | 67.9 |
+| Open saved item | 76.0 | 80.2 |
+
+The number of linked scans fell from 20 to 5. Both builds checked saved
+items 25 times, restored all five selections and read seven conversation
+previews per launch. No preview reads started behind Artefacts. Removing
+the inactive list in a separate experiment made the return to Conversations
+slower even with cached previews, so the recent list stays mounted.
+
+Both builds recorded 14 foreground delays over 32 ms from Search open
+through the final document visit. The median fell from 41.4 to 36.6 ms
+and the maximum from 63.0 to 59.1 ms. Three baseline and five candidate
+delay samples started within 50 ms before to 240 ms after a scope click.
+The Artefacts callback and saved document medians also increased slightly.
+This run shows faster repeat results, with main-thread stalls still present.
+
+In a separate native check, the saved count rose from 18 to 19 and Return
+opened the new note. After a revision change, switching away interrupted
+discovery at eight items. The next visit started over and found all nine.
+Closing Search and reopening it also produced a fresh nine-item scan.
 
 ## Data limits and release decision
 

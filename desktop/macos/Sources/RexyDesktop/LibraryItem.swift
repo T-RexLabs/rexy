@@ -191,6 +191,7 @@ struct LibraryStore: Sendable {
             var items = [LibraryItem]()
             var incomplete = false
             for key in try keys(in: folder) {
+                try Task.checkCancellation()
                 if let item = try? readItem(key, from: folder) { items.append(item) }
                 else { incomplete = true }
             }

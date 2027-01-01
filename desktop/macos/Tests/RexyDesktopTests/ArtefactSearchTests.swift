@@ -78,8 +78,9 @@ final class ArtefactSearchTests: XCTestCase {
     func testLinkReuseIsLimitedToOneVisitWithUnchangedSources() throws {
         let project = URL(fileURLWithPath: "/sample")
         let revision = UUID()
+        let linksAtOpen = UUID()
         let sources = ArtefactSearch.Sources(connection: "offline", revision: revision,
-                                             projects: [:], recent: [project])
+                                             projects: [:], recent: [project], linkRevision: linksAtOpen)
         let links = ArtefactSearch.Links()
         let chat = SidebarChat(url: project, id: "one", connection: "offline")
         let item = LibraryOrigin(chat: chat, project: "Fieldwork", title: "Survey")
@@ -100,15 +101,120 @@ final class ArtefactSearchTests: XCTestCase {
         XCTAssertNil(links.items(for: sources))
 
         for changed in [
-            ArtefactSearch.Sources(connection: "other", revision: revision, projects: [:], recent: [project]),
-            .init(connection: "offline", revision: UUID(), projects: [:], recent: [project]),
-            .init(connection: "offline", revision: revision, projects: [:], recent: []),
-            .init(connection: "offline", revision: revision, projects: [project.path: ProjectHistory()], recent: [project])
+            ArtefactSearch.Sources(connection: "other", revision: revision, projects: [:], recent: [project], linkRevision: linksAtOpen),
+            .init(connection: "offline", revision: UUID(), projects: [:], recent: [project], linkRevision: linksAtOpen),
+            .init(connection: "offline", revision: revision, projects: [:], recent: [], linkRevision: linksAtOpen),
+            .init(connection: "offline", revision: revision, projects: [:], recent: [project], linkRevision: UUID()),
+            .init(connection: "offline", revision: revision, projects: [project.path: ProjectHistory()],
+                  recent: [project], linkRevision: linksAtOpen)
         ] {
             links.store([item], for: sources)
             XCTAssertNil(links.items(for: changed))
             XCTAssertNil(links.items(for: sources))
         }
+    }
+
+    @MainActor
+    func testSavedReadIsFreshForEachVisitAndCannotCrossScopesOrConnections() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = DesktopModel(sessionsDirectory: root.appendingPathComponent("Sessions"), historyDefaults: defaults)
+        defer { model.tabs.shutDown() }
+        let store = try model.libraryStore()
+        let item = try store.save(.note("Ridge"), image: nil)
+        let location = model.conversationSearch
+        let connection = model.connectionKey
+        let revision = model.libraryRevision
+        func take() -> ArtefactSearch.SavedRead? {
+            location.takeSavedRead(connection: connection, revision: revision)
+        }
+
+        model.showSearch()
+        XCTAssertNil(take())
+        model.leaveSearch()
+        location.artefacts = true
+        model.showSearch()
+        let pending = try XCTUnwrap(take())
+        XCTAssertNil(take())
+        let result = try await pending.value()
+        XCTAssertEqual(result.items.map(\.id), [item.id])
+
+        location.prepareSavedRead(model)
+        location.artefacts = false
+        XCTAssertNil(take())
+        location.artefacts = true
+        location.prepareSavedRead(model)
+        XCTAssertNil(location.takeSavedRead(connection: "other", revision: revision))
+        XCTAssertNil(take())
+        location.prepareSavedRead(model)
+        XCTAssertNil(location.takeSavedRead(connection: connection, revision: UUID()))
+        XCTAssertNil(take())
+        location.prepareSavedRead(model)
+        model.leaveSearch()
+        XCTAssertNil(take())
+
+        _ = try store.save(.note("Hill"), image: nil)
+        model.showSearch()
+        let second = try XCTUnwrap(take())
+        let refreshed = try await second.value()
+        XCTAssertEqual(refreshed.items.count, 2)
+    }
+
+    @MainActor
+    func testRepeatedMessagesInvalidateLinkedItemsWithoutASidebarChange() throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = DesktopModel(historyDefaults: defaults)
+        defer { model.tabs.shutDown() }
+        let chat = SidebarChat(url: URL(fileURLWithPath: "/sample"), id: "one", connection: "offline")
+        let location = model.conversationSearch
+        let events = try JSONDecoder().decode([Event].self, from: Data("""
+        [{"sequence":1,"kind":"tool"},{"sequence":2,"kind":"user"},
+         {"sequence":3,"kind":"assistant","text":"one"},{"sequence":4,"kind":"assistant","text":"two"}]
+        """.utf8))
+        for event in events {
+            let previous = location.linkRevision
+            model.receiveReplies([event], in: chat)
+            XCTAssertEqual(location.linkRevision == previous, event.kind == "tool")
+        }
+    }
+
+    @MainActor
+    func testOriginIndexOrdersVisibleSourcesAndExcludesOtherConnections() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = DesktopModel(historyDefaults: defaults)
+        defer { model.tabs.shutDown() }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let sessions = try decoder.decode([Session].self, from: Data("""
+        [{"session":"a","title":"A","activity_ms":1000},{"session":"b","title":"B","activity_ms":2000},
+         {"session":"c","title":"C","activity_ms":3000},{"session":"d","title":"D","activity_ms":4000}]
+        """.utf8))
+        var history = ProjectHistory()
+        history.record(sessions, active: nil, provider: "offline")
+        history.connection = model.connectionKey
+        history.archived = ["c"]
+        history.hidden = ["d"]
+        model.projects[folder.path] = history
+        model.recent = [folder]
+
+        let snapshot = try await model.libraryHistory().index()
+        XCTAssertEqual(snapshot.ordered.map(\.chat.id), ["b", "a"])
+        let chat = SidebarChat(url: folder, id: "b", connection: model.connectionKey)
+        XCTAssertEqual(snapshot.lookup[chat.reference]?.chat, chat)
+        model.projects[folder.path]?.connection = "other"
+        let changed = try await model.libraryHistory().index()
+        XCTAssertTrue(changed.lookup.isEmpty)
     }
 
     @MainActor

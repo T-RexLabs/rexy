@@ -230,6 +230,9 @@ final class DesktopModel: ObservableObject {
             if !showingLibrary && layout != .workspace { rememberComposerSelection() }
             DesktopTelemetry.interaction(.searchOpen)
             conversationSearch.beginOpening(inProject: project != nil)
+            if project == nil && conversationSearch.artefacts {
+                conversationSearch.prepareSavedRead(self)
+            }
             presentation.showingSearch = true
         }
         conversationSearch.focus(project: project, available: sortedProjects)

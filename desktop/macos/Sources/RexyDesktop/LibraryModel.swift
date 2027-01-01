@@ -1,24 +1,58 @@
 import Foundation
 import RexyClient
 
+// Capture the eligible projects on the UI actor. Sorting their chats and
+// computing per-chat references need only this immutable snapshot.
+struct LibraryHistory: Sendable {
+    struct Folder: Sendable {
+        let url: URL
+        let name: String
+        let history: ProjectHistory
+    }
+
+    let folders: [Folder]
+
+    func origins() -> [LibraryOrigin] {
+        var result = [LibraryOrigin]()
+        for folder in folders {
+            let history = folder.history
+            for row in history.visible(search: "", archive: false) where !history.isIncoming(row.id) {
+                let chat = SidebarChat(url: folder.url, id: row.id, connection: history.connectionKey)
+                result.append(LibraryOrigin(chat: chat, project: folder.name, title: row.name, activity: row.activity))
+            }
+        }
+        return result.sorted { ($0.activity ?? .distantPast) > ($1.activity ?? .distantPast) }
+    }
+
+    func index() async throws -> (ordered: [LibraryOrigin], lookup: [String: LibraryOrigin]) {
+        try Task.checkCancellation()
+        let ordered = origins()
+        var lookup = [String: LibraryOrigin]()
+        for source in ordered {
+            try Task.checkCancellation()
+            let reference = source.chat.reference
+            if lookup[reference] == nil { lookup[reference] = source }
+        }
+        return (ordered, lookup)
+    }
+}
+
 extension DesktopModel {
     func libraryStore() throws -> LibraryStore {
         LibraryStore(sessions: try sessionsDirectory(), connection: connectionKey)
     }
 
-    /// Keep connection identity out of the filename and resolve origins only in visible chats.
-    func libraryOrigins() -> [LibraryOrigin] {
-        var result = [LibraryOrigin]()
-        for url in sortedProjects {
+    func libraryHistory() -> LibraryHistory {
+        let folders: [LibraryHistory.Folder] = sortedProjects.compactMap { url in
             guard let history = projects[url.path], history.connectionKey == connectionKey,
-                  history.localOnly != true else { continue }
-            let project = isChats(url) ? "No project" : projectLabel(url)
-            for row in history.visible(search: "", archive: false) where !history.isIncoming(row.id) {
-                let chat = SidebarChat(url: url, id: row.id, connection: connectionKey)
-                result.append(LibraryOrigin(chat: chat, project: project, title: row.name, activity: row.activity))
-            }
+                  history.localOnly != true else { return nil }
+            return .init(url: url, name: isChats(url) ? "No project" : projectLabel(url), history: history)
         }
-        return result.sorted { ($0.activity ?? .distantPast) > ($1.activity ?? .distantPast) }
+        return LibraryHistory(folders: folders)
+    }
+
+    func libraryOrigins() -> [LibraryOrigin] {
+        libraryHistory().origins()
     }
 
     func libraryItems(_ source: LibraryOrigin) async throws -> [LibraryItem] {

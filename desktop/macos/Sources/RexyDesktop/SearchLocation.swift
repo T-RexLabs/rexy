@@ -19,7 +19,31 @@ final class SearchLocation {
         }
     }
 
-    var artefacts = false
+    var artefacts = false {
+        didSet { if !artefacts { discardSavedRead() } }
+    }
+    var linkRevision = UUID()
+    @ObservationIgnored private var savedRead: ArtefactSearch.SavedRead?
+
+    func prepareSavedRead(_ model: DesktopModel) {
+        discardSavedRead()
+        savedRead = ArtefactSearch.SavedRead(model)
+    }
+
+    private func discardSavedRead() {
+        savedRead?.cancel()
+        savedRead = nil
+    }
+
+    func takeSavedRead(connection: String, revision: UUID) -> ArtefactSearch.SavedRead? {
+        guard savedRead?.connection == connection, savedRead?.revision == revision else {
+            discardSavedRead()
+            return nil
+        }
+        defer { savedRead = nil }
+        return savedRead
+    }
+
     var artefactFilters = ArtefactFilters()
     var selectedItem: String? {
         didSet { if oldValue != selectedItem { cancelRestore() } }
@@ -66,6 +90,7 @@ final class SearchLocation {
     }
 
     func finishVisit() {
+        discardSavedRead()
         cancelRestore()
         fieldSpan?.end([.cancelled: 1])
         previewSpan?.end([.cancelled: 1])

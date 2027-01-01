@@ -817,12 +817,14 @@ struct LibraryWorkspace: View {
             let preparation = try pending ?? LibraryPreparation(store: model.libraryStore(), revision: model.libraryRevision)
             let (catalog, entries) = try await preparation.value()
             guard !Task.isCancelled else { return }
-            let sources = model.libraryOrigins()
+            let sources = try await model.libraryHistory().index()
+            guard !Task.isCancelled else { return }
             // Resolve the target before publishing a catalog. Publishing a
             // saved-only catalog first lays out the wrong document state.
             if location.searchReturn != nil {
                 if let id = location.document, !entries.items.contains(where: { $0.id == id }),
-                   let source = sources.first(where: { id.hasPrefix($0.chat.reference + "/") }) {
+                   let separator = id.firstIndex(of: "/"),
+                   let source = sources.lookup[String(id[..<separator])] {
                     let links = try await model.libraryItems(source)
                     guard !Task.isCancelled, location.document == id else { return }
                     linked = links
@@ -835,7 +837,7 @@ struct LibraryWorkspace: View {
             if let scope, !location.adding { location.selection.formIntersection(scope.group.members.keys) }
             loaded = true
             incomplete = entries.incomplete
-            origins = Dictionary(sources.map { ($0.chat.reference, $0.chat) }, uniquingKeysWith: { first, _ in first })
+            origins = sources.lookup.mapValues(\.chat)
             if location.searchReturn != nil, location.document != nil {
                 if document == nil { location.finishOpening(cancelled: true) }
             } else if (location.page == .all || location.adding) && !discovering {

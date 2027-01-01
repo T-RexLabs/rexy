@@ -25,6 +25,10 @@ extension DesktopModel {
     }
 
     func receiveReplies(_ events: [Event], in chat: SidebarChat) {
+        // A second reply in an unread chat need not change its sidebar row.
+        if events.contains(where: { $0.kind == "user" || $0.kind == "assistant" }) {
+            conversationSearch.linkRevision = UUID()
+        }
         guard readingChat != chat, events.contains(where: { $0.kind == "assistant" && $0.text?.isEmpty == false }),
               projects[chat.url.path]?.isUnread(chat.id, connection: chat.connection) == false else { return }
         projects[chat.url.path]?.setUnread(true, for: chat.id, connection: chat.connection)
