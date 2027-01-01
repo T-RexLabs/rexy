@@ -42,6 +42,7 @@ private struct LibraryLoading: View {
 struct LibraryWorkspace: View {
     @EnvironmentObject private var model: DesktopModel
     @ObservedObject var location: LibraryLocation
+    @FocusState private var searching: Bool
     let headerHeight: CGFloat
     let inset: CGFloat
     @AppStorage("desktop.libraryCards") private var grid = false
@@ -144,12 +145,14 @@ struct LibraryWorkspace: View {
                 .onAppear { location.finishOpening() }
         } else if location.document != nil {
             if loading || discovering { LibraryLoading() }
-            else { ContentUnavailableView("Item unavailable", systemImage: "doc.questionmark") }
+            else { EmptyPane(title: "Item unavailable", icon: "doc.questionmark",
+                             detail: "Go back to choose another item.").centered }
         } else if location.page == .bases, location.base == nil {
             bases
         } else if location.base != nil && base == nil {
             if loading { ProgressView() }
-            else { ContentUnavailableView("Knowledge base unavailable", systemImage: "books.vertical") }
+            else { EmptyPane(title: "Knowledge base unavailable", icon: "books.vertical",
+                             detail: "Go back to the list of knowledge bases.").centered }
         } else {
             catalog
         }
@@ -318,7 +321,7 @@ struct LibraryWorkspace: View {
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: FlightDeck.Spacing.row) {
             if !model.showsSidebar {
                 PanelButton(icon: "sidebar.left", title: "Show sidebar", action: model.toggleSidebar)
             }
@@ -405,18 +408,19 @@ struct LibraryWorkspace: View {
         }
         .disabled(model.libraryEditing)
         .buttonStyle(ControlStyle())
-        .padding(.leading, inset + 18).padding(.trailing, FlightDeck.Control.panelInset)
+        .padding(.leading, inset + FlightDeck.Spacing.transcript).padding(.trailing, FlightDeck.Control.panelInset)
         .frame(height: headerHeight).background(TitleDragArea())
     }
 
     private var bases: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: FlightDeck.Spacing.row) {
             search
             let rows = groups.filter { location.filters.query.isEmpty || $0.name.localizedStandardContains(location.filters.query) }
             if rows.isEmpty {
-                ContentUnavailableView(groups.isEmpty ? "Create a knowledge base" : "No matching bases",
-                    systemImage: "books.vertical",
-                    description: Text("Group notes and saved items to ask questions across conversations."))
+                EmptyPane(title: groups.isEmpty ? "Create a knowledge base" : "No matching bases",
+                    icon: "books.vertical",
+                    detail: groups.isEmpty ? "Group notes and saved items to ask questions across conversations." :
+                        "Try another name or clear the search.").centered
             } else {
                 ScrollView {
                     LazyVStack(spacing: 4) {
@@ -435,7 +439,7 @@ struct LibraryWorkspace: View {
                                 }.padding(16).background(FlightDeck.field, in: RoundedRectangle(cornerRadius: 10))
                             }.buttonStyle(ControlStyle())
                         }
-                    }.padding(.horizontal, 22)
+                    }.padding(.horizontal, FlightDeck.Spacing.section)
                 }
             }
         }.padding(.top, 16)
@@ -445,20 +449,28 @@ struct LibraryWorkspace: View {
         HStack {
             Image(systemName: "magnifyingglass").foregroundStyle(FlightDeck.muted)
             TextField("Search \(location.adding ? "Library" : base?.name ?? (location.page == .bases ? "knowledge bases" : "Library"))",
-                      text: $location.filters.query).textFieldStyle(.plain)
+                      text: $location.filters.query).textFieldStyle(.plain).focused($searching)
                 .help(base == nil || location.adding ? "Search Library" : "Combine tag:agents status:published and under:\"Page name\"")
             if !location.filters.query.isEmpty {
-                Button { location.filters.query = "" } label: { Image(systemName: "xmark.circle.fill") }.iconControl("Clear search")
+                Button {
+                    location.filters.query = ""
+                    searching = true
+                } label: { Image(systemName: "xmark.circle.fill") }.iconControl("Clear search")
             }
-        }.padding(10).background(FlightDeck.field, in: RoundedRectangle(cornerRadius: 9))
-            .padding(.horizontal, 22)
+        }
+        .font(FlightDeck.TypeScale.interface)
+        .frame(height: FlightDeck.Spacing.search)
+        .padding(.horizontal, FlightDeck.Spacing.row)
+        .searchSurface(focused: searching)
+        .padding(.horizontal, FlightDeck.Spacing.section)
     }
 
     private var catalog: some View {
         let result = index.results(location)
         let rows = result.rows
         let selected = result.selected(location.selection)
-        return VStack(spacing: 12) {
+        let filtered = location.filters != LibraryFilters(sort: location.filters.sort)
+        return VStack(spacing: FlightDeck.Spacing.row) {
             if let scope {
                 let base = scope.group
                 let members = scope.members
@@ -475,27 +487,29 @@ struct LibraryWorkspace: View {
             search
             filters
             if result.invalid {
-                Text("Check your filters. Use a unique page name or ID for parent and under.")
-                    .foregroundStyle(FlightDeck.warning)
+                EmptyPane(title: "Check your filters", icon: "line.3.horizontal.decrease.circle",
+                          detail: "Use a unique page name or ID for parent and under.").centered
             } else if rows.isEmpty && discovering && (base == nil || location.adding) {
                 ProgressView("Finding chat items…").frame(maxHeight: .infinity)
             } else if rows.isEmpty, let base, base.members.isEmpty, !location.adding {
-                ContentUnavailableView {
-                    Label("This base is empty", systemImage: "books.vertical")
-                } description: {
-                    Text("Add existing Library items, import files or start with a note.")
-                } actions: {
-                    HStack {
+                EmptyPane(title: "This base is empty", icon: "books.vertical",
+                          detail: "Add Library items, import files or start with a note.") {
+                    VStack(spacing: FlightDeck.Spacing.small) {
                         Button("From Library…") { location.visit(.bases, base: base.id, adding: true) }
                         Button("Import files…", action: importSource)
                         Button("New note…") { manage(.create, []) }.buttonStyle(.borderedProminent)
                     }.disabled(loading)
                 }
+                .centered
+            } else if rows.isEmpty && location.adding {
+                EmptyPane(title: "No matching items to add", icon: "books.vertical",
+                          detail: "Only items outside this base appear here.").centered
+            } else if rows.isEmpty && filtered {
+                EmptyPane(title: "No matching items", icon: "magnifyingglass",
+                          detail: "Try a different phrase or reset the filters.").centered
             } else if rows.isEmpty {
-                ContentUnavailableView(location.adding ? "No matching items to add" : "No items here",
-                    systemImage: "books.vertical",
-                    description: Text(location.adding ? "Only items outside this base appear here. Try clearing filters." :
-                        "Create a note, import files or change your filters."))
+                EmptyPane(title: "Your Library", icon: "books.vertical",
+                          detail: "Create a note, import files or save a reply.").centered
             } else {
                 LibraryRows(rows: rows, scope: scope, grid: grid, origins: origins, staged: Set(order),
                             stamp: result.id, open: { item in
@@ -516,8 +530,7 @@ struct LibraryWorkspace: View {
                         .help("Some pages or chat items could not be loaded. Check Source health for saved pages.")
                 }
                 Spacer()
-                if location.filters.filter != nil || location.filters.kind != nil || location.filters.project != nil || location.filters.savedOnly
-                    || !location.filters.tags.isEmpty || location.filters.status != nil || location.filters.under != nil {
+                if filtered {
                     Button("Reset filters") { location.clearFilters() }.buttonStyle(ControlStyle())
                 }
                 if !location.selection.isEmpty {
@@ -543,39 +556,49 @@ struct LibraryWorkspace: View {
                 Button { revision = UUID() } label: { Image(systemName: "arrow.clockwise") }
                     .iconControl("Refresh Library").disabled(loading || discovering)
             }.font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
-                .padding(.horizontal, 22).padding(.bottom, 12)
+                .padding(.horizontal, FlightDeck.Spacing.section).padding(.bottom, FlightDeck.Spacing.row)
         }.padding(.top, base == nil ? 16 : 0)
     }
 
     private var filters: some View {
-        HStack(spacing: 10) {
-            Picker("Project", selection: $location.filters.project) {
-                Text("All projects").tag(String?.none)
-                ForEach(index.projects, id: \.self) { Text($0).tag(Optional($0)) }
-            }.labelsHidden().frame(maxWidth: 165)
-            Picker("Type", selection: $location.filters.kind) {
-                Text("All types").tag(LibraryItem.Kind?.none)
-                ForEach(LibraryItem.Kind.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
-            }.labelsHidden().frame(maxWidth: 125)
-            if let scope, !location.adding { PageFilters(location: location, members: scope.members) }
-            if location.base == nil {
-                Picker("Knowledge base", selection: Binding(get: { location.filters.filter }, set: location.selectBase)) {
-                    Text("All bases").tag(UUID?.none)
-                    ForEach(groups) { Text($0.name).tag(Optional($0.id)) }
-                }.labelsHidden().frame(maxWidth: 150)
-            }
-            Spacer()
-            Menu {
-                if base == nil { Toggle("Saved only", isOn: $location.filters.savedOnly) }
-                Picker("Sort by", selection: $location.filters.sort) {
-                    ForEach(LibrarySort.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        SearchFilterLayout(trailing: true) {
+            HStack(spacing: FlightDeck.Spacing.small) {
+                filterMenu("Project", icon: "folder", value: $location.filters.project,
+                           options: [nil] + index.projects.map(Optional.some)) { $0 ?? "All projects" }
+                    .frame(maxWidth: 165, alignment: .leading)
+                filterMenu("Type", icon: "doc", value: $location.filters.kind,
+                           options: [nil] + LibraryItem.Kind.allCases.map(Optional.some)) { $0?.rawValue ?? "All types" }
+                if location.base == nil {
+                    let names = Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0.name) })
+                    filterMenu("Knowledge base", icon: "books.vertical",
+                               value: Binding(get: { location.filters.filter }, set: location.selectBase),
+                               options: [nil] + groups.map { Optional($0.id) }) { choice in
+                        choice.flatMap { names[$0] } ?? "All bases"
+                    }
+                    .frame(maxWidth: 165, alignment: .leading)
                 }
-                Button("Reset filters") { location.clearFilters() }
-            } label: { Label(location.filters.savedOnly ? "Saved" : location.filters.sort.rawValue, systemImage: "arrow.up.arrow.down") }
-                .fixedSize()
-            Button { grid.toggle() } label: { Image(systemName: grid ? "list.bullet" : "square.grid.2x2") }
-                .iconControl(grid ? "List view" : "Grid view")
-        }.padding(.horizontal, 22)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            HStack(spacing: FlightDeck.Spacing.small) {
+                if let scope, !location.adding { PageFilters(location: location, members: scope.members) }
+                Menu {
+                    if base == nil { Toggle("Saved only", isOn: $location.filters.savedOnly) }
+                    Picker("Sort by", selection: $location.filters.sort) {
+                        ForEach(LibrarySort.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    Button("Reset filters") { location.clearFilters() }
+                } label: {
+                    filterLabel(location.filters.savedOnly ? "Saved" : location.filters.sort.rawValue,
+                                icon: "arrow.up.arrow.down", active: location.filters.savedOnly)
+                }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                .accessibilityLabel("Sort and filter")
+                Button { grid.toggle() } label: { Image(systemName: grid ? "list.bullet" : "square.grid.2x2") }
+                    .iconControl(grid ? "List view" : "Grid view")
+            }
+        }
+        .font(FlightDeck.TypeScale.secondary)
+        .padding(.horizontal, FlightDeck.Spacing.section)
     }
 
     private func pageNavigation(_ item: LibraryItem) -> PageNavigation? {

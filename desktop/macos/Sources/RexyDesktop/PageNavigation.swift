@@ -198,7 +198,7 @@ struct PageFilters: View {
         let statuses = Set(members.compactMap(\.page?.status)).subtracting([""])
         let parents = Set(members.compactMap(\.page?.parent))
         let count = location.filters.tags.count + (location.filters.status == nil ? 0 : 1) + (location.filters.under == nil ? 0 : 1)
-        Menu(count == 0 ? "Filter" : "Filters (\(count))") {
+        Menu {
             Menu("All tags") {
                 ForEach(tags.sorted(), id: \.self) { tag in
                     Toggle(tag, isOn: Binding(get: { location.filters.tags.contains(tag) }, set: { on in
@@ -222,6 +222,10 @@ struct PageFilters: View {
             }.disabled(parents.isEmpty)
             Divider()
             Button("Reset filters") { location.clearFilters() }
-        }.fixedSize()
+        } label: {
+            filterLabel(count == 0 ? "Filter" : "Filters (\(count))",
+                        icon: "line.3.horizontal.decrease", active: count > 0)
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
     }
 }

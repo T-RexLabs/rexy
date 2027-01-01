@@ -74,16 +74,9 @@ struct BrowserPane: View {
                     } else {
                         let hasAddress = !browser.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         let heading = hasAddress ? "Page not loaded" : "Open a website"
-                        ContentUnavailableView {
-                            Label(browser.issue == nil ? heading : "Couldn’t open this page",
-                                  systemImage: browser.issue == nil ? "globe" : "exclamationmark.triangle")
-                        } description: {
-                            if let issue = browser.issue {
-                                Text(verbatim: issue)
-                            } else if !hasAddress {
-                                Text("Enter a web address above.")
-                            }
-                        } actions: {
+                        EmptyPane(title: browser.issue == nil ? heading : "Couldn’t open this page",
+                                  icon: browser.issue == nil ? "globe" : "exclamationmark.triangle",
+                                  detail: browser.issue ?? (hasAddress ? nil : "Enter a web address above.")) {
                             if let savedNote, hasAddress {
                                 Text(verbatim: model.attachmentTitle(savedNote)).lineLimit(2)
                                 Button(browser.issue == nil ? "Open & Reselect" : "Retry & Reselect") {
@@ -96,7 +89,7 @@ struct BrowserPane: View {
                                 Button(browser.issue == nil ? "Open Address" : "Try Again") { browser.navigate() }
                             }
                         }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .centered
                         .background(FlightDeck.field)
                     }
                 } else if browser.annotating, let savedNote {
@@ -301,8 +294,7 @@ struct BrowserPane: View {
         }
         .buttonStyle(.plain)
         .font(FlightDeck.TypeScale.icon)
-        .padding(.horizontal, 14)
-        .frame(height: 48)
+        .paneToolbar()
         .background(FlightDeck.panel.opacity(0.44))
     }
 
@@ -425,7 +417,7 @@ struct BrowserPane: View {
         .fixedSize(horizontal: false, vertical: true)
         .font(FlightDeck.TypeScale.secondary)
         .foregroundStyle(FlightDeck.muted)
-        .padding(.horizontal, 14)
+        .padding(.horizontal, FlightDeck.Spacing.panel)
         .frame(height: FlightDeck.Spacing.footer)
     }
 

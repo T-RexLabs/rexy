@@ -59,8 +59,8 @@ struct PreviewComparison: View {
             } else if loading {
                 ProgressView("Capturing viewport…").frame(maxHeight: .infinity)
             } else {
-                ContentUnavailableView("Comparison unavailable", systemImage: "rectangle.split.2x1",
-                    description: Text("Return to the page and capture a new viewport."))
+                EmptyPane(title: "Comparison unavailable", icon: "rectangle.split.2x1",
+                    detail: "Return to the page and capture a new viewport.").centered
             }
             HStack {
                 Label("Kept in this tab only", systemImage: "lock")

@@ -93,7 +93,7 @@ struct ReadingPane: View {
         } else if model.loadingTranscript && !model.disconnected {
             ProgressView("Loading reply…").frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            ContentUnavailableView("Reply unavailable", systemImage: "book.closed")
+            EmptyPane(title: "Reply unavailable", icon: "book.closed").centered
         }
     }
 }
@@ -211,8 +211,7 @@ struct ReadingPage: View {
         .buttonStyle(ControlStyle())
         .font(FlightDeck.TypeScale.interface)
         .foregroundStyle(FlightDeck.muted)
-        .padding(.horizontal, FlightDeck.Spacing.panel)
-        .frame(height: FlightDeck.Spacing.footer)
+        .paneToolbar()
         .background(FlightDeck.field)
     }
 

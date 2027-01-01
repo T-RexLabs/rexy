@@ -33,13 +33,10 @@ struct DiffReview: View {
             if review.items.isEmpty && (review.waiting != nil || review.responseWithoutEdit != nil) {
                 Spacer()
             } else if review.items.isEmpty {
-                ContentUnavailableView {
-                    Label("No edits yet", systemImage: "arrow.triangle.branch")
-                } description: {
-                    Text("See file changes and review pending proposals here.")
-                } actions: {
+                EmptyPane(title: "No edits yet", icon: "arrow.triangle.branch") {
                     proposalStart
                 }
+                .centered
             } else {
                 if let current = review.current {
                     details(current)
@@ -64,7 +61,8 @@ struct DiffReview: View {
 
     @ViewBuilder private var proposalStart: some View {
         if model.disconnected || model.paused || model.generating || model.providerFailure != nil {
-            if model.layout != .workspace { Button("Show chat") { model.revealConversation() } }
+            Text("Review proposed edits here when they’re ready.")
+            if model.layout == .workspace { Button("Show chat") { model.revealConversation() } }
         } else if !model.hasProject {
             Menu("Move Chat to Project") { ProjectChoices() }.fixedSize()
         } else if model.localDraft {
@@ -80,7 +78,7 @@ struct DiffReview: View {
             Button("Prepare changes from last answer…") { model.review.preparing = request }
         } else {
             if model.offline {
-                Text("Drag a page element and attach the move to try an offline proposal.")
+                Text("Move an element in the browser and attach it to try an offline proposal.")
             } else {
                 Text("Discuss a change in chat or attach a selection.")
             }

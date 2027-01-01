@@ -151,8 +151,9 @@ struct SearchField: View {
                 .foregroundStyle(FlightDeck.muted)
             }
         }
-        .font(FlightDeck.TypeScale.title)
-        .padding(.horizontal, showsClose ? 18 : 14).frame(height: showsClose ? 54 : 42)
+        .font(showsClose ? FlightDeck.TypeScale.title : FlightDeck.TypeScale.interface)
+        .padding(.horizontal, showsClose ? FlightDeck.Spacing.panel : FlightDeck.Spacing.row)
+        .frame(height: showsClose ? FlightDeck.Spacing.header : FlightDeck.Spacing.search)
     }
 }
 

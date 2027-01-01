@@ -88,6 +88,7 @@ private struct RecoveredImage<Actions: View>: View {
 }
 
 struct ChatAttachmentsPane: View {
+    @FocusState private var searching: Bool
     @EnvironmentObject private var model: DesktopModel
     private var query: String { model.tabs.attachmentQuery }
     @State private var ordinals: [Int64: Int] = [:]
@@ -107,9 +108,12 @@ struct ChatAttachmentsPane: View {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").foregroundStyle(FlightDeck.muted)
                 TextField("Find by name", text: $tabs.attachmentQuery, prompt: Text("Find by name").foregroundColor(FlightDeck.muted))
-                    .textFieldStyle(.plain)
+                    .textFieldStyle(.plain).focused($searching)
                 if !query.isEmpty {
-                    Button { tabs.attachmentQuery = "" } label: { Image(systemName: "xmark.circle.fill") }.iconControl("Clear search")
+                    Button {
+                        tabs.attachmentQuery = ""
+                        searching = true
+                    } label: { Image(systemName: "xmark.circle.fill") }.iconControl("Clear search")
                 }
                 if model.hasProject {
                     Button { model.runCommand(.files) } label: { Image(systemName: "folder") }
@@ -122,7 +126,7 @@ struct ChatAttachmentsPane: View {
                         .contentShape(Rectangle())
                 }
                     .buttonStyle(ControlStyle()).disabled(model.busy || model.fileImport != nil)
-            }.padding(.horizontal, 16).frame(height: 48)
+            }.paneToolbar()
             Hairline()
             ScrollViewReader { reader in
                 ScrollView {
@@ -169,12 +173,10 @@ struct ChatAttachmentsPane: View {
                 .measureScrolling(.attachmentScroll)
                 .overlay {
                     if draft.isEmpty && sent.isEmpty && photos.isEmpty && !model.hasUnresolvedFiles && model.fileImport == nil {
-                        ContentUnavailableView(query.isEmpty ? "No attachments" : "No matching files",
-                            systemImage: "paperclip", description: Text(query.isEmpty
+                        EmptyPane(title: query.isEmpty ? "No attachments" : "No matching files",
+                            icon: "paperclip", detail: query.isEmpty
                                 ? "Drop files here to add them to your draft. Sent text excerpts stay available in this chat."
-                                : "Try another filename."))
-                            .multilineTextAlignment(.center)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                : "Try another filename.").centered
                             .allowsHitTesting(false)
                     }
                 }

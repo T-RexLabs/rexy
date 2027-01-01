@@ -125,7 +125,7 @@ struct ConversationView: View {
                 PanelButton(icon: "sidebar.left", title: "Show sidebar", action: model.toggleSidebar)
             }
             if hasConversation {
-                Text(model.title == "New conversation" ? "New chat" : model.title).font(FlightDeck.TypeScale.heading).foregroundStyle(FlightDeck.text).lineLimit(1)
+                Text(model.title == "New conversation" ? "New chat" : model.title).font(FlightDeck.TypeScale.title).foregroundStyle(FlightDeck.text).lineLimit(1)
             }
             Spacer(minLength: 0)
             if hasConversation {
@@ -151,9 +151,13 @@ struct ConversationView: View {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(text, forType: .string)
                     }
-                } label: { Image(systemName: "ellipsis") }
-                .menuStyle(.borderlessButton).tint(FlightDeck.muted).menuIndicator(.hidden).fixedSize()
-                .accessibilityLabel("Conversation actions")
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .frame(width: FlightDeck.Control.regular, height: FlightDeck.Control.regular)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.button).buttonStyle(ControlStyle()).menuIndicator(.hidden).fixedSize()
+                .accessibilityLabel("Conversation actions").help("Conversation actions")
             }
             PanelButton(icon: "sidebar.right", title: model.layout == .chat ? "Show workspace" : "Hide workspace",
                         action: model.toggleWorkspace)
@@ -169,7 +173,10 @@ struct ConversationView: View {
         VStack(spacing: FlightDeck.Spacing.panel) {
             RexyWordmark(large: true)
             if let error = model.error { Text(error).foregroundStyle(FlightDeck.warning) }
-            Button("New Chat") { model.newChat() }
+            Text("Start a conversation here or open a project to work with files.")
+                .multilineTextAlignment(.center).foregroundStyle(FlightDeck.muted)
+            Button("New chat") { model.newChat() }
+                .buttonStyle(.borderedProminent).controlSize(.large)
         }
         .padding(FlightDeck.Spacing.major)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

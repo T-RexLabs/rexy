@@ -78,12 +78,13 @@ struct ModelMenu: View {
                 Image(systemName: model.refreshing ? "arrow.clockwise" : "sparkles")
                 Text(title)
                     .lineLimit(1).truncationMode(.middle)
+                Image(systemName: "chevron.down").font(FlightDeck.TypeScale.caption)
             }
             .font(FlightDeck.TypeScale.secondary)
         }
-        .menuStyle(.borderlessButton).tint(FlightDeck.muted)
+        .menuStyle(.button).buttonStyle(ControlStyle()).foregroundStyle(FlightDeck.muted)
         .accessibilityLabel(title)
-        .menuIndicator(.visible)
+        .menuIndicator(.hidden)
         .frame(maxWidth: 242, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
         .layoutPriority(-1)

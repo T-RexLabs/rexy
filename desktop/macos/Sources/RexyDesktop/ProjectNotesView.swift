@@ -156,8 +156,8 @@ struct ProjectNotesView: View {
             if aliases.isEmpty && job != nil {
                 Text("Looking for registered collections…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if aliases.isEmpty {
-                ContentUnavailableView("No registered notes", systemImage: "books.vertical",
-                    description: Text("Use a collection registered for this project in Rexy’s user settings or with /knowledge init in the terminal. Then refresh."))
+                EmptyPane(title: "No registered notes", icon: "books.vertical",
+                    detail: "Use a collection registered for this project in Rexy’s user settings or with /knowledge init in the terminal. Then refresh.").centered
             } else {
                 HStack(spacing: 0) {
                     browser.frame(width: 310)
@@ -165,8 +165,8 @@ struct ProjectNotesView: View {
                     if let note = selected {
                         detail(note)
                     } else {
-                        ContentUnavailableView("Select a note", systemImage: "doc.text",
-                            description: Text("Choose a document to preview it or attach one section."))
+                        EmptyPane(title: "Select a note", icon: "doc.text",
+                            detail: "Choose a document to preview it or attach one section.").centered
                     }
                 }
             }

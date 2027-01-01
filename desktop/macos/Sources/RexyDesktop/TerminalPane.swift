@@ -28,7 +28,7 @@ struct TerminalPane: View {
                 }
                 .disabled(!DesktopCommand.terminalScreen.info(model).enabled)
                 .buttonStyle(ControlStyle())
-                .padding(.horizontal, 12).frame(height: 44)
+                .paneToolbar()
                 .font(FlightDeck.TypeScale.interface).foregroundStyle(FlightDeck.muted)
                 Hairline()
                 if let view = session.view {
@@ -82,11 +82,11 @@ private struct TerminalLinePicker: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(empty || !DesktopCommand.terminalLines.info(model).enabled)
             }
-            .padding(.horizontal, 12).frame(height: 44)
+            .paneToolbar()
             Hairline()
             if capture.rows.allSatisfy({ $0.trimmingCharacters(in: .whitespaces).isEmpty }) {
-                ContentUnavailableView("No output", systemImage: "terminal",
-                                       description: Text("Return to the terminal and run a command."))
+                EmptyPane(title: "No output", icon: "terminal",
+                    detail: "Return to the terminal and run a command.").centered
             } else {
                 List(capture.rows.indices, id: \.self, selection: $capture.selected) { index in
                     HStack(alignment: .firstTextBaseline, spacing: 12) {

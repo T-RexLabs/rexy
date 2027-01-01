@@ -29,8 +29,8 @@ struct SourceHealthView: View {
             Hairline()
             if let error { Text(verbatim: error).foregroundStyle(FlightDeck.warning).textSelection(.enabled) }
             if let report, report.issues.isEmpty {
-                ContentUnavailableView("No issues found", systemImage: "checkmark.circle",
-                    description: Text("Checked saved pages, properties, page links and images."))
+                EmptyPane(title: "No issues found", icon: "checkmark.circle",
+                    detail: "Checked saved pages, properties, page links and images.").centered
             } else if let report {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {

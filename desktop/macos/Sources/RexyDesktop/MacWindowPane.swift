@@ -89,27 +89,26 @@ struct MacWindowPane: View {
     }
 
     private var welcome: some View {
-        ScrollView {
-            VStack(spacing: 18) {
-                Image(systemName: "macwindow.on.rectangle")
-                    .font(.system(size: 42, weight: .light))
-                    .foregroundStyle(FlightDeck.accent)
-                Text("App Window").font(FlightDeck.TypeScale.title)
-                Text("Choose a window to annotate or inspect. Select checkboxes, text fields or scroll bars to ask Rexy for changes.")
-                    .multilineTextAlignment(.center)
-                Button("Choose Window…") { window.choose() }
-                    .buttonStyle(.borderedProminent).controlSize(.large)
-                Text("The preview stays on this Mac. You review the proposed steps before they run.")
-                    .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
-                    .multilineTextAlignment(.center)
-                Divider()
-                DisclosureGroup("Inspect without sharing a window", isExpanded: $sampling) {
-                    if sampling { MacPicker(tabID: tabID) }
+        GeometryReader { pane in
+            ScrollView {
+                VStack(spacing: FlightDeck.Spacing.panel) {
+                    EmptyPane(title: "App Window", icon: "macwindow.on.rectangle",
+                              detail: "Choose a window to annotate its contents or inspect controls.") {
+                        Button("Choose Window…") { window.choose() }
+                            .buttonStyle(.borderedProminent).controlSize(.large)
+                    }
+                    Text("The preview stays on this Mac. You review the proposed steps before they run.")
+                        .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
+                        .multilineTextAlignment(.center)
+                    Hairline()
+                    DisclosureGroup("Inspect without sharing a window", isExpanded: $sampling) {
+                        if sampling { MacPicker(tabID: tabID) }
+                    }
                 }
+                .frame(maxWidth: 350)
+                .padding(FlightDeck.Spacing.panel)
+                .frame(maxWidth: .infinity, minHeight: pane.size.height)
             }
-            .frame(maxWidth: 350)
-            .padding(28)
-            .frame(maxWidth: .infinity)
         }
     }
 
@@ -177,8 +176,7 @@ struct MacWindowPane: View {
                 .buttonStyle(.borderedProminent)
             }
         }
-        .padding(.horizontal, 12)
-        .frame(height: 48)
+        .paneToolbar()
     }
 
     private func preview(_ geometry: WindowGeometry) -> some View {

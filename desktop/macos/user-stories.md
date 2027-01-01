@@ -13,6 +13,11 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | 191 | Change provider without losing my place. | Start a conversation, open a page and attach a note to a follow-up. Switch providers, check the context and ask about the first reply. Switch back. |
 | 192 | Read my work when an account is unavailable. | Reopen a conversation after removing its key. Read the exchange, write a draft, cancel setup and recover with a different provider. |
 | 193 | Recognize the same controls throughout Rexy. | Use the sidebar, search, Library, settings and chat at narrow and wide sizes. Try an empty search. Use the keyboard to open and close details. |
+| 213 | Switch tools without losing my bearings. | Switch between Browser, Project files, Terminal, Changes, Chat files and Reading view. Keep the primary toolbar and its divider at the same height. A short label should keep its menu arrow close. |
+| 214 | Understand a blank or unavailable pane. | Distinguish an empty collection from a filtered result, a missing source and an error. Read the next step and reach every action in the pane, even beside chat. |
+| 215 | Use the same controls by pointer or keyboard. | Click blank space on a disclosure row. Use arrows, Space and Return on its header. Clear a filter and continue typing. Escape dismisses the active transient surface and restores my previous selection. |
+| 216 | Browse at my preferred window size. | Alternate between chat, Search and Library. Keep titles, content margins, filter controls and selection legible with long labels. Changing conversation size leaves controls unchanged. |
+| 217 | Learn shortcuts and settings in context. | Scan grouped actions and key equivalents. Distinguish settings from explanatory text, reach all options and return to chat with my draft intact. |
 | 15 | Work in the right folder. | Start with the existing website. Set up a second, empty project for an experiment. |
 | 16 | Move a discussion as its scope changes. | Bring a general chat into the website project, move it to the experiment, then take it out of both. Keep your draft and provider. |
 | 35 | Keep decisions across moves. | Continue the original discussion in a different project. Check the account and find out which earlier decisions Rexy can use and which files it can change. |

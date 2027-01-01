@@ -171,7 +171,7 @@ struct ConversationSearch: View {
                 .keyboardShortcut(.cancelAction)
         }
         .buttonStyle(ControlStyle())
-        .padding(.leading, inset + 18).padding(.trailing, FlightDeck.Control.panelInset)
+        .padding(.leading, inset + FlightDeck.Spacing.transcript).padding(.trailing, FlightDeck.Control.panelInset)
         .frame(height: headerHeight).background(TitleDragArea())
     }
 
@@ -292,10 +292,11 @@ extension View {
                                  selected: options.firstIndex(of: value.wrappedValue)) { index in
                     value.wrappedValue = options[index]
                 }
+                .help(current)
             }
     }
 
-    fileprivate func filterLabel(_ title: String, icon: String, active: Bool, menu: Bool = true) -> some View {
+    func filterLabel(_ title: String, icon: String, active: Bool, menu: Bool = true) -> some View {
         HStack(spacing: FlightDeck.Spacing.compact) {
             Image(systemName: icon).accessibilityHidden(true)
             Text(verbatim: title).lineLimit(1).truncationMode(.middle)
@@ -303,7 +304,7 @@ extension View {
                 Image(systemName: "chevron.down").font(FlightDeck.TypeScale.caption).accessibilityHidden(true)
             }
         }
-        .padding(.horizontal, FlightDeck.Spacing.small).frame(height: 26)
+        .padding(.horizontal, FlightDeck.Spacing.small).frame(height: FlightDeck.Control.regular)
         .contentShape(Rectangle())
         .foregroundStyle(active ? FlightDeck.accent : FlightDeck.muted)
         .background(active ? FlightDeck.accent.opacity(0.12) : FlightDeck.panel,
@@ -379,9 +380,7 @@ struct SearchInput: View {
         SearchField(prompt: location.artefacts ? "Search artefacts by name, content or reference" : "Search conversations, messages and drafts",
                     icon: "magnifyingglass",
                     query: $location.query, focused: $focused, navigate: navigate, showsClose: false)
-            .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
-            .overlay(RoundedRectangle(cornerRadius: FlightDeck.Radius.row)
-                .strokeBorder(focused ? FlightDeck.accent.opacity(0.65) : FlightDeck.rule))
+            .searchSurface(focused: focused)
             .onChange(of: focused) { if focused { location.fieldFocused() } }
             // Let AppKit hand over the field editor before building the list.
             // A background window may never grant keyboard focus.
@@ -406,6 +405,7 @@ struct SearchInput: View {
 
 // Measure each group once, keeping the same native menus when wrapping.
 struct SearchFilterLayout: Layout {
+    var trailing = false
     private let gap = FlightDeck.Spacing.small
 
     func makeCache(subviews: Subviews) -> [CGSize] {
@@ -422,8 +422,9 @@ struct SearchFilterLayout: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout [CGSize]) {
         let wrap = cache[0].width + gap + cache[1].width > bounds.width
         subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(cache[0]))
+        let x = trailing ? bounds.maxX - cache[1].width : bounds.minX + cache[0].width + gap
         let next = wrap ? CGPoint(x: bounds.minX, y: bounds.minY + cache[0].height + gap)
-                        : CGPoint(x: bounds.minX + cache[0].width + gap, y: bounds.minY)
+                        : CGPoint(x: x, y: bounds.minY)
         subviews[1].place(at: next, proposal: ProposedViewSize(cache[1]))
     }
 }
@@ -543,8 +544,8 @@ private struct SearchFilterMenu: NSViewRepresentable {
         var choose: ((Int) -> Void)?
         var titles: [String] = []
         var selected: Int?
-        override var acceptsFirstResponder: Bool { true }
-        override var canBecomeKeyView: Bool { true }
+        override var acceptsFirstResponder: Bool { isEnabled }
+        override var canBecomeKeyView: Bool { isEnabled }
 
         override func keyDown(with event: NSEvent) {
             switch event.specialKey {

@@ -64,9 +64,8 @@ struct ChangesPane: View {
                     .help("More change actions")
                 }
             }
-            .padding(.horizontal, 16)
-            .frame(height: 48)
-            Divider()
+            .paneToolbar()
+            Hairline()
             if let patch = tabs.patch {
                 TextPreview(file: patch, diff: true)
             } else if review.section == .summary {
@@ -90,8 +89,8 @@ struct DraftReview: View {
             }.padding(12)
             Hairline()
             if !model.hasMessageContext && model.draft.isEmpty {
-                ContentUnavailableView("No attachments", systemImage: "paperclip",
-                    description: Text("Attach a file or add a note to a page or app window."))
+                EmptyPane(title: "No attachments", icon: "paperclip",
+                    detail: "Attach a file or add a note to a page or app window.").centered
             } else {
                 ScrollViewReader { reader in
                     ScrollView {

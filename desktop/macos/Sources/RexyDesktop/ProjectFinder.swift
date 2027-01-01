@@ -57,8 +57,8 @@ struct ProjectFinder: View {
             }
             Hairline()
             if matches.isEmpty {
-                ContentUnavailableView("No matching projects", systemImage: "folder",
-                                       description: Text("Try a different name or folder path."))
+                EmptyPane(title: "No matching projects", icon: "folder",
+                    detail: "Try a different name or folder path.").centered
             } else {
                 ScrollViewReader { reader in
                     ScrollView {

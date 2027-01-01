@@ -69,8 +69,8 @@ struct FilePane: View {
                 .accessibilityLabel("Open File…")
                 .help("Open File… (⇧⌘O)")
             }
-            .padding(.horizontal, 12).frame(height: 38)
-            Divider()
+            .paneToolbar()
+            Hairline()
             HSplitView {
                 if let root = model.root, showTree || file == nil {
                     DirectoryList(root: root, folder: $folder, file: file)
@@ -325,8 +325,8 @@ struct TextPreview: View {
                 if loading {
                     ProgressView("Opening file…")
                 } else if let problem {
-                    ContentUnavailableView("Cannot preview file", systemImage: "doc.badge.ellipsis",
-                                           description: Text(problem))
+                    EmptyPane(title: "Cannot preview file", icon: "doc.badge.ellipsis",
+                        detail: problem).centered
                 }
             }
     }

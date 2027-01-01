@@ -20,11 +20,13 @@ struct DesktopSettings: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: FlightDeck.Spacing.compact) {
+            VStack(alignment: .leading, spacing: FlightDeck.Spacing.tight) {
                 RexyWordmark().padding(FlightDeck.Spacing.compact)
                 ForEach(sections, id: \.self) { name in
                     Button { section = name } label: {
-                        Text(name).padding(FlightDeck.Spacing.compact).frame(maxWidth: .infinity, alignment: .leading)
+                        Text(name)
+                            .padding(.horizontal, FlightDeck.Spacing.small)
+                            .frame(maxWidth: .infinity, minHeight: FlightDeck.Control.row, alignment: .leading)
                             .background(name == section ? FlightDeck.active : .clear,
                                         in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
                             .contentShape(Rectangle())
@@ -33,11 +35,14 @@ struct DesktopSettings: View {
                 }
                 Spacer()
             }.padding(FlightDeck.Spacing.row).frame(width: 184).background(FlightDeck.panel)
-            VStack(alignment: .leading, spacing: FlightDeck.Spacing.transcript) {
+            VStack(alignment: .leading, spacing: FlightDeck.Spacing.panel) {
                 Text(section).font(FlightDeck.TypeScale.title)
                 Hairline()
-                content
-                Spacer()
+                ViewThatFits(in: .vertical) {
+                    sectionBody.fixedSize(horizontal: false, vertical: true)
+                    ScrollView { sectionBody.padding(.trailing, FlightDeck.Spacing.panel) }
+                }
+                Spacer(minLength: 0)
             }.padding(FlightDeck.Spacing.section).frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(width: 668, height: 504)
@@ -48,11 +53,63 @@ struct DesktopSettings: View {
         }
     }
 
+    private var sectionBody: some View {
+        VStack(alignment: .leading, spacing: FlightDeck.Spacing.panel) { content }
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func guidance(_ text: String) -> some View {
+        Text(text)
+            .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func shortcut(_ action: String, _ keys: String) -> some View {
+        HStack {
+            Text(action)
+            Spacer(minLength: FlightDeck.Spacing.small)
+            Text(keys).foregroundStyle(FlightDeck.muted)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var shortcuts: some View {
+        let commands = DesktopCommand.allCases.map { $0.info(model) }.filter { $0.keys != nil }
+        return VStack(alignment: .leading, spacing: FlightDeck.Spacing.panel) {
+            ForEach(DesktopCommand.Group.allCases, id: \.self) { group in
+                let rows = commands.filter { $0.group == group }
+                if !rows.isEmpty {
+                    VStack(alignment: .leading, spacing: FlightDeck.Spacing.small) {
+                        Text(group.rawValue).font(FlightDeck.TypeScale.heading)
+                        ForEach(rows.indices, id: \.self) { index in
+                            shortcut(rows[index].title, rows[index].keys ?? "")
+                        }
+                        if group == .chat {
+                            shortcut("Send message", "Return")
+                            shortcut("New line", "Shift Return")
+                        }
+                    }
+                }
+            }
+            VStack(alignment: .leading, spacing: FlightDeck.Spacing.small) {
+                Text("Result lists").font(FlightDeck.TypeScale.heading)
+                shortcut("Previous result", "⌃P")
+                shortcut("Next result", "⌃N")
+            }
+            VStack(alignment: .leading, spacing: FlightDeck.Spacing.small) {
+                Text("Annotations").font(FlightDeck.TypeScale.heading)
+                shortcut("Move, comment, select region", "V, C, R")
+                shortcut("Nudge by 1 or 10", "Arrows, Shift Arrows")
+                shortcut("Add note, cancel", "Return, Esc")
+            }
+        }
+    }
+
     @ViewBuilder private var content: some View {
         switch section {
         case "General":
             Toggle("Restore workspace tabs when reopening a chat", isOn: $restore)
-            Text("Web pages wait for you to navigate. Window sharing always requires a fresh selection.")
+            guidance("Web pages wait for you to navigate. Window sharing always requires a fresh selection.")
         case "Appearance":
             HStack {
                 Text("Flight Deck")
@@ -99,12 +156,12 @@ struct DesktopSettings: View {
             }.disabled(!model.canSwitchProvider || model.showingProviders)
         case "Models":
             Text("Current conversation")
-            ModelMenu().frame(maxWidth: 350)
-            Text("Choose reasoning effort in the model menu when the selected connection advertises it.")
+            ModelMenu()
+            guidance("Choose reasoning effort in the model menu when the selected connection advertises it.")
         case "Workspace":
             Toggle("Show file line numbers", isOn: $numbers)
             Toggle("Wrap long lines by default", isOn: $wrap)
-            Text("Drag a divider to resize. Double-click it to restore the default width.")
+            guidance("Drag a divider to resize. Double-click it to restore the default width.")
         case "Browser":
             TextField("New tab address", text: $homepage)
             Toggle("Remember recent site origins", isOn: $origins)
@@ -112,7 +169,7 @@ struct DesktopSettings: View {
         case "Annotations":
             Toggle("Show layout guides on selection", isOn: $guides)
             Toggle("Read titles of buttons, checkboxes and radio buttons", isOn: $controlTitles)
-            Text("Applies to the next frozen window. Titles stay local unless you include one in a note. Secure fields are excluded.")
+            guidance("Applies to the next frozen window. Titles stay local unless you include one in a note. Secure fields are excluded.")
         case "Permissions":
             Text(accessibilityGranted ? "Accessibility access granted" : "Accessibility access unavailable")
                 .onAppear { accessibilityGranted = AXIsProcessTrusted() }
@@ -122,13 +179,13 @@ struct DesktopSettings: View {
             Button("Open Accessibility Settings") { Self.openPrivacy("Privacy_Accessibility") }
             Button("Open Screen Recording Settings") { Self.openPrivacy("Privacy_ScreenCapture") }
         case "Keyboard Shortcuts":
-            Text("⌘ N   New chat       ⌘ K   Search\n⌘ T   New tab      ⇧ ⌘ T   Reopen tab\n⌘ L   Address\nReturn   Send     Shift Return   New line\nV   Move     C   Comment     R   Region\nArrows   Nudge     Shift + arrows   Nudge by 10\nReturn   Add note      Esc   Cancel").lineSpacing(10)
+            shortcuts
         default:
             #if DEBUG
             TelemetrySettings()
             Hairline()
             #endif
-            Text("Private local Rexy server · Protocol 7")
+            guidance("Private local Rexy server · Protocol 7")
             Button("Show Desktop Data in Finder") {
                 if let url = try? DesktopModel.support() { NSWorkspace.shared.activateFileViewerSelecting([url]) }
             }

@@ -55,8 +55,8 @@ struct PageGraph: View {
                 Button { dismiss() } label: { Image(systemName: "xmark") }.iconControl("Close graph")
             }
             if visible.isEmpty {
-                ContentUnavailableView(query.isEmpty ? "No connections" : "No matches", systemImage: "point.3.connected.trianglepath.dotted",
-                    description: Text(query.isEmpty ? "Link a page with [[ or add a subpage." : "Try another name."))
+                EmptyPane(title: query.isEmpty ? "No connections" : "No matches", icon: "point.3.connected.trianglepath.dotted",
+                    detail: query.isEmpty ? "Link a page with [[ or add a subpage." : "Try another name.").centered
                     .frame(height: 300)
             } else {
                 diagram(visible)

@@ -426,3 +426,31 @@ appeared in Search at 1400 × 840 and 970 × 660. Filtering to Linked left the
 document. Return opened its Library preview. Back restored the selection and
 phrase. An exact item reference then opened the saved note. Tests cover two
 folders with the same name, saved versus linked identity and a missing source.
+
+## Visual consistency and interaction checks
+
+Stories 193 and 213–217 cover controls that people use in more than one tool.
+The workspace toolbar reserves 48 points. The empty state owns the guidance
+and actions below it. Arrange actions vertically and allow scrolling only when
+the content exceeds the available height. Keep the toolbar in place while the
+user scrolls. A search with no results must offer a way to change or clear
+the criteria. Keep the input height constant when the clear button appears.
+
+In the 970 × 632 window with the sidebar and chat visible, the original
+Changes toolbar appeared partway down the pane. Its offline instructions
+crossed the divider into chat and the action ran off the right edge. After
+the change, Edits and Summary stayed under the tabs and the instructions
+wrapped above Go to chat. A pending offline CSS edit showed both Reject
+and Apply. A long simulated Browser error scrolled below the address bar.
+
+The native walkthrough used an isolated profile with 37 conversations.
+At 1200 × 760 it covered Reading view, App Window and hiding the sidebar.
+At 1400 × 840 it covered Search, Library and returning to a draft. Escape
+restored the selected characters. A click near the trailing edge of Full
+request opened the disclosure. Left and Right closed and opened it. Space
+and Return toggled it. Clearing Library search accepted the next character
+without a second click. Conversation sizes of 12 and 22 points changed the
+message and composer while the workspace controls kept their size.
+With Chat files visible, typing a filter, clearing it and typing again left
+the draft unchanged. Clicking the trailing space of the two-action summary
+opened its details. Left closed them and Right opened them again.

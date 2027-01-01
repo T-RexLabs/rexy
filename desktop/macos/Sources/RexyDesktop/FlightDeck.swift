@@ -73,6 +73,9 @@ extension FlightDeck {
         static let panel: CGFloat = 16
         static let transcript: CGFloat = 20
         static let header: CGFloat = 52
+        static let toolbar: CGFloat = 48
+        static let search: CGFloat = 42
+        static let sidebarInset: CGFloat = 10
         static let footer: CGFloat = 41
     }
 

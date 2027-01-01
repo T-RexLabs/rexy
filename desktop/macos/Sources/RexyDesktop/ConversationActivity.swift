@@ -212,7 +212,7 @@ struct ActivityRow: View {
         } label: {
             Label(Self.summary(events), systemImage: "checklist").lineLimit(2)
         }
-        .disclosureGroupStyle(.automatic)
+        .disclosureGroupStyle(SectionDisclosureStyle())
         .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
     }
 }

@@ -386,7 +386,7 @@ struct WorkspaceWindow: View {
                 Spacer()
                 PanelButton(icon: "sidebar.left", title: "Hide sidebar", action: model.toggleSidebar)
             }
-            .padding(.trailing, 4)
+            .padding(.trailing, FlightDeck.Spacing.tight)
             .frame(height: headerHeight)
             .background(TitleDragArea())
             Button { model.runCommand(.newChat) } label: {
@@ -411,14 +411,14 @@ struct WorkspaceWindow: View {
             ProjectSidebar(archive: $archive, browsing: model.showingSearch || model.showingLibrary,
                            reveal: sidebarReveal, compact: width < 236)
                 .padding(.top, FlightDeck.Spacing.small)
-            Hairline().padding(.horizontal, -10)
+            Hairline().padding(.horizontal, -FlightDeck.Spacing.sidebarInset)
             SettingsLink {
                 navigationLabel("Settings", icon: "gearshape", shortcut: "⌘ ,")
             }
-            .frame(height: 48)
+            .frame(height: FlightDeck.Spacing.toolbar)
         }
         .buttonStyle(ControlStyle())
-        .padding(.horizontal, 10)
+        .padding(.horizontal, FlightDeck.Spacing.sidebarInset)
         .background(LinearGradient(colors: [FlightDeck.panel, FlightDeck.field.opacity(0.65)],
                                    startPoint: .topLeading, endPoint: .bottomTrailing))
     }

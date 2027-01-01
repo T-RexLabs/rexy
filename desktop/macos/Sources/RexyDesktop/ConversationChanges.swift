@@ -104,14 +104,14 @@ private struct ChangeList: View {
     var body: some View {
         VStack(spacing: 0) {
             if let error {
-                ContentUnavailableView("Comparison unavailable", systemImage: "exclamationmark.triangle",
-                                       description: Text(error))
+                EmptyPane(title: "Comparison unavailable", icon: "exclamationmark.triangle",
+                    detail: error).centered
             } else if let files {
                 if files.isEmpty {
-                    ContentUnavailableView("No net changes", systemImage: "doc.on.doc",
-                        description: Text(earlier != nil ? "No changes remain from that visit." :
+                    EmptyPane(title: "No net changes", icon: "doc.on.doc",
+                        detail: earlier != nil ? "No changes remain from that visit." :
                             review.items.contains { $0.state == .applied } ? "The applied edits cancel each other out." :
-                            "Applied edits appear here. Pending proposals are in Edits."))
+                            "Applied edits appear here. Pending proposals are in Edits.").centered
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 12) {

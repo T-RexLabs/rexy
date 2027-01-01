@@ -144,8 +144,8 @@ struct LibraryDetail: View {
             if let passage, passage.citation.identifies(item) {
                 LibraryPassageView(item: item, passage: passage, done: closePassage)
             } else if item.kind != .image && item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                ContentUnavailableView("Empty note", systemImage: "doc.text",
-                    description: Text(choosing ? "This note has no text yet." : "Choose Edit to write in this note."))
+                EmptyPane(title: "Empty note", icon: "doc.text",
+                    detail: choosing ? "This note has no text yet." : "Choose Edit to write in this note.").centered
             } else if let file {
                 if let bitmap {
                     Image(nsImage: bitmap).resizable().scaledToFit()
