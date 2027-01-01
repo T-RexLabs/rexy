@@ -580,6 +580,7 @@ impl Server {
             call @ (Call::CommandDecide { .. }
             | Call::CommandOutput { .. }
             | Call::TaskEdits { .. }
+            | Call::EditHistory { .. }
             | Call::EditDiff { .. }
             | Call::EditCheckBase { .. }
             | Call::EditRevert { .. }
@@ -959,6 +960,27 @@ impl Server {
         }
     }
 
+    fn edit_history(
+        &self,
+        session: &str,
+        source: Option<i64>,
+        before: Option<i64>,
+    ) -> Result<Value, RemoteError> {
+        self.require_owner(session)?;
+        match source {
+            Some(source) => encode(
+                self.edits
+                    .task_list(session, source, before)
+                    .map_err(|error| edit_error(&error))?,
+            ),
+            None => encode(
+                self.edits
+                    .history(session, before)
+                    .map_err(|error| edit_error(&error))?,
+            ),
+        }
+    }
+
     fn review(&mut self, call: Call) -> Result<Value, RemoteError> {
         match call {
             Call::CommandDecide {
@@ -975,18 +997,12 @@ impl Server {
                         .map_err(|error| command_error(&error))?,
                 )
             }
+            Call::EditHistory { session, before } => self.edit_history(&session, None, before),
             Call::TaskEdits {
                 session,
                 source,
                 before,
-            } => {
-                self.require_owner(&session)?;
-                let page = self
-                    .edits
-                    .task_list(&session, source, before)
-                    .map_err(|error| edit_error(&error))?;
-                encode(page)
-            }
+            } => self.edit_history(&session, Some(source), before),
             Call::EditDiff { session, id } => {
                 self.require_owner(&session)?;
                 encode(

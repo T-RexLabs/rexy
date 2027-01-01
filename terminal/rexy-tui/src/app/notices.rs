@@ -211,6 +211,7 @@ impl App {
             | Call::Checkbox { .. }
             | Call::Goal { .. }
             | Call::Improvement { .. }
+            | Call::EditHistory { .. }
             | Call::EditChanges { .. }
             | Call::EditUndo { .. }
             | Call::EditCheckBase { .. } => {}

@@ -202,6 +202,14 @@ impl Edits {
         self.ledger.list(session)
     }
 
+    pub(crate) fn history(
+        &self,
+        session: &str,
+        before: Option<i64>,
+    ) -> rusqlite::Result<store::History> {
+        store::history(&self.database, session, before)
+    }
+
     pub(crate) fn task_list(
         &self,
         session: &str,

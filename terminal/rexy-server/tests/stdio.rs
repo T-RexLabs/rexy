@@ -5212,6 +5212,44 @@ echo "$EXAMPLE_TOKEN" >&2
 }
 
 #[test]
+fn project_edit_history_pages_past_poll_limit_and_isolates_sessions() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start(root.path(), 0)?;
+    server.open("edits")?;
+    for index in 0..33 {
+        let input = format!(
+            ":edit {}",
+            json!({"path":format!("page{index}.txt"),"content":"Example"})
+        );
+        let edit = propose_edit(&mut server, &format!("edit-{index}"), &input)?;
+        apply_edit(&mut server, &edit, false)?;
+    }
+    assert_eq!(server.history("edits", 0)?.edits.len(), 32);
+    let first = server.call(&Call::EditHistory {
+        session: "edits".into(),
+        before: None,
+    })?;
+    assert_eq!(first["entries"].as_array().map(Vec::len), Some(32));
+    let before = first["before"].as_i64().ok_or("missing history cursor")?;
+    let second = server.call(&Call::EditHistory {
+        session: "edits".into(),
+        before: Some(before),
+    })?;
+    assert_eq!(second["entries"].as_array().map(Vec::len), Some(1));
+    assert_eq!(second["entries"][0]["edit"]["path"], "page0.txt");
+    assert_eq!(second["entries"][0]["edit"]["state"], "rejected");
+    assert!(second["entries"][0]["source"].is_number());
+    assert!(second["before"].is_null());
+    server.open("other")?;
+    let other = server.call(&Call::EditHistory {
+        session: "other".into(),
+        before: None,
+    })?;
+    assert_eq!(other["entries"], json!([]));
+    Ok(())
+}
+
+#[test]
 fn edit_review_survives_restart_and_never_replaces_a_changed_file() -> Result<()> {
     use rexy_protocol::EditState;
     let root = tempfile::tempdir()?;

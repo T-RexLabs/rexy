@@ -41,6 +41,76 @@ pub(crate) fn pending_sessions(database: &Path) -> Result<Vec<String>, crate::Fa
     Ok(sessions.collect::<rusqlite::Result<_>>()?)
 }
 
+#[derive(serde::Serialize)]
+pub(crate) struct History {
+    entries: Vec<HistoryEntry>,
+    before: Option<i64>,
+}
+
+#[derive(serde::Serialize)]
+struct HistoryEntry {
+    edit: EditSummary,
+    source: Option<i64>,
+}
+
+// Keep the visibility rules of list(), including unattributed operator reversals.
+// Only the owner's recorded model turn can identify the originating request.
+pub(super) fn history(
+    database: &Path,
+    session: &str,
+    before: Option<i64>,
+) -> rusqlite::Result<History> {
+    const PAGE: u16 = 32;
+    let connection = read_ledger(database)?;
+    let mut statement = connection.prepare(
+        "SELECT e.id, e.path, e.digest, e.state, e.detail, e.action,
+            (SELECT m.sequence FROM actions a
+             JOIN model_turns t ON t.session_id = a.session_id AND t.input_sequence = a.turn_input_sequence
+             JOIN sessions s ON s.id = a.session_id AND s.owner = a.actor
+             JOIN events m ON m.session_id = s.id AND m.sequence = t.owner_source
+                 AND m.kind = 'message' AND m.actor = s.owner
+             WHERE a.id = e.action AND a.session_id = e.session
+                 AND a.operator_command IS NULL AND a.program_parent IS NULL)
+         FROM ledger.edits e
+         WHERE e.session = ?1 AND e.id < ?2 AND instr(e.action, ?3) != 1
+           AND (instr(e.action, ?4) != 1 OR e.state = 'applied')
+         ORDER BY e.id DESC LIMIT ?5",
+    )?;
+    let rows = statement.query_map(
+        params![
+            session,
+            before.unwrap_or(i64::MAX),
+            super::PROPOSAL_ACTION,
+            super::AUTO_PROPOSAL_ACTION,
+            PAGE + 1
+        ],
+        |row| {
+            Ok(HistoryEntry {
+                edit: summary(row)?,
+                source: row.get(6)?,
+            })
+        },
+    )?;
+    let mut entries = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    let before = if entries.len() > usize::from(PAGE) {
+        entries.truncate(usize::from(PAGE));
+        entries.last().map(|row| row.edit.id)
+    } else {
+        None
+    };
+    Ok(History { entries, before })
+}
+
+fn read_ledger(database: &Path) -> rusqlite::Result<Connection> {
+    let connection = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    connection.busy_timeout(Duration::from_secs(2))?;
+    connection.execute(
+        "ATTACH DATABASE ?1 AS ledger",
+        [path(database).to_string_lossy().as_ref()],
+    )?;
+    Ok(connection)
+}
+
 pub(super) fn task_list(
     database: &Path,
     session: &str,
@@ -49,12 +119,7 @@ pub(super) fn task_list(
 ) -> rusqlite::Result<TaskEdits> {
     const PAGE: u16 = 32;
 
-    let connection = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    connection.busy_timeout(Duration::from_secs(2))?;
-    connection.execute(
-        "ATTACH DATABASE ?1 AS ledger",
-        [path(database).to_string_lossy().as_ref()],
-    )?;
+    let connection = read_ledger(database)?;
     let mut statement = connection.prepare(
         "SELECT e.id, e.path, e.digest, e.state, e.detail, e.action
          FROM ledger.edits e

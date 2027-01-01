@@ -876,6 +876,14 @@ pub enum Call {
         /// Exclusive edit ID from the previous page.
         before: Option<i64>,
     },
+    /// Browse visible project edits without expanding every event poll.
+    #[serde(rename = "edit.history")]
+    EditHistory {
+        /// Owned conversation.
+        session: String,
+        /// Exclusive edit ID from the previous page, newest first.
+        before: Option<i64>,
+    },
     /// Read the exact diff stored for an edit.
     #[serde(rename = "edit.diff")]
     EditDiff {
