@@ -21,7 +21,9 @@ final class SearchLocation {
 
     var artefacts = false
     var artefactFilters = ArtefactFilters()
-    var selectedItem: String?
+    var selectedItem: String? {
+        didSet { if oldValue != selectedItem { cancelRestore() } }
+    }
     var query = ""
     var filters = ConversationFilters()
     var order = Order.recent
@@ -31,10 +33,26 @@ final class SearchLocation {
     private var lastArchive: Bool?
     @ObservationIgnored private var fieldSpan: DesktopSpan?
     @ObservationIgnored private var previewSpan: DesktopSpan?
+    @ObservationIgnored private var restoreSpan: DesktopSpan?
 
-    func beginOpening() {
+    func beginOpening(inProject: Bool = false) {
         fieldSpan = DesktopTelemetry.begin(.searchField)
-        previewSpan = DesktopTelemetry.begin(.firstPreview)
+        if artefacts && !inProject {
+            if selectedItem != nil { restoreSpan = DesktopTelemetry.begin(.restoreArtefact) }
+        } else {
+            previewSpan = DesktopTelemetry.begin(.firstPreview)
+        }
+    }
+
+    func restoredArtefact(_ id: String) {
+        guard id == selectedItem, let span = restoreSpan else { return }
+        restoreSpan = nil
+        DispatchQueue.main.async { span.end([.cancelled: 0]) }
+    }
+
+    func cancelRestore() {
+        restoreSpan?.end([.cancelled: 1])
+        restoreSpan = nil
     }
 
     func fieldFocused() {
@@ -48,6 +66,7 @@ final class SearchLocation {
     }
 
     func finishVisit() {
+        cancelRestore()
         fieldSpan?.end([.cancelled: 1])
         previewSpan?.end([.cancelled: 1])
         fieldSpan = nil

@@ -36,6 +36,7 @@ enum DesktopOperation: String, Sendable {
     case savedSearch = "search.artefacts.saved"
     case linkedSearch = "search.artefacts.linked"
     case filterSearch = "search.artefacts.filter"
+    case restoreArtefact = "search.artefacts.restore"
     case switchArtefacts = "search.switch_artefacts"
     case switchConversations = "search.switch_conversations"
     case openArtefact = "library.open_artefact"

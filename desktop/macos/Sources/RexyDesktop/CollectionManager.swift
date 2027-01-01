@@ -73,6 +73,12 @@ final class LibraryLocation: ObservableObject {
         if let document, removed(document, documentBase) { back() }
     }
 
+    // Going directly to Search must not publish a transient catalogue.
+    var returnsToSearch: Bool {
+        guard searchReturn != nil, let document else { return false }
+        return trail.allSatisfy { $0 == (document, documentBase) }
+    }
+
     func back() {
         if let document {
             while let last = trail.last, last == (document, documentBase) { trail.removeLast() }

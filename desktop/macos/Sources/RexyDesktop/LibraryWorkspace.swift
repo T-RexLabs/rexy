@@ -23,6 +23,22 @@ final class LibraryPreparation {
     deinit { read.cancel() }
 }
 
+// Short reads finish before a native progress indicator can be useful.
+private struct LibraryLoading: View {
+    @State private var visible = false
+
+    var body: some View {
+        ZStack {
+            if visible { ProgressView("Opening Library…") }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task {
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            visible = true
+        }
+    }
+}
+
 struct LibraryWorkspace: View {
     @EnvironmentObject private var model: DesktopModel
     @ObservedObject var location: LibraryLocation
@@ -116,7 +132,7 @@ struct LibraryWorkspace: View {
             }
             .id(editing.id)
         } else if !loaded && loading {
-            ProgressView().frame(maxHeight: .infinity)
+            LibraryLoading()
         } else if location.page == .project {
             ProjectNotesView(requested: model.requestedNote, reply: model.noteReply)
                 .onDisappear {
@@ -127,7 +143,7 @@ struct LibraryWorkspace: View {
             detail(document)
                 .onAppear { location.finishOpening() }
         } else if location.document != nil {
-            if loading || discovering { ProgressView() }
+            if loading || discovering { LibraryLoading() }
             else { ContentUnavailableView("Item unavailable", systemImage: "doc.questionmark") }
         } else if location.page == .bases, location.base == nil {
             bases
@@ -309,11 +325,12 @@ struct LibraryWorkspace: View {
             if location.document != nil || location.page != .all {
                 Button {
                     editing = nil
-                    location.back()
-                    if location.document == nil, let origin = location.searchReturn {
+                    if location.returnsToSearch, let origin = location.searchReturn {
                         model.libraryLocation = origin.previous
                         model.showingLibrary = origin.wasOpen
                         model.showSearch()
+                    } else {
+                        location.back()
                     }
                 } label: { Image(systemName: "chevron.left") }.iconControl("Back")
             }
@@ -347,7 +364,10 @@ struct LibraryWorkspace: View {
                     Text(context.group.name).foregroundStyle(FlightDeck.muted).lineLimit(1)
                 }
             }
-            if loading || importing || (discovering && (location.adding || (location.page == .all && base == nil))) { ProgressView().controlSize(.small) }
+            if importing || (loaded && loading && (location.document == nil || document != nil)) ||
+                (discovering && (location.adding || (location.page == .all && base == nil && location.document == nil))) {
+                ProgressView().controlSize(.small)
+            }
             Spacer()
             if location.page == .all && location.document == nil {
                 Button("Knowledge bases") { location.visit(.bases) }

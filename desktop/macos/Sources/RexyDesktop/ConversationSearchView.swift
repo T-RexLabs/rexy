@@ -4,6 +4,7 @@ import SwiftUI
 struct ConversationSearch: View {
     @EnvironmentObject private var model: DesktopModel
     @Bindable var location: SearchLocation
+    let links: ArtefactSearch.Links
     let headerHeight: CGFloat
     let inset: CGFloat
     let open: (ConversationResult) -> Void
@@ -49,7 +50,7 @@ struct ConversationSearch: View {
                         .disabled(location.artefacts)
                 }
                 if location.artefacts {
-                    ArtefactSearch(location: location, matches: $matches)
+                    ArtefactSearch(location: location, matches: $matches, links: links)
                         .id(model.connectionKey)
                 }
             }
@@ -57,7 +58,12 @@ struct ConversationSearch: View {
         .background(FlightDeck.background)
         .foregroundStyle(FlightDeck.text)
         .buttonStyle(.plain)
-        .onChange(of: location.artefacts) { if !location.artefacts { parked = nil } }
+        .onChange(of: location.artefacts) {
+            if !location.artefacts {
+                parked = nil
+                links.clear()
+            }
+        }
         .onChange(of: model.connectionKey) { parked = nil }
         .onChange(of: location.query) {
             location.selection = nil

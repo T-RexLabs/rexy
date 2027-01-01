@@ -54,11 +54,41 @@ struct ArtefactHit: Identifiable, Sendable {
 }
 
 struct ArtefactSearch: View {
-    private struct Sources: Equatable {
+    struct Sources: Equatable {
+        let connection: String
         let revision: UUID
         let projects: [String: ProjectHistory]
         let recent: [URL]
     }
+
+    // Retain only complete link scans during a document visit. Saved items
+    // are always read again because an edit can replace or remove a copy.
+    final class Links {
+        private var entry: (sources: Sources, items: [LibraryItem])?
+
+        func clear() { entry = nil }
+
+        func items(for sources: Sources) -> [LibraryItem]? {
+            guard let entry, entry.sources == sources else {
+                clear()
+                return nil
+            }
+            return entry.items
+        }
+
+        func store(_ items: [LibraryItem], for sources: Sources) {
+            // Large histories remain searchable. Limit only what survives Back.
+            clear()
+            guard items.count <= 1024 else { return }
+            var remaining = 8 * 1024 * 1024
+            for item in items {
+                remaining -= item.text.utf8.count
+                if remaining < 0 { return }
+            }
+            entry = (sources, items)
+        }
+    }
+
     struct Request: Equatable {
         let connection: String
         let query: String
@@ -94,6 +124,7 @@ struct ArtefactSearch: View {
     @EnvironmentObject private var model: DesktopModel
     @Bindable var location: SearchLocation
     @Binding var matches: Matches?
+    let links: Links
     @State private var items = [LibraryItem]()
     @State private var origins = [String: LibraryOrigin]()
     @State private var snapshot: UUID?
@@ -101,7 +132,8 @@ struct ArtefactSearch: View {
     @State private var incomplete = false
 
     var body: some View {
-        let sources = Sources(revision: model.libraryRevision, projects: model.projects, recent: model.recent)
+        let sources = Sources(connection: model.connectionKey, revision: model.libraryRevision,
+                              projects: model.projects, recent: model.recent)
         let request = Request(connection: model.connectionKey, query: location.query,
                               filters: location.artefactFilters, snapshot: snapshot)
         let visible = matches?.visible(in: location, connection: model.connectionKey) ?? []
@@ -132,12 +164,15 @@ struct ArtefactSearch: View {
                 results(visible)
             }
         }
-        .onDisappear { matches = nil }
+        .onDisappear {
+            matches = nil
+            location.cancelRestore()
+        }
         .onChange(of: location.artefactFilters) {
             location.selectedItem = nil
             location.focusRequest = UUID()
         }
-        .task(id: sources) { await load(model.libraryOrigins()) }
+        .task(id: sources) { await load(model.libraryOrigins(), sources: sources) }
         .task(id: request) { await filter(request) }
     }
 
@@ -156,7 +191,11 @@ struct ArtefactSearch: View {
                 .frame(maxWidth: .infinity)
             }
             .measureScrolling(.searchScroll)
-            .onChange(of: selected) { if let selected { reader.scrollTo(selected) } }
+            .onChange(of: selected) {
+                guard let selected else { return }
+                reader.scrollTo(selected)
+                location.restoredArtefact(selected)
+            }
         }
     }
 
@@ -206,7 +245,7 @@ struct ArtefactSearch: View {
         matches = Matches(request: request, rows: result)
     }
 
-    private func load(_ chats: [LibraryOrigin]) async {
+    private func load(_ chats: [LibraryOrigin], sources: Sources) async {
         discovering = true
         incomplete = false
         matches = nil
@@ -227,8 +266,15 @@ struct ArtefactSearch: View {
                 incomplete = entries.incomplete
             }
         } catch { if !Task.isCancelled { incomplete = true } }
-        read?.end([.rows: saved.count, .cancelled: Task.isCancelled ? 1 : 0])
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled else { read?.end([.cancelled: 1]); return }
+        let cached = links.items(for: sources)
+        read?.end([.rows: saved.count, .cancelled: 0, .reused: cached == nil ? 0 : 1])
+        if let prior = cached {
+            items = LibraryCatalog(saved: saved, linked: prior).items
+            snapshot = UUID()
+            discovering = false
+            return
+        }
         items = saved
         snapshot = UUID()
         let linked = DesktopTelemetry.begin(.linkedSearch)
@@ -245,6 +291,7 @@ struct ArtefactSearch: View {
             items = LibraryCatalog(saved: saved, linked: result.items).items
             snapshot = UUID()
         }
+        if !result.incomplete { links.store(result.items, for: sources) }
         incomplete = incomplete || result.incomplete
         discovering = false
     }

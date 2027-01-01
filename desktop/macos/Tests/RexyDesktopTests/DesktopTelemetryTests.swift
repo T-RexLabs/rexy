@@ -139,6 +139,34 @@ final class DesktopTelemetryTests: XCTestCase {
         XCTAssertEqual(spans[2].duration, 900)
     }
 
+    @MainActor
+    func testSearchTracesOnlyCountTheRestoredSelection() async throws {
+        DesktopTelemetry.configure(TraceConfiguration(environment: [
+            TraceConfiguration.destinationVariable: "http://localhost:4318",
+            TraceConfiguration.enabledVariable: "true"
+        ]))
+        defer { DesktopTelemetry.stop() }
+        let location = SearchLocation()
+        location.artefacts = true
+        location.selectedItem = "selected"
+        location.beginOpening()
+        location.restoredArtefact("fallback")
+        location.selectedItem = "different"
+        location.restoredArtefact("different")
+        location.finishVisit()
+        location.selectedItem = "selected"
+        location.beginOpening()
+        location.restoredArtefact("selected")
+        location.finishVisit()
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        let spans = try XCTUnwrap(DesktopTelemetry.current?.pending)
+        XCTAssertFalse(spans.contains { $0.operation == .firstPreview })
+        let visits = spans.filter { $0.operation == .restoreArtefact }
+        XCTAssertEqual(visits.map { $0.counts[.cancelled] }, [1, 0])
+    }
+
     func testDestinations() {
         for invalid in ["http://example.test", "https://", "ftp://localhost", "https://x:65536",
                         "http://127.0.0.1.example.org", "https://u:p@example.test", "https://x/?key=secret",

@@ -136,6 +136,7 @@ struct WorkspaceWindow: View {
     @State private var chatWidth: CGFloat?
     @State private var archive = false
     @State private var sidebarReveal = UUID()
+    @State private var searchLinks = ArtefactSearch.Links()
     @State private var splitReader: UUID?
     @State private var focusAfterTerminalReview = false
     @State private var searchDestination: SearchSheet.Destination?
@@ -150,6 +151,7 @@ struct WorkspaceWindow: View {
             // Search temporarily replaces the full body. Keep a mounted chat at
             // its old width so returning does not reconstruct the transcript.
             // A document opened from Search can return to the same draft with Back.
+            let searchVisit = model.showingSearch || (model.showingLibrary && model.libraryLocation.searchReturn != nil)
             let fromSearch = model.showingLibrary && model.libraryLocation.searchReturn?.wasOpen == false
             let keepTranscript = (!model.showingLibrary || fromSearch) && (keepReader || (browsing && model.layout != .workspace))
             let columns = WorkspaceColumns(width: proxy.size.width, showsSidebar: showsSidebar || (keepTranscript && model.sidebarVisible),
@@ -165,7 +167,7 @@ struct WorkspaceWindow: View {
                     // The page consumes the remainder of the window. Its rows
                     // and filters do not participate in split width negotiation.
                     GeometryReader { area in
-                        ConversationSearch(location: model.conversationSearch, headerHeight: headerHeight,
+                        ConversationSearch(location: model.conversationSearch, links: searchLinks, headerHeight: headerHeight,
                                            inset: showsSidebar ? 0 : windowInset) { result in
                             archive = model.projects[result.id.url.path]?.archived.contains(result.id.id) == true
                             model.openSearchResult(result)
@@ -205,6 +207,9 @@ struct WorkspaceWindow: View {
                                        headerInset: model.layout == .workspace ? windowInset : 0)
                         .frame(maxWidth: .infinity)
                 }
+            }
+            .onChange(of: searchVisit) { _, active in
+                if !active { searchLinks.clear() }
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
             .overlay(alignment: .topLeading) {
@@ -344,7 +349,7 @@ struct WorkspaceWindow: View {
         model.requestedNote = nil
         model.noteReply = nil
         defer { model.libraryFocus = nil }
-        guard !model.busy, !model.editingWebNote, model.layout != .workspace else { return }
+        guard !model.showingSearch, !model.busy, !model.editingWebNote, model.layout != .workspace else { return }
         if model.libraryFocus?.restore() != true { model.composerRequest = UUID() }
     }
 

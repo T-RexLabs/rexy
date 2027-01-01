@@ -148,6 +148,11 @@ This measures presentation of the document view. Large images or diagrams
 can finish rendering later. The initial store read starts during the transition,
 so `library.load` alone excludes part of that work.
 
+For Back, compare `search.open`, `search.field_focus` and
+`search.artefacts.restore`. Restoration ends at the main queue callback after
+the previous item matches and the list requests a scroll to it. Exclude
+cancelled restores. A fallback row does not count as a restored selection.
+
 Compare `search.artefacts.saved` and `search.artefacts.linked` separately.
 The latter includes all eligible chat reads. `search.artefacts.filter` covers
 one in-memory query, including the return to the main actor. Check cancellation
@@ -202,6 +207,49 @@ from the first switch through the final document visit. The longest observed
 delay fell from 94.6 to 77.0 ms. Delays remain possible. No conversation
 preview or message search started behind the artefact list. These results
 do not establish a frame rate or a limit for other machines and datasets.
+
+### Returning from a Library item
+
+A direct Back now skips the intermediate Library catalogue and leaves focus
+with Search. Opening a linked item still checks the original conversation.
+Back always reads saved items again. `rexy.reused = 1` on
+`search.artefacts.saved` means Search could reuse the completed linked scan.
+It must match the connection, Library revision, project histories and recent
+folders. An interrupted or incomplete scan starts over. Reuse is limited to
+1,024 linked items and 8 MiB of linked text. Switching to Conversations or
+leaving the Search visit clears the retained scan.
+
+To reproduce the invalidation check, select the second result with Control-N.
+Press Return, go Back, then press Return again. Verify the same document ID.
+Change the Library revision before the next Back and confirm a fresh
+`search.artefacts.linked` span. Add a saved note during a visit and confirm
+it is searchable on return. Exit Search, reopen it and verify a new scan.
+
+On this Mac, alternate five fresh debug launches of d2c66fc and the
+candidate. Use the same 37-chat fixture and 1400 × 840 window as above.
+The baseline includes the restoration probe at the same boundaries.
+Repeat any interrupted run that loses the active window. Compare medians
+within this run because absolute times varied between batches.
+
+| Duration in ms | d2c66fc | Candidate |
+| --- | ---: | ---: |
+| Back to Search callback | 75.8 | 42.7 |
+| Back to field focus | 85.0 | 54.5 |
+| Back to selected result | 115.7 | 91.7 |
+| Open linked item | 92.8 | 82.7 |
+| Open saved item | 81.5 | 73.9 |
+| Switch to Artefacts | 31.5 | 29.5 |
+| Switch to Conversations | 33.8 | 25.2 |
+| Cold Search callback | 87.9 | 71.8 |
+| Cold field focus | 92.5 | 94.9 |
+| First preview | 140.4 | 122.9 |
+
+There were 14 main-thread delay samples above 32 ms on each build from the
+first scope switch through the final document visit. The maximum fell from
+79.0 to 47.1 ms. The foreground probe samples at 50 ms intervals and can
+miss shorter interruptions. The candidate skipped the repeat linked scan on
+all five returns. No preview reads or message searches started behind the
+artefact list.
 
 ## Data limits and release decision
 

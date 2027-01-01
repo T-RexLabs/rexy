@@ -60,6 +60,53 @@ final class ArtefactSearchTests: XCTestCase {
         XCTAssertTrue(model.libraryLocation.searchReturn?.previous === original)
         XCTAssertEqual(model.conversationSearch.selectedItem, item.id)
         XCTAssertEqual(original.filters.query, "earlier")
+
+        let location = model.libraryLocation
+        XCTAssertTrue(location.returnsToSearch)
+        location.follow(.note("Child"))
+        XCTAssertFalse(location.returnsToSearch)
+        location.back()
+        XCTAssertEqual(location.document, item.id)
+        XCTAssertTrue(location.returnsToSearch)
+        location.open(.all)
+        XCTAssertFalse(location.returnsToSearch)
+    }
+
+    @MainActor
+    func testLinkReuseIsLimitedToOneVisitWithUnchangedSources() throws {
+        let project = URL(fileURLWithPath: "/sample")
+        let revision = UUID()
+        let sources = ArtefactSearch.Sources(connection: "offline", revision: revision,
+                                             projects: [:], recent: [project])
+        let links = ArtefactSearch.Links()
+        let chat = SidebarChat(url: project, id: "one", connection: "offline")
+        let item = LibraryOrigin(chat: chat, project: "Fieldwork", title: "Survey")
+            .item(1, .document, "Original", "Linked text")
+        links.store([item], for: sources)
+        let reused = try XCTUnwrap(links.items(for: sources))
+        var copy = item
+        copy.saved = Date()
+        copy.text = "Edited in Library"
+        XCTAssertEqual(LibraryCatalog(saved: [copy], linked: reused).items.map(\.text), [copy.text])
+        links.clear()
+        XCTAssertNil(links.items(for: sources))
+        links.store(Array(repeating: item, count: 1025), for: sources)
+        XCTAssertNil(links.items(for: sources))
+        var large = item
+        large.text = String(repeating: "x", count: 1024 * 1024)
+        links.store(Array(repeating: large, count: 9), for: sources)
+        XCTAssertNil(links.items(for: sources))
+
+        for changed in [
+            ArtefactSearch.Sources(connection: "other", revision: revision, projects: [:], recent: [project]),
+            .init(connection: "offline", revision: UUID(), projects: [:], recent: [project]),
+            .init(connection: "offline", revision: revision, projects: [:], recent: []),
+            .init(connection: "offline", revision: revision, projects: [project.path: ProjectHistory()], recent: [project])
+        ] {
+            links.store([item], for: sources)
+            XCTAssertNil(links.items(for: changed))
+            XCTAssertNil(links.items(for: sources))
+        }
     }
 
     @MainActor
