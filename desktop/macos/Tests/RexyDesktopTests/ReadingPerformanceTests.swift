@@ -129,7 +129,44 @@ final class ReadingPerformanceTests: XCTestCase {
     }
 
     @MainActor
+    func testOpeningAtTopDefersTheTailUntilPositioned() async throws {
+        _ = NSApplication.shared
+        let text = (0..<12).map { "Paragraph \($0)" }.joined(separator: "\n\n")
+        let fonts = FlightDeck.TypeScale.Conversation(size: 14)
+        let doc = ReplyDocument(text: text, fonts: fonts, project: nil)
+        let location = ReadingLocation(1, block: 0)
+        location.preparedThrough = doc.blocks.count
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = DesktopModel(historyDefaults: defaults)
+        let page = ScrollView {
+            ReplyBlocks(document: doc, fonts: fonts, model: model, sequence: 1,
+                        allowReview: false, reading: true, reader: location, restoreBlock: 0, readerWidth: 540)
+                .equatable()
+        }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 500),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.contentView = NSHostingView(rootView: page)
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        try await Task.sleep(for: .milliseconds(150))
+        let first = try XCTUnwrap(doc.readerHeight(0..<4, width: 540))
+        XCTAssertNil(doc.readerHeight(8..<12, width: 540))
+        location.positioned = true
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(first, doc.readerHeight(0..<4, width: 540))
+        XCTAssertNotNil(doc.readerHeight(8..<12, width: 540))
+    }
+
+    @MainActor
     func testPreparedPassagesEnableSelectionAtRestWithoutRebuildingContent() async throws {
+        try await checkPassageSelection(target: 0)
+        try await checkPassageSelection(target: 1)
+    }
+
+    @MainActor
+    private func checkPassageSelection(target: Int) async throws {
         _ = NSApplication.shared
         final class Selection {
             var preview: Bool?
@@ -153,11 +190,11 @@ final class ReadingPerformanceTests: XCTestCase {
         let next = Selection()
         let page = ScrollView {
             VStack(spacing: 0) {
-                ReaderPassage(range: 1..<2, target: 0, location: location, document: doc, width: 540) {
+                ReaderPassage(range: 1..<2, target: target, location: location, document: doc, width: 540) {
                     Probe(state: first)
                 }
                 Color.clear.frame(height: 1240)
-                ReaderPassage(range: 2..<3, target: 0, location: location, document: doc, width: 540) {
+                ReaderPassage(range: 2..<3, target: target, location: location, document: doc, width: 540) {
                     Probe(state: next)
                 }
             }
@@ -188,6 +225,21 @@ final class ReadingPerformanceTests: XCTestCase {
         XCTAssertEqual(first.preview, true)
         XCTAssertEqual(next.preview, false)
         XCTAssertEqual(next.appearances, 1)
+        XCTAssertEqual(scroll.documentView?.frame.height, height)
+
+        // Reversing the gesture must restore the original target without
+        // allocating a second copy or disabling the current selection early.
+        location.scrolling = true
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(first.preview, true)
+        XCTAssertEqual(next.preview, false)
+        location.scrolling = false
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(first.preview, false)
+        XCTAssertEqual(next.preview, true)
+        XCTAssertEqual(first.appearances, 1)
         XCTAssertEqual(scroll.documentView?.frame.height, height)
     }
 

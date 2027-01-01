@@ -310,7 +310,12 @@ struct ReplyBlocks: View, Equatable {
 
     var body: some View {
         if let reader {
-            let ranges = document.passages(startingAt: restoreBlock)
+            // Opening at the top only needs the first scroll target. Reserve
+            // the tail until positioning completes. Deep jumps need all IDs.
+            let passages = document.passages(startingAt: restoreBlock)
+            let openingAtTop = (restoreBlock ?? 0) == 0 && !reader.positioned
+            let ranges = openingAtTop ? passages.prefix(1) : passages[...]
+            let remaining = document.blocks.count - (ranges.last?.upperBound ?? 0)
             VStack(alignment: .leading, spacing: fonts.size) {
                 ForEach(ranges, id: \.lowerBound) { range in
                     ReaderPassage(range: range, target: restoreBlock ?? 0, location: reader,
@@ -333,6 +338,7 @@ struct ReplyBlocks: View, Equatable {
                 }
             }
             .scrollTargetLayout()
+            .padding(.bottom, CGFloat(remaining) * ReadingLocation.estimatedBlockHeight)
         } else if reading {
             VStack(alignment: .leading, spacing: fonts.size) {
                 ForEach(document.blocks.indices, id: \.self) { i in

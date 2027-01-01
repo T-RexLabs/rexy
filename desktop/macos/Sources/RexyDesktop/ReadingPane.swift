@@ -6,6 +6,7 @@ import SwiftUI
 @MainActor
 @Observable
 final class ReadingLocation {
+    static let estimatedBlockHeight: CGFloat = 92
     let sequence: Int64
     @ObservationIgnored var block: Int?
     #if DEBUG
@@ -327,37 +328,38 @@ struct ReaderPassage<Content: View>: View {
     @ViewBuilder let content: () -> Content
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var visited = false
-    @State private var selectable = false
-    @State private var visible = false
+    @State private var selectable: Bool?
 
     var body: some View {
         let requested = range.contains(target)
         // Keep a bounded set of prepared passages around the opening
         // position. Rebuilding tables during the first gesture is expensive.
-        let nearby = abs(range.lowerBound - target) < 48
+        let nearby = abs(range.lowerBound - target) < 32
         let keep = visited || requested || voiceOver ||
             (nearby && location.positioned && range.lowerBound < location.preparedThrough)
         let cached = keep ? nil : document.readerHeight(range, width: width)
         // Never rely on an estimate above a requested destination. A change
         // in height there would displace the heading during a gesture.
         if keep || (cached == nil && (range.lowerBound < target || range.lowerBound < location.preparedThrough)) {
-            // Avoid adding and removing native selection views mid-gesture.
-            // Only passages at either end need to observe the scroll phase.
-            let deferSelection = (visible || selectable) && location.scrolling
+            // The initial target is selectable before its geometry arrives.
+            // Once it leaves the viewport, treat it like every other passage.
+            let active = selectable ?? requested
+            let moving = location.scrolling
             content()
-                .environment(\.readerPreview, !selectable && !requested && !voiceOver)
-                .onGeometryChange(for: Bool.self) { proxy in
+                .environment(\.readerPreview, !active && !voiceOver)
+                .onGeometryChange(for: Bool?.self) { proxy in
+                    // Freeze selection while moving. The nil transition
+                    // forces a fresh visibility check when motion ends.
+                    guard !moving else { return nil }
                     let frame = proxy.frame(in: .scrollView)
                     let height = proxy.bounds(of: .scrollView)?.height ?? 0
                     return frame.maxY > 0 && frame.minY < height
-                } action: { inView in
-                    visible = inView
+                } action: { value in
+                    guard let inView = value else { return }
+                    if active != inView { selectable = inView }
                     // A later jump can move the preparation window. Keep
                     // visited tables, images and diagrams in their state.
                     if inView { visited = true }
-                }
-                .onChange(of: deferSelection ? nil : visible) { _, value in
-                    if let value { selectable = value }
                 }
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
                     guard size.height > 0, size.width > 0 else { return }
@@ -370,7 +372,7 @@ struct ReaderPassage<Content: View>: View {
                 }
         } else {
             let positioned = location.positioned
-            Color.clear.frame(height: cached ?? CGFloat(range.count) * 92)
+            Color.clear.frame(height: cached ?? CGFloat(range.count) * ReadingLocation.estimatedBlockHeight)
                 .onGeometryChange(for: Bool.self) { proxy in
                     guard positioned else { return false }
                     let frame = proxy.frame(in: .scrollView)
