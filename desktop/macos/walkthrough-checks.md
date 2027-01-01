@@ -227,6 +227,17 @@ For the native scroll check, run `REXY_LIBRARY_BENCHMARK=1 swift test --package-
 | 230 | Review old independent copies. Change the period, clear selection, cancel deletion and check the files. Try an external edit or a new membership after preview. Delete only a disposable copy and reopen. |
 | 231 | Interrupt editing and recover the text. Compare a conflicting revision. Attempt bulk deletion while unsaved changes exist. Verify the check happens before any file or membership changes. |
 
+### Rich responses
+
+| Story | Check |
+| --- | --- |
+| 232 | Ask both providers for a single choice. Switch options and add to a nonempty message. Check the draft and event count. Repeat with multiple choices across chat and Reading view. |
+| 233 | Expand details containing a sample link. Check that the body stays inert. Compare red and green diff lines with the copy and confirm that no proposal appears. |
+| 234 | Plot Monday 12, Tuesday 20 and Wednesday 16 as an area chart. Compare Data, Source, the accessibility values and the exported PNG. Repeat with a JSON fence. Confirm it starts on Source and can switch to Chart. Sort numbers, save a table, then check its Markdown. Repeat in a 970-point window. |
+| 235 | Compare a labelled DOT edge, D2 flow and PlantUML reply arrow with their source. Expand and export a diagram. Try an include directive, styling and an unfinished fence. Compare simple mathematical notation with an unsupported command. |
+| 236 | Start the gallery on a missing image. Advance to a valid image, open audio and check that playback starts only on request. Check a zero-duration asset and switch projects. Check web images without loading them. |
+| 237 | Reuse a heading from the reader. Check duplicate titles, a full composer and an existing draft. Reopen a reply with a malformed choice and a proposed action and verify that nothing runs. |
+
 ## Record the result
 
 For each ID record **independent**, **needed help**, **blocked**, **partial** or **untested**. Record the expectation, first action, visible outcome, recovery and any data loss or unexpected effect. An assisted retry cannot replace the first attempt.

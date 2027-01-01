@@ -269,15 +269,25 @@ Desktop stores its own setup choices under `~/Library/Application Support/RexyDe
 
 ## Explore replies and linked pages
 
-Use the arrow above the composer to return to the latest message. For Markdown task lists, check off items and choose **Copy checklist** before leaving the view. Checks belong to that view and do not send a message or modify the original answer.
+Use the arrow above the composer to return to the latest message. Open the menu beside a heading to copy, save or add that section to the composer. The section includes the original Markdown up to the next heading. Use the context menu on a sorted table to copy or save the displayed order.
 
-Use Mermaid for general diagrams. A `dot` or `graphviz` fence can also display a simple edge list such as `digraph { Build -> Test -> Release }`. Unsupported attributes and layouts remain code. A `chart` fence accepts a line or bar series with unique labels, up to 96 values. Select a value to inspect it. For example, use the following data in a chart fence.
+In chat or Reading view, check off tasks and choose **Copy checklist** to keep your progress. Selections stay local while the conversation is open. An optional question can offer 2 to 8 distinct answers. Choose one, or several if the question permits it, and select **Add to message**. Review the text alongside your draft before you send it.
 
-```chart
-{"type":"bar","title":"Builds","data":[{"label":"Monday","value":2},{"label":"Tuesday","value":5}]}
+```choice
+{"question":"Which view should we use next?","options":["Weekly","Monthly"],"multiple":false}
 ```
 
-Open a standalone link such as `[Overview](docs/overview.pdf)` to preview a project file. PDFs show one page at a time. Images open as thumbnails. Local MP4, M4V and MOV files have playback controls. Supported Office and iWork files use Quick Look. Website links open in the browser when you choose them.
+Expand supporting notes to see the evidence. A `details` fence uses the first line as the title and the remaining lines as plain text. A `diff` fence illustrates a change. It cannot modify files.
+
+Use Mermaid for general diagrams. Rexy also renders simple DOT edge lists, D2 flows such as `Build -> Test: check` and PlantUML sequence messages between `@startuml` and `@enduml`. Inspect the source, enlarge the diagram or export a PDF. Use `$$E = mc^2$$` or a `math` or `latex` fence for simple equations with subscripts, powers and common symbols. Unsupported syntax stays available as source.
+
+A `chart` fence accepts a single bar, line, area or point series with up to 96 unique labels. Select a value, switch to **Data** to sort the numbers or inspect **Source**. Export saves the chart as a PNG. If an answer uses a `json` fence for the same data, the source stays visible until you choose **Chart**.
+
+```chart
+{"type":"area","title":"Builds","data":[{"label":"Monday","value":2},{"label":"Tuesday","value":5}]}
+```
+
+Put each project link such as `[Overview](docs/overview.pdf)` on its own line. Adjacent images form a gallery. Choose **Preview** to open a local file. PDFs show one page at a time. Local movies and audio have playback controls. Supported Office and iWork files use Quick Look. Website links open in the browser when you choose them.
 
 In a knowledge base, use **Graph** on a page to see its parent, subpages, links and backlinks. Select a neighbour to explore its connections, use Back to retrace your steps or choose **Open page**. Use **Preview** during an edit to check the formatting. Return to **Edit** to continue at your selection.
 

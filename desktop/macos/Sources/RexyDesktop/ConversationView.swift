@@ -424,31 +424,12 @@ struct ConversationView: View {
                receipt.reply == "\(chat.reference)/\(event.sequence)" {
                 OpenFiledPage(receipt: receipt).id(receipt.id)
             }
-            HStack(spacing: FlightDeck.Spacing.row) {
-                Button { copyText(event) } label: { Image(systemName: "square.on.square") }
-                    .disabled(event.text?.isEmpty != false)
-                    .buttonStyle(ControlStyle())
-                    .accessibilityLabel("Copy response")
-                    .help("Copy response. Right-click for Copy Context.")
-                if event.text?.isEmpty == false {
-                    Button { model.saveReply(event.sequence) } label: { Image(systemName: "bookmark") }
-                        .iconControl("Save reply to Library")
-                    ReadingButton(sequence: event.sequence)
-                }
-                if !event.replyMetrics.isEmpty {
-                    ViewThatFits(in: .horizontal) {
-                        Text(verbatim: event.replyMetrics.joined(separator: "  ·  ")).fixedSize()
-                        Text(verbatim: event.replyMetrics.joined(separator: " · ")).fixedSize(horizontal: false, vertical: true)
-                    }
-                    .font(FlightDeck.TypeScale.caption.monospacedDigit())
-                    .help("Output tokens, elapsed time for the turn and output tokens per second during generation. Only available measurements are shown.")
-                }
-                if latest, let request = model.latestDiscussion {
-                    Button { model.review.preparing = request } label: {
-                        Label("Prepare changes…", systemImage: "arrow.triangle.branch")
-                    }
-                    .help(model.review.enabled ? "Prepare changes from this answer…" : "Review the request before switching this chat to Ask before editing")
-                    .disabled(model.busy || model.disconnected || model.generating || model.paused)
+            let metrics = event.replyMetrics.joined(separator: "  ·  ")
+            ViewThatFits(in: .horizontal) {
+                replyActions(event, latest: latest, metrics: metrics).fixedSize()
+                VStack(alignment: .leading, spacing: 4) {
+                    replyActions(event, latest: latest, metrics: "")
+                    if !metrics.isEmpty { replyMeasurements(metrics) }
                 }
             }
             .buttonStyle(.plain)
@@ -456,6 +437,36 @@ struct ConversationView: View {
             .foregroundStyle(FlightDeck.muted)
         }
         .contextMenu { copyMessage(event) }
+    }
+
+    private func replyMeasurements(_ metrics: String) -> some View {
+        Text(verbatim: metrics)
+            .font(FlightDeck.TypeScale.caption.monospacedDigit())
+            .fixedSize(horizontal: false, vertical: true)
+            .help("Output tokens, elapsed time for the turn and output tokens per second during generation. Only available measurements are shown.")
+    }
+
+    private func replyActions(_ event: Event, latest: Bool, metrics: String) -> some View {
+        HStack(spacing: FlightDeck.Spacing.row) {
+            Button { copyText(event) } label: { Image(systemName: "square.on.square") }
+                .disabled(event.text?.isEmpty != false)
+                .buttonStyle(ControlStyle())
+                .accessibilityLabel("Copy response")
+                .help("Copy response. Right-click for Copy Context.")
+            if event.text?.isEmpty == false {
+                Button { model.saveReply(event.sequence) } label: { Image(systemName: "bookmark") }
+                    .iconControl("Save reply to Library")
+                ReadingButton(sequence: event.sequence)
+            }
+            if !metrics.isEmpty { replyMeasurements(metrics) }
+            if latest, let request = model.latestDiscussion {
+                Button { model.review.preparing = request } label: {
+                    Label("Prepare changes…", systemImage: "arrow.triangle.branch")
+                }
+                .help(model.review.enabled ? "Prepare changes from this answer…" : "Review the request before switching this chat to Ask before editing")
+                .disabled(model.busy || model.disconnected || model.generating || model.paused)
+            }
+        }
     }
 
     private func copyText(_ event: Event) {

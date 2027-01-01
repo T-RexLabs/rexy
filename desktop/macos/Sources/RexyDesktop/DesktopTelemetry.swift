@@ -61,6 +61,7 @@ enum DesktopOperation: String, Sendable {
     case media = "reply.preview"
     case pdfPage = "reply.pdf_page"
     case mediaLoad = "reply.load_media"
+    case replyReuse = "reply.reuse"
     case chart = "reply.chart"
     case diagram = "reply.diagram"
     case stall = "ui.main_thread_delay"

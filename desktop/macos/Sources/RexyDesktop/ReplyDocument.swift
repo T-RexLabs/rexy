@@ -29,11 +29,17 @@ final class ReplyDocument {
         case list([TranscriptProse.ListItem])
         case table([[String]])
         case image(String, URL)
+        case gallery([ReplyResource])
         case code(String, String)
         case plainCode(String)
         case diagram(String)
         case dot(String, String)
+        case converted(String, String, String)
+        case equation(ReplyEquation)
+        case choice(ReplyChoice)
+        case detail(ReplyDetail)
         case plot(ReplySeries, String)
+        case chartSource(ReplySeries, String)
         case checklist([ReplyChecklist.Entry])
         case resource(ReplyResource)
         case action(DesktopAction)
@@ -69,6 +75,36 @@ final class ReplyDocument {
     private(set) var formatted = [String: AttributedString]()
     let project: URL?
 
+    /// Collapse only adjacent images. Grouping during parsing preserves the
+    /// block IDs used by the outline, reader and section links.
+    private func appendPhoto(_ item: ReplyResource, remote: Bool) {
+        switch blocks.last {
+        case .image(let alt, let url):
+            blocks[blocks.count - 1] = .gallery([ReplyResource(title: alt, url: url), item])
+        case .resource(let previous) where previous.kind == .photo:
+            blocks[blocks.count - 1] = .gallery([previous, item])
+        case .gallery(var items) where items.count < 12:
+            items.append(item)
+            blocks[blocks.count - 1] = .gallery(items)
+        default:
+            blocks.append(remote ? .image(item.title, item.url) : .resource(item))
+        }
+    }
+
+    private func appendResources(_ part: String, prepare: (String) -> Void) -> Bool {
+        guard part.utf8.count <= 32_768, part.hasPrefix("[") || part.hasPrefix("![") else { return false }
+        let lines = part.split(whereSeparator: \.isNewline)
+        guard (1...32).contains(lines.count) else { return false }
+        let resources = lines.compactMap { ReplyResource.parse($0.trimmingCharacters(in: .whitespaces), project: project) }
+        guard resources.count == lines.count else { return false }
+        prepare(part)
+        for item in resources {
+            if item.kind == .photo { appendPhoto(item, remote: false) }
+            else { blocks.append(.resource(item)) }
+        }
+        return true
+    }
+
     init(text: String, fonts: FlightDeck.TypeScale.Conversation, project: URL?, streaming: Bool = false, pageLinks: Bool = false) {
         self.project = project
         longReply = !streaming && text.utf8.count >= 900
@@ -97,12 +133,14 @@ final class ReplyDocument {
                                 let title = formatted[part].map { String($0.characters) } ?? part
                                 headings.append(Heading(id: blocks.count, title: title, level: level, label: title))
                                 blocks.append(.heading(part))
+                            } else if !streaming, part.hasPrefix("$$"), part.hasSuffix("$$"), part.count > 4,
+                                      let formula = ReplyEquation(String(part.dropFirst(2).dropLast(2)), size: fonts.size) {
+                                blocks.append(.equation(formula))
                             } else if !streaming && !pageLinks, let entries = ReplyChecklist.Entry.parse(part) {
                                 for entry in entries { prepare(entry.label) }
                                 blocks.append(.checklist(entries))
-                            } else if !streaming && !pageLinks, let resource = ReplyResource.parse(part, project: project) {
-                                prepare(part)
-                                blocks.append(.resource(resource))
+                            } else if !streaming && !pageLinks && appendResources(part, prepare: prepare) {
+                                continue
                             } else if let items = TranscriptProse.list(part) {
                                 for item in items { prepare(item.text) }
                                 blocks.append(.list(items))
@@ -115,7 +153,8 @@ final class ReplyDocument {
                         for row in rows { for cell in row { prepare(cell) } }
                         blocks.append(.table(rows))
                     case .image(let alt, let url):
-                        blocks.append(.image(alt, url))
+                        if streaming || pageLinks { blocks.append(.image(alt, url)) }
+                        else { appendPhoto(ReplyResource(title: alt, url: url), remote: true) }
                     }
                 }
             } else if let end = section.firstIndex(where: \.isNewline) {
@@ -127,11 +166,24 @@ final class ReplyDocument {
                     blocks.append(.diagram(source))
                 } else if closed, tag == "dot" || tag == "graphviz", let graph = DotEdges.drawing(source) {
                     blocks.append(.dot(source, graph))
+                } else if closed, !streaming, tag == "math" || tag == "latex",
+                          let formula = ReplyEquation(source, size: fonts.size) {
+                    blocks.append(.equation(formula))
+                } else if closed, let graph = AlternateDiagram.drawing(tag, source) {
+                    blocks.append(.converted(tag, source, graph))
+                } else if closed, !streaming, !pageLinks, tag == "choice", let choice = ReplyChoice.parse(source) {
+                    blocks.append(.choice(choice))
+                } else if closed, !streaming, tag == "details", let detail = ReplyDetail(source) {
+                    blocks.append(.detail(detail))
                 } else if tag == "chart", closed, let series = ReplySeries.parse(source) {
                     blocks.append(.plot(series, source))
+                } else if tag == "json", closed, !streaming, !pageLinks, let series = ReplySeries.parse(source) {
+                    // A provider can return the chart payload as a JSON example.
+                    // Keep the source visible until the reader chooses Chart.
+                    blocks.append(.chartSource(series, source))
                 } else if streaming {
                     if language != "rexy" { blocks.append(.plainCode(source)) }
-                } else if language == "rexy", let action = DesktopAction(source) {
+                } else if closed, !pageLinks, language == "rexy", let action = DesktopAction(source) {
                     blocks.append(.action(action))
                 } else {
                     blocks.append(.code(language, source))
@@ -197,11 +249,24 @@ final class ReplyCache {
         entries.totalCostLimit = 1_048_576
     }
 
-    func reset() { entries.removeAllObjects() }
+    private var selections = [ReplyAnchor: ReplySelection]()
+
+    func selection(at anchor: ReplyAnchor) -> ReplySelection {
+        if let state = selections[anchor] { return state }
+        let state = ReplySelection()
+        selections[anchor] = state
+        return state
+    }
+
+    func reset() {
+        selections.removeAll()
+        entries.removeAllObjects()
+    }
 
     func document(_ text: String, fonts: FlightDeck.TypeScale.Conversation, project: URL?) -> ReplyDocument {
         if self.project != project || size != fonts.size {
-            reset()
+            if self.project != project { selections.removeAll() }
+            entries.removeAllObjects()
             self.project = project
             size = fonts.size
         }

@@ -74,13 +74,17 @@ actor MermaidPreview {
 struct ReplyDiagram: View {
     let source: String
     var graph: String?
-    private var language: String { graph == nil ? "Mermaid" : "DOT" }
+    var format: String?
+    private var language: String {
+        if let format { return format == "d2" ? "D2" : "PlantUML" }
+        return graph == nil ? "Mermaid" : "DOT"
+    }
     @State private var showSource = false
     @State private var expanded = false
     #if canImport(MermaidRender)
     @State private var preview: MermaidPreview.Drawing?
     @State private var failed = false
-    private var title: String { preview?.title ?? "Mermaid" }
+    private var title: String { graph != nil ? language : preview?.title ?? language }
     private var ready: Bool { preview != nil }
     #else
     private var chart: Flowchart? { Flowchart(graph ?? source) }
@@ -88,6 +92,12 @@ struct ReplyDiagram: View {
     private var ready: Bool { chart != nil }
     private var failed: Bool { !ready }
     #endif
+
+    @ViewBuilder private var export: some View {
+        #if canImport(MermaidRender)
+        if let preview { VisualExport(type: .pdf) { preview.pdf } }
+        #endif
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -108,6 +118,7 @@ struct ReplyDiagram: View {
                 }
                 CopyCodeButton(source: source)
                 if ready {
+                    export
                     Button { expanded = true } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
                         .iconControl("Expand diagram", size: .compact)
                 }
@@ -160,6 +171,7 @@ struct ReplyDiagram: View {
                     Text(title).font(FlightDeck.TypeScale.heading)
                     Spacer()
                     CopyCodeButton(source: source)
+                    export
                     Button("Done") { expanded = false }.keyboardShortcut(.cancelAction)
                 }
                 #if canImport(MermaidRender)

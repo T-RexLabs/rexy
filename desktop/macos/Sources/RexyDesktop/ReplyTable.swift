@@ -4,6 +4,15 @@ struct ReplySort {
     private(set) var column: Int?
     private(set) var descending = false
 
+    func markdown(_ rows: [[String]]) -> String {
+        guard let header = rows.first else { return "" }
+        func line(_ values: [String]) -> String {
+            "| " + values.map { $0.replacingOccurrences(of: "|", with: "\\|") }.joined(separator: " | ") + " |"
+        }
+        let rule = line(Array(repeating: "---", count: header.count))
+        return ([line(header), rule] + order(rows).map { line(rows[$0]) }).joined(separator: "\n")
+    }
+
     mutating func cycle(_ index: Int) {
         if column != index { column = index; descending = false }
         else if !descending { descending = true }
@@ -36,6 +45,7 @@ struct ReplyTable<Cell: View>: View {
     let rows: [[String]]
     let bodySize: CGFloat
     let cell: (String) -> Cell
+    var save: ((String) -> Void)? = nil
     @State private var sort = ReplySort()
 
     var body: some View {
@@ -53,6 +63,11 @@ struct ReplyTable<Cell: View>: View {
         .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
         .clipShape(RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
         .overlay(RoundedRectangle(cornerRadius: FlightDeck.Radius.row).strokeBorder(FlightDeck.rule))
+        .contextMenu {
+            Button("Copy table as Markdown") { _ = CopyCodeButton.copy(sort.markdown(rows)) }
+            if let save { Button("Save table to Library…") { save(sort.markdown(rows)) } }
+            if sort.column != nil { Button("Original order") { sort = ReplySort() } }
+        }
     }
 
     private var grid: some View {

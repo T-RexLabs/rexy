@@ -10,12 +10,13 @@ struct ReplyResource {
     let title: String
     let url: URL
 
-    enum Kind { case movie, photo, pdf, document, website }
+    enum Kind { case movie, audio, photo, pdf, document, website }
 
     var kind: Kind {
         guard url.scheme == "rexy-file" else { return .website }
         switch url.pathExtension.lowercased() {
         case "mov", "mp4", "m4v": return .movie
+        case "m4a", "aac", "mp3", "wav", "flac", "aiff": return .audio
         case "png", "jpg", "jpeg", "heic", "gif", "webp": return .photo
         case "pdf": return .pdf
         case "docx", "xlsx", "pptx", "pages", "key", "numbers": return .document
@@ -26,6 +27,7 @@ struct ReplyResource {
     var symbol: String {
         switch kind {
         case .movie: "film"
+        case .audio: "waveform"
         case .photo: "photo"
         case .pdf, .document: "doc"
         case .website: "globe"
@@ -48,6 +50,33 @@ struct ReplyResource {
               WorkspaceReference.isAvailable(file),
               file.pathExtension.lowercased() == url.pathExtension.lowercased() else { return nil }
         return file
+    }
+}
+
+/// Switching slides never fetches a remote image or opens a local file.
+struct ReplyGallery: View {
+    let items: [ReplyResource]
+    let project: URL?
+    @State private var index = 0
+
+    var body: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                Label("Images", systemImage: "photo.on.rectangle")
+                Spacer()
+                Button { index -= 1 } label: { Image(systemName: "chevron.left") }
+                    .iconControl("Previous image", size: .compact).disabled(index == 0)
+                Text("\(index + 1) / \(items.count)").monospacedDigit()
+                Button { index += 1 } label: { Image(systemName: "chevron.right") }
+                    .iconControl("Next image", size: .compact).disabled(index + 1 == items.count)
+            }.font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
+            let item = items[index]
+            if item.url.scheme == "rexy-file" {
+                ReplyPreview(item: item, project: project).id(index)
+            } else {
+                ReplyImage(url: item.url, alt: item.title).id(index)
+            }
+        }
     }
 }
 
@@ -96,21 +125,43 @@ struct ReplyPreview: View {
                 Group {
                     switch item.kind {
                     case .pdf: PDFPagePreview(file: file)
-                    case .movie, .photo: ProjectMedia(file: file, movie: item.kind == .movie)
+                    case .movie, .audio, .photo: ProjectMedia(file: file, kind: item.kind)
                     case .document: ProjectPreview(file: file)
                     case .website: EmptyView()
                     }
                 }
-                .frame(maxWidth: .infinity).frame(height: 320)
+                .frame(maxWidth: .infinity)
+                .frame(height: item.kind == .photo ? nil : item.kind == .audio ? 54 : 320)
+                .frame(maxHeight: 320)
+                .padding(.bottom, item.kind == .photo ? 10 : 0)
             }
         }
         .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
     }
 }
 
+private struct AudioControls: NSViewRepresentable {
+    let player: AVPlayer
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.controlsStyle = .inline
+        view.showsFullScreenToggleButton = false
+        view.player = player
+        return view
+    }
+
+    func updateNSView(_ view: AVPlayerView, context: Context) {}
+
+    static func dismantleNSView(_ view: AVPlayerView, coordinator: ()) {
+        view.player?.pause()
+        view.player = nil
+    }
+}
+
 private struct ProjectMedia: View {
     let file: URL
-    let movie: Bool
+    let kind: ReplyResource.Kind
     @State private var image: CGImage?
     @State private var player: AVPlayer?
     @State private var failed = false
@@ -118,10 +169,14 @@ private struct ProjectMedia: View {
     var body: some View {
         Group {
             if let player {
-                VideoPlayer(player: player).onDisappear { player.pause() }
+                if kind == .audio {
+                    AudioControls(player: player).padding(.horizontal, 10)
+                } else {
+                    VideoPlayer(player: player).onDisappear { player.pause() }
+                }
             } else if let image {
                 Image(image, scale: 2, label: Text(verbatim: file.lastPathComponent))
-                    .resizable().scaledToFit()
+                    .resizable().scaledToFit().frame(maxWidth: CGFloat(image.width), maxHeight: CGFloat(image.height))
             } else if failed {
                 Text("Preview unavailable.").foregroundStyle(FlightDeck.muted)
             } else {
@@ -132,14 +187,15 @@ private struct ProjectMedia: View {
             guard image == nil, player == nil else { return }
             let span = DesktopTelemetry.begin(.mediaLoad)
             defer { span?.end([.cancelled: Task.isCancelled || failed ? 1 : 0]) }
-            if movie {
+            if kind == .movie || kind == .audio {
                 let asset = AVURLAsset(url: file, options: [
                     AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue
                 ])
-                let playable = try? await asset.load(.isPlayable)
+                let playable = try? await asset.load(.isPlayable, .duration)
                 guard !Task.isCancelled else { return }
-                if playable == true { player = AVPlayer(playerItem: AVPlayerItem(asset: asset)) }
-                else { failed = true }
+                guard let (canPlay, duration) = playable, canPlay, duration.seconds.isFinite,
+                      duration.seconds > 0 else { failed = true; return }
+                player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
             } else {
                 let result = await ReplyImage.localThumbnail(file)
                 guard !Task.isCancelled else { return }

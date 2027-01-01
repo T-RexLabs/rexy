@@ -381,20 +381,34 @@ struct ReplyBlocks: View, Equatable {
     }
 
     @ViewBuilder
+    private func saveVisual(_ language: String, _ source: String, name: String, index: Int) -> some View {
+        if !library && sequence > 0 {
+            Button("Save to Library…") {
+                model.saveReply(sequence, kind: .document, part: index, name: name,
+                                source: "```" + language + "\n" + source + "```")
+            }
+        }
+    }
+
+    @ViewBuilder
     private func block(_ i: Int) -> some View {
         switch document.blocks[i] {
         case .heading(let value):
-            paragraph(value)
-                .accessibilityAddTraits(.isHeader)
-                .contextMenu {
-                    if !library && sequence > 0 {
-                        Button("Save section to Library…") {
-                            if let index = document.headings.firstIndex(where: { $0.id == i }) {
-                                model.saveReply(sequence, kind: .section, part: index)
-                            }
-                        }
+            HStack(alignment: .top, spacing: 6) {
+                paragraph(value).accessibilityAddTraits(.isHeader)
+                if !library, sequence > 0, let index = document.headings.firstIndex(where: { $0.id == i }) {
+                    Spacer(minLength: 0)
+                    Menu {
+                        Button("Copy section") { model.reuseSection(sequence, index: index, copy: true) }
+                        Button("Add section to message") { model.reuseSection(sequence, index: index, copy: false) }
+                        Button("Save section to Library…") { model.saveReply(sequence, kind: .section, part: index) }
+                    } label: {
+                        Image(systemName: "ellipsis").frame(width: 24, height: 20).contentShape(Rectangle())
                     }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().tint(FlightDeck.muted)
+                    .accessibilityLabel("Section actions for \(document.headings[index].label)").help("Section actions")
                 }
+            }
                 .overlay(alignment: .leading) {
                     if selectedHeading == i {
                         Capsule().fill(FlightDeck.accent).frame(width: 3).offset(x: -9)
@@ -402,16 +416,44 @@ struct ReplyBlocks: View, Equatable {
                 }
                 .padding(.top, i == 0 ? 0 : fonts.size)
         case .paragraph(let value): paragraph(value)
-        case .table(let rows): ReplyTable(rows: rows, bodySize: fonts.size) { paragraph($0) }
+        case .table(let rows):
+            ReplyTable(rows: rows, bodySize: fonts.size, cell: { paragraph($0) },
+                       save: library || sequence <= 0 ? nil : { text in
+                           model.saveReply(sequence, kind: .document, part: i, name: "Table", source: text)
+                       })
         case .image(let alt, let url):
             if library { Label(alt.isEmpty ? "External image" : alt, systemImage: "photo") }
             else { ReplyImage(url: url, alt: alt).id(url) }
+        case .gallery(let items):
+            if library { Text("Images · \(items.count)") }
+            else { ReplyGallery(items: items, project: document.project).id(items.map(\.url)) }
         case .dot(let source, let graph):
             ReplyDiagram(source: source, graph: graph).id(source).font(fonts.code)
+                .contextMenu { saveVisual("dot", source, name: "DOT diagram", index: i) }
+        case .converted(let tag, let source, let graph):
+            ReplyDiagram(source: source, graph: graph, format: tag).id(source).font(fonts.code)
+                .contextMenu { saveVisual(tag, source, name: tag.uppercased() + " diagram", index: i) }
+        case .equation(let equation):
+            EquationView(equation: equation, size: fonts.size)
+        case .choice(let choice):
+            if library {
+                Text(verbatim: ([choice.question] + choice.options).joined(separator: "\n"))
+            } else {
+                let anchor = ReplyAnchor(message: sequence, block: i)
+                ReplyQuestion(choice: choice, model: model, state: model.replyCache.selection(at: anchor))
+            }
+        case .detail(let detail):
+            ReplyDisclosure(detail: detail).id(detail.text)
         case .plot(let series, let source):
             ReplyPlot(series: series, source: source).id(source)
+                .contextMenu { saveVisual("chart", source, name: series.title, index: i) }
+        case .chartSource(let series, let source):
+            ReplyPlot(series: series, source: source, showSource: true).id(source)
+                .contextMenu { saveVisual("json", source, name: series.title, index: i) }
         case .checklist(let entries):
-            ReplyChecklist(entries: entries, formatted: document.formatted).id(entries.map(\.label))
+            let anchor = ReplyAnchor(message: sequence, block: i)
+            ReplyChecklist(entries: entries, formatted: document.formatted,
+                           shared: library ? nil : model.replyCache.selection(at: anchor)).id(entries.map(\.label))
         case .resource(let resource):
             ReplyPreview(item: resource, project: document.project).id(resource.url)
         case .diagram(let source):
@@ -580,7 +622,19 @@ struct FencedCode: View {
 
     // Keep the original line indices for the highlighter. Limit the size
     // of each selectable text layout when a reply contains an entire file.
-    static func rendered(_ lines: ArraySlice<String>, syntax: Syntax?) -> AttributedString {
+    static func rendered(_ lines: ArraySlice<String>, syntax: Syntax?, diff: Bool = false) -> AttributedString {
+        if diff {
+            var result = AttributedString()
+            for index in lines.indices {
+                let line = lines[index]
+                var part = AttributedString((index == lines.startIndex ? "" : "\n") + line)
+                if line.hasPrefix("+") { part.foregroundColor = FlightDeck.success }
+                else if line.hasPrefix("-") { part.foregroundColor = FlightDeck.error }
+                else if line.hasPrefix("@@") { part.foregroundColor = FlightDeck.inlineCode }
+                result.append(part)
+            }
+            return result
+        }
         guard let syntax else { return AttributedString(lines.joined(separator: "\n")) }
         var result = AttributedString()
         for index in lines.indices {
@@ -594,10 +648,11 @@ struct FencedCode: View {
         let ext = ["javascript": "js", "typescript": "ts", "python": "py",
                    "rust": "rs", "shell": "sh"][language] ?? language
         let lines = Self.displayLines(source)
+        let diff = ext == "diff" || ext == "patch"
         VStack(alignment: .leading, spacing: 4) {
             if showsHeader {
                 HStack {
-                    Text(Syntax.languages[ext] ?? language).lineLimit(1)
+                    Text(diff ? "Diff · Preview only" : Syntax.languages[ext] ?? language).lineLimit(1)
                     Spacer()
                     CopyCodeButton(source: source)
                 }
@@ -605,7 +660,7 @@ struct FencedCode: View {
                 Divider()
             }
             ForEach(Array(stride(from: 0, to: lines.count, by: Self.linesPerPart)), id: \.self) { start in
-                Text(Self.rendered(lines[start...].prefix(Self.linesPerPart), syntax: syntax))
+                Text(Self.rendered(lines[start...].prefix(Self.linesPerPart), syntax: syntax, diff: diff))
                     .lineSpacing(4)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
@@ -615,6 +670,7 @@ struct FencedCode: View {
         .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
         .task(id: [ext, source]) {
             syntax = nil
+            guard !diff else { return }
             let parsed = await Syntax.parse(source, extension: ext, binary: CodeLine.helper)
             if !Task.isCancelled { syntax = parsed }
         }
