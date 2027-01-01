@@ -158,7 +158,9 @@ extension DesktopModel {
         }
     }
 
-    func commitImport(_ snapshots: [FileSnapshot], for chat: SidebarChat) throws {
+    func commitImport(_ snapshots: [FileSnapshot], for chat: SidebarChat, parent: DesktopSpan? = nil) throws {
+        let span = DesktopTelemetry.begin(.attachmentCommit, parent: parent)
+        defer { span?.finish(failed: true, rows: snapshots.count) }
         guard !busy, activeChat == chat else { throw ClientError("Return to the original chat and choose the files again.") }
         guard !snapshots.isEmpty, !snapshots.contains(where: \.emptyText) else { throw ClientError("Choose text to attach.") }
         let all = includingFiles(snapshots)
@@ -167,6 +169,7 @@ extension DesktopModel {
         _ = try Prompt(message(with: all), images: images)
         annotations = all
         revealConversation()
+        span?.finish(rows: snapshots.count)
     }
 
     func pasteImage() {

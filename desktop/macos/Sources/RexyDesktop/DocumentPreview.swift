@@ -41,7 +41,7 @@ struct DocumentPreview: View {
             guard textMode, snapshot == nil else { return }
             failed = false
             let span = DesktopTelemetry.begin(.documentText)
-            defer { span?.end([.cancelled: Task.isCancelled || failed ? 1 : 0]) }
+            defer { span?.finish(failed: failed) }
             guard item.resolve(project: project, current: model.hasProject ? model.root : nil) == file else { failed = true; return }
             let result = await Task.detached(priority: .userInitiated) { [file] in
                 try? FileSnapshot.read(file, imagesAllowed: false, combineOffice: false)

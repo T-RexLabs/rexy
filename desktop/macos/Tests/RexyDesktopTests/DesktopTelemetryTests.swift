@@ -167,6 +167,73 @@ final class DesktopTelemetryTests: XCTestCase {
         XCTAssertEqual(visits.map { $0.counts[.cancelled] }, [1, 0])
     }
 
+    func testProbeAggregatesShortDelaysAndResetsBetweenWindows() throws {
+        var probe = SchedulingWindow(start: 0)
+        XCTAssertNil(probe.add(delay: 16_000_000, now: 66_000_000))
+        XCTAssertNil(probe.add(delay: 23_101_900, now: 139_101_900))
+        let first = try XCTUnwrap(probe.add(delay: 1, now: 5_000_001_000))
+        XCTAssertEqual(first.duration, 5_000_001_000)
+        XCTAssertEqual(first.counts, [.samples: 3, .delayed: 1, .maxDelay: 23_101])
+        let second = try XCTUnwrap(probe.add(delay: 0, now: 10_000_001_000))
+        XCTAssertEqual(second.counts, [.samples: 1, .delayed: 0, .maxDelay: 0])
+    }
+
+    @MainActor
+    func testBufferDropsAreReportedOnceWithoutExpandingTheBatch() throws {
+        DesktopTelemetry.configure(TraceConfiguration(environment: [
+            TraceConfiguration.destinationVariable: "http://localhost:4318",
+            TraceConfiguration.enabledVariable: "true"
+        ]))
+        defer { DesktopTelemetry.stop() }
+        let telemetry = try XCTUnwrap(DesktopTelemetry.current)
+        for _ in 0..<137 { DesktopTelemetry.begin(.render)?.end() }
+        let first = telemetry.takeBatch()
+        XCTAssertEqual(first.count, 128)
+        XCTAssertEqual(first.compactMap { $0.counts[.dropped] }, [9])
+        DesktopTelemetry.begin(.render)?.end()
+        XCTAssertNil(telemetry.takeBatch().first?.counts[.dropped])
+    }
+
+    @MainActor
+    func testInterruptedContextOpenCannotEndDismissalOrLeakIntoNextVisit() throws {
+        DesktopTelemetry.configure(TraceConfiguration(environment: [
+            TraceConfiguration.destinationVariable: "http://localhost:4318",
+            TraceConfiguration.enabledVariable: "true"
+        ]))
+        defer { DesktopTelemetry.stop() }
+        let model = DesktopModel()
+        model.pickingLibrary = true
+        model.pickingLibrary = false
+        model.contextPresented(true)
+        model.contextPresented(false)
+        model.pickingLibrary = true
+        model.contextPresented(true)
+        let visits = try XCTUnwrap(DesktopTelemetry.current?.pending)
+        XCTAssertEqual(visits.map(\.operation), [.contextOpen, .contextClose, .contextOpen])
+        XCTAssertEqual(visits.map { $0.counts[.cancelled] }, [1, 0, 0])
+    }
+
+    @MainActor
+    func testFailedAttachmentBelongsToSelectionWithoutRecordingItsContents() throws {
+        DesktopTelemetry.configure(TraceConfiguration(environment: [
+            TraceConfiguration.destinationVariable: "http://localhost:4318",
+            TraceConfiguration.enabledVariable: "true"
+        ]))
+        defer { DesktopTelemetry.stop() }
+        let model = DesktopModel()
+        let root = try XCTUnwrap(DesktopTelemetry.begin(.selectionPrepare))
+        let chat = SidebarChat(url: URL(fileURLWithPath: "/private-canary"), id: "private-canary", connection: "test")
+        XCTAssertThrowsError(try model.commitImport([], for: chat, parent: root))
+        root.finish(cancelled: false, failed: true)
+        root.finish(cancelled: true)
+        let batch = try XCTUnwrap(DesktopTelemetry.current?.pending)
+        XCTAssertEqual(batch.map(\.operation), [.attachmentCommit, .selectionPrepare])
+        XCTAssertEqual(batch.first?.parent, batch.last?.id)
+        XCTAssertEqual(batch.first?.trace, batch.last?.trace)
+        XCTAssertTrue(batch.allSatisfy { $0.counts[.failed] == 1 && $0.counts[.cancelled] == 0 })
+        XCTAssertFalse(String(decoding: try TraceExporter.payload(batch), as: UTF8.self).contains("private-canary"))
+    }
+
     func testDestinations() {
         for invalid in ["http://example.test", "https://", "ftp://localhost", "https://x:65536",
                         "http://127.0.0.1.example.org", "https://u:p@example.test", "https://x/?key=secret",

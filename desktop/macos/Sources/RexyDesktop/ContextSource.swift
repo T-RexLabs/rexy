@@ -109,7 +109,7 @@ struct ContextUnavailable: LocalizedError {
 extension DesktopModel {
     func addContext(_ copies: [ContextCopy], to chat: SidebarChat, workspace original: Workspace?) async throws {
         let span = DesktopTelemetry.begin(.contextAdd)
-        defer { span?.end() }
+        defer { span?.finish(failed: true) }
         guard activeChat == chat, original === workspace else { throw ClientError("Return to the original conversation.") }
         let project = hasProject ? root : nil
         let reader = project == nil ? nil : original?.projectNotes(in: chat.id)
@@ -124,6 +124,7 @@ extension DesktopModel {
         guard original === workspace, project == (hasProject ? root : nil), !editingWebNote else {
             throw ClientError("Reopen the picker and check the destination.")
         }
-        try commitImport(copies.map(\.file), for: chat)
+        try commitImport(copies.map(\.file), for: chat, parent: span)
+        span?.finish(rows: copies.count)
     }
 }

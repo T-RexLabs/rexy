@@ -296,6 +296,7 @@ struct WorkspaceWindow: View {
         }
         .sheet(isPresented: $model.pickingLibrary, onDismiss: finishLibrary) {
             ContextPicker().environmentObject(model)
+                .onAppear { model.contextPresented(true) }
         }
         .onChange(of: model.showingLibrary) {
             if !model.showingLibrary {
@@ -351,6 +352,7 @@ struct WorkspaceWindow: View {
     }
 
     private func finishLibrary() {
+        model.contextPresented(false)
         model.requestedNote = nil
         model.noteReply = nil
         defer { model.libraryFocus = nil }

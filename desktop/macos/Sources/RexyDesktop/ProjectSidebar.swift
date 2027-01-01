@@ -51,6 +51,8 @@ extension DesktopModel {
 
     func recordHistory() {
         guard historyRecovery == nil, let root, let sessionID else { return }
+        let span = DesktopTelemetry.begin(.sidebarUpdate)
+        defer { span?.finish(rows: sessions.count) }
         let key = root.path
         var item = projects[key] ?? ProjectHistory()
         if item.connectionKey != connectionKey {

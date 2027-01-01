@@ -379,6 +379,8 @@ struct TextPreview: View {
     }
 
     private func load() async {
+            let read = DesktopTelemetry.begin(.fileLoad)
+            defer { read?.finish(failed: true) }
             resumePosition = tabID.flatMap { model.tabs.filePosition(in: $0) }
             selection = nil
             missingLine = nil
@@ -403,7 +405,10 @@ struct TextPreview: View {
                 source = text
                 lines = content
                 loading = false
+                read?.finish(rows: content.count)
+                let highlight = DesktopTelemetry.begin(.highlight)
                 let parsed = await Syntax.parse(text, extension: file.pathExtension.lowercased(), binary: CodeLine.helper)
+                highlight?.finish(rows: content.count)
                 if !Task.isCancelled { syntax = parsed }
             } catch {
                 if !Task.isCancelled { problem = error.localizedDescription }

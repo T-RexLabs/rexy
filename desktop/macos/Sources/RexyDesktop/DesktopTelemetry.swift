@@ -73,11 +73,40 @@ enum DesktopOperation: String, Sendable {
     case tableCompare = "reply.table.compare"
     case chart = "reply.chart"
     case diagram = "reply.diagram"
+    case chatPrepare = "chat.prepare"
+    case chatActivate = "chat.activate"
+    case chatSwitch = "chat.switch"
+    case sidebarUpdate = "sidebar.update_history"
+    case receive = "chat.apply_events"
+    case chatRefresh = "chat.refresh_sessions"
+    case switchTab = "workspace.select_tab"
+    case fileLoad = "workspace.read_file"
+    case highlight = "workspace.highlight"
+    case libraryCatalog = "library.catalog_wait"
+    case libraryOrigins = "library.origins"
+    case libraryIndex = "library.build_index"
+    case libraryLinks = "library.discover_links"
+    case librarySave = "library.save_copy"
+    case contextOpen = "context.open"
+    case contextClose = "context.close"
+    case contextPreview = "context.preview"
+    case contextFilter = "context.filter"
+    case contextScan = "context.scan"
+    case selectionPrepare = "reply.prepare_selection"
+    case selectionEncode = "reply.encode_selection"
+    case attachmentImport = "attachments.import"
+    case attachmentRead = "attachments.read"
+    case attachmentCommit = "attachments.commit"
+    case responsiveness = "ui.responsiveness"
     case stall = "ui.main_thread_delay"
 }
 
 enum DesktopCount: String, Sendable {
     case blocks, headings, rows, cancelled, reused, failed, step
+    case samples, dropped
+    case gaps16 = "gaps_over_16ms"
+    case maxDelay = "max_delay_us"
+    case delayed = "delays_over_16ms"
     case displayTicks = "display_ticks"
     case longGaps = "gaps_over_33ms"
     case firstTick = "first_tick_us"
@@ -136,6 +165,14 @@ final class DesktopSpan {
     }
     #endif
 
+    /// An early exit is cancellation unless the caller observed an error.
+    /// No error descriptions or dynamic attributes cross this boundary.
+    func finish(cancelled: Bool = Task.isCancelled, failed: Bool = false, rows: Int? = nil) {
+        var counts: [DesktopCount: Int] = [.cancelled: cancelled ? 1 : 0, .failed: failed && !cancelled ? 1 : 0]
+        counts[.rows] = rows
+        end(counts)
+    }
+
     func end(_ counts: [DesktopCount: Int] = [:]) {
         guard let owner else { return }
         self.owner = nil
@@ -157,7 +194,8 @@ final class DesktopTelemetry {
         DispatchQueue.main.async { span.end() }
     }
 
-    static func begin(_ operation: DesktopOperation) -> DesktopSpan? {
+    static func begin(_ operation: DesktopOperation, parent: DesktopSpan? = nil) -> DesktopSpan? {
+        if let parent { return parent.child(operation) }
         guard let current else { return nil }
         return DesktopSpan(operation, owner: current)
     }
@@ -172,6 +210,7 @@ final class DesktopTelemetry {
     private(set) var pending = [TraceRecord]()
     private var flush: Task<Void, Never>?
     private var probe: Task<Void, Never>?
+    private var dropped = 0
     private var gesture: ScrollMeasurement?
 
     func scrolling(_ operation: DesktopOperation, active: Bool) {
@@ -214,30 +253,48 @@ final class DesktopTelemetry {
             return
         }
         probe = Task { [weak self] in
+            var window = SchedulingWindow()
             let interval: UInt64 = 50_000_000
             while !Task.isCancelled {
                 let due = DispatchTime.now().uptimeNanoseconds + interval
                 do { try await Task.sleep(nanoseconds: interval) } catch { return }
                 let now = DispatchTime.now().uptimeNanoseconds
+                guard !Task.isCancelled, let self else { return }
+                let delay = now > due ? now - due : 0
+                if let sample = window.add(delay: delay, now: now) {
+                    record(sample)
+                }
                 if now > due + 32_000_000 {
-                    self?.record(.init(operation: .stall, duration: now - due))
+                    record(.init(operation: .stall, duration: now - due))
                 }
             }
         }
     }
 
+    // Report buffer pressure on an existing record, without using another slot.
+    func takeBatch() -> [TraceRecord] {
+        guard !pending.isEmpty else { return [] }
+        if dropped > 0 {
+            pending[0].counts[.dropped] = dropped
+            dropped = 0
+        }
+        let batch = pending
+        pending.removeAll(keepingCapacity: true)
+        return batch
+    }
+
     // One bounded pending batch and one in flight. A slow or unreachable
     // collector must never block the UI or create an unbounded queue of tasks.
     fileprivate func record(_ record: TraceRecord) {
-        guard self === Self.current, pending.count < 128 else { return }
+        guard self === Self.current else { return }
+        guard pending.count < 128 else { dropped += 1; return }
         pending.append(record)
         guard flush == nil else { return }
         flush = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
                 guard let self, !Task.isCancelled else { return }
-                let batch = pending
-                pending.removeAll(keepingCapacity: true)
+                let batch = takeBatch()
                 let status = await exporter.send(batch)
                 guard !Task.isCancelled else { return }
                 if let status {

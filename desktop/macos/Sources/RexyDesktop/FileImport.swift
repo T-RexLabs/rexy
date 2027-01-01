@@ -112,18 +112,23 @@ extension DesktopModel {
             !Task.isCancelled && fileImport?.id == request.id && activeChat == request.chat && owner === tabs
         }
         guard current() else { return }
+        let span = DesktopTelemetry.begin(.attachmentImport)
+        var failed = false
+        defer { span?.finish(cancelled: !current(), failed: failed, rows: request.urls.count) }
         var budget = 8 * FileSnapshot.textLimit
         for item in owner.pendingFiles { budget -= item.snapshot?.storageBytes ?? 0 }
         var first: UUID?
         for url in request.urls {
             let item = PendingFile(url)
+            let read = span?.child(.attachmentRead)
             do {
                 let snapshot = try await request.read(url)
+                read?.finish(cancelled: !current())
                 guard current() else { return }
                 guard snapshot.storageBytes <= budget else { throw ClientError("Finish other files first, then retry.") }
                 if !snapshot.needsSelection {
                     do {
-                        try commitImport([snapshot], for: request.chat)
+                        try commitImport([snapshot], for: request.chat, parent: span)
                         continue
                     } catch {
                         // Text over the limit can be edited. Show the live shortfall instead of a stale error.
@@ -133,9 +138,11 @@ extension DesktopModel {
                 item.snapshot = snapshot
                 budget -= snapshot.storageBytes
             } catch {
+                read?.finish(cancelled: !current(), failed: true)
                 guard current() else { return }
                 item.issue = error.localizedDescription
             }
+            if item.issue != nil { failed = true }
             owner.pendingFiles.append(item)
             if first == nil { first = item.id }
         }

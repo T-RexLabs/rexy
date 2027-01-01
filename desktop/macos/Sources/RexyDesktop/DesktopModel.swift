@@ -269,7 +269,21 @@ final class DesktopModel: ObservableObject {
         get { showingLibrary ? discussion : nil }
         set { discussion = newValue }
     }
-    @Published var pickingLibrary = false
+    private var contextTransition: DesktopSpan?
+    @Published var pickingLibrary = false {
+        willSet {
+            guard newValue != pickingLibrary else { return }
+            contextTransition?.finish(cancelled: true)
+            contextTransition = DesktopTelemetry.begin(newValue ? .contextOpen : .contextClose)
+        }
+    }
+
+    func contextPresented(_ visible: Bool) {
+        guard visible == pickingLibrary else { return }
+        contextTransition?.finish(cancelled: false)
+        contextTransition = nil
+    }
+
     @Published var libraryEditing = false
     var libraryLocation = LibraryLocation()
     var requestedNote: ConnectedNote?
@@ -798,7 +812,7 @@ final class DesktopModel: ObservableObject {
                     let title = moving ? sessions.first(where: { $0.id == sessionID })?.title : nil
                     initial = try await prepare(server, offline: offline, selected: selected, session: requested,
                                                 history: history, connection: historySlot, movedTitle: title,
-                                                project: moving ? nil : url)
+                                                project: moving ? nil : url, parent: opening)
                     if moving, let choices = catalog?.choices, let incoming = initial.catalog?.choices,
                        incoming.current != choices.current || incoming.currentEffort != choices.currentEffort,
                        let entry = modelOptions.first(where: {
@@ -844,7 +858,7 @@ final class DesktopModel: ObservableObject {
                 if preserveChat {
                     replaceProvider(on: server, initial: initial)
                 } else {
-                    install(server, root: url, initial: initial, library: library)
+                    install(server, root: url, initial: initial, library: library, parent: opening)
                     if let removing, isChats(url) { unregisterProject(removing) }
                 }
                 if sameProject && requested == initial.session && setup?.selected.isEmpty == false {
@@ -925,7 +939,9 @@ final class DesktopModel: ObservableObject {
     private func prepare(_ server: Workspace, offline: Bool, selected: String? = nil,
                          session: String? = nil, history: ProjectHistory = ProjectHistory(),
                          connection: String? = nil, movedTitle: String? = nil,
-                         project: URL? = nil) async throws -> Initial {
+                         project: URL? = nil, parent: DesktopSpan? = nil) async throws -> Initial {
+        let span = DesktopTelemetry.begin(.chatPrepare, parent: parent)
+        defer { span?.finish(failed: true) }
         var id: String
         if let session {
             id = session
@@ -956,15 +972,18 @@ final class DesktopModel: ObservableObject {
                 throw ClientError("Rexy couldn’t confirm the requested model. Reconnect the provider.")
             }
         }
-        return Initial(session: id, sessions: try await server.sessions(), catalog: snapshot, access: access)
+        let sessions = try await server.sessions()
+        span?.finish(rows: sessions.count)
+        return Initial(session: id, sessions: sessions, catalog: snapshot, access: access)
     }
 
-    private func install(_ server: Workspace, root url: URL, initial: Initial, library: LibrarySwitch? = nil) {
+    private func install(_ server: Workspace, root url: URL, initial: Initial, library: LibrarySwitch? = nil,
+                         parent: DesktopSpan? = nil) {
         workspace = server
         root = url
         repository = nil
         recent = [url] + recent.filter { $0.path != url.path }
-        activate(initial, on: server, library: library)
+        activate(initial, on: server, library: library, parent: parent)
     }
 
     func browseProjectFiles() {
@@ -1166,6 +1185,7 @@ final class DesktopModel: ObservableObject {
             return
         }
         guard let workspace, !busy, id != sessionID else { return }
+        let switching = DesktopTelemetry.begin(.chatSwitch)
         // Keep the outgoing layout intact until both preparation and save finish.
         tabs.cancelLookup()
         tabs.appWindow.stop()
@@ -1175,20 +1195,27 @@ final class DesktopModel: ObservableObject {
             do {
                 let initial = try await prepare(workspace, offline: offline, session: id,
                                                 history: root.flatMap { projects[$0.path] } ?? ProjectHistory(),
-                                                connection: historyConnection, project: root)
+                                                connection: historyConnection, project: root, parent: switching)
                 stream?.cancel()
                 editor = nil
                 saveTabs()
                 keepDraft()
                 leaveChat()
                 // Keep the old pane intact if opening fails. Never reopen Library after a user exit.
-                activate(initial, on: workspace, library: library)
+                activate(initial, on: workspace, library: library, parent: switching)
                 if showReview { showEdits() }
-            } catch { self.error = error.localizedDescription }
+                switching?.finish()
+            } catch {
+                switching?.finish(failed: true)
+                self.error = error.localizedDescription
+            }
         }
     }
 
-    private func activate(_ initial: Initial, on server: Workspace?, library: LibrarySwitch? = nil) {
+    private func activate(_ initial: Initial, on server: Workspace?, library: LibrarySwitch? = nil,
+                          parent: DesktopSpan? = nil) {
+        let span = DesktopTelemetry.begin(.chatActivate, parent: parent)
+        defer { span?.finish(rows: initial.sessions.count) }
         waiting = []
         queueVersion = UUID()
         cancelModelRefresh()
@@ -1277,6 +1304,7 @@ final class DesktopModel: ObservableObject {
     private func observe(_ server: Workspace, session id: String) {
         stream = Task { [weak self] in
             let replay = DesktopTelemetry.begin(.replay)
+            defer { replay?.finish(failed: true) }
             var replaying = true
             var refreshSessions = false
             while !Task.isCancelled {
@@ -1306,7 +1334,10 @@ final class DesktopModel: ObservableObject {
                         if self?.paused != (page.paused == true) { self?.paused = page.paused == true }
                     }
                     if self?.transcript.cursor != page.through || self?.transcript.draft != page.draft {
+                        let update = page.events.isEmpty ? nil : (replaying || restoredHistory
+                            ? replay?.child(.receive) : DesktopTelemetry.begin(.receive))
                         self?.transcript.receive(page)
+                        update?.finish(rows: page.events.count)
                     }
                     #if DEBUG
                     DesktopTelemetry.current?.messages.receive(page, on: server, session: id)
@@ -1357,7 +1388,9 @@ final class DesktopModel: ObservableObject {
                             self.libraryGrants[chat] = nil
                         }
                         refreshSessions = false
+                        let refresh = DesktopTelemetry.begin(.chatRefresh)
                         let refreshed = try? await server.sessions()
+                        refresh?.finish(failed: refreshed == nil, rows: refreshed?.count)
                         if !Task.isCancelled, let refreshed { self?.sessions = refreshed }
                         if !Task.isCancelled, self?.offline == false {
                             let usage = try? await server.latestContext(id)

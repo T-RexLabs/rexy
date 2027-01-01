@@ -930,16 +930,22 @@ struct LibraryWorkspace: View {
 
     private func load() async {
         let span = DesktopTelemetry.begin(.library)
-        defer { span?.end([.cancelled: Task.isCancelled ? 1 : 0]) }
+        defer { span?.finish(cancelled: true) }
         loading = true
         incomplete = false
         defer { if !Task.isCancelled { loading = false } }
         do {
+            let catalogWait = span?.child(.libraryCatalog)
+            defer { catalogWait?.finish(failed: true) }
             let pending = location.takePreparation(connection: model.connectionKey, revision: model.libraryRevision)
             let preparation = try pending ?? LibraryPreparation(store: model.libraryStore(), revision: model.libraryRevision)
             let (catalog, entries) = try await preparation.value()
+            catalogWait?.finish(rows: entries.items.count)
             guard !Task.isCancelled else { return }
+            let originsRead = span?.child(.libraryOrigins)
+            defer { originsRead?.finish(failed: true) }
             let sources = try await model.libraryHistory().index()
+            originsRead?.finish(rows: sources.ordered.count)
             guard !Task.isCancelled else { return }
             // Resolve the target before publishing a catalog. Publishing a
             // saved-only catalog first lays out the wrong document state.
@@ -954,6 +960,7 @@ struct LibraryWorkspace: View {
                     linked = []
                 }
             }
+            let build = span?.child(.libraryIndex)
             let saved = entries.items.map { $0.resolvingProject(in: sources.lookup) }
             index = LibraryCatalog(saved: saved, linked: linked, groups: catalog, chats: Set(sources.lookup.keys))
             if let filter = location.filters.filter, index.scope(filter) == nil { location.selectBase(nil) }
@@ -962,6 +969,7 @@ struct LibraryWorkspace: View {
             loaded = true
             incomplete = entries.incomplete
             origins = sources.lookup.mapValues(\.chat)
+            build?.finish(rows: saved.count + linked.count)
             if location.searchReturn != nil, location.document != nil {
                 if document == nil { location.finishOpening(cancelled: true) }
             } else if (location.page == .all || location.adding) && !discovering {
@@ -970,7 +978,9 @@ struct LibraryWorkspace: View {
             if let chat = model.activeChat, !model.enabledCollections(in: chat).isEmpty || !model.connectedNotes(in: chat).isEmpty {
                 model.refreshKnowledge()
             }
+            span?.finish()
         } catch {
+            span?.finish(failed: true)
             guard !Task.isCancelled else { return }
             location.finishOpening(cancelled: true)
             failure = error.localizedDescription

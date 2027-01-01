@@ -198,7 +198,7 @@ struct ReplyDiagram: View {
         .task(id: source) {
             guard preview == nil, !failed else { return }
             let span = DesktopTelemetry.begin(.diagram)
-            defer { span?.end([.cancelled: Task.isCancelled ? 1 : 0]) }
+            defer { span?.finish(failed: failed) }
             let drawing = await MermaidPreview.shared.drawing(graph ?? source)
             guard !Task.isCancelled else { return }
             failed = drawing == nil

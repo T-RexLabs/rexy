@@ -105,6 +105,7 @@ struct SaveLibraryItem: View {
                     var copy = selected
                     copy.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
                     writing = true
+                    let span = DesktopTelemetry.begin(.librarySave)
                     Task {
                         defer { writing = false }
                         do {
@@ -119,8 +120,12 @@ struct SaveLibraryItem: View {
                             } else if !fromReply {
                                 saved(try store.save(copy, image: image))
                             }
+                            span?.finish()
                             dismiss()
-                        } catch { self.error = error.localizedDescription }
+                        } catch {
+                            span?.finish(failed: true)
+                            self.error = error.localizedDescription
+                        }
                     }
                 }
                 .keyboardShortcut(.defaultAction)

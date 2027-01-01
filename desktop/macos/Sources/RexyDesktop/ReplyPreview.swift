@@ -102,7 +102,7 @@ struct ReplyPreview: View {
                         let span = DesktopTelemetry.begin(.media)
                         file = item.resolve(project: project, current: model.hasProject ? model.root : nil)
                         failed = file == nil
-                        span?.end([.cancelled: failed ? 1 : 0])
+                        span?.finish(failed: failed)
                     }
                 } else {
                     model.follow(item.url)
@@ -198,7 +198,7 @@ private struct ProjectMedia: View {
         .task(id: file) {
             guard image == nil, player == nil else { return }
             let span = DesktopTelemetry.begin(.mediaLoad)
-            defer { span?.end([.cancelled: Task.isCancelled || failed ? 1 : 0]) }
+            defer { span?.finish(failed: failed) }
             if kind == .movie || kind == .audio {
                 let asset = AVURLAsset(url: file, options: [
                     AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue

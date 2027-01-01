@@ -391,7 +391,10 @@ struct ContextPicker: View {
         previewError = nil
         issue = nil
         guard let source else { return }
+        let span = DesktopTelemetry.begin(.contextPreview)
+        defer { span?.finish(cancelled: true) }
         if let staged = batch.first(where: { $0.id == source.id }) {
+            span?.end([.reused: 1])
             pathOnly = staged.file.fixed?.file != nil
             preview = staged
             return
@@ -412,9 +415,15 @@ struct ContextPicker: View {
                 guard let reader else { throw ClientError("Reconnect to access project notes.") }
                 copy = try await source.noteCopy(reader)
             }
-            if !Task.isCancelled && current?.id == source.id { preview = copy }
+            if !Task.isCancelled && current?.id == source.id {
+                preview = copy
+                span?.finish()
+            }
         } catch {
-            if !Task.isCancelled && current?.id == source.id { previewError = error.localizedDescription }
+            if !Task.isCancelled && current?.id == source.id {
+                previewError = error.localizedDescription
+                span?.finish(failed: true)
+            }
         }
     }
 
@@ -454,6 +463,7 @@ struct ContextPicker: View {
         guard scope == .all || scope == .library else { return }
         if !key.lookup.term.isEmpty { try? await Task.sleep(for: .milliseconds(90)) }
         guard !Task.isCancelled else { return }
+        let span = DesktopTelemetry.begin(.contextFilter)
         let rows = await Task.detached(priority: .userInitiated) { [saved, linked] in
             var items = LibraryCatalog.merged(saved: saved, linked: linked).filter { item in
                 (key.lookup.scope == .all || ((!key.savedOnly || item.saved != nil)
@@ -465,14 +475,19 @@ struct ContextPicker: View {
             }
             return items.map(ContextSource.library)
         }.value
-        if !Task.isCancelled && filtersKey == key { libraryRows = rows }
+        let current = !Task.isCancelled && filtersKey == key
+        if current { libraryRows = rows }
+        span?.finish(cancelled: !current, rows: rows.count)
     }
 
     private func scan() async {
         guard let project else { return }
+        let span = DesktopTelemetry.begin(.contextScan)
+        defer { span?.finish(failed: true) }
         do {
             index = nil
             let result = try await ContextSource.projectFiles(project)
+            span?.finish()
             try Task.checkCancellation()
             index = result
         } catch { if !Task.isCancelled { filesIssue = "Project files unavailable." } }

@@ -147,23 +147,33 @@ struct PreviewActions: View {
 
     private func prepare(_ origin: PreviewOrigin, save: Bool) {
         let chat = origin.source.chat
+        let span = DesktopTelemetry.begin(.selectionPrepare)
         working = true
         preparation = Task {
-            defer { working = false; preparation = nil }
+            defer {
+                working = false
+                preparation = nil
+                span?.finish(cancelled: true)
+            }
             do {
+                let encode = span?.child(.selectionEncode)
+                defer { encode?.finish(failed: true) }
                 let copy = try await Task.detached(priority: .userInitiated) { [selection, name] in
                     try selection.prepare(origin: origin, name: name)
                 }.value
+                encode?.finish()
                 guard !Task.isCancelled else { return }
                 guard model.activeChat == chat else { throw ClientError("Return to the original conversation.") }
                 if save {
                     saving = copy
                 } else {
-                    try model.commitImport([copy.attachment()], for: chat)
+                    try model.commitImport([copy.attachment()], for: chat, parent: span)
                     DesktopTelemetry.interaction(.replyReuse)
                     added()
                 }
+                span?.finish(cancelled: false)
             } catch {
+                span?.finish(failed: true)
                 if !Task.isCancelled { failure = error.localizedDescription }
             }
         }

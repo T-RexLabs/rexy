@@ -2,6 +2,29 @@ import SwiftUI
 
 #if DEBUG
 
+/// Pool the existing foreground probe samples. No extra timer or per-tick export.
+/// The interval is elapsed uptime, so delayed wakeups do not shorten the window.
+struct SchedulingWindow {
+    private var start: UInt64
+    private var samples = 0
+    private var delayed = 0
+    private var peak: UInt64 = 0
+
+    init(start: UInt64 = DispatchTime.now().uptimeNanoseconds) {
+        self.start = start
+    }
+
+    mutating func add(delay: UInt64, now: UInt64) -> TraceRecord? {
+        samples += 1
+        if delay > 16_000_000 { delayed += 1 }
+        peak = max(peak, delay)
+        guard now - start >= 5_000_000_000 else { return nil }
+        defer { self = SchedulingWindow(start: now) }
+        return TraceRecord(operation: .responsiveness, duration: now - start,
+                           counts: [.samples: samples, .delayed: delayed, .maxDelay: Int(peak / 1_000)])
+    }
+}
+
 /// Record the requested passage and the entire layout separately. Blocks
 /// can arrive out of order or reuse heights without creating their views.
 @MainActor
@@ -51,6 +74,7 @@ final class ScrollMeasurement: NSObject {
     private var link: CADisplayLink?
     private var previous = DispatchTime.now().uptimeNanoseconds
     private var ticks = 0
+    private var gaps16 = 0
     private var longGaps = 0
     private var firstTick = 0
     private var peak: UInt64 = 0
@@ -77,6 +101,7 @@ final class ScrollMeasurement: NSObject {
         let gap = now - previous
         previous = now
         peak = max(peak, gap)
+        if gap > 16_000_000 { gaps16 += 1 }
         if gap > 33_000_000 { longGaps += 1 }
     }
 
@@ -84,7 +109,7 @@ final class ScrollMeasurement: NSObject {
         link?.invalidate()
         link = nil
         sample()
-        span.end([.displayTicks: ticks, .firstTick: firstTick, .peakGap: Int(peak / 1_000), .longGaps: longGaps])
+        span.end([.displayTicks: ticks, .firstTick: firstTick, .peakGap: Int(peak / 1_000), .gaps16: gaps16, .longGaps: longGaps])
     }
 }
 #endif

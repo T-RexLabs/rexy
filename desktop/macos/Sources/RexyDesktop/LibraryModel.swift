@@ -63,8 +63,10 @@ extension DesktopModel {
     // Reuse Library eligibility and extraction. A change of query never restarts discovery.
     func discoverLinks(_ sources: [LibraryOrigin], publish: ([LibraryItem]) async -> Void) async
         -> (items: [LibraryItem], incomplete: Bool) {
+        let scan = DesktopTelemetry.begin(.libraryLinks)
         var items = [LibraryItem]()
         var incomplete = false
+        defer { scan?.finish(failed: incomplete, rows: items.count) }
         var published = 0
         var next = ContinuousClock.now
         for source in sources {

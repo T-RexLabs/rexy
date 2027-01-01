@@ -72,6 +72,26 @@ Use an isolated project for measurements. Repeat without capturing screenshots o
 
 The interaction spans for search open and close, workspace open, tab and reader close, project removal, jump to latest, chart appearance and terminal exit end on the next main queue callback. They measure scheduling delay. They cannot establish frame rate or when pixels arrived on screen. Compare them with nearby `ui.main_thread_delay` spans. A PDF page timing includes background rendering. The `reply.load_media` span measures image decoding or checking whether a movie can play. Office previews use Quick Look and report file resolution only.
 
+### Isolate work inside a transition
+
+Use a fresh process for each cold visit. Separate cancelled operations and failures from latency samples. A missing count means that the operation did not report it. Child spans can overlap. Do not add them to the parent duration.
+
+| Parent or entry point | Measurements | Interpretation |
+| --- | --- | --- |
+| `project.open`, `chat.switch` | `chat.prepare`, `chat.activate` | Server session and model preparation, then synchronous state installation. The same-project switch ends before asynchronous replay. Preparation and activation can also occur independently during recovery. |
+| `chat.replay` | `chat.apply_events`, `chat.refresh_sessions`, `sidebar.update_history` | Event application is a child during replay and independent for later pages with events. Refresh times the server session list request. Sidebar updates time the local merge. Empty polls produce no event application spans. |
+| Workspace | `workspace.select_tab`, `workspace.read_file`, `workspace.highlight` | Selection to next main queue callback, file read through symbol indexing, then syntax parsing. Row counts on the file spans are line counts. |
+| `library.load` | `library.catalog_wait`, `library.origins`, `library.build_index` | Remaining wait for saved content, eligible history indexing, then publication of the catalog. A prepared catalog may be ready at entry. `library.discover_links` times the separate scan across conversations, including callers in Search and Context. |
+| Context picker | `context.open`, `context.close`, `context.scan`, `context.filter`, `context.preview` | The presentation flag to SwiftUI appearance or dismissal, the project index scan, Library filtering after debounce, and preparation of the selected item. Check for delays after appearance and before the first result. |
+| `attachments.import`, `context.add` | `attachments.read`, `attachments.commit` | File imports time individual reads. Commit checks the destination and shared prompt budget, then updates the draft. A file that needs manual selection can have a successful read without a commit. |
+| `reply.prepare_selection` | `reply.encode_selection`, `attachments.commit`, `library.save_copy` | The first span includes background extraction. Add includes a commit. Save ends preparation when the copy is ready for review. A separate save span starts on confirmation and excludes deliberation. |
+
+Scroll spans also count callback intervals over 16 ms. Both gap counters include the start and end of the gesture. A gap over 33 ms contributes to both counts. The display link runs on the main loop, so check the refresh rate before comparing displays.
+
+`ui.responsiveness` summarizes the existing 50 ms foreground probe over complete windows of at least five seconds. Compare `rexy.samples`, `rexy.delays_over_16ms` and `rexy.max_delay_us`. These count late wakeups relative to the due time. A long block can delay a single wakeup by hundreds of milliseconds. Short stalls between samples can escape detection. Losing focus discards the partial window. The separate `ui.main_thread_delay` spans still locate individual delays over 32 ms.
+
+The first record of a full batch can carry `rexy.dropped`. It counts local queue overflows for the batch, regardless of which operation carries the count. Network failures and shutdown losses remain unmeasured.
+
 ### Cold Search opens
 
 Open a chat with a draft selected, then press Command-K. Repeat three times with Escape between visits. Run the same sequence after each fresh app launch. Keep the active chat, history, window size and build type fixed. A cold visit here means the first Search in a process with the chat already open. It does not imply a cold disk cache.
@@ -337,6 +357,67 @@ In a separate native check, the saved count rose from 18 to 19 and Return
 opened the new note. After a revision change, switching away interrupted
 discovery at eight items. The next visit started over and found all nine.
 Closing Search and reopening it also produced a fresh nine-item scan.
+
+### Desktop measurement with the expanded probes
+
+Compared signed debug builds of `fd74a6c` and the expanded probes on the
+same Mac with a local Jaeger collector. A temporary native driver used
+a fresh profile and a 1400 × 840 window for each launch. Both builds
+had tracing on. Times below are medians in milliseconds for completed
+operations. These small samples identify leads for investigation.
+They cannot establish a frame rate or rule out instrumentation overhead.
+
+| Operation | Baseline | Expanded | Samples per build |
+| --- | ---: | ---: | ---: |
+| Search first focus | 52.8 | 53.3 | 3 |
+| Switch to artefacts | 24.7 | 23.3 | 12 |
+| Switch to conversations | 38.2 | 34.5 | 9 |
+| Open saved item | 76.4 | 76.4 | 3 |
+| Return to Search | 71.3 | 73.3 | 3 |
+| Reading first layout, cold | 49.0 | 41.7 | 7 |
+| Reading full geometry, cold | 291.2 | 303.5 | 7 |
+| Reading full geometry, second visit | 78.2 | 70.2 | 7 |
+| Reading close, first visit | 58.9 | 57.8 | 7 |
+
+- The workspace runs used 37 chats and 18 notes. Switching chats took
+  33.6 ms, importing two files took 22.7 ms and switching workspace tabs
+  took 75.1 ms. The background search for linked items took 213.4 ms.
+  This elapsed time can overlap UI work.
+- Opening and closing Context coincided with six main queue delays of
+  262–296 ms. Similar delays occurred on the baseline. Each visit had
+  a cancelled scan and a completed scan (median 0.6 ms). A separate
+  run with export disabled produced zero spans. A native stack sample
+  showed AppKit opening and closing the sheet during those transitions.
+  Check the animation and focus changes before optimizing the scan.
+- Reading used a local replay of a 123-block reply with 16 headings.
+  Cold geometry was slower with the new probes. Repeat with the same
+  workload before attributing the difference to the exporter. In a separate
+  interactive run the two Reading scrolls had peak callback gaps of 16.7
+  and 16.6 ms. The two chat scrolls reached 91.9 and 41.7 ms.
+- The separate native scroll benchmark passed at 16 turns. At 48 turns
+  with sections, both builds failed the position and height checks.
+  The maximum position error was 37,698 points on both. With the new
+  code, 107 of 360 steps exceeded 16.67 ms and the three pass p95s were
+  28.0, 27.0 and 29.2 ms. Reopening took 2.11 s. Reproduce with
+  `REXY_SCROLL_BENCHMARK=1 REXY_SCROLL_LONG=1 REXY_SCROLL_SECTIONS=1 swift test --filter TranscriptScrollTests`
+  from this directory after setting `REXY_TEST_SERVER` and
+  `REXY_TEST_HIGHLIGHT` to the absolute paths of the debug app's server
+  and highlight helpers. Keep the original one-point tolerance.
+- Two synthetic live requests each produced one trace with admission,
+  two model calls, a parallel read and answer delivery. ChatGPT took
+  4.62 s and OpenAI API took 5.09 s. One turn per provider checks the
+  trace structure only. Native inspection timed out after the API reply.
+  The API run includes idle probe samples while waiting for inspection.
+- A separate native test host invoked the selection and save callbacks
+  with a generated image. Offline, the attachment failed after encoding
+  succeeded and the Library save succeeded independently. With an
+  image-capable profile, the draft contained one attachment and the
+  store contained one item. This exercised the action handlers without
+  clicking through the PDF viewer.
+- Jaeger received all 25 new operation names. The disabled control sent
+  no spans. No recorded batch indicated queue overflow. The desktop
+  owns the new measurements and reuses the foreground timer. No Rust
+  resource lifetimes or verification thresholds changed.
 
 ## Data limits and release decision
 

@@ -99,7 +99,7 @@ private struct PDFText: View {
         .task {
             let span = DesktopTelemetry.begin(.documentText)
             let result = await pages.text(at: index)
-            span?.end([.cancelled: Task.isCancelled || result == nil ? 1 : 0])
+            span?.finish(rows: result == nil ? 0 : 1)
             guard !Task.isCancelled else { return }
             text = result
             loaded = true
@@ -147,7 +147,7 @@ private struct PDFRaster: View {
             failed = false
             let span = DesktopTelemetry.begin(.pdfPage)
             let page = await pages.render(file, index: index, enlarged: expanded)
-            span?.end([.cancelled: Task.isCancelled || page == nil ? 1 : 0])
+            span?.finish(failed: page == nil)
             guard !Task.isCancelled else { return }
             failed = page == nil
             result = page
