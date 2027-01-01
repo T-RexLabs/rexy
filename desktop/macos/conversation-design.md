@@ -356,3 +356,24 @@ output and a standalone ChatGPT conversation using gpt-6.3-astra.
   missing BlueLake module and explained what was still uncertain.
   After relaunch, the compact messages kept short values and comments.
   Full request restored the exact reviewed lines.
+
+## Reading across a knowledge base
+
+[Obsidian's local graph](https://obsidian.md/help/plugins/graph) lets the reader explore around a note. [Notion's links and backlinks](https://www.notion.com/help/create-links-and-backlinks) put the referring pages within reach of the document. In Rexy, a knowledge base is also an access boundary. Start at the current page and use only that base's page index. Combine multiple relationships to the same page. Keep the existing lists for quick keyboard navigation. Limit the graph to six neighbours at once and let the reader filter and inspect more before opening one.
+
+[Notion's editor](https://www.notion.com/help/writing-and-editing-basics) keeps common writing actions close to the text. Keep the Markdown source portable, add a checklist action and retain the same text view when the writer checks the rendered page. A preview should preserve selection, undo and the scroll position of the editor.
+
+[Obsidian's embeds](https://obsidian.md/help/embeds) illustrate the benefit of reading referenced content in place. In a model reply the destination comes from generated text. Show the path or URL first. Resolve a project file again when the reader chooses Preview. Keep web navigation explicit, start movies paused and keep checklist edits local to their view.
+
+## Native workspace checks
+
+These results come from an isolated macOS development build with a temporary project and an offline server. A test driver supplied the structured reply. The timing runs used the local Jaeger collector with screenshot capture off.
+
+| Story | Counterexample and observed result |
+| --- | --- |
+| 199 | The active project once had no removal action. Removing it opened an unassigned chat. A regression test reopened the folder, matched the original session ID and verified the original file. |
+| 200 | Opening the search sheet held the main queue for 334 ms despite candidate preparation taking under 1 ms. The in-window modal measured 39 ms in the same workflow. Four repeat opens took 42–62 ms. Escape, outside click and Close restored focus. Return opened the result. |
+| 201–203 | Closing Chat files returned to New tab. On this Mac a fresh zsh could report status 1 for a bare exit. Native exit and Control-D events closed only the shell tab. An explicit exit 5 retained the output. Closing New tab hid the workspace. |
+| 204 | A jump to a search hit left the conversation following the latest message. The corrected view showed the centered arrow. Clicking it returned to the latest reply. The trace showed one anchor restoration instead of two. |
+| 205 | The captured Quick Look surface was blank for media. Native image and PDF previews showed the generated files. The movie started paused and advanced by 0.5 seconds during a playback check. The DOT diagram rendered and a checklist changed from one completed item to two. |
+| 206–207 | A linked subpage appeared as one neighbour with both relationships. Selecting it showed the inverse relationships. A text edit reached the local store. The editor kept its selection and undo history after preview. |

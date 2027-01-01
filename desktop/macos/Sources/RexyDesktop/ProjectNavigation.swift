@@ -126,20 +126,20 @@ extension DesktopModel {
     }
 
     func openUsingConnection(_ folder: URL, requested: String? = nil, showReview: Bool = false,
-                             appDefault: Bool = false, library: LibrarySwitch? = nil) {
+                             appDefault: Bool = false, library: LibrarySwitch? = nil, removing: URL? = nil) {
         guard !busy else { return }
         let url = Workspace.projectRoot(folder)
         let history = appDefault ? nil : projects[url.path]
         if history?.localOnly == true, let requested, history?.rows.contains(where: { $0.id == requested }) == true {
-            openProject(folder, offline: true, requested: requested, local: true)
+            openProject(folder, offline: true, requested: requested, local: true, removing: removing)
             return
         }
         if history?.provider == "configured" {
-            openProject(folder, offline: false, requested: requested, showReview: showReview)
+            openProject(folder, offline: false, requested: requested, showReview: showReview, removing: removing)
             return
         }
         if history?.provider == "offline" && history?.localOnly != true {
-            openProject(folder, offline: true, requested: requested, showReview: showReview)
+            openProject(folder, offline: true, requested: requested, showReview: showReview, removing: removing)
             return
         }
         let indexed = history ?? ProjectHistory()
@@ -152,12 +152,12 @@ extension DesktopModel {
                 historyTarget = requested
                 return
             }
-            openProject(folder, offline: true, requested: requested, showReview: showReview, local: true)
+            openProject(folder, offline: true, requested: requested, showReview: showReview, local: true, removing: removing)
             return
         }
         if slot == activeConnection, let activeProfile, !disconnected {
             let setup = Setup(profile: activeProfile, selected: "", models: providerModels)
-            openProject(folder, offline: false, setup: setup, requested: id, showReview: showReview, library: library)
+            openProject(folder, offline: false, setup: setup, requested: id, showReview: showReview, library: library, removing: removing)
             return
         }
         connecting = true
@@ -165,7 +165,7 @@ extension DesktopModel {
             do {
                 let setup = try await restoredConnection(slot)
                 connecting = false
-                openProject(folder, offline: false, setup: setup, requested: id, showReview: showReview, library: library)
+                openProject(folder, offline: false, setup: setup, requested: id, showReview: showReview, library: library, removing: removing)
             } catch {
                 if let id, let storage = indexed.connection,
                    indexed.rows.contains(where: { $0.id == id }), !indexed.isIncoming(id) {
@@ -175,7 +175,7 @@ extension DesktopModel {
                 }
                 connecting = false
                 if appDefault && root == nil && projects[url.path]?.connection == nil {
-                    openProject(folder, offline: true, requested: requested, local: true)
+                    openProject(folder, offline: true, requested: requested, local: true, removing: removing)
                 } else {
                     setupProvider(for: url, recovery: (slot, error.localizedDescription))
                     historyTarget = requested

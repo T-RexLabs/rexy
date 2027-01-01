@@ -406,6 +406,14 @@ struct ReplyBlocks: View, Equatable {
         case .image(let alt, let url):
             if library { Label(alt.isEmpty ? "External image" : alt, systemImage: "photo") }
             else { ReplyImage(url: url, alt: alt).id(url) }
+        case .dot(let source, let graph):
+            ReplyDiagram(source: source, graph: graph).id(source).font(fonts.code)
+        case .plot(let series, let source):
+            ReplyPlot(series: series, source: source).id(source)
+        case .checklist(let entries):
+            ReplyChecklist(entries: entries, formatted: document.formatted).id(entries.map(\.label))
+        case .resource(let resource):
+            ReplyPreview(item: resource, project: document.project).id(resource.url)
         case .diagram(let source):
             ReplyDiagram(source: source).id(source).font(fonts.code)
                 .contextMenu {

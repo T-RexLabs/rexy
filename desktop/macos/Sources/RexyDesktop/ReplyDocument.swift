@@ -32,6 +32,10 @@ final class ReplyDocument {
         case code(String, String)
         case plainCode(String)
         case diagram(String)
+        case dot(String, String)
+        case plot(ReplySeries, String)
+        case checklist([ReplyChecklist.Entry])
+        case resource(ReplyResource)
         case action(DesktopAction)
     }
 
@@ -93,6 +97,12 @@ final class ReplyDocument {
                                 let title = formatted[part].map { String($0.characters) } ?? part
                                 headings.append(Heading(id: blocks.count, title: title, level: level, label: title))
                                 blocks.append(.heading(part))
+                            } else if !streaming && !pageLinks, let entries = ReplyChecklist.Entry.parse(part) {
+                                for entry in entries { prepare(entry.label) }
+                                blocks.append(.checklist(entries))
+                            } else if !streaming && !pageLinks, let resource = ReplyResource.parse(part, project: project) {
+                                prepare(part)
+                                blocks.append(.resource(resource))
                             } else if let items = TranscriptProse.list(part) {
                                 for item in items { prepare(item.text) }
                                 blocks.append(.list(items))
@@ -111,8 +121,14 @@ final class ReplyDocument {
             } else if let end = section.firstIndex(where: \.isNewline) {
                 let language = String(section[..<end]).lowercased()
                 let source = String(section[section.index(after: end)...])
-                if language.trimmingCharacters(in: .whitespaces) == "mermaid", i + 1 < sections.count {
+                let tag = language.trimmingCharacters(in: .whitespaces)
+                let closed = i + 1 < sections.count
+                if tag == "mermaid", closed {
                     blocks.append(.diagram(source))
+                } else if closed, tag == "dot" || tag == "graphviz", let graph = DotEdges.drawing(source) {
+                    blocks.append(.dot(source, graph))
+                } else if tag == "chart", closed, let series = ReplySeries.parse(source) {
+                    blocks.append(.plot(series, source))
                 } else if streaming {
                     if language != "rexy" { blocks.append(.plainCode(source)) }
                 } else if language == "rexy", let action = DesktopAction(source) {

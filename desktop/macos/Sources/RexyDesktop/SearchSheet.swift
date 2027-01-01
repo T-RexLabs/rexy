@@ -24,6 +24,10 @@ struct SearchFocus {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var searchPresentation: Binding<SearchMode?>? = nil
+}
+
 struct SearchSheet: View {
     enum Destination {
         case chat(ConversationResult)
@@ -36,26 +40,15 @@ struct SearchSheet: View {
     @State var mode: SearchMode
     let archive: Bool
     let open: (Destination) -> Void
-    @State private var showingMemory = false
     @State private var commandQuery = ""
     @State private var initialSearch: ProjectSearch?
-
-    var body: some View {
-        // Keep the palette's sheet alive while Accessibility is reading its controls.
-        // Presenting a second sheet during dismissal can cycle the SwiftUI view graph.
-        if showingMemory, let server = model.workspace, let chat = model.activeChat {
-            MemoryView(server: server, chat: chat, tab: .saved)
-        } else {
-            search
-        }
-    }
 
     private var initialProject: URL? {
         if case .group(let url) = mode { return url }
         return nil
     }
 
-    private var search: some View {
+    var body: some View {
         Group {
             switch mode {
             case .projects(let move):
@@ -73,10 +66,6 @@ struct SearchSheet: View {
                         guard command.info(model).enabled else { return }
                         model.recordCommand(command)
                         mode = .projects(nil)
-                    case .memory:
-                        guard command.info(model).enabled else { return }
-                        model.recordCommand(command)
-                        showingMemory = true
                     case .quickOpen, .findInProject:
                         guard command.info(model).enabled else { return }
                         model.recordCommand(command)
@@ -122,6 +111,7 @@ enum ListNavigation {
 
 struct SearchField: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.searchPresentation) private var searchPresentation
     let prompt: String
     let icon: String
     @Binding var query: String
@@ -158,7 +148,9 @@ struct SearchField: View {
                     .iconControl("Clear search")
                     .foregroundStyle(FlightDeck.muted)
             }
-            Button { dismiss() } label: {
+            Button {
+                if let searchPresentation { searchPresentation.wrappedValue = nil } else { dismiss() }
+            } label: {
                 Image(systemName: "xmark")
             }
             .keyboardShortcut(.cancelAction)

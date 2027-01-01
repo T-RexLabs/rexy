@@ -147,7 +147,7 @@ Choose **Terminal** in the workspace picker or **New Terminal Tab** in the comma
 
 - Select text and choose **Annotate**, or right-click the selection. With no selection, **Annotate** freezes the visible lines while the shell continues. Click a line, Shift-click to extend a range or Command-click to add or remove individual lines. Choose **Review**. **Back to live** discards the frozen view.
 - **Attach screen** previews all visible text. If it is too large, pick fewer lines. In review, edit the copy to remove sensitive values and add an optional comment. Check the combined message size and choose **Add to draft**. Click the attachment to revise it even after closing the terminal. Only sending the message shares that copy with the provider. The model cannot type into the shell or monitor subsequent output.
-- Switch tabs or conversations to keep the shell running. After it exits, review the output or choose **Restart**. Closing a tab, moving its conversation to another project or quitting ends the shell. Tab history never restores a terminal.
+- Switch tabs or conversations to keep the shell running. A clean exit closes that tab. A failed shell or a frozen annotation keeps the output available. Choose **Restart** to start a new shell. Closing a tab, moving its conversation to another project or quitting ends the shell. Tab history never restores a terminal.
 
 ### Edit text in a web preview
 
@@ -208,13 +208,15 @@ You can also right-click an inactive chat and choose **Move to Project** without
 
 - In **Settings → Appearance**, adjust **Conversation text** from 12 to 22 points. **Use Default** restores 14 points without changing your browser address. Rexy keeps an existing size preference across upgrades. The preview uses the same heading, body and inline code styles as a reply. The composer, annotation notes, revision feedback and code blocks scale with the conversation. Controls, source files, diffs and web pages keep their own sizes.
 - Right-click projects and conversations to pin or organize them. The sidebar keeps pinned projects first and remembers the recent order within each group. It saves project paths, conversation titles and activity times locally. Choose **Delete…** and confirm to permanently delete a conversation from this Mac. This removes its messages, drafts, saved tabs, and change history, including earlier visits after a move. Applied changes stay in your project files. There is no restore action. Renaming a chat in another project updates the sidebar immediately. Rexy saves its title to the server when you open the chat.
-- **Chats** shows recent conversations outside projects. **Projects** lists pinned and recent folders. Use the magnifier beside Projects or **Find Project** in the command palette to find a folder by name or path. The chevron reveals its conversations and **+** starts a chat there. Choose **Show all** for a longer range, or right-click a heading to search that group.
+- **Projects** lists pinned and recent folders above **Chats**. Use **Search** to filter conversations by project or **Find Project** in the command palette to find a folder by name or path. The chevron reveals its conversations and **+** starts a chat there. Choose **Show all** for a longer range, or right-click a heading to search that group.
 - New chats appear below pins. The orange dot marks an unread reply. Shift-click to select a range within one group. Command-click to add or remove a chat. Use the selection menu above the list or right-click a selected chat for shared actions. Escape clears the selection.
 - Online chats can use public web search and fetch when enabled. Expand **Sources** below a reply for page titles and domains. Rexy uses saved web results when available. It falls back to link text or the page address without a new request. A link alone does not confirm that Rexy read the page.
 - Open project file links such as `[Readme](README.md#L7)` in the workspace. Select a table heading to sort ascending, descending and then restore the original order. Rexy draws complete Mermaid blocks locally in chat and Reading view. Choose **Copy code** to copy just the original Mermaid text, **Source** to inspect it or **Expand diagram** to zoom. **Fit** restores the whole drawing. Escape returns to the reply. A block that fails validation or exceeds 16 KiB stays available as code. The native renderer ignores custom styling and interactive links. Choose **Load image** to request a public HTTPS image from its source. Opening a chat does not download previews. Click a loaded image to enlarge it.
 - The footer beside Copy shows the available measurements. Elapsed time covers the turn. Generation speed uses the provider’s output tokens and generation time.
 - When you open a project, Rexy returns to the last selected chat for the connection if it is still available and visible. Otherwise it opens the most recently active visible chat or starts a new one. You can still select a chat in **Archived conversations** or choose **Restore Hidden Chats** from the project menu.
 - Open or close details by clicking anywhere on the disclosure header. With the header focused, Space toggles it, Right opens it and Left closes it. Tab moves to the next control. Actions inside the section work independently.
+- Use the **…** menu in the project row to rename the project in Rexy, pin it, reveal its folder or remove it. Removal closes its terminals. If the project is active, Rexy opens a standalone chat first. Files and saved conversations stay on this Mac. Open the folder again to restore the project.
+- Show an empty workspace and choose a tool. Closing the last tool brings back **New tab**. Close **New tab** to hide the workspace. A tool opened directly from chat returns to chat when you close its last tab.
 - When tabs overflow, the tab count opens a list of all tabs in order. A checkmark identifies the current tab. **Workspace → Go to Tab** lists the same destinations. Drag visible tabs to reorder them. Middle-click closes a tab.
 - The file preview remembers the first visible line and the selected range separately. Click the range to return to the selection. An explicit line jump takes priority. Reopen a closed file to return to its place in the tab order. Saved positions use line numbers and can refer to different text after a file changes.
 - Desktop can restore up to 32 tabs per conversation. If the active tab is beyond the first 32 restorable tabs, Rexy saves the first 31 and the active tab. Rexy skips missing, unreadable and out-of-project files. If the selected project file is missing at restore time, Rexy selects the next available tab or the previous one at the end of the list.
@@ -258,6 +260,20 @@ If Rexy cannot restore the account, saved message text remains available locally
 - **Use Rexy Configuration** opens a project with your existing harness settings, including custom gateways. This is a separate entry point. If Finder cannot see credentials exported by your shell, launch `build/Rexy.app/Contents/MacOS/RexyDesktop` from that shell. **Refresh Available Models** requests catalogs from configured connections.
 
 Desktop stores its own setup choices under `~/Library/Application Support/RexyDesktop/Providers`. Each desktop provider has separate conversation history. Changing the setup model starts a new chat if the latest conversation used another model. The composer menu changes the current conversation and lists reasoning efforts when the model advertises them. An online provider may receive submitted messages and project context. Loading the model list makes a network request without submitting a conversation. A listed model can still have account, quota or inference restrictions.
+
+## Explore replies and linked pages
+
+Use the arrow above the composer to return to the latest message. For Markdown task lists, check off items and choose **Copy checklist** before leaving the view. Checks belong to that view and do not send a message or modify the original answer.
+
+Use Mermaid for general diagrams. A `dot` or `graphviz` fence can also display a simple edge list such as `digraph { Build -> Test -> Release }`. Unsupported attributes and layouts remain code. A `chart` fence accepts a line or bar series with unique labels, up to 96 values. Select a value to inspect it. For example, use the following data in a chart fence.
+
+```chart
+{"type":"bar","title":"Builds","data":[{"label":"Monday","value":2},{"label":"Tuesday","value":5}]}
+```
+
+Open a standalone link such as `[Overview](docs/overview.pdf)` to preview a project file. PDFs show one page at a time. Images open as thumbnails. Local MP4, M4V and MOV files have playback controls. Supported Office and iWork files use Quick Look. Website links open in the browser when you choose them.
+
+In a knowledge base, use **Graph** on a page to see its parent, subpages, links and backlinks. Select a neighbour to explore its connections, use Back to retrace your steps or choose **Open page**. Use **Preview** during an edit to check the formatting. Return to **Edit** to continue at your selection.
 
 ## Read code
 

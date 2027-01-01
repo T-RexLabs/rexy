@@ -70,6 +70,7 @@ struct PagePath: View {
 }
 
 struct PageRelations: View {
+    @State private var graph = false
     let tree: PageTree
     let page: PageProperties
     let metadata: Bool
@@ -79,15 +80,28 @@ struct PageRelations: View {
         let children = tree.subpages(page.id)
         let links = tree.links(page.id)
         let backlinks = tree.backlinks(page.id)
-        if !children.isEmpty || !links.isEmpty || !backlinks.isEmpty || (metadata && (!page.tags.isEmpty || !page.status.isEmpty)) {
-            HStack(spacing: 12) {
-                related("Subpages", children)
-                related("Links", links)
-                related("Backlinks", backlinks)
-                if metadata && !page.status.isEmpty { Text(verbatim: page.status).foregroundStyle(FlightDeck.inlineCode) }
-                if metadata { Text(verbatim: page.tags.map { "#" + $0 }.joined(separator: "  ")).lineLimit(1) }
-            }.font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
-        }
+        HStack(spacing: 12) {
+            Button { graph = true } label: { Label("Graph", systemImage: "point.3.connected.trianglepath.dotted") }
+                .fixedSize()
+                .help("Explore this page’s connections")
+                .popover(isPresented: $graph) { PageGraph(tree: tree, start: page.id, follow: follow) }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    related("Subpages", children)
+                    related("Links", links)
+                    related("Backlinks", backlinks)
+                }.fixedSize()
+                if !children.isEmpty || !links.isEmpty || !backlinks.isEmpty {
+                    Menu("Related") {
+                        related("Subpages", children)
+                        related("Links", links)
+                        related("Backlinks", backlinks)
+                    }.fixedSize()
+                }
+            }
+            if metadata && !page.status.isEmpty { Text(verbatim: page.status).foregroundStyle(FlightDeck.inlineCode).lineLimit(1) }
+            if metadata { Text(verbatim: page.tags.map { "#" + $0 }.joined(separator: "  ")).lineLimit(1) }
+        }.font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
     }
 
     @ViewBuilder

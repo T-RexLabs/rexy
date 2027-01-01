@@ -167,10 +167,13 @@ final class DesktopModel: ObservableObject {
 
     func toggleWorkspace() {
         if layout == .chat {
+            DesktopTelemetry.interaction(.workspaceOpen)
+            if tabs.items.isEmpty { tabs.returnToPicker = true }
             workspacePicker = tabs.items.isEmpty ? WorkspacePicker(tabs) : nil
             layout = .split
         } else {
             let picker = workspacePicker
+            tabs.returnToPicker = false
             workspacePicker = nil
             layout = .chat
             picker?.finish(nil, in: self)
@@ -180,7 +183,10 @@ final class DesktopModel: ObservableObject {
     func cancelWorkspacePicker() {
         let picker = workspacePicker
         workspacePicker = nil
-        if tabs.items.isEmpty { layout = .chat }
+        if tabs.items.isEmpty {
+            tabs.returnToPicker = false
+            layout = .chat
+        }
         picker?.finish(nil, in: self)
     }
 
@@ -238,7 +244,11 @@ final class DesktopModel: ObservableObject {
     }
     @Published var libraryReceipt: LibraryReceipt?
     @Published var librarySave: LibraryItem?
-    @Published var searchMode: SearchMode?
+    @Published var searchMode: SearchMode? {
+        willSet {
+            if searchMode != nil && newValue == nil { DesktopTelemetry.interaction(.searchClose) }
+        }
+    }
     @Published var editingGoal = false
     @Published var renameChat: SidebarChat?
     @Published var renameTitle = ""
@@ -639,7 +649,7 @@ final class DesktopModel: ObservableObject {
 
     func openProject(_ folder: URL, offline: Bool, setup: Setup? = nil, requested: String? = nil,
                      retry: Bool = false, showReview: Bool = false, moving: Bool = false, local: Bool = false,
-                     showFiles: Bool = false, library: LibrarySwitch? = nil) {
+                     showFiles: Bool = false, library: LibrarySwitch? = nil, removing: URL? = nil) {
         guard !busy else { return }
         let url = Workspace.projectRoot(folder)
         let profile = retry ? activeProfile : setup?.profile
@@ -690,7 +700,11 @@ final class DesktopModel: ObservableObject {
         tabs.appWindow.stop()
         connecting = true
         Task {
-            defer { connecting = false }
+            let opening = DesktopTelemetry.begin(.projectOpen)
+            defer {
+                connecting = false
+                opening?.end([.cancelled: root == url ? 0 : 1])
+            }
             var candidate: Workspace?
             let running = serverInUse(at: url, connection: nextConnection)
             openingServer = running
@@ -785,6 +799,7 @@ final class DesktopModel: ObservableObject {
                     replaceProvider(on: server, initial: initial)
                 } else {
                     install(server, root: url, initial: initial, library: library)
+                    if let removing, isChats(url) { unregisterProject(removing) }
                 }
                 if sameProject && requested == initial.session && setup?.selected.isEmpty == false {
                     composerRequest = UUID()
@@ -1924,6 +1939,15 @@ extension DesktopModel {
 }
 
 extension DesktopModel {
+    // A project can retain shells under more than one provider connection.
+    func projectTerminals(_ url: URL) -> [WorkspaceTabs] {
+        var groups = url == root ? [tabs] + drafts.values.map(\.tabs) : []
+        for (key, saved) in savedDrafts where key.split(separator: ":", maxSplits: 1).last.map(String.init) == url.path {
+            groups += saved.conversations.values.map(\.tabs)
+        }
+        return groups.filter(\.hasTerminal)
+    }
+
     func confirmTerminalClosure(_ chats: [SidebarChat]) -> Bool {
         for chat in chats {
             let group = chat == activeChat ? tabs : drafts[chat.id]?.tabs ??

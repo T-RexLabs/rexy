@@ -106,6 +106,7 @@ struct ConversationSearchScope: Equatable {
 
     @MainActor
     init(_ model: DesktopModel, query: String, filters: ConversationFilters, now: Date = Date()) {
+        let span = DesktopTelemetry.begin(.searchCandidates)
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let reference = filters.field == .all ? SessionReference(term) : nil
         self.reference = reference
@@ -135,6 +136,7 @@ struct ConversationSearchScope: Equatable {
             }
         }
         candidates = rows.sorted { ($0.activity ?? .distantPast) > ($1.activity ?? .distantPast) }
+        span?.end([.rows: candidates.count])
     }
 
     var searchesMessages: Bool {

@@ -15,9 +15,38 @@ extension DesktopModel {
     var sortedProjects: [URL] {
         let chats = chatsURL?.path
         return recent.sorted { left, right in
-            if left.path == chats || right.path == chats { return left.path == chats && right.path != chats }
+            if left.path == chats || right.path == chats { return right.path == chats && left.path != chats }
             return projects[left.path]?.favorite == true && projects[right.path]?.favorite != true
         }
+    }
+
+    func canRemoveProject(_ url: URL) -> Bool {
+        guard !isChats(url), recent.contains(url), !busy, !libraryEditing,
+              !hasWorkRunning(in: url), historyRecovery == nil else { return false }
+        return url != root || (!paused && !stopping && editor == nil && !hasUnresolvedFiles)
+    }
+
+    func removeProject(_ url: URL) {
+        guard canRemoveProject(url) else { return }
+        if url == root {
+            guard let chatsURL else { return }
+            // Only detach after the replacement chat has opened successfully.
+            openUsingConnection(chatsURL, requested: UUID().uuidString, appDefault: true, removing: url)
+        } else {
+            unregisterProject(url)
+        }
+    }
+
+    func unregisterProject(_ url: URL) {
+        guard url != root, !isChats(url), !hasWorkRunning(in: url), recent.contains(url) else { return }
+        DesktopTelemetry.interaction(.projectRemove)
+        for group in projectTerminals(url) {
+            for tab in group.items {
+                if case .terminal = tab.content { group.close(tab) }
+            }
+        }
+        projects[url.path]?.removedFromSidebar = true
+        recent.removeAll { $0.path == url.path }
     }
 
     func recordHistory() {
@@ -148,6 +177,7 @@ struct ProjectSidebar: View {
     @State private var countedServer: ObjectIdentifier?
     @Binding var archive: Bool
     @State private var renameProject: URL?
+    @State private var removingProject: URL?
     @State private var selection = SidebarSelection()
     @State private var deletion: (chats: [SidebarChat], title: String)?
     @State private var name = ""
@@ -180,9 +210,6 @@ struct ProjectSidebar: View {
             ScrollViewReader { reader in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        if let url = urls.first(where: { $0.path == chats?.path }) {
-                            group(url, model.projects[url.path] ?? ProjectHistory(), general: true)
-                        }
                         projectsHeading
                         if folders.isEmpty && !archive {
                             Button { model.pickProject() } label: {
@@ -193,6 +220,9 @@ struct ProjectSidebar: View {
                         ForEach(folders, id: \.path) { url in
                             group(url, model.projects[url.path] ?? ProjectHistory(), general: false)
                         }
+                        if let url = urls.first(where: { $0.path == chats?.path }) {
+                            group(url, model.projects[url.path] ?? ProjectHistory(), general: true)
+                        }
                         if !archive && urls.contains(where: { model.projects[$0.path]?.archived.isEmpty == false }) {
                             Button("Archived conversations") { archive = true }
                                 .font(FlightDeck.TypeScale.secondary)
@@ -201,6 +231,7 @@ struct ProjectSidebar: View {
                     }
                     .padding(.trailing, FlightDeck.Spacing.compact)
                 }
+                .measureScrolling(.sidebarScroll)
                 .padding(.bottom, FlightDeck.Spacing.small)
                 .onChange(of: showingAll) { previous, current in
                     // Removing a long list otherwise leaves the scroll offset in an unrelated group.
@@ -238,6 +269,17 @@ struct ProjectSidebar: View {
             } else {
                 Text("Permanently delete \(target.chats.count) conversations, their drafts and change history from this Mac? Project files and saved Library copies will stay.")
             }
+        }
+        .alert("Remove project from Rexy?", isPresented: Binding(get: { removingProject != nil },
+            set: { if !$0 { removingProject = nil } }), presenting: removingProject) { url in
+            Button("Cancel", role: .cancel) {}
+            Button("Remove Project", role: .destructive) {
+                selection = SidebarSelection()
+                model.removeProject(url)
+            }
+        } message: { url in
+            let warning = model.projectTerminals(url).isEmpty ? "" : " This stops all terminals and running commands in this project."
+            Text("Remove “\(model.projectLabel(url))” from your projects?\(warning) Files and conversations stay on this Mac. Open the folder again to restore the project.")
         }
         .alert("Rename project in sidebar", isPresented: Binding(get: { renameProject != nil },
             set: { if !$0 { renameProject = nil } }), presenting: renameProject) { url in
@@ -287,9 +329,6 @@ struct ProjectSidebar: View {
             Text("Projects").font(FlightDeck.TypeScale.secondary.weight(.semibold))
             Spacer(minLength: 0)
             if !archive {
-                Button { model.runCommand(.findProject) } label: { Image(systemName: "magnifyingglass") }
-                    .iconControl("Find project")
-                    .disabled(model.busy)
                 Menu {
                     CommandButton(model: model, command: .openProject)
                     CommandButton(model: model, command: .newProject)
@@ -427,7 +466,6 @@ struct ProjectSidebar: View {
     private func groupHeader(_ url: URL, item: ProjectHistory, general: Bool,
                              expanded: Bool, hiddenUnread: Int) -> some View {
         let selecting = selection.applies(to: url, connection: item.connectionKey)
-        let current = url == model.root
         return HStack(spacing: 0) {
             Button {
                 if selecting { selection = SidebarSelection() }
@@ -474,31 +512,41 @@ struct ProjectSidebar: View {
             if !general && !archive {
                 Button { model.openHistory(url, id: nil) } label: { Image(systemName: "plus") }
                     .iconControl("New chat in " + model.projectLabel(url)).disabled(model.busy)
+                Menu {
+                    projectActions(url, item: item, general: false)
+                } label: {
+                    Image(systemName: "ellipsis").frame(width: 24, height: 28)
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .accessibilityLabel("Manage " + model.projectLabel(url))
+                .help("Manage project")
             }
         }
-        .contextMenu {
-            Button("Search conversations…") { model.presentSearch(.group(url)) }
-            if !general {
-                Button("Rename in Sidebar…") {
-                    name = item.projectName ?? url.lastPathComponent
-                    renameProject = url
-                }
-                Button(item.favorite ? "Unpin Project" : "Pin Project") { model.projects[url.path]?.favorite.toggle() }
-                Button("Open Project") { model.openUsingConnection(url) }
-                Button("Open Offline") { model.openProject(url, offline: true) }
-                Button("Open with Provider…") { model.setupProvider(for: url) }
-                Button("Use Rexy Configuration") { model.openProject(url, offline: false) }
-                Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+        .contextMenu { projectActions(url, item: item, general: general) }
+    }
+
+    @ViewBuilder
+    private func projectActions(_ url: URL, item: ProjectHistory, general: Bool) -> some View {
+        Button("Search conversations…") { model.presentSearch(.group(url)) }
+        if !general {
+            Button("Rename in Sidebar…") {
+                name = item.projectName ?? url.lastPathComponent
+                renameProject = url
             }
-            if !item.hidden.isEmpty {
-                Button("Restore Hidden Chats") { model.projects[url.path]?.hidden = [] }
-            }
-            if !general {
-                Button("Remove Project from Sidebar") {
-                    model.recent.removeAll { $0.path == url.path }
-                    model.projects[url.path]?.removedFromSidebar = true
-                }.disabled(current || model.hasWorkRunning(in: url))
-            }
+            Button(item.favorite ? "Unpin Project" : "Pin Project") { model.projects[url.path]?.favorite.toggle() }
+            Button("Open Project") { model.openUsingConnection(url) }
+            Button("Open Offline") { model.openProject(url, offline: true) }
+            Button("Open with Provider…") { model.setupProvider(for: url) }
+            Button("Use Rexy Configuration") { model.openProject(url, offline: false) }
+            Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+        }
+        if !item.hidden.isEmpty {
+            Button("Restore Hidden Chats") { model.projects[url.path]?.hidden = [] }
+        }
+        if !general {
+            Divider()
+            Button("Remove Project…", role: .destructive) { removingProject = url }
+                .disabled(!model.canRemoveProject(url))
         }
     }
 

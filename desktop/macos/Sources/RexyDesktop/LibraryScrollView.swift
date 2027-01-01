@@ -34,12 +34,28 @@ final class LibraryScrollView: NSScrollView {
         hasVerticalScroller = true
         horizontalScrollElasticity = .none
         documentView = canvas
+        #if DEBUG
+        NotificationCenter.default.addObserver(self, selector: #selector(beginScroll),
+                                               name: NSScrollView.willStartLiveScrollNotification, object: self)
+        NotificationCenter.default.addObserver(self, selector: #selector(endScroll),
+                                               name: NSScrollView.didEndLiveScrollNotification, object: self)
+        #endif
         contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(scrolled),
                                                name: NSView.boundsDidChangeNotification, object: contentView)
     }
 
     required init?(coder: NSCoder) { nil }
+
+    #if DEBUG
+    @objc private func beginScroll() { DesktopTelemetry.current?.scrolling(.libraryScroll, active: true) }
+    @objc private func endScroll() { DesktopTelemetry.current?.scrolling(.libraryScroll, active: false) }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil { endScroll() }
+        super.viewWillMove(toWindow: newWindow)
+    }
+    #endif
 
     func display(rows: [LibraryItem], grid: Bool, location: LibraryLocation, stamp: UUID,
                  selected: Set<String>, staged: Set<String>, render: @escaping (LibraryCell, LibraryItem) -> Void) {

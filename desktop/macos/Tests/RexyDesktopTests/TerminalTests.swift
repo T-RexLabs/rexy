@@ -16,6 +16,56 @@ final class TerminalTests: XCTestCase {
         }
     }
 
+    func testCleanExitAndEOFReturnToExplicitWorkspace() async throws {
+        _ = NSApplication.shared
+        for input in ["exit\r", "\u{4}"] {
+            let model = DesktopModel(historyDefaults: UserDefaults(suiteName: UUID().uuidString)!)
+            model.toggleWorkspace()
+            let picker = try XCTUnwrap(model.workspacePicker)
+            model.workspacePicker = nil
+            model.layout = .chat
+            picker.finish(.terminal, in: model)
+            let session = try XCTUnwrap(model.tabs.activeTerminal)
+            session.start(executable: "/bin/sh")
+            defer { session.stop() }
+            let view = try XCTUnwrap(session.view)
+            try await waitFor { session.snapshot(selection: false)?.isEmpty == false }
+            view.send(txt: input)
+            try await waitFor { model.tabs.items.isEmpty }
+            model.finishWorkspaceClose()
+            XCTAssertNotNil(model.workspacePicker)
+            XCTAssertEqual(model.layout, .split)
+            model.runCommand(.close)
+            XCTAssertNil(model.workspacePicker)
+            XCTAssertEqual(model.layout, .chat)
+        }
+    }
+
+    func testBareExitAfterFailureFromFocusedTerminal() async throws {
+        _ = NSApplication.shared
+        let tabs = WorkspaceTabs()
+        tabs.newTerminal(in: FileManager.default.temporaryDirectory)
+        let session = try XCTUnwrap(tabs.activeTerminal)
+        session.start(executable: "/bin/sh")
+        defer { session.stop() }
+        let view = try XCTUnwrap(session.view)
+        let window = NSWindow(contentRect: view.bounds, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = view
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        try await waitFor { window.firstResponder === view }
+        view.send(txt: "printf 'ready_%d\\n' 42; false\r")
+        try await waitFor { session.snapshot(selection: false)?.contains("ready_42") == true }
+        for (text, key) in zip(["e", "x", "i", "t", "\r"], [14, 7, 34, 17, 36]) {
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: text, charactersIgnoringModifiers: text,
+                isARepeat: false, keyCode: UInt16(key)))
+            NSApp.sendEvent(event)
+        }
+        try await waitFor { tabs.items.isEmpty }
+    }
+
     func testInteractiveShellStartsInProjectAndRetainsExitOutputUntilRestart() async throws {
         _ = NSApplication.shared
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("shell " + UUID().uuidString)
@@ -184,13 +234,13 @@ final class TerminalTests: XCTestCase {
         let first = try XCTUnwrap(model.tabs.activeTerminal)
         XCTAssertEqual(first.directory, Workspace.projectRoot(project))
         first.start(executable: "/bin/sh")
-        first.view?.send(txt: "echo HIDDEN; exit\r")
+        first.view?.send(txt: "echo HIDDEN; exit 1\r")
         try await waitFor { first.result != nil }
         model.runCommand(.terminal)
         let second = try XCTUnwrap(model.tabs.activeTerminal)
         second.start(executable: "/bin/sh")
         let view = try XCTUnwrap(second.view)
-        view.send(txt: "echo SCROLLBACK; exit\r")
+        view.send(txt: "echo SCROLLBACK; exit 1\r")
         try await waitFor { second.result != nil }
         view.feed(text: String(repeating: "\r\n", count: 60) + "marker=123\r\nother=456")
         try await waitFor { second.snapshot(selection: false)?.contains("marker=123") == true }

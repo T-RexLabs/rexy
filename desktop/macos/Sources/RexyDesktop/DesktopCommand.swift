@@ -176,6 +176,25 @@ enum DesktopCommand: String, CaseIterable, Identifiable {
 }
 
 extension DesktopModel {
+    // Restore the picker or expand chat in the same layout pass. Shell
+    // exits and group closes also reach finishWorkspaceClose via the observer.
+    func requestClose(_ tab: WorkspaceTab) {
+        guard tabs.items.contains(where: { $0.id == tab.id }) else { return }
+        tabs.requestClose(tab)
+        if tabs.items.isEmpty { finishWorkspaceClose() }
+    }
+
+    func finishWorkspaceClose() {
+        guard tabs.items.isEmpty, layout != .chat else { return }
+        if tabs.returnToPicker {
+            layout = .split
+            if workspacePicker == nil { workspacePicker = WorkspacePicker(tabs) }
+        } else {
+            workspacePicker = nil
+            layout = .chat
+        }
+    }
+
     var commandBrowser: BrowserModel? {
         guard workspacePicker == nil, layout != .chat, !tabs.items.isEmpty, case .browser(let browser) = tabs.active.content,
               browser.noteEditor == nil, browser.reselection == nil else { return nil }
@@ -188,7 +207,10 @@ extension DesktopModel {
     }
 
     func presentSearch(_ mode: SearchMode) {
-        if searchMode == nil { searchFocus = SearchFocus() }
+        if searchMode == nil {
+            DesktopTelemetry.interaction(.searchOpen)
+            searchFocus = SearchFocus()
+        }
         searchMode = mode
     }
 
@@ -292,7 +314,7 @@ extension DesktopModel {
             else { revealWorkspace() }
         case .close:
             if workspacePicker != nil { cancelWorkspacePicker() }
-            else { tabs.requestClose(tabs.active) }
+            else { requestClose(tabs.active) }
         case .next, .previous: revealWorkspace(); tabs.cycle(command == .next ? 1 : -1)
         }
     }
@@ -311,6 +333,6 @@ struct CommandButton: View {
             else { Label(label ?? info.title, systemImage: info.symbol) }
         }
         .keyboardShortcut(inMenuBar ? info.shortcut : nil)
-        .disabled(!info.enabled)
+        .disabled(!info.enabled || (inMenuBar && model.searchMode != nil))
     }
 }

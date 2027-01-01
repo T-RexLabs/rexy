@@ -1065,6 +1065,31 @@ extension WorkspaceTabsTests {
     }
 
     @MainActor
+    func testLastReaderClosesWithItsWorkspaceWithoutWaitingForViewObservers() {
+        _ = NSApplication.shared
+        let model = DesktopModel(server: URL(fileURLWithPath: "/unused"))
+        defer { model.tabs.shutDown() }
+        model.draft = "Keep my place"
+        model.tabs.show(.reading(ReadingLocation(1, block: 12)))
+        let first = model.tabs.active
+        model.tabs.show(.reading(ReadingLocation(2)))
+        model.layout = .split
+
+        model.requestClose(first)
+        XCTAssertEqual(model.layout, .split)
+        XCTAssertEqual(model.tabs.items.count, 1)
+        model.runCommand(.close)
+        XCTAssertTrue(model.tabs.items.isEmpty)
+        XCTAssertEqual(model.layout, .chat)
+        XCTAssertEqual(model.draft, "Keep my place")
+
+        model.toggleWorkspace()
+        model.requestClose(first)
+        XCTAssertEqual(model.layout, .split, "A stale close must not dismiss a new workspace picker")
+        XCTAssertNotNil(model.workspacePicker)
+    }
+
+    @MainActor
     func testEmptyWorkspaceOpensClosableLauncherWithoutChangingDraft() throws {
         _ = NSApplication.shared
         let model = DesktopModel(server: URL(fileURLWithPath: "/unused"))

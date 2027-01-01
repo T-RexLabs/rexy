@@ -250,7 +250,7 @@ struct ConversationView: View {
                         next = TranscriptPosition.followsLatest(following, previous: geometry.last,
                                                                 frame: frame, viewport: viewport.height)
                         if let previous = geometry.last, previous.size == frame.size, previous.minY != frame.minY,
-                           NSApp.currentEvent?.type == .scrollWheel, case .reading = model.messageLocation?.target {
+                           NSApp.currentEvent?.type == .scrollWheel, model.messageLocation != nil {
                             model.messageLocation = nil
                         }
                         geometry.last = frame
@@ -265,12 +265,13 @@ struct ConversationView: View {
             }
             .onDisappear { model.readReplies(in: nil) }
             .onChange(of: reading) {
-                if reading, case .reading = model.messageLocation?.target { model.messageLocation = nil }
+                if reading, model.messageLocation != nil { model.messageLocation = nil }
             }
             .onChange(of: model.newTurn) { following = true }
-            .overlay(alignment: .bottomTrailing) {
+            .overlay(alignment: .bottom) {
                 if !following && !atBottom {
                     Button {
+                        DesktopTelemetry.interaction(.jump)
                         model.messageLocation = nil
                         following = true
                         reader.scrollTo("end", anchor: .bottom)
@@ -283,7 +284,7 @@ struct ConversationView: View {
                     .buttonStyle(.plain)
                     .help("Jump to latest")
                     .accessibilityLabel("Jump to latest")
-                    .padding(.trailing, FlightDeck.Spacing.panel).padding(.bottom, FlightDeck.Spacing.small)
+                    .padding(.bottom, FlightDeck.Spacing.panel)
                 }
             }
             .onChange(of: model.sessionID, initial: true) {
@@ -292,7 +293,7 @@ struct ConversationView: View {
                 reading = false
                 following = true
             }
-            .task(id: ScrollTarget(viewport: viewport, contentHeight: following ? contentHeight : nil,
+            .task(id: ScrollTarget(viewport: viewport, contentHeight: following && model.messageLocation == nil ? contentHeight : nil,
                                    location: model.messageLocation,
                                    last: model.transcript.messages.last?.sequence,
                                    draft: model.transcript.draft?.utf8.count,
@@ -300,11 +301,13 @@ struct ConversationView: View {
                 await Task.yield()
                 guard !Task.isCancelled else { return }
                 if let target = model.messageLocation, target.session == model.sessionID {
+                    let span = DesktopTelemetry.begin(.restore)
+                    defer { span?.end([.cancelled: Task.isCancelled ? 1 : 0]) }
+                    following = false
                     switch target.target {
                     case .message:
                         reader.scrollTo(target.sequence, anchor: .center)
                     case .reading(let section):
-                        following = false
                         // A heading in lazy history exists only after its row appears.
                         if section == nil || navigation.current?.anchor.message != target.sequence {
                             reader.scrollTo(target.sequence, anchor: .top)

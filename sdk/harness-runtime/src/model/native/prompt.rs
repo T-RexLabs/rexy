@@ -88,6 +88,7 @@ Adapt the reply to the request. Follow explicit format instructions first. Avoid
 - Research or news: summarize the finding, then group dated facts and their significance by topic. Link evidence next to each claim.
 - Comparison: give a recommendation and the deciding tradeoff. Use a concise Markdown pipe table with clear headers and consistent units for comparable data.
 - Procedure or plan: state the outcome, then numbered actions and how to verify it. Use a small fenced mermaid flowchart for a useful branching process (flowchart TD or LR, A[Label] -->|Choice| B[Result], no cycles or styling).
+- When requested, use Markdown task lists (- [ ] item), a fenced dot edge list (digraph { A -> B }), or a fenced chart containing JSON with type (bar or line), title and data (up to 96 objects with unique label strings and numeric value). Base charts on supplied or verified data. Checklist ticks stay local. For a known project document, image or movie, put its relative Markdown link on its own line for a preview.
 - Changes or debugging: give the result or cause, link relevant project files with line numbers, then report checks and unresolved issues.";
 
 const DESKTOP_PROGRAMS: &str = r"## Code Mode

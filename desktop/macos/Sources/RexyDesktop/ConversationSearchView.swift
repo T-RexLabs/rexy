@@ -236,17 +236,29 @@ struct ConversationSearch: View {
         searching = scope.searchesMessages
         guard searching else { return }
         do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+        let span = DesktopTelemetry.begin(.search)
+        defer { span?.end([.cancelled: Task.isCancelled ? 1 : 0, .rows: scope.candidates.count]) }
+        // Preserve progressive results on slow histories without sorting
+        // and laying out the entire list once per matching conversation.
+        var hits = [SidebarChat: ConversationMatch]()
+        var nextUpdate = ContinuousClock.now.advanced(by: .milliseconds(100))
         for row in scope.candidates where row.match == nil {
             do {
                 try Task.checkCancellation()
                 let hit = try await model.searchMessages(row.id, term: scope.term)
                 guard !Task.isCancelled else { return }
-                if let hit { messages[row.id] = hit }
+                if let hit { hits[row.id] = hit }
             } catch {
                 guard !Task.isCancelled else { return }
-                incomplete = true
+                if !incomplete { incomplete = true }
+            }
+            if ContinuousClock.now >= nextUpdate && hits.count != messages.count {
+                messages = hits
+                nextUpdate = ContinuousClock.now.advanced(by: .milliseconds(100))
             }
         }
+        guard !Task.isCancelled else { return }
+        if hits.count != messages.count { messages = hits }
         searching = false
     }
 }

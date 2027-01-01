@@ -27,6 +27,8 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | --- | --- | --- |
 | 47 | Find an action by intent. | You remember closing a preview but cannot remember the name of the action that brings it back. Find it and recover the tab. |
 | 91 | Discover what I can open beside chat. | Start with a draft and no tabs. Explore the workspace, cancel it and continue typing. Compare the choices in a project. |
+| 201 | Keep a workspace open as I try tools. | Show the empty workspace, open Chat files and close it. Choose a different tool from the restored New tab. Close the empty tab to hide the panel. Open a reading tab directly from chat and close it to return to chat. |
+| 202 | Understand an empty file list. | Resize the empty Chat files tab. Check that its instructions stay centered, the entire Add files control responds and dropping a file on the instructions works. |
 | 112 | Open a destination without losing my place. | Filter tools with the keyboard, enter a local address and try another tab. Cancel and return to the same page. Switch back to an already open tab by name. |
 | 92 | Make room without closing my work. | Open a browser, start entering an address and open another tool. Hide both and bring them back. Focus one tool, restore the previous layout, then close the last tab and recover it. |
 | 48 | Stay on the keyboard. | With the sidebar hidden and a reply half written, look up a conversation, then look for an action instead. Cancel, check the draft and open a browser tab without using the mouse. |
@@ -112,6 +114,8 @@ These restore the original knowledge scenarios alongside the saved-copy stories 
 | 189 | Resolve an ambiguity without repeating the analysis. | Give a missing decision in the same chat. Check each original file before reusing the last selected result. Recompute on change. Show the checks in activity. Never carry results across chats or ignore a denied read. |
 | 190 | Check what local analysis saves. | Repeat the same task with and without Code Mode. Compare answers, model requests, tool calls, local reads, token use and discarded data sent to the model on each provider. |
 | 145 | Curate a knowledge base. | Create a base, add saved items from two projects, inspect source status, search the contents and remove a member. Check that the original stays available. Rename the base and reopen it. |
+| 206 | Explore a page in context. | Follow a parent, subpage, link and backlink in the graph. Filter by title, go back, then open a neighbour. Confirm that shared pages never reveal other bases. |
+| 207 | Review a change while writing. | Add a checklist and a link. Switch between editing and preview, return to the same selection and undo an edit. Change properties separately and reopen to check what was saved. |
 | 146 | Ask about just these sources. | Start a new chat from a base and inspect matching passages. Repeat with selected sources only. A matching detail from another source must stay out of the request. Return to the original draft and verify its retrieval settings did not change. |
 | 147 | Write in my Library. | Create a note inside a base, edit it and undo typing. Switch documents, reopen and restart. Check the saved content and membership. Change a saved copy without altering the original conversation. |
 | 148 | Protect my work. | Change a project note externally while editing. Save, compare the latest text and recover the draft. Revoke access and try again. Never overwrite another revision silently or increase agent permissions. |
@@ -210,12 +214,15 @@ See the [portable format and query contract](knowledge-contract.md). Search and 
 | 40 | Understand ongoing work. | While Rexy is busy, find out what has happened and whether anything needs your attention. |
 | 25 | Read earlier messages undisturbed. | Reread an earlier answer while another arrives. Catch up when ready. |
 | 87 | Find my place in a long answer. | Skim the steps in a guide. Jump from the end to the implementation, then find how to run it. Read and copy the full answer without opening every step. |
+| 204 | Jump back to a live reply. | Scroll up or jump to a previous message with and without a workspace. Use the centered arrow above the composer. Check the latest message is visible and following resumes. |
+| 205 | Work with a structured reply. | Explore a DOT graph, inspect chart values, mark a checklist item and copy the result. Check original source and invalid examples stay available. Preview a project PDF and a video. Try a missing file and a link outside the project. Verify that opening a website requires a click. |
 | 89 | Read a guide while asking questions. | Open an answer beside chat. Find the run command, ask a follow-up and keep the original example in view. Copy the full answer or only one example. |
 | 90 | Return to the same part of a reply. | Expand a guide, switch tabs and chats, then come back. Find the original message and continue the draft. |
 | 101 | Navigate as I read. | Start halfway down a long answer. Find my current section and jump to another without scrolling to either end. Distinguish repeated headings and return to the start. |
 | 102 | Keep one answer beside chat. | Open the section I am reading alongside the conversation. Follow up, open a short answer too and return to the guide without losing my place. |
 | 103 | Keep my bearings in a split window. | Narrow the reader, expand it again and find the same section. Return to that passage in chat. Check that the chat controls follow the answer I scroll to. |
 | 104 | Run a command beside my chat. | Open Terminal from the workspace or command palette. Start in my project or home folder. Switch tabs and conversations without losing running commands or mixing up shells. |
+| 203 | Finish a shell session naturally. | Type exit or press Control-D in the shell. Check that only its tab closes. Exit with an explicit failure code to inspect the output and restart. Keep frozen output available while annotating. |
 | 105 | Ask about terminal output. | Select text to annotate it or attach the visible screen. Check the exact snapshot and add a comment before sending. Keep the rest of the session private. |
 | 116 | Point out related lines in moving output. | While a command prints progress, pick two lines with a private line between them. Check the command kept running and only the chosen lines reach the draft. |
 | 117 | Ask for help without exposing private data. | Remove a value from a terminal excerpt, ask for a diagnosis and inspect the whole request. Edit the same attachment after closing its terminal. |
@@ -249,10 +256,13 @@ See the [portable format and query contract](knowledge-contract.md). Search and 
 | ID | I want to… | Task |
 | --- | --- | --- |
 | 194 | Reach projects past a long history. | Start with months of chats. Find a pinned project, a recent project and an empty folder without scrolling through unrelated conversations. Open an older general chat. |
+| 199 | Manage projects without risking my work. | Find projects above general chats. Rename, pin and remove a project. Cancel removal, then remove the active project. Check for running jobs. Reopen its folder and verify the original files and conversations. |
+| 200 | Find one conversation from Search. | Open Search, narrow by project and return to the result. Inspect the same filter from a project's menu. Dismiss with Escape, the close control or a click outside. Restore the draft selection. Try Return to open a result. |
 | 195 | Tell similar destinations apart. | Find a project by the end of its name. Distinguish two same-day conversations with the same title. Move the intended one to a similarly named folder. |
 | 196 | See where I landed. | Open an older conversation from Search, return from Library and reopen the sidebar. Scroll away while another chat updates. |
 | 197 | Manage a range across screens. | Select 30 chats, scroll beyond the first one, check the project and count, and cancel. Try a different group and verify the selection. |
 | 198 | Recognize the same row at different widths. | Resize the sidebar with Library selected, then with an unread reply, a draft and a pinned chat. Distinguish selection from new activity. |
+| 208 | Locate a slow interaction on this Mac. | Run a local collector. Confirm that setting only the endpoint or only the switch exports nothing. Enable both, search, scroll, switch tools and edit a page. Check timings without exposing prompts, filenames, URLs or terminal input. |
 | 9 | Resume an interrupted draft. | Leave a message and notes unfinished, switch chats and quit. Continue after reopening. |
 | 1 | Resume yesterday’s work. | Find yesterday’s project, discussion, provider, page and outstanding decisions. |
 | 34 | Understand the state of a reopened chat. | Determine what Rexy can change now, what it changed already and what still needs your decision. |

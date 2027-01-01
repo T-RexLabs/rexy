@@ -16,6 +16,30 @@ enum DesktopOperation: String, Sendable {
     case split = "reading.restore_split"
     case readerScroll = "reading.scroll"
     case chatScroll = "chat.scroll"
+    case sidebarScroll = "sidebar.scroll"
+    case projectOpen = "project.open"
+    case projectRemove = "project.remove"
+    case search = "chat.search"
+    case searchCandidates = "chat.search_candidates"
+    case searchOpen = "search.open"
+    case searchClose = "search.close"
+    case jump = "chat.jump_latest"
+    case restore = "chat.restore_anchor"
+    case workspaceOpen = "workspace.open"
+    case workspaceClose = "workspace.close_tab"
+    case readerClose = "reading.close"
+    case terminalStart = "terminal.start"
+    case terminalExit = "terminal.exit"
+    case attachments = "attachments.index"
+    case attachmentScroll = "attachments.scroll"
+    case pageSave = "library.page_save"
+    case graph = "library.graph"
+    case libraryScroll = "library.scroll"
+    case media = "reply.preview"
+    case pdfPage = "reply.pdf_page"
+    case mediaLoad = "reply.load_media"
+    case chart = "reply.chart"
+    case diagram = "reply.diagram"
     case stall = "ui.main_thread_delay"
 }
 
@@ -61,6 +85,13 @@ final class DesktopSpan {
 @MainActor
 final class DesktopTelemetry {
     static private(set) var current: DesktopTelemetry?
+
+    // Include the main queue delay after a UI action. This measures the
+    // next opportunity to handle input, not a frame presentation time.
+    static func interaction(_ operation: DesktopOperation) {
+        guard let span = begin(operation) else { return }
+        DispatchQueue.main.async { span.end() }
+    }
 
     static func begin(_ operation: DesktopOperation) -> DesktopSpan? {
         guard let current else { return nil }

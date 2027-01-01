@@ -96,19 +96,24 @@ struct LibraryEditor: View {
                             .disabled(dirty || model.busy || model.activeChat == nil || model.disconnected || model.localDraft)
                             .help("Attach only the selected text to a new discussion")
                     }
-                    if reading {
-                        Button("Edit") { reading = false }
-                    }
                     Button {
-                        if reading && expanded {
-                            if save() { done() }
-                        } else {
-                            expanded.toggle()
+                        reading.toggle()
+                        if reading {
+                            if let view = controls.view, view.window?.firstResponder === view {
+                                view.window?.makeFirstResponder(nil)
+                            }
+                        } else if let view = controls.view {
+                            view.window?.makeFirstResponder(view)
                         }
                     } label: {
+                        Label(reading ? "Edit" : "Preview", systemImage: reading ? "pencil" : "eye")
+                    }
+                    .fixedSize()
+                    Button { expanded.toggle() } label: {
                         Label("Properties", systemImage: expanded ? "chevron.down" : "chevron.right")
                             .foregroundStyle(expanded ? FlightDeck.accent : FlightDeck.text)
                     }
+                    .fixedSize()
                     Button("Done") {
                         if save() { done() }
                     }.keyboardShortcut("s", modifiers: .command).foregroundStyle(FlightDeck.accent)
@@ -125,11 +130,10 @@ struct LibraryEditor: View {
                 PageWritingBar(controls: controls, scope: scope, page: item.page?.id)
             }
             Hairline()
-            if reading {
-                PropertyPreview(text: draft.text, code: item.kind == .code, size: size, scope: scope, follow: visit)
-                    .id(scope?.group.id)
-            } else {
-                PageText(text: $draft.text, size: size, markdown: markdown, focus: !(item.name == "Untitled" && item.text.isEmpty),
+            // Keep the text view and its undo manager, selection and scroll
+            // position alive while inspecting the rendered Markdown.
+            ZStack {
+                PageText(text: $draft.text, size: size, markdown: markdown, focus: !reading && !(item.name == "Untitled" && item.text.isEmpty),
                          controls: controls, links: markdown && scope != nil, focusLink: focusLink)
                     .id(editorID)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -137,6 +141,14 @@ struct LibraryEditor: View {
                         guard let view = controls.view, event.object as? PageTextView === view else { return }
                         selectionAvailable = view.selectedRange().length > 0
                     }
+                    .opacity(reading ? 0 : 1)
+                    .allowsHitTesting(!reading)
+                    .accessibilityHidden(reading)
+                    .disabled(reading)
+                if reading {
+                    PropertyPreview(text: draft.text, code: item.kind == .code, size: size, scope: scope, follow: visit)
+                        .id(scope?.group.id)
+                }
             }
             if let failure {
                 VStack(alignment: .leading, spacing: 8) {
@@ -289,6 +301,8 @@ struct LibraryEditor: View {
             return false
         }
         guard dirty else { return clearDraft() }
+        let span = DesktopTelemetry.begin(.pageSave)
+        defer { span?.end([.cancelled: failure == nil ? 0 : 1]) }
         do {
             item = try store.update(item, title: draft.title, text: draft.text, properties: draft.properties)
             if let page = item.page { draft.page = page }
@@ -343,6 +357,7 @@ private struct PropertyPreview: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .measureScrolling(.libraryScroll)
         .task(id: size) {
             if !code {
                 document = ReplyDocument(text: text, fonts: fonts, project: nil, pageLinks: scope != nil)

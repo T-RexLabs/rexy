@@ -115,7 +115,12 @@ struct ChatAttachmentsPane: View {
                     Button { model.runCommand(.files) } label: { Image(systemName: "folder") }
                         .iconControl("Project files")
                 }
-                Button { model.pickAttachments() } label: { Label("Add files", systemImage: "plus") }
+                Button { model.pickAttachments() } label: {
+                    Label("Add files", systemImage: "plus")
+                        .padding(.horizontal, FlightDeck.Spacing.small)
+                        .frame(minHeight: FlightDeck.Control.row)
+                        .contentShape(Rectangle())
+                }
                     .buttonStyle(ControlStyle()).disabled(model.busy || model.fileImport != nil)
             }.padding(.horizontal, 16).frame(height: 48)
             Hairline()
@@ -159,14 +164,19 @@ struct ChatAttachmentsPane: View {
                                 }
                             }
                         }
-                        if draft.isEmpty && sent.isEmpty && photos.isEmpty && !model.hasUnresolvedFiles {
-                            ContentUnavailableView(query.isEmpty ? "No attachments" : "No matching files",
-                                systemImage: "paperclip", description: Text(query.isEmpty
-                                    ? "Drop files here to add them to your draft. Sent text excerpts stay available in this chat."
-                                    : "Try another filename."))
-                                .padding(.top, 40)
-                        }
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
+                }
+                .measureScrolling(.attachmentScroll)
+                .overlay {
+                    if draft.isEmpty && sent.isEmpty && photos.isEmpty && !model.hasUnresolvedFiles && model.fileImport == nil {
+                        ContentUnavailableView(query.isEmpty ? "No attachments" : "No matching files",
+                            systemImage: "paperclip", description: Text(query.isEmpty
+                                ? "Drop files here to add them to your draft. Sent text excerpts stay available in this chat."
+                                : "Try another filename."))
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .allowsHitTesting(false)
+                    }
                 }
                 .task(id: tabs.attachmentSelection) {
                     if let id = tabs.attachmentSelection {
@@ -183,6 +193,8 @@ struct ChatAttachmentsPane: View {
     }
 
     private func loadHistory() {
+        let span = DesktopTelemetry.begin(.attachments)
+        defer { span?.end([.rows: history.count + images.count]) }
         var excerpts = [SharedExcerpt]()
         var photos = [SentImage]()
         let requests = model.transcript.messages.filter { $0.kind == "user" }

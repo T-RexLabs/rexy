@@ -215,6 +215,32 @@ struct WorkspaceWindow: View {
                     }
             }
         }
+        // A native sheet transition stalls the main queue on every invocation.
+        // Keep the search surface modal while retaining the workspace underneath.
+        .allowsHitTesting(model.searchMode == nil)
+        .accessibilityHidden(model.searchMode != nil)
+        .disabled(model.searchMode != nil)
+        .overlay {
+            if let mode = model.searchMode {
+                ZStack {
+                    Color.black.opacity(0.38).ignoresSafeArea()
+                        .onTapGesture { model.searchMode = nil }
+                    SearchSheet(mode: mode, archive: archive) { result in
+                        searchDestination = result
+                        model.searchMode = nil
+                    }
+                    .environment(\.searchPresentation, $model.searchMode)
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                    .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(FlightDeck.line))
+                    .contentShape(Rectangle())
+                    .shadow(radius: 18, y: 8)
+                    .accessibilityAddTraits(.isModal)
+                }
+            }
+        }
+        .onChange(of: model.searchMode) { previous, current in
+            if previous != nil && current == nil { finishSearch() }
+        }
         .task(id: model.review.competingIDs.map { "\(model.sessionID ?? "")#\($0)" }) {
             guard let session = model.sessionID, let server = model.workspace else { return }
             await model.review.describeAlternatives(session: session, on: server)
@@ -223,8 +249,12 @@ struct WorkspaceWindow: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.refreshGit() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in model.saveTabs() }
         .onChange(of: model.tabs.active.id) {
-            model.workspacePicker = nil
-            if model.tabs.items.isEmpty { model.layout = .chat; model.composerRequest = UUID() }
+            if model.tabs.items.isEmpty {
+                model.finishWorkspaceClose()
+                if model.layout == .chat { model.composerRequest = UUID() }
+            } else {
+                model.workspacePicker = nil
+            }
             if model.review.returningToTab != model.tabs.active.id {
                 model.review.showingDraft = false
             }
@@ -245,12 +275,6 @@ struct WorkspaceWindow: View {
         }
         .sheet(item: $model.librarySave) { item in
             SaveLibraryItem(item: item, image: nil, fromReply: true) { _ in }.environmentObject(model)
-        }
-        .sheet(item: $model.searchMode, onDismiss: finishSearch) { mode in
-            SearchSheet(mode: mode, archive: archive) { result in
-                searchDestination = result
-                model.searchMode = nil
-            }
         }
         .task(id: model.fileImport?.id) {
             if let request = model.fileImport { await model.importFiles(request) }
@@ -296,7 +320,6 @@ struct WorkspaceWindow: View {
         }
     }
 
-    // Let the search sheet close before presenting a command's picker or editor.
     private func finishLibrary() {
         model.requestedNote = nil
         model.noteReply = nil
@@ -305,6 +328,7 @@ struct WorkspaceWindow: View {
         if model.libraryFocus?.restore() != true { model.composerRequest = UUID() }
     }
 
+    // Dismiss search before presenting a command’s picker or editor.
     private func finishSearch() {
         let destination = searchDestination
         searchDestination = nil

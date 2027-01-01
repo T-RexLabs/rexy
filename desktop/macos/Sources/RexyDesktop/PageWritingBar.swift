@@ -35,6 +35,7 @@ struct PageWritingBar: View {
             command("Inline code", "chevron.left.forwardslash.chevron.right") { $0.wrap("`") }
             Divider().frame(height: 15)
             command("Bulleted list", "list.bullet") { $0.prefix("- ") }
+            command("Checklist", "checklist") { $0.prefix("- [ ] ") }
             command("Quote", "text.quote") { $0.prefix("> ") }
             if let scope, let page {
                 Divider().frame(height: 15)

@@ -189,6 +189,8 @@ struct ReplyImage: View {
         .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
         .task(id: loading) {
             guard loading else { return }
+            let span = DesktopTelemetry.begin(.media)
+            defer { span?.end([.cancelled: Task.isCancelled || failed ? 1 : 0]) }
             defer { loading = false }
             failed = false
             do {
@@ -202,9 +204,18 @@ struct ReplyImage: View {
     }
 
     nonisolated static func thumbnail(_ data: Data) -> CGImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let type = CGImageSourceGetType(source) as String?,
-              ["public.png", "public.jpeg", "com.compuserve.gif", "org.webmproject.webp"].contains(type),
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return thumbnail(source, local: false)
+    }
+
+    nonisolated static func localThumbnail(_ url: URL) async -> CGImage? {
+        guard url.isFileURL, let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        return thumbnail(source, local: true)
+    }
+
+    nonisolated private static func thumbnail(_ source: CGImageSource, local: Bool) -> CGImage? {
+        guard let type = CGImageSourceGetType(source) as String?,
+              ["public.png", "public.jpeg", "com.compuserve.gif", "org.webmproject.webp"].contains(type) || (local && type == "public.heic"),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let w = properties[kCGImagePropertyPixelWidth] as? Int,
               let h = properties[kCGImagePropertyPixelHeight] as? Int,

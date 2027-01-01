@@ -139,11 +139,11 @@ struct InspectorWorkspace: View {
             .simultaneousGesture(TapGesture(count: 2).onEnded { model.toggleWorkspaceFocus() })
             .accessibilityLabel(title)
             .accessibilityValue(tab.isChanges && model.review.pending > 0 ? "\(model.review.pending) pending" : "")
-            .accessibilityAction(named: "Close tab") { tabs.requestClose(tab) }
+            .accessibilityAction(named: "Close tab") { model.requestClose(tab) }
             .accessibilityAddTraits(selected ? .isSelected : [])
             .help(tab.location)
             if showClose {
-                Button { tabs.requestClose(tab) } label: {
+                Button { model.requestClose(tab) } label: {
                     Image(systemName: "xmark").font(FlightDeck.TypeScale.caption)
                 }
                 .iconControl("Close \(title)")
@@ -159,7 +159,7 @@ struct InspectorWorkspace: View {
         .onHover { inside in
             if inside { hovered = tab.id } else if hovered == tab.id { hovered = nil }
         }
-        .overlay(MiddleClick { tabs.requestClose(tab) })
+        .overlay(MiddleClick { model.requestClose(tab) })
         .contextMenu {
             if let index = tabs.items.firstIndex(where: { $0.id == tab.id }) {
                 if index > 0 {
@@ -172,7 +172,7 @@ struct InspectorWorkspace: View {
                 }
             }
             Divider()
-            Button("Close Tab") { tabs.requestClose(tab) }
+            Button("Close Tab") { model.requestClose(tab) }
             if case .browser(let browser) = tab.content, let url = browser.webView.url,
                BrowserModel.allowed(url) {
                 Button("Open Address in New Tab") { tabs.newBrowser(url) }

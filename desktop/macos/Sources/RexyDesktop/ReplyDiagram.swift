@@ -73,6 +73,8 @@ actor MermaidPreview {
 
 struct ReplyDiagram: View {
     let source: String
+    var graph: String?
+    private var language: String { graph == nil ? "Mermaid" : "DOT" }
     @State private var showSource = false
     @State private var expanded = false
     #if canImport(MermaidRender)
@@ -81,7 +83,7 @@ struct ReplyDiagram: View {
     private var title: String { preview?.title ?? "Mermaid" }
     private var ready: Bool { preview != nil }
     #else
-    private var chart: Flowchart? { Flowchart(source) }
+    private var chart: Flowchart? { Flowchart(graph ?? source) }
     private var title: String { "Flowchart" }
     private var ready: Bool { chart != nil }
     private var failed: Bool { !ready }
@@ -90,7 +92,7 @@ struct ReplyDiagram: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Text(showSource || failed ? "Mermaid" : title)
+                Text(showSource || failed ? language : title)
                     .fontWeight(.medium).lineLimit(1)
                 Spacer(minLength: 0)
                 if ready {
@@ -102,7 +104,7 @@ struct ReplyDiagram: View {
                     .fixedSize()
                     .buttonStyle(ControlStyle(size: .compact))
                     .accessibilityLabel(showSource ? "Diagram" : "Source")
-                    .help(showSource ? "Show diagram" : "Show Mermaid source")
+                    .help(showSource ? "Show diagram" : "Show source")
                 }
                 CopyCodeButton(source: source)
                 if ready {
@@ -121,7 +123,7 @@ struct ReplyDiagram: View {
                         .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
                         .frame(maxWidth: .infinity, alignment: .leading).padding([.horizontal, .top], 10)
                 }
-                FencedCode(language: "mermaid", source: source, showsHeader: false)
+                FencedCode(language: language.lowercased(), source: source, showsHeader: false)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 #if canImport(MermaidRender)
@@ -144,7 +146,9 @@ struct ReplyDiagram: View {
         #if canImport(MermaidRender)
         .task(id: source) {
             guard preview == nil, !failed else { return }
-            let drawing = await MermaidPreview.shared.drawing(source)
+            let span = DesktopTelemetry.begin(.diagram)
+            defer { span?.end([.cancelled: Task.isCancelled ? 1 : 0]) }
+            let drawing = await MermaidPreview.shared.drawing(graph ?? source)
             guard !Task.isCancelled else { return }
             failed = drawing == nil
             preview = drawing

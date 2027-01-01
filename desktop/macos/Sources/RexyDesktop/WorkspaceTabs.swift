@@ -399,12 +399,23 @@ final class WorkspaceTabs {
         return request.lines
     }
 
+    // A user-opened workspace stays available between tools. A pane opened
+    // directly from chat (for example Reading view) returns to chat.
+    @ObservationIgnored var returnToPicker = false
     private var terminalCount = 0
 
     func newTerminal(in directory: URL) {
         terminalCount += 1
         let title = terminalCount == 1 ? "Terminal" : "Terminal \(terminalCount)"
-        show(.terminal(TerminalSession(title: title, directory: directory)))
+        let session = TerminalSession(title: title, directory: directory)
+        session.onCleanExit = { [weak self, weak session] in
+            guard let self, let session, let tab = items.first(where: {
+                if case .terminal(let candidate) = $0.content { return candidate === session }
+                return false
+            }) else { return }
+            close(tab)
+        }
+        show(.terminal(session))
     }
 
     var hasTerminal: Bool {
@@ -494,6 +505,11 @@ final class WorkspaceTabs {
 
     func close(_ tab: WorkspaceTab) {
         guard let index = items.firstIndex(where: { $0.id == tab.id }) else { return }
+        if case .reading = tab.content {
+            DesktopTelemetry.interaction(.readerClose)
+        } else {
+            DesktopTelemetry.interaction(.workspaceClose)
+        }
         let content: Closed?
         switch tab.content {
         case .browser(let browser):

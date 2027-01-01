@@ -59,6 +59,19 @@ Run one pass without input until the whole page is ready. During scroll gestures
 
 Open a long reply, immediately jump to a later section, scroll down and back, expand the reader and restore split view. Compare the first and final layout spans in the same trace. Check concurrent delays and long callback gaps. Verify the heading and scroll position visually. Run again with tracing off to check observer overhead.
 
+## Trace a workflow
+
+Use an isolated project for measurements. Repeat without capturing screenshots or running other tests. Capturing a window can itself block the main thread.
+
+| Workflow | Operations | What to check |
+| --- | --- | --- |
+| Navigation | `sidebar.scroll`, `project.open`, `project.remove`, `chat.search` | Compare opening a project with resuming a chat. Compare `search.open` and `search.close` with `chat.search_candidates` for local filtering. Message search excludes the typing delay. |
+| Conversation | `chat.jump_latest`, `chat.restore_anchor`, `reply.diagram`, `reply.chart`, `reply.preview`, `reply.pdf_page` | Separate restoring a position from drawing a diagram, displaying a chart, resolving a file and rendering a PDF page. |
+| Workspace | `workspace.open`, `workspace.close_tab`, `reading.close`, `terminal.start`, `terminal.exit`, `attachments.index`, `attachments.scroll` | Compare the explicit workspace with opening a tool directly. Terminal start ends at launch, before the prompt is ready. |
+| Knowledge | `library.scroll`, `library.graph`, `library.page_save` | Compare scrolling, looking up adjacent pages and saving an edit. |
+
+The interaction spans for search open and close, workspace open, tab and reader close, project removal, jump to latest, chart appearance and terminal exit end on the next main queue callback. They measure scheduling delay. They cannot establish frame rate or when pixels arrived on screen. Compare them with nearby `ui.main_thread_delay` spans. A PDF page timing includes background rendering. The `reply.load_media` span measures image decoding or checking whether a movie can play. Office previews use Quick Look and report file resolution only.
+
 ## Data limits and release decision
 
 The exporter accepts fixed operation names and numeric counts. It adds generated trace and span IDs, timestamps, service name and app version. It excludes user, project and session IDs, message content, file paths, URLs from the workspace, credentials, screenshots and error text. A collector can still see connection metadata and when the app is in use. Choose a destination you trust.

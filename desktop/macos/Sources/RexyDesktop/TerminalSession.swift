@@ -13,6 +13,7 @@ final class TerminalSession {
     let directory: URL
     private(set) var result: String?
     private(set) var stopped = false
+    @ObservationIgnored var onCleanExit: (() -> Void)?
     var frozen: TerminalLines?
 
     init(title: String, directory: URL) {
@@ -32,6 +33,8 @@ final class TerminalSession {
 
     func start(executable: String = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh") {
         guard !stopped, view == nil || result != nil else { return }
+        let span = DesktopTelemetry.begin(.terminalStart)
+        defer { span?.end() }
         frozen = nil
         result = nil
         let terminal = ShellView(frame: NSRect(x: 0, y: 0, width: 640, height: 400))
@@ -67,6 +70,7 @@ final class TerminalSession {
     }
 
     func stop() {
+        onCleanExit = nil
         annotateSelection = nil
         frozen = nil
         stopped = true
@@ -98,6 +102,32 @@ final class TerminalSession {
 
 #if canImport(SwiftTerm)
 private final class ShellView: LocalProcessTerminalView {
+    // A stock macOS zsh can inherit status 1 from its startup scripts.
+    // Recognize a bare exit or EOF without retaining any typed characters.
+    private var matched: Int? = 0
+    private(set) var requestedExit = false
+
+    private var exitMonitor: Any?
+
+    private func checkExit(_ event: NSEvent) {
+        requestedExit = false
+        switch event.characters {
+        case "\u{4}":
+            requestedExit = matched == 0
+        case "\r", "\n":
+            requestedExit = matched == 4
+            matched = 0
+        case "\u{3}", "\u{15}":
+            matched = 0
+        default:
+            if let count = matched, count < 4, event.characters == ["e", "x", "i", "t"][count] {
+                matched = count + 1
+            } else {
+                matched = nil
+            }
+        }
+    }
+
     var annotateSelection: ((String) -> Void)?
 
     override func menu(for event: NSEvent) -> NSMenu? {
@@ -128,7 +158,17 @@ private final class ShellView: LocalProcessTerminalView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if let exitMonitor {
+            NSEvent.removeMonitor(exitMonitor)
+            self.exitMonitor = nil
+        }
         guard let window else { return }
+        // SwiftTerm delivers input directly to the PTY. Observe only this
+        // responder's events and never consume or modify a keystroke.
+        exitMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if let self, event.window?.firstResponder === self { self.checkExit(event) }
+            return event
+        }
         guard focusOnMount else {
             focusOnMount = true
             return
@@ -168,6 +208,11 @@ private final class TerminalIO: TerminalViewDelegate {
 extension TerminalSession: LocalProcessTerminalViewDelegate {
     func processTerminated(source: TerminalView, exitCode: Int32?) {
         guard source === view else { return }
+        DesktopTelemetry.interaction(.terminalExit)
+        if exitCode == 0 || (exitCode == 1 && (source as? ShellView)?.requestedExit == true), frozen == nil, let onCleanExit {
+            onCleanExit()
+            return
+        }
         result = exitCode.map { "Exited with status \($0)" } ?? "Shell ended"
     }
 
