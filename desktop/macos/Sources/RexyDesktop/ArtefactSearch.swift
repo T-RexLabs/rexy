@@ -8,6 +8,7 @@ extension DesktopModel {
         let target = LibraryLocation(connection: connectionKey)
         target.searchReturn = libraryLocation.searchReturn ?? (libraryLocation, showingLibrary)
         target.document = item.id
+        target.prepareDocument(store: try? libraryStore(), revision: libraryRevision)
         libraryLocation = target
         showingLibrary = true
         leaveSearch()
@@ -58,37 +59,59 @@ struct ArtefactSearch: View {
         let projects: [String: ProjectHistory]
         let recent: [URL]
     }
-    private struct Request: Equatable {
+    struct Request: Equatable {
+        let connection: String
         let query: String
         let filters: ArtefactFilters
         let snapshot: UUID?
     }
 
+    // The persistent search field and the list must handle the same snapshot.
+    struct Matches {
+        let request: Request
+        let rows: [ArtefactHit]
+
+        @MainActor
+        func visible(in location: SearchLocation, connection: String) -> [ArtefactHit] {
+            guard request.connection == connection, request.query == location.query,
+                  request.filters == location.artefactFilters else { return [] }
+            return rows
+        }
+
+        @MainActor
+        func navigate(_ key: KeyEquivalent, location: SearchLocation, model: DesktopModel) {
+            let rows = visible(in: location, connection: model.connectionKey)
+            guard !rows.isEmpty else { return }
+            let index = rows.firstIndex { $0.id == location.selectedItem } ?? 0
+            if key == .return { model.openArtefact(rows[index].item) }
+            else {
+                let next = index + (key == .downArrow ? 1 : -1)
+                if rows.indices.contains(next) { location.selectedItem = rows[next].id }
+            }
+        }
+    }
+
     @EnvironmentObject private var model: DesktopModel
     @Bindable var location: SearchLocation
+    @Binding var matches: Matches?
     @State private var items = [LibraryItem]()
     @State private var origins = [String: LibraryOrigin]()
     @State private var snapshot: UUID?
-    @State private var hits = [ArtefactHit]()
-    @State private var applied: Request?
     @State private var discovering = true
     @State private var incomplete = false
 
     var body: some View {
         let sources = Sources(revision: model.libraryRevision, projects: model.projects, recent: model.recent)
-        let request = Request(query: location.query, filters: location.artefactFilters, snapshot: snapshot)
-        let current = applied?.query == request.query && applied?.filters == request.filters
-        let visible = current ? hits : []
-        let loading = discovering || applied != request
+        let request = Request(connection: model.connectionKey, query: location.query,
+                              filters: location.artefactFilters, snapshot: snapshot)
+        let visible = matches?.visible(in: location, connection: model.connectionKey) ?? []
+        let loading = discovering || matches?.request != request
         VStack(spacing: 0) {
             VStack(spacing: FlightDeck.Spacing.row) {
-                SearchInput(location: location) { navigate($0, in: visible) }
-                filterBar
                 HStack {
                     Text(visible.count == 1 ? "1 artefact" : "\(visible.count) artefacts")
                     Spacer()
                     if loading {
-                        ProgressView().controlSize(.small)
                         Text(discovering ? "Checking conversations…" : "Filtering…")
                     } else if incomplete {
                         Text("Some sources unavailable").foregroundStyle(FlightDeck.warning)
@@ -98,7 +121,7 @@ struct ArtefactSearch: View {
                 .padding(.top, FlightDeck.Spacing.small)
                 Hairline()
             }
-            .padding(.top, FlightDeck.Spacing.section)
+            .padding(.top, FlightDeck.Spacing.row)
             .frame(maxWidth: 840)
             .padding(.horizontal, FlightDeck.Spacing.section)
             if visible.isEmpty && !loading {
@@ -109,47 +132,13 @@ struct ArtefactSearch: View {
                 results(visible)
             }
         }
+        .onDisappear { matches = nil }
         .onChange(of: location.artefactFilters) {
             location.selectedItem = nil
             location.focusRequest = UUID()
         }
         .task(id: sources) { await load(model.libraryOrigins()) }
         .task(id: request) { await filter(request) }
-    }
-
-    private var filterBar: some View {
-        SearchFilterLayout {
-            HStack(spacing: FlightDeck.Spacing.small) {
-                filterMenu("Project", icon: "folder", value: $location.artefactFilters.project,
-                           options: [nil] + model.sortedProjects.map(Optional.some)) { url in
-                    url.map { model.isChats($0) ? "No project" : model.projectLabel($0) } ?? "All projects"
-                }.frame(maxWidth: 196, alignment: .leading)
-                filterMenu("Type", icon: "doc", value: $location.artefactFilters.kind,
-                           options: [nil] + LibraryItem.Kind.allCases.map(Optional.some)) { $0?.rawValue ?? "All types" }
-            }
-            HStack(spacing: FlightDeck.Spacing.small) {
-                filterMenu("Origin", icon: "link", value: $location.artefactFilters.origin,
-                           options: ArtefactFilters.Origin.allCases) { $0.rawValue }
-                filterMenu("Last activity", icon: "calendar", value: $location.artefactFilters.activity,
-                           options: ConversationFilters.Activity.allCases) { $0.rawValue }
-                if location.artefactFilters != ArtefactFilters() {
-                    Button("Reset") { location.artefactFilters = ArtefactFilters() }
-                        .foregroundStyle(FlightDeck.accent)
-                        .keyboardAction { location.artefactFilters = ArtefactFilters() }
-                }
-            }
-        }
-        .font(FlightDeck.TypeScale.secondary)
-    }
-
-    private func navigate(_ key: KeyEquivalent, in rows: [ArtefactHit]) {
-        guard !rows.isEmpty else { return }
-        let index = rows.firstIndex { $0.id == location.selectedItem } ?? 0
-        if key == .return { model.openArtefact(rows[index].item) }
-        else {
-            let next = index + (key == .downArrow ? 1 : -1)
-            if rows.indices.contains(next) { location.selectedItem = rows[next].id }
-        }
     }
 
     private func results(_ rows: [ArtefactHit]) -> some View {
@@ -214,16 +203,14 @@ struct ArtefactSearch: View {
         let result = await withTaskCancellationHandler { try? await work.value } onCancel: { work.cancel() }
         guard !Task.isCancelled, let result else { return }
         guard snapshot == request.snapshot else { return }
-        hits = result
-        applied = request
+        matches = Matches(request: request, rows: result)
     }
 
     private func load(_ chats: [LibraryOrigin]) async {
         discovering = true
         incomplete = false
-        hits = []
+        matches = nil
         items = []
-        applied = nil
         snapshot = nil
         let read = DesktopTelemetry.begin(.savedSearch)
         let lookup = await Task.detached {
@@ -245,13 +232,16 @@ struct ArtefactSearch: View {
         items = saved
         snapshot = UUID()
         let linked = DesktopTelemetry.begin(.linkedSearch)
+        var publishedCount = 0
         let result = await model.discoverLinks(chats) { batch in
+            publishedCount = batch.count
             items = LibraryCatalog(saved: saved, linked: batch).items
             snapshot = UUID()
         }
         linked?.end([.rows: result.items.count, .cancelled: Task.isCancelled ? 1 : 0])
         guard !Task.isCancelled else { return }
-        if !result.items.isEmpty {
+        // The last progressive batch can already contain the complete result.
+        if result.items.count != publishedCount {
             items = LibraryCatalog(saved: saved, linked: result.items).items
             snapshot = UUID()
         }

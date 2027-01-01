@@ -1,6 +1,28 @@
 import SwiftUI
 import RexyClient
 
+/// Begin the same fresh read while SwiftUI is switching screens. Only the
+/// destination may consume it, once, and only at the originating revision.
+final class LibraryPreparation {
+    typealias Snapshot = (groups: [KnowledgeCollection], entries: (items: [LibraryItem], incomplete: Bool))
+    let revision: UUID
+    private let read: Task<Snapshot, Error>
+
+    init(store: LibraryStore, revision: UUID) {
+        self.revision = revision
+        read = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            return try (store.collections(), store.entries())
+        }
+    }
+
+    func value() async throws -> Snapshot {
+        try await withTaskCancellationHandler { try await read.value } onCancel: { [read] in read.cancel() }
+    }
+
+    deinit { read.cancel() }
+}
+
 struct LibraryWorkspace: View {
     @EnvironmentObject private var model: DesktopModel
     @ObservedObject var location: LibraryLocation
@@ -103,6 +125,7 @@ struct LibraryWorkspace: View {
                 }
         } else if let document {
             detail(document)
+                .onAppear { location.finishOpening() }
         } else if location.document != nil {
             if loading || discovering { ProgressView() }
             else { ContentUnavailableView("Item unavailable", systemImage: "doc.questionmark") }
@@ -221,6 +244,7 @@ struct LibraryWorkspace: View {
             LibraryChangeEditor(change: request, children: request.remainingChildren(in: index.saved), apply: apply)
         }
         .task(id: revision) { await load() }
+        .onDisappear { location.finishOpening(cancelled: true) }
         .onChange(of: model.libraryRevision) { revision = UUID() }
         .onChange(of: model.libraryReceipt?.id) {
             if let editing, !model.libraryEditing, let receipt = model.libraryReceipt,
@@ -769,9 +793,11 @@ struct LibraryWorkspace: View {
         incomplete = false
         defer { if !Task.isCancelled { loading = false } }
         do {
-            let store = try model.libraryStore()
-            let (catalog, entries) = try await Task.detached { try (store.collections(), store.entries()) }.value
+            let pending = location.takePreparation(connection: model.connectionKey, revision: model.libraryRevision)
+            let preparation = try pending ?? LibraryPreparation(store: model.libraryStore(), revision: model.libraryRevision)
+            let (catalog, entries) = try await preparation.value()
             guard !Task.isCancelled else { return }
+            if location.searchReturn != nil { linked = [] }
             index = LibraryCatalog(saved: entries.items, linked: linked, groups: catalog)
             if let filter = location.filters.filter, index.scope(filter) == nil { location.selectBase(nil) }
             if let scope, !location.adding { location.selection.formIntersection(scope.group.members.keys) }
@@ -780,17 +806,25 @@ struct LibraryWorkspace: View {
             let sources = model.libraryOrigins()
             origins = Dictionary(sources.map { ($0.chat.reference, $0.chat) }, uniquingKeysWith: { first, _ in first })
             if location.searchReturn != nil, let id = location.document {
-                // A saved hit needs no history scan. Resolve a link only in its eligible chat.
-                if !index.items.contains(where: { $0.id == id }) {
-                    discovering = true
+                if !index.saved.contains(where: { $0.id == id }),
+                   let source = sources.first(where: { id.hasPrefix($0.chat.reference + "/") }) {
+                    let links = try await model.libraryItems(source)
+                    guard !Task.isCancelled, location.document == id else { return }
+                    linked = links
+                    index = LibraryCatalog(saved: entries.items, linked: links, groups: catalog)
                 }
+                if document == nil { location.finishOpening(cancelled: true) }
             } else if (location.page == .all || location.adding) && !discovering {
                 discovering = true
             }
             if let chat = model.activeChat, !model.enabledCollections(in: chat).isEmpty || !model.connectedNotes(in: chat).isEmpty {
                 model.refreshKnowledge()
             }
-        } catch { failure = error.localizedDescription }
+        } catch {
+            guard !Task.isCancelled else { return }
+            location.finishOpening(cancelled: true)
+            failure = error.localizedDescription
+        }
     }
 
     private func discoverLinked() async {

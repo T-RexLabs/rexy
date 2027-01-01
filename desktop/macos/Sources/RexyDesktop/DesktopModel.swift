@@ -14,6 +14,7 @@ private final class ComposerInput {
 private final class WorkspacePresentation {
     var mode = LayoutMode.chat
     var showingSearch = false
+    var showingLibrary = false
     var target: DesktopModel.MessageLocation?
     var picker: WorkspacePicker?
     var composerRequest = UUID()
@@ -243,7 +244,10 @@ final class DesktopModel: ObservableObject {
 
     var searchFocus: SearchFocus?
     var libraryFocus: SearchFocus?
-    @Published var showingLibrary = false
+    var showingLibrary: Bool {
+        get { presentation.showingLibrary }
+        set { presentation.showingLibrary = newValue }
+    }
     // A reply may open a workspace tab. Reopening Library in the same chat restores its panel.
     @Published private var discussion: LibraryDiscussion?
     var libraryDiscussion: LibraryDiscussion? {

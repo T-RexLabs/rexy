@@ -140,6 +140,14 @@ main-thread work can add to the interval. Paused and idle chats keep the
 
 ### Search artefacts
 
+Time scope button presses with `search.switch_artefacts` and
+`search.switch_conversations`. Both end at the next main queue callback.
+`library.open_artefact` starts on result selection and ends at the next main
+queue callback after the document view appears. Exclude cancelled opens.
+This measures presentation of the document view. Large images or diagrams
+can finish rendering later. The initial store read starts during the transition,
+so `library.load` alone excludes part of that work.
+
 Compare `search.artefacts.saved` and `search.artefacts.linked` separately.
 The latter includes all eligible chat reads. `search.artefacts.filter` covers
 one in-memory query, including the return to the main actor. Check cancellation
@@ -168,6 +176,32 @@ do not establish a bound for larger histories. Three runs recorded a 43–53 ms
 main-thread delay at the scope switch before discovery began. Two recorded
 46–49 ms at the transition into Library. Check these transitions separately
 from the background read times.
+
+### Scope and document transitions
+
+Repeat with an isolated 37-chat offline fixture in a 1400 × 840 window.
+Open Search with Command-K. Switch to Artefacts and back three times with
+the query empty, then select Artefacts again. Search for text in a shared
+file, press Return, go Back, clear the query, filter to Saved and open the
+first item. Leave time for discovery to finish between switches. Use five
+fresh launches per build. Compare the same action and completion points.
+The baseline used temporary timing probes at the matching view boundaries.
+
+| Median duration in ms | Before (1107b49) | After |
+| --- | ---: | ---: |
+| Cold Search callback | 70.1 | 69.6 |
+| First preview | 119.3 | 118.5 |
+| Switch to Artefacts | 35.9 | 27.2 |
+| Switch to Conversations | 49.1 | 33.0 |
+| Open linked document | 109.3 | 85.5 |
+| Back to Search callback | 96.3 | 75.4 |
+| Open saved item | 108.8 | 79.2 |
+
+The local debug runs recorded 26 and 19 main-thread delays respectively
+from the first switch through the final document visit. The longest observed
+delay fell from 94.6 to 77.0 ms. Delays remain possible. No conversation
+preview or message search started behind the artefact list. These results
+do not establish a frame rate or a limit for other machines and datasets.
 
 ## Data limits and release decision
 

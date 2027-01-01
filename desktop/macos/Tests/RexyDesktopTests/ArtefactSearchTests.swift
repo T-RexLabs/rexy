@@ -36,12 +36,14 @@ final class ArtefactSearchTests: XCTestCase {
     }
 
     @MainActor
-    func testArtefactNavigationKeepsSearchAndThePreviousLibraryLocation() throws {
+    func testArtefactNavigationKeepsSearchAndThePreviousLibraryLocation() async throws {
         _ = NSApplication.shared
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let model = DesktopModel(historyDefaults: defaults)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = DesktopModel(sessionsDirectory: root, historyDefaults: defaults)
         defer { model.tabs.shutDown() }
         model.runCommand(.library)
         let original = model.libraryLocation
@@ -53,9 +55,66 @@ final class ArtefactSearchTests: XCTestCase {
         model.openArtefact(item)
         XCTAssertTrue(model.showingLibrary)
         XCTAssertFalse(model.showingSearch)
+        _ = try await model.libraryLocation.takePreparation(connection: model.connectionKey, revision: model.libraryRevision)?.value()
         XCTAssertEqual(model.libraryLocation.document, item.id)
         XCTAssertTrue(model.libraryLocation.searchReturn?.previous === original)
         XCTAssertEqual(model.conversationSearch.selectedItem, item.id)
         XCTAssertEqual(original.filters.query, "earlier")
+    }
+
+    @MainActor
+    func testSharedSearchFieldRejectsStaleMatchesAndUsesCurrentSelection() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = DesktopModel(sessionsDirectory: root, historyDefaults: defaults)
+        defer { model.tabs.shutDown() }
+        model.showSearch()
+        let location = model.conversationSearch
+        location.artefacts = true
+        location.query = "ridge"
+        let request = ArtefactSearch.Request(connection: model.connectionKey, query: "ridge",
+                                             filters: location.artefactFilters, snapshot: UUID())
+        let items = ["First ridge", "Second ridge"].map { LibraryItem.note($0) }
+        let matches = ArtefactSearch.Matches(request: request, rows: try ArtefactHit.find(
+            items, origins: [:], query: "ridge", filters: .init()))
+        XCTAssertEqual(matches.visible(in: location, connection: "other").count, 0)
+        location.query = "peaks"
+        matches.navigate(.return, location: location, model: model)
+        XCTAssertTrue(model.showingSearch)
+        location.query = "ridge"
+        location.artefactFilters.origin = .saved
+        matches.navigate(.return, location: location, model: model)
+        XCTAssertTrue(model.showingSearch)
+        location.artefactFilters = .init()
+        matches.navigate(.downArrow, location: location, model: model)
+        XCTAssertEqual(location.selectedItem, items[1].id)
+        matches.navigate(.return, location: location, model: model)
+        _ = try await model.libraryLocation.takePreparation(connection: model.connectionKey, revision: model.libraryRevision)?.value()
+        XCTAssertEqual(model.libraryLocation.document, items[1].id)
+    }
+
+    @MainActor
+    func testPreparedLibraryReadOnlyTransfersOnceAndRejectsChangedSources() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = LibraryStore(sessions: root, connection: "offline")
+        let item = try store.save(.note("Ridge"), image: nil)
+        let location = LibraryLocation(connection: "offline")
+        let revision = UUID()
+        location.prepareDocument(store: store, revision: revision)
+        let preparation = try XCTUnwrap(location.takePreparation(connection: "offline", revision: revision))
+        let result = try await preparation.value()
+        XCTAssertEqual(result.entries.items.map(\.id), [item.id])
+        XCTAssertNil(location.takePreparation(connection: "offline", revision: revision))
+        location.prepareDocument(store: store, revision: revision)
+        XCTAssertNil(location.takePreparation(connection: "other", revision: revision))
+        location.prepareDocument(store: store, revision: revision)
+        XCTAssertNil(location.takePreparation(connection: "offline", revision: UUID()))
+        // Drain the store lock before removing the temporary directory.
+        _ = try store.entries()
     }
 }

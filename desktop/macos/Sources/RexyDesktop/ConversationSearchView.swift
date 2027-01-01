@@ -7,6 +7,10 @@ struct ConversationSearch: View {
     let headerHeight: CGFloat
     let inset: CGFloat
     let open: (ConversationResult) -> Void
+    // Keep an already rendered recent list for the return trip. Never run a
+    // message scan or start preview reads behind the artefact list.
+    @State private var parked: ConversationSearchScope?
+    @State private var matches: ArtefactSearch.Matches?
     @State private var previews = SearchPreviews()
     @State private var scanned: ConversationSearchScope?
     @State private var messages: [SidebarChat: ConversationMatch] = [:]
@@ -25,16 +29,36 @@ struct ConversationSearch: View {
         VStack(spacing: 0) {
             header
             Hairline()
-            if location.artefacts {
-                ArtefactSearch(location: location)
-                    .id(model.connectionKey)
-            } else {
-                conversations
+            SearchInput(location: location) { key in
+                if location.artefacts { matches?.navigate(key, location: location, model: model) }
+                else { navigate(key) }
+            }
+            .frame(maxWidth: 840)
+            .padding(.horizontal, FlightDeck.Spacing.section)
+            .padding(.top, FlightDeck.Spacing.section)
+            filterBar
+                .frame(maxWidth: 840)
+                .padding(.horizontal, FlightDeck.Spacing.section)
+                .padding(.top, FlightDeck.Spacing.row)
+            ZStack {
+                if !location.artefacts || parked != nil {
+                    conversations
+                        .opacity(location.artefacts ? 0 : 1)
+                        .allowsHitTesting(!location.artefacts)
+                        .accessibilityHidden(location.artefacts)
+                        .disabled(location.artefacts)
+                }
+                if location.artefacts {
+                    ArtefactSearch(location: location, matches: $matches)
+                        .id(model.connectionKey)
+                }
             }
         }
         .background(FlightDeck.background)
         .foregroundStyle(FlightDeck.text)
         .buttonStyle(.plain)
+        .onChange(of: location.artefacts) { if !location.artefacts { parked = nil } }
+        .onChange(of: model.connectionKey) { parked = nil }
         .onChange(of: location.query) {
             location.selection = nil
             location.selectedItem = nil
@@ -53,14 +77,12 @@ struct ConversationSearch: View {
     }
 
     private var conversations: some View {
-        let scope = self.scope
+        let scope = location.artefacts ? (parked ?? self.scope) : self.scope
         let results = rows(scope)
         let loading = scope.searchesMessages && (scanned != scope || searching)
         let unavailable = scanned == scope && incomplete
         return VStack(spacing: 0) {
             VStack(spacing: FlightDeck.Spacing.row) {
-                SearchInput(location: location, navigate: navigate)
-                filterBar
                 HStack(spacing: FlightDeck.Spacing.small) {
                     Text(results.count == 1 ? "1 conversation" : "\(results.count) conversations")
                     if loading {
@@ -77,7 +99,7 @@ struct ConversationSearch: View {
                 .padding(.top, FlightDeck.Spacing.small)
                 Hairline()
             }
-            .padding(.top, FlightDeck.Spacing.section)
+            .padding(.top, FlightDeck.Spacing.row)
             .frame(maxWidth: 840)
             .padding(.horizontal, FlightDeck.Spacing.section)
             if results.isEmpty {
@@ -86,12 +108,17 @@ struct ConversationSearch: View {
                 resultList(results, term: scope.term, loading: loading)
             }
         }
-        .task(id: scope) { await search(scope) }
+        .task(id: location.artefacts ? nil : scope) {
+            if !location.artefacts { await search(scope) }
+        }
     }
 
     private func scopeButton(_ title: String, artefacts: Bool) -> some View {
         let active = location.artefacts == artefacts
         return Button {
+            guard !active else { return }
+            DesktopTelemetry.interaction(artefacts ? .switchArtefacts : .switchConversations)
+            parked = artefacts && location.query.isEmpty ? scope : nil
             location.artefacts = artefacts
         } label: {
             Text(verbatim: title).font(FlightDeck.TypeScale.secondary)
@@ -144,7 +171,7 @@ struct ConversationSearch: View {
                     ForEach(results) { result in
                         SearchResultRow(result: result, project: projectName(result.id.url), term: term,
                                         duplicate: duplicates.contains(result.id), selected: result.id == selected?.id,
-                                        previews: previews, loading: loading) {
+                                        previews: previews, loading: loading || location.artefacts) {
                             choose(result)
                         }
                         .disabled(model.busy)
@@ -182,20 +209,38 @@ struct ConversationSearch: View {
     private var filterBar: some View {
         SearchFilterLayout {
             HStack(spacing: FlightDeck.Spacing.small) { criteria }
-            HStack(spacing: FlightDeck.Spacing.small) { states }
+            HStack(spacing: FlightDeck.Spacing.small) {
+                if location.artefacts { artefactCriteria } else { states }
+            }
         }
         .font(FlightDeck.TypeScale.secondary)
     }
 
     @ViewBuilder private var criteria: some View {
-        filterMenu("Project", icon: "folder", value: $location.filters.project,
+        let filters = $location.artefactFilters
+        filterMenu("Project", icon: "folder", value: location.artefacts ? filters.project : $location.filters.project,
                    options: [nil] + model.sortedProjects.map(Optional.some)) {
             $0.map(projectName) ?? "All projects"
         }.frame(maxWidth: 196, alignment: .leading)
-        filterMenu("Search in", icon: "text.alignleft", value: $location.filters.field,
-                   options: ConversationFilters.Field.allCases) { $0.rawValue }.fixedSize()
-        filterMenu("Last activity", icon: "calendar", value: $location.filters.activity,
+        filterMenu("Last activity", icon: "calendar", value: location.artefacts ? filters.activity : $location.filters.activity,
                    options: ConversationFilters.Activity.allCases) { $0.rawValue }.fixedSize()
+        if !location.artefacts {
+            filterMenu("Search in", icon: "text.alignleft", value: $location.filters.field,
+                       options: ConversationFilters.Field.allCases) { $0.rawValue }.fixedSize()
+        }
+    }
+
+    @ViewBuilder private var artefactCriteria: some View {
+        filterMenu("Type", icon: "doc", value: $location.artefactFilters.kind,
+                   options: [nil] + LibraryItem.Kind.allCases.map(Optional.some)) { $0?.rawValue ?? "All types" }
+        filterMenu("Origin", icon: "link", value: $location.artefactFilters.origin,
+                   options: ArtefactFilters.Origin.allCases) { $0.rawValue }
+        if location.artefactFilters != ArtefactFilters() {
+            Button("Reset") { location.artefactFilters = ArtefactFilters() }
+                .foregroundStyle(FlightDeck.accent)
+                .keyboardAction { location.artefactFilters = ArtefactFilters() }
+                .accessibilityLabel("Reset filters")
+        }
     }
 
     @ViewBuilder private var states: some View {
@@ -323,6 +368,7 @@ struct SearchInput: View {
             .overlay(RoundedRectangle(cornerRadius: FlightDeck.Radius.row)
                 .strokeBorder(focused ? FlightDeck.accent.opacity(0.65) : FlightDeck.rule))
             .onChange(of: focused) { if focused { location.fieldFocused() } }
+            .onChange(of: location.artefacts) { focused = true }
             .onChange(of: location.filters) { focused = true }
             .onChange(of: location.order) { focused = true }
             .onChange(of: location.focusRequest) {
@@ -371,6 +417,19 @@ private struct SearchResultRow: View {
     @State private var hovered = false
     @State private var preview: String?
 
+    // Keep the disambiguating suffix visible when the project name truncates.
+    private var detail: String? {
+        var parts = [String]()
+        if let match = result.match {
+            parts.append(match.sequence != nil ? "Message" : result.attachmentID != nil ? "Attachment" : "Draft match")
+        }
+        if duplicate {
+            let time = result.activity.map { $0.formatted(.dateTime.hour().minute().second()) + " " } ?? ""
+            parts.append(time + "#" + result.id.reference.suffix(6))
+        }
+        return parts.isEmpty ? nil : "· " + parts.joined(separator: " · ")
+    }
+
     private var snippet: String? {
         if let match = result.match { return match.excerpt }
         return result.draftPreview ?? preview
@@ -398,19 +457,11 @@ private struct SearchResultRow: View {
                         .multilineTextAlignment(.leading).foregroundStyle(FlightDeck.muted)
                 }
                 HStack(spacing: FlightDeck.Spacing.compact) {
-                    Label(project, systemImage: model.isChats(result.id.url) ? "bubble.left" : "folder")
-                        .lineLimit(1).truncationMode(.middle)
-                    if let match = result.match {
-                        Text("·")
-                        Text(match.sequence != nil ? "Message" : result.attachmentID != nil ? "Attachment" : "Draft match")
-                    }
-                    if duplicate {
-                        Text("·")
-                        if let date = result.activity { Text(date, format: .dateTime.hour().minute().second()) }
-                        Text(verbatim: "#" + result.id.reference.suffix(6))
-                    }
+                    Image(systemName: model.isChats(result.id.url) ? "bubble.left" : "folder")
+                        .accessibilityHidden(true)
+                    Text(verbatim: project).lineLimit(1).truncationMode(.middle)
+                    if let detail { Text(verbatim: detail).fixedSize() }
                 }
-                .font(FlightDeck.TypeScale.secondary)
             }
             .font(FlightDeck.TypeScale.secondary)
             .foregroundStyle(FlightDeck.muted)
@@ -487,6 +538,7 @@ private struct SearchFilterMenu: NSViewRepresentable {
     }
 
     func updateNSView(_ control: Control, context: Context) {
+        control.isEnabled = context.environment.isEnabled
         control.choose = choose
         control.setAccessibilityLabel(name)
         control.setAccessibilityValue(selected.map { titles[$0] } ?? "")

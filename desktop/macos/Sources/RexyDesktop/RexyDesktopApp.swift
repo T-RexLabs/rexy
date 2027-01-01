@@ -149,9 +149,11 @@ struct WorkspaceWindow: View {
             let keepReader = model.layout == .workspace && splitReader == model.tabs.active.id
             // Search temporarily replaces the full body. Keep a mounted chat at
             // its old width so returning does not reconstruct the transcript.
-            let keepTranscript = !model.showingLibrary && (keepReader || (model.showingSearch && model.layout != .workspace))
+            // A document opened from Search can return to the same draft with Back.
+            let fromSearch = model.showingLibrary && model.libraryLocation.searchReturn?.wasOpen == false
+            let keepTranscript = (!model.showingLibrary || fromSearch) && (keepReader || (browsing && model.layout != .workspace))
             let columns = WorkspaceColumns(width: proxy.size.width, showsSidebar: showsSidebar || (keepTranscript && model.sidebarVisible),
-                                           split: !model.showingLibrary && (model.layout == .split || keepReader), sidebarWidth: sidebarWidth,
+                                           split: (!model.showingLibrary || fromSearch) && (model.layout == .split || keepReader), sidebarWidth: sidebarWidth,
                                            chatWidth: chatWidth)
             HStack(spacing: 0) {
                 if showsSidebar {
@@ -177,7 +179,7 @@ struct WorkspaceWindow: View {
                                      inset: showsSidebar ? 0 : windowInset)
                         .id(model.connectionKey)
                 }
-                if !model.showingLibrary && (model.layout != .workspace || keepTranscript) {
+                if (!model.showingLibrary && model.layout != .workspace) || keepTranscript {
                     ConversationView(headerHeight: headerHeight, headerInset: showsSidebar ? 0 : windowInset,
                                      retained: keepTranscript)
                         .frame(width: columns.chat)

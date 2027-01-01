@@ -24,6 +24,27 @@ final class LibraryLocation: ObservableObject {
 
     // Scroll updates do not change the result set or any other workspace controls.
     var position = LibraryPosition()
+    private var preparation: LibraryPreparation?
+    private var opening: DesktopSpan?
+
+    func prepareDocument(store: LibraryStore?, revision: UUID) {
+        opening = DesktopTelemetry.begin(.openArtefact)
+        if let store { preparation = LibraryPreparation(store: store, revision: revision) }
+    }
+
+    func takePreparation(connection: String, revision: UUID) -> LibraryPreparation? {
+        defer { preparation = nil }
+        guard self.connection == connection, preparation?.revision == revision else { return nil }
+        return preparation
+    }
+
+    func finishOpening(cancelled: Bool = false) {
+        guard let span = opening else { return }
+        opening = nil
+        if cancelled { span.end([.cancelled: 1]) }
+        else { DispatchQueue.main.async { span.end([.cancelled: 0]) } }
+    }
+
     var searchReturn: (previous: LibraryLocation, wasOpen: Bool)?
     private var trail = [(String, UUID?)]()
     private var history = [(LibraryPage, UUID?, LibraryFilters, LibraryPosition, Set<String>)]()
