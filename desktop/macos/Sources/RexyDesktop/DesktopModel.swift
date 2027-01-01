@@ -325,6 +325,8 @@ final class DesktopModel: ObservableObject {
     private(set) var workspace: Workspace?
     private(set) var activeProfile: ProviderProfile?
     private var stream: Task<Void, Never>?
+    private var pollDelay: Task<Void, Never>?
+    private var lastAdmission: ContinuousClock.Instant?
     struct MessageLocation: Equatable {
         let session: String
         let sequence: Int64
@@ -1281,6 +1283,9 @@ final class DesktopModel: ObservableObject {
                     if self?.transcript.cursor != page.through || self?.transcript.draft != page.draft {
                         self?.transcript.receive(page)
                     }
+                    #if DEBUG
+                    DesktopTelemetry.current?.messages.receive(page, on: server, session: id)
+                    #endif
                     if restoredHistory, let self {
                         replay?.end([.rows: self.transcript.rows.count])
                         for tab in self.tabs.items {
@@ -1336,8 +1341,14 @@ final class DesktopModel: ObservableObject {
                             }
                         }
                     }
-                    if !page.more {
-                        try await Task.sleep(for: .milliseconds(500))
+                    if !page.more, !Task.isCancelled {
+                        // Wake the existing reader on admission. Give fast replies two
+                        // early polls, then return to the idle interval.
+                        let elapsed = self?.lastAdmission?.duration(to: .now) ?? .seconds(1)
+                        let delay = elapsed < .milliseconds(90) ? 90 : elapsed < .milliseconds(290) ? 210 : 500
+                        let wait = Task<Void, Never> { try? await Task.sleep(for: .milliseconds(delay)) }
+                        self?.pollDelay = wait
+                        await withTaskCancellationHandler { await wait.value } onCancel: { wait.cancel() }
                     }
                 } catch {
                     guard !Task.isCancelled else { return }
@@ -1694,6 +1705,9 @@ final class DesktopModel: ObservableObject {
             return
         }
 
+        #if DEBUG
+        let trace = DesktopTelemetry.begin(.message)
+        #endif
         let citations = proposal == nil ? includedCitations : []
         let pages = proposal == nil ? includedPages : []
         let destination = activeChat
@@ -1746,8 +1760,22 @@ final class DesktopModel: ObservableObject {
                                          excluded: knowledge.excluded, semantic: knowledge.meanings)
                     libraryGrants[destination] = grant
                 }
+                #if DEBUG
+                if let trace {
+                    await DesktopTelemetry.current?.messages.start(trace, message: prompt.id, on: workspace, session: sessionID)
+                }
+                let admission = trace?.child(.admission)
+                defer { admission?.end([.failed: 1]) }
+                #endif
                 try await workspace.send(prompt, to: sessionID, propose: proposal != nil, afterCurrent: delivery == .later,
                                          libraryWrite: grant?.write)
+                #if DEBUG
+                admission?.end()
+                #endif
+                if self.workspace === workspace && self.sessionID == sessionID {
+                    lastAdmission = .now
+                    pollDelay?.cancel()
+                }
                 knowledge.access = .excerpts
                 if let destination {
                     saveCitations(citations, message: prompt.id, chat: destination)
@@ -1793,6 +1821,12 @@ final class DesktopModel: ObservableObject {
                 }
                 sessions = try await workspace.sessions()
             } catch {
+                #if DEBUG
+                if let trace, pending?.id == prompt.id {
+                    DesktopTelemetry.current?.messages.reject(prompt.id, on: workspace, session: sessionID)
+                    trace.end([.failed: 1])
+                }
+                #endif
                 self.error = error.localizedDescription
             }
         }

@@ -46,7 +46,7 @@ struct TraceRecord: Sendable {
     var parent: UUID?
     let duration: UInt64
     var counts: [DesktopCount: Int] = [:]
-    let end = UInt64(Date().timeIntervalSince1970 * 1_000_000_000)
+    var end = UInt64(Date().timeIntervalSince1970 * 1_000_000_000)
 
     // OTLP/HTTP JSON uses hex IDs and decimal strings for 64-bit integers.
     var json: [String: Any] {

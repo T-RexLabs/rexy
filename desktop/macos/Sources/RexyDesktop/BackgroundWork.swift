@@ -95,6 +95,9 @@ extension DesktopModel {
                         try Task.checkCancellation()
                     }
                     self?.receiveReplies(page.events, in: chat)
+                    #if DEBUG
+                    DesktopTelemetry.current?.messages.receive(page, on: server, session: chat.id)
+                    #endif
                     cursor = page.through
                     for event in page.events {
                         if event.kind == "suspended" { failed = event.reason != "provider_retry_scheduled" }

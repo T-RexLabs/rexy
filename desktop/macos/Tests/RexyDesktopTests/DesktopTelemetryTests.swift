@@ -1,4 +1,5 @@
 #if DEBUG
+import RexyClient
 import XCTest
 @testable import RexyDesktop
 
@@ -78,6 +79,64 @@ final class DesktopTelemetryTests: XCTestCase {
         XCTAssertEqual(DesktopTelemetry.current?.pending.last?.counts[.cancelled], 1)
         DesktopTelemetry.stop()
         XCTAssertNil(DesktopTelemetry.begin(.reading))
+    }
+
+    func testPrivateServerMeasuresRealCallsOnce() async throws {
+        guard let binary = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else {
+            throw XCTSkip("Set REXY_TEST_SERVER to the matching debug helper.")
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let project = root.appendingPathComponent("Sample")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try "button { display: block; }\n".write(to: project.appendingPathComponent("spacing.css"),
+                                                  atomically: true, encoding: .utf8)
+        let server = try await Workspace.connect(binary: URL(fileURLWithPath: binary), root: project,
+                                                 state: root.appendingPathComponent("state"), offline: true)
+        do {
+            let session = UUID().uuidString
+            _ = try await server.open(session)
+            let prompt = try Prompt(#":review-css {"path":"spacing.css","selector":"button","x":0,"y":-28}"# + "\n\nMove up")
+            _ = await server.timings(session, through: 0, finish: false)
+            try await server.send(prompt, to: session, propose: true)
+            let deadline = ContinuousClock.now + .seconds(10)
+            var page = try await server.events(session, after: 0)
+            while !page.events.contains(where: { $0.kind == "assistant" }) && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(50))
+                page = try await server.events(session, after: 0)
+            }
+            let answer = try XCTUnwrap(page.events.last { $0.kind == "assistant" })
+            let calls = await server.timings(session, through: answer.sequence, finish: true)
+            XCTAssertEqual(calls.map(\.operation), ["model", "read", "model", "tool", "model"])
+            XCTAssertTrue(calls.allSatisfy { $0.duration > 0 && $0.end > $0.duration && !$0.failed })
+            let replay = await server.timings(session, through: answer.sequence, finish: true)
+            XCTAssertTrue(replay.isEmpty)
+        } catch {
+            await server.close()
+            throw error
+        }
+        await server.close()
+    }
+
+    @MainActor
+    func testMessageStepsUseOneTraceAndExcludeServerIdentifiers() throws {
+        DesktopTelemetry.configure(TraceConfiguration(environment: [
+            TraceConfiguration.destinationVariable: "http://localhost:4318",
+            TraceConfiguration.enabledVariable: "true"
+        ]))
+        defer { DesktopTelemetry.stop() }
+        let root = try XCTUnwrap(DesktopTelemetry.begin(.message))
+        let end = UInt64(Date().timeIntervalSince1970 * 1_000_000_000)
+        root.interval(.model, end: end, duration: 500)
+        root.interval(.tool, end: end + 100, duration: 100, failed: true)
+        root.delivered(at: end + 1000, recordedAt: Int64(end / 1_000_000))
+        root.finishMessage(received: end + 1000, failed: false, cancelled: false)
+        let spans = try XCTUnwrap(DesktopTelemetry.current?.pending)
+        let message = try XCTUnwrap(spans.last)
+        XCTAssertEqual(spans.map(\.operation), [.model, .tool, .delivery, .message])
+        XCTAssertTrue(spans.dropLast().allSatisfy { $0.trace == message.trace && $0.parent == message.id })
+        XCTAssertEqual(spans[1].counts[.failed], 1)
+        XCTAssertEqual(spans[2].duration, 900)
     }
 
     func testDestinations() {

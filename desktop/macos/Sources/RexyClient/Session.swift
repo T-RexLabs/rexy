@@ -15,6 +15,7 @@ public struct Session: Decodable, Identifiable, Sendable {
 
 public struct Event: Decodable, Identifiable, Sendable {
     public let sequence: Int64
+    public let atMs: Int64?
     public let kind: String
     public let text: String?
     public let name: String?

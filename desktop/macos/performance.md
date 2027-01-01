@@ -93,6 +93,42 @@ Cold candidate passes fell from four to two. The first pass took less than a mil
 
 A separate launch added 1,000 synthetic conversations in ten projects to 28 local conversations. Search obtained the AppKit field editor in 97.7 ms. Candidate passes took 3.2 to 4.2 ms. This checks navigation with a large sidebar. The synthetic rows had no message history, so it does not measure a full-text scan of 1,028 transcripts.
 
+### Trace a desktop message
+
+Use the same two settings with a debug app and its matching debug server.
+In Jaeger select `rexy-desktop` and operation `chat.message`. Open a trace and
+compare its child spans. The root ends when the desktop event reader receives
+the answer or suspension. It does not time the next display refresh.
+
+| Span | What it measures |
+| --- | --- |
+| `harness.admission` | The send operation, including the server receipt. |
+| `harness.model` | One actual provider attempt in the main conversation loop, including streaming. Retries produce separate spans. |
+| `harness.summary` | A provider request to compact conversation history. |
+| `harness.tool`, `harness.parallel_read` | Turn adapter execution. Concurrent reads can overlap. |
+| `harness.program` | A Code Mode program, including any calls within it. Do not add overlapping durations. |
+| `chat.answer_delivery` | From the recorded answer to its arrival in the UI model. Server event times have millisecond resolution. |
+
+Gaps can include queueing, context preparation, storage, policy checks and
+retry delays. The step counter follows completion order. A failed step can
+precede a successful reply. Child workers and independent scheduled work are
+outside the desktop message trace.
+
+The SDK reports timings to an optional observer. The private desktop server
+holds at most 128 samples per observed conversation and at most 32 conversations.
+It accepts timing requests only on the private debug desktop connection. The
+desktop associates input sequences with admitted messages locally. Only the
+desktop exporter contacts the collector. No tool names, provider names,
+arguments, outputs, prompt IDs or session keys are exported. Turning tracing
+off discards pending exports and releases outstanding observations.
+
+A native offline CSS proposal initially took 632 ms until the trace closed.
+Delivery alone took 430 ms. Waking the event reader on admission and checking
+early for fast replies reduced observed delivery to 23 ms on the repeat run.
+The repeat trace covered three model attempts, a read and a proposal tool.
+The new root excludes the time to collect diagnostic samples after receipt.
+A missing-file check marked the read as failed and the final reply as successful.
+
 ## Data limits and release decision
 
 The exporter accepts fixed operation names and numeric counts. It adds generated trace and span IDs, timestamps, service name and app version. It excludes user, project and session IDs, message content, file paths, URLs from the workspace, credentials, screenshots and error text. A collector can still see connection metadata and when the app is in use. Choose a destination you trust.

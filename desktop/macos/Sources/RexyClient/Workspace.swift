@@ -199,6 +199,27 @@ public actor Workspace {
         return receipt.accepted
     }
 
+    #if DEBUG
+    public struct Timing: Decodable, Sendable {
+        public let input: Int64
+        public let operation: String
+        public let end: UInt64
+        public let duration: UInt64
+        public let failed: Bool
+    }
+
+    // Optional on older servers. Diagnostics must never change admission or retry a message.
+    public func timings(_ session: String, through: Int64, finish: Bool) async -> [Timing] {
+        struct Request: Encodable {
+            let session: String
+            let through: Int64
+            let finish: Bool
+        }
+        let params = Request(session: session, through: through, finish: finish)
+        return (try? await connection.call("desktop.timings_v1", params)) ?? []
+    }
+    #endif
+
     public func events(_ id: String, after cursor: Int64) async throws -> EventPage {
         try await connection.call("session.events", Events(session: id, after: cursor))
     }
