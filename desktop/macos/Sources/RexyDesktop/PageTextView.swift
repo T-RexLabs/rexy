@@ -2,7 +2,21 @@ import SwiftUI
 
 /// The text view owns the selection and native undo stack. The binding holds portable Markdown.
 final class PageTextView: NSTextView {
+    var focusOnAttach: ((PageTextView) -> Void)?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil, let focusOnAttach else { return }
+        self.focusOnAttach = nil
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let window = self.window, self.isEditable,
+                  !(window.firstResponder is NSTextView && window.firstResponder !== self) else { return }
+            focusOnAttach(self)
+        }
+    }
+
     var requestLink: ((NSRange) -> Void)?
+    var requestBlock: ((NSRange) -> Void)?
     var markdown = true
     var bodyFont = NSFont.systemFont(ofSize: FlightDeck.TypeScale.Conversation.defaultSize)
 
@@ -38,6 +52,12 @@ final class PageTextView: NSTextView {
     override func insertText(_ value: Any, replacementRange range: NSRange) {
         let input = (value as? NSAttributedString)?.string ?? value as? String
         let selection = selectedRange()
+        if markdown, input == "/", let requestBlock, !hasMarkedText(),
+           range.location == NSNotFound || range == selection, PageInsert.canStart(in: string, range: selection) {
+            super.insertText(value, replacementRange: range)
+            requestBlock(NSRange(location: selection.location, length: 1))
+            return
+        }
         if let requestLink, !hasMarkedText(), selection.length == 0,
            range.location == NSNotFound || range == selection {
             // Consume the shortcut before autosave. The search query never enters the file.
@@ -151,10 +171,8 @@ struct PageText: NSViewRepresentable {
         view.delegate = context.coordinator
         view.textStorage?.delegate = context.coordinator
         controls.view = view
-        scroll.documentView = view
         if focus {
-            DispatchQueue.main.async { [weak view] in
-                guard let view else { return }
+            view.focusOnAttach = { view in
                 view.window?.makeFirstResponder(view)
                 if let focusLink {
                     for match in view.string.matches(of: #/\]\((?:\.\/)?([a-fA-F0-9-]{36}\.md)(?:#[^)]*)?\)/#)
@@ -167,12 +185,14 @@ struct PageText: NSViewRepresentable {
                 }
             }
         }
+        scroll.documentView = view
         return scroll
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.value = $text
         guard let view = scroll.documentView as? PageTextView else { return }
+        view.requestBlock = markdown ? { [weak controls] range in controls?.startBlock(trigger: range) } : nil
         view.requestLink = links ? { [weak controls] range in controls?.startLink(trigger: range) } : nil
     }
 }

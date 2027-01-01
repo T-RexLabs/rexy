@@ -115,6 +115,26 @@ struct LibraryWorkspace: View {
             location.follow(item)
             location.documentBase = context.group.id
             edit(item, properties: true)
+        }, manage: { action, items in
+            showPagePicker = false
+            manage(action, items, context: context.group)
+        }, arrange: { drag, move in
+            guard !model.libraryEditing, !importing else { return false }
+            let span = DesktopTelemetry.begin(.pageArrange)
+            defer { span?.end([.failed: failure == nil ? 0 : 1]) }
+            do {
+                let result = try model.libraryStore().arrange(drag, move: move, in: context)
+                publish(result)
+                if let saved = result.saved.first, editing?.id == saved.id { editing = saved }
+                if case .parent(let parent) = move, let parent {
+                    location.expandedPages[context.group.id, default: []].insert(parent)
+                }
+                failure = nil
+                return true
+            } catch {
+                failure = error.localizedDescription
+                return false
+            }
         })
         .disabled(model.libraryEditing)
     }
@@ -124,14 +144,14 @@ struct LibraryWorkspace: View {
             LibraryEditor(item: editing, draft: PageDraft(editing, page: page),
                           expanded: $expandedProperties, reading: expandedProperties,
                           scope: pageScope(editing), shared: groups.filter { $0.contains(editing) }.count > 1,
-                          store: store, focusLink: focusLink, saved: remember, follow: { target in
+                          store: store, focusLink: focusLink, createLink: createLink, saved: remember, follow: { target in
                 self.editing = nil
                 location.follow(target)
             }) {
                 self.editing = nil
                 model.libraryEditing = false
             }
-            .id(editing.id)
+            .id(editing.id + (editing.page?.revision ?? ""))
         } else if !loaded && loading {
             LibraryLoading()
         } else if location.page == .project {
@@ -621,13 +641,28 @@ struct LibraryWorkspace: View {
                           if let target = pageScope(item)?.tree.pages[id] { location.follow(target) }
                           else { failure = "This page is unavailable in this base." }
                       })
-            .id(item.id + (item.page?.revision ?? ""))
+            .id(item.id)
     }
 
     private func edit(_ item: LibraryItem, properties: Bool = false, link: String? = nil) {
         focusLink = link
         expandedProperties = properties
         editing = item
+    }
+
+    private func createLink(_ title: String) -> LibraryItem? {
+        guard let document, let scope = pageScope(document) else { return nil }
+        var request = LibraryChange(action: .create, items: [], source: scope.group, groups: groups)
+        request.title = title
+        request.destination = scope.group.id
+        do {
+            let result = try model.libraryStore().apply(request)
+            publish(result)
+            return result.saved.first
+        } catch {
+            failure = error.localizedDescription
+            return nil
+        }
     }
 
     private func backup(_ base: KnowledgeCollection) {
@@ -741,6 +776,9 @@ struct LibraryWorkspace: View {
             }.value
             guard connection == model.connectionKey else { return }
             publish(result, removing: request.action == .delete ? request.items : [])
+            if request.action == .rename, let renamed = result.saved.first, editing?.id == renamed.id {
+                editing = renamed
+            }
             if request.createsNote, let note = result.saved.first {
                 location.follow(note)
                 location.documentBase = request.destination

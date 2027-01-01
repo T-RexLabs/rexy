@@ -26,9 +26,11 @@ struct PageTree {
                 current = page.parent
             }
             checked.formUnion(path)
-            for match in item.text.matches(of: #/\]\((?:\.\/)?([a-fA-F0-9-]{36})\.md(?:#[^)]*)?\)/#) {
-                guard let target = UUID(uuidString: String(match.1)), pages[target] != nil else {
-                    broken[id, default: []].insert(String(match.1) + ".md")
+            guard item.kind != .code, item.kind != .diagram, item.text.contains("](") else { continue }
+            for link in Self.references(in: item.text) {
+                guard let target = UUID(uuidString: String(link.prefix(36))), let page = pages[target]?.page,
+                      link.hasSuffix(".md") || page.asset == link else {
+                    broken[id, default: []].insert(link)
                     issues.insert("Broken page link")
                     continue
                 }
@@ -36,6 +38,23 @@ struct PageTree {
                 incoming[target, default: []].insert(id)
             }
         }
+    }
+
+    /// Do not turn sample links in fenced code into graph edges or health warnings.
+    private static func references(in text: String) -> [String] {
+        var links = [String]()
+        var fence = PageFence()
+        for line in text.split(whereSeparator: \.isNewline) {
+            if !fence.consumes(line), line.contains("](") {
+                for match in line.matches(of: #/\]\((?:\.\/)?([a-fA-F0-9-]{36}\.md)(?:#[^)]*)?\)/#) {
+                    links.append(String(match.1))
+                }
+                if let image = line.wholeMatch(of: #/!\[.*\]\(assets\/([a-fA-F0-9-]{36}\.(?:png|jpeg|webp|gif))\)/#) {
+                    links.append(String(image.1))
+                }
+            }
+        }
+        return links
     }
 
     private func sorted(_ ids: some Sequence<UUID>) -> [LibraryItem] {

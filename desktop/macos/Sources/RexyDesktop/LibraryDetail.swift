@@ -18,7 +18,7 @@ struct LibraryThumbnail: View {
                     .lineLimit(4).padding(6)
             }
         }
-        .task(id: item.id) {
+        .task(id: item.page?.revision ?? item.id) {
             // Avoid starting an image helper for every cell crossed in a fast scroll.
             guard item.kind == .image || item.kind == .diagram else { return }
             do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
@@ -150,6 +150,9 @@ struct LibraryDetail: View {
                 if let bitmap {
                     Image(nsImage: bitmap).resizable().scaledToFit()
                         .frame(maxWidth: .infinity, maxHeight: .infinity).accessibilityLabel(item.name)
+                } else if let navigation, item.kind == .document, !choosing, let openPage {
+                    PageContent(source: item.text, fonts: fonts, tree: navigation.tree, open: openPage,
+                                toggle: selecting ? nil : toggleTask)
                 } else {
                     ScrollView {
                         if let document, file.options.count <= 1 || leave != nil {
@@ -195,7 +198,7 @@ struct LibraryDetail: View {
             Button("Cancel", role: .cancel) {}
             Button("Delete", role: .destructive, action: onDelete)
         } message: { Text(item.isNote ? "This permanently deletes this note from Library and all knowledge bases." : "This permanently deletes the Library copy. The original stays unchanged.") }
-        .task(id: item.id) {
+        .task(id: item.page?.revision ?? item.id) {
             do {
                 guard item.kind == .image || !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
                 let snapshot: FileSnapshot
@@ -211,11 +214,25 @@ struct LibraryDetail: View {
                     bitmap = preview
                 }
                 file = snapshot
+                if navigation != nil && item.kind == .document && !choosing { return }
                 if item.page != nil && item.kind == .document || item.isNote || [.reply, .section, .diagram].contains(item.kind) {
                     document = ReplyDocument(text: item.text, fonts: fonts, project: nil, pageLinks: navigation != nil)
                 }
             } catch { self.error = error.localizedDescription }
         }
+    }
+
+    private func toggleTask(_ edit: PageEdit) {
+        do {
+            let store = try model.libraryStore()
+            guard try store.recovery(item) == nil else {
+                error = "Open Edit to review the recovered changes first."
+                return
+            }
+            let updated = (item.text as NSString).replacingCharacters(in: edit.range, with: edit.text)
+            onSave(try store.update(item, title: item.name, text: updated))
+            error = nil
+        } catch { self.error = error.localizedDescription }
     }
 
     private func copy(_ text: String) {

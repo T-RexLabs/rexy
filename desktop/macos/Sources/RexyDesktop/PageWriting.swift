@@ -12,7 +12,7 @@ struct PageEdit {
         self.selection = NSRange(location: range.location + text.utf16.count, length: 0)
     }
 
-    private init(range: NSRange, text: String, selection: NSRange) {
+    init(range: NSRange, text: String, selection: NSRange) {
         self.range = range
         self.text = text
         self.selection = selection

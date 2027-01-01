@@ -9,6 +9,11 @@ struct LibraryPages: View {
     let browse: () -> Void
     let create: (LibraryItem) -> Void
     let properties: (LibraryItem) -> Void
+    let manage: (LibraryChange.Action, [LibraryItem]) -> Void
+    let arrange: (OutlineDrag, OutlineMove) -> Bool
+    @Namespace private var outlineSpace
+    @State private var targets = OutlineTargets()
+    @GestureState private var destination: OutlineMove?
     @State private var expanded = Set<UUID>()
     @FocusState private var focused: UUID?
 
@@ -20,6 +25,8 @@ struct LibraryPages: View {
                 Text("Pages").font(FlightDeck.TypeScale.heading)
                 Text("\(outline.rows.count)").foregroundStyle(FlightDeck.muted)
                 Spacer()
+                Button { manage(.create, []) } label: { Image(systemName: "plus") }
+                    .iconControl("New page", size: .compact)
                 if !outline.branches.isEmpty {
                     let collapsed = expanded.isEmpty
                     Button { expand(collapsed ? outline.branches : []) } label: {
@@ -27,6 +34,11 @@ struct LibraryPages: View {
                     }.iconControl(collapsed ? "Expand all pages" : "Collapse all pages", size: .compact)
                 }
             }.padding(.horizontal, 14)
+            .frame(height: 32)
+            .background(destination == .parent(nil) ? FlightDeck.selection : .clear)
+            .contentShape(Rectangle())
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(outlineSpace)) } action: { targets.header = $0 }
+            .help("Drop a page here to move it to the top level")
             Button(action: browse) {
                 Label(current == nil ? "Results" : "Back to results", systemImage: "list.bullet")
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8).frame(height: 30)
@@ -47,6 +59,7 @@ struct LibraryPages: View {
                         }
                     }.padding(.horizontal, 8).padding(.bottom, 12)
                 }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(outlineSpace)) } action: { targets.viewport = $0 }
                 .onChange(of: ObjectIdentifier(scope), initial: true) {
                     let initial = outline.rows.count <= 40 ? outline.branches : []
                     expand((location.expandedPages[scope.group.id] ?? initial).intersection(outline.branches))
@@ -64,11 +77,13 @@ struct LibraryPages: View {
         .buttonStyle(ControlStyle(size: .compact))
         .padding(.top, 14)
         .background(FlightDeck.field)
+        .coordinateSpace(name: outlineSpace)
     }
 
     private func entry(_ row: PageOutline.Row, item: LibraryItem, visible: [PageOutline.Row],
                        reader: ScrollViewProxy) -> some View {
         let active = row.id == current
+        let drag = OutlineDrag(base: scope.group.id, page: row.id, revision: item.page?.revision ?? "")
         return HStack(spacing: 0) {
             if row.hasChildren {
                 let shown = expanded.contains(row.id)
@@ -98,6 +113,19 @@ struct LibraryPages: View {
             .focusable()
             .focused($focused, equals: row.id)
             .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .return, .space]) { press in
+                if press.modifiers.contains(.option) {
+                    switch press.key {
+                    case .upArrow, .downArrow:
+                        let step = press.key == .upArrow ? -1 : 1
+                        if outline.sibling(of: row.id, direction: step) != nil { _ = arrange(drag, .sibling(step)) }
+                    case .leftArrow:
+                        if let parent = outline.parents[row.id] { _ = arrange(drag, .parent(outline.parents[parent])) }
+                    case .rightArrow:
+                        if let parent = outline.sibling(of: row.id, direction: -1) { _ = arrange(drag, .parent(parent)) }
+                    default: return .ignored
+                    }
+                    return .handled
+                }
                 guard press.modifiers.intersection([.command, .control, .option, .shift]).isEmpty else {
                     return .ignored
                 }
@@ -106,12 +134,41 @@ struct LibraryPages: View {
         }
         .padding(.leading, CGFloat(min(row.depth, 6)) * 13)
         .background(active ? FlightDeck.selection : .clear, in: RoundedRectangle(cornerRadius: 7))
+        .contentShape(Rectangle())
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(outlineSpace)) } action: { targets.rows[row.id] = $0 }
+        .onDisappear { targets.rows[row.id] = nil }
+        .overlay {
+            if destination == .parent(row.id) {
+                RoundedRectangle(cornerRadius: 7).stroke(FlightDeck.accent).allowsHitTesting(false)
+            }
+        }
+        .simultaneousGesture(DragGesture(minimumDistance: 6, coordinateSpace: .named(outlineSpace))
+            .updating($destination) { value, state, _ in
+                state = targets.target(at: value.location, moving: row.id)
+            }
+            .onEnded { value in
+                if let target = targets.target(at: value.location, moving: row.id) { _ = arrange(drag, target) }
+            }, including: item.kind == .image ? .subviews : .all)
         .contextMenu {
             Button("Open") { open(item) }
             if item.kind != .image {
                 Button("Add subpage…") { create(item) }
+                Button("Duplicate…") { manage(.duplicate, [item]) }
                 Button("Properties") { properties(item) }
+                Divider()
+                if let above = outline.sibling(of: row.id, direction: -1), let parent = scope.tree.pages[above], parent.kind != .image {
+                    Button("Nest under " + parent.name) { _ = arrange(drag, .parent(above)) }
+                }
+                if let parent = outline.parents[row.id] {
+                    Button("Move out one level") { _ = arrange(drag, .parent(outline.parents[parent])) }
+                }
+                Button("Move to parent…") { properties(item) }
             }
+            Button("Rename…") { manage(.rename, [item]) }
+            Button("Move up") { _ = arrange(drag, .sibling(-1)) }
+                .disabled(outline.sibling(of: row.id, direction: -1) == nil)
+            Button("Move down") { _ = arrange(drag, .sibling(1)) }
+                .disabled(outline.sibling(of: row.id, direction: 1) == nil)
         }
     }
 

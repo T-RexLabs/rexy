@@ -6,7 +6,7 @@ final class LibraryScope {
     let group: KnowledgeCollection
     let members: [LibraryItem]
     let tree: PageTree
-    lazy var outline = PageOutline(tree)
+    lazy var outline = PageOutline(tree, order: group.pageOrder)
     let available: Set<String>
 
     init(_ group: KnowledgeCollection, items: [LibraryItem]) {

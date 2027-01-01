@@ -143,8 +143,7 @@ extension LibraryStore {
     private func deleteCopies(_ items: [LibraryItem], groups: [KnowledgeCollection]) throws -> LibraryChangeResult {
         var result = LibraryChangeResult(groups: groups)
         for item in items {
-            let key = item.digest
-            for index in result.groups.indices { result.groups[index].members[key] = nil }
+            for index in result.groups.indices { result.groups[index].set(item, included: false) }
         }
         if result.groups != groups { try writeCollections(result.groups) }
         let detached = result.groups

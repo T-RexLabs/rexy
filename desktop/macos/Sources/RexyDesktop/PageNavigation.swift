@@ -20,6 +20,7 @@ struct PageNavigation: View {
                 Spacer()
                 if item.kind != .image {
                     Button("Edit", action: edit).disabled(selecting)
+                        .foregroundStyle(FlightDeck.accent)
                     Button("Properties", action: properties).disabled(selecting)
                     Button("Add subpage", action: create)
                     askMenu
@@ -71,6 +72,7 @@ struct PagePath: View {
 
 struct PageRelations: View {
     @State private var graph = false
+    @State private var showLinks = false
     let tree: PageTree
     let page: PageProperties
     let metadata: Bool
@@ -89,16 +91,24 @@ struct PageRelations: View {
                 HStack(spacing: 12) {
                     related("Subpages", children)
                     related("Links", links)
-                    related("Backlinks", backlinks)
+                    if !backlinks.isEmpty || tree.broken[page.id] != nil {
+                        Button {
+                            showLinks.toggle()
+                        } label: {
+                            Label("Backlinks (\(backlinks.count))", systemImage: tree.broken[page.id] == nil ?
+                                  "arrow.turn.down.left" : "exclamationmark.triangle")
+                        }
+                    }
                 }.fixedSize()
-                if !children.isEmpty || !links.isEmpty || !backlinks.isEmpty {
+                if !children.isEmpty || !links.isEmpty || !backlinks.isEmpty || tree.broken[page.id] != nil {
                     Menu("Related") {
                         related("Subpages", children)
                         related("Links", links)
-                        related("Backlinks", backlinks)
+                        Button("Backlinks and unresolved links") { showLinks = true }
                     }.fixedSize()
                 }
             }
+            .popover(isPresented: $showLinks) { BacklinkList(tree: tree, page: page, follow: follow) }
             if metadata && !page.status.isEmpty { Text(verbatim: page.status).foregroundStyle(FlightDeck.inlineCode).lineLimit(1) }
             if metadata { Text(verbatim: page.tags.map { "#" + $0 }.joined(separator: "  ")).lineLimit(1) }
         }.font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)

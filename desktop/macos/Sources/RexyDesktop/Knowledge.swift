@@ -6,6 +6,7 @@ struct KnowledgeCollection: Codable, Equatable, Identifiable, Sendable {
     var id = UUID()
     var name: String
     var members = [String: Date]()
+    var pageOrder: [UUID]?
 
     func contains(_ item: LibraryItem) -> Bool {
         guard let date = item.saved else { return false }
@@ -14,6 +15,7 @@ struct KnowledgeCollection: Codable, Equatable, Identifiable, Sendable {
 
     mutating func set(_ item: LibraryItem, included: Bool) {
         members[item.digest] = included ? item.saved : nil
+        if !included { pageOrder?.removeAll { $0 == item.page?.id } }
     }
 }
 

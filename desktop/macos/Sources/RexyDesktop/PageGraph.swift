@@ -37,12 +37,21 @@ struct PageGraph: View {
     @State private var neighbours = [PageNeighbour]()
     @State private var offset = 0
     @State private var query = ""
+    @State private var depth = 1
+    @State private var relation = PageRelation.all
+    @State private var tag: String?
+    @State private var network: PageNetwork?
+    @State private var tags = [String]()
     private let batch = 6
 
     private var focus: UUID { trail.last ?? start }
 
     var body: some View {
-        let matches = query.isEmpty ? neighbours : neighbours.filter { $0.name.localizedStandardContains(query) }
+        let matches = neighbours.filter { node in
+            (tag.map { tree.pages[node.id]?.page?.tags.contains($0) == true } ?? true) &&
+                (query.isEmpty || node.name.localizedStandardContains(query))
+        }
+        let all = depth == 0 ? network?.visible(query: query, tag: tag) ?? [] : []
         let visible = Array(matches.dropFirst(offset).prefix(batch))
         VStack(spacing: 12) {
             HStack {
@@ -54,7 +63,29 @@ struct PageGraph: View {
                     .textFieldStyle(.roundedBorder).frame(maxWidth: 180)
                 Button { dismiss() } label: { Image(systemName: "xmark") }.iconControl("Close graph")
             }
-            if visible.isEmpty {
+            HStack {
+                Picker("Depth", selection: $depth) {
+                    Text("Direct").tag(1)
+                    Text("2 steps").tag(2)
+                    Text("3 steps").tag(3)
+                    Text("Whole base").tag(0)
+                }.labelsHidden().pickerStyle(.segmented).fixedSize().controlSize(.small)
+                Picker("Relationship", selection: $relation) {
+                    ForEach(PageRelation.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.labelsHidden().fixedSize()
+                Picker("Tag", selection: $tag) {
+                    Text("All tags").tag(String?.none)
+                    ForEach(tags, id: \.self) { Text(verbatim: $0).tag(Optional($0)) }
+                }.labelsHidden().frame(maxWidth: 130)
+            }
+            if depth == 0 && !all.isEmpty {
+                BaseMap(nodes: all, focus: focus) { id in
+                    if id != focus { trail.append(id) }
+                    depth = 1
+                    tag = nil
+                    query = ""
+                }
+            } else if visible.isEmpty {
                 EmptyPane(title: query.isEmpty ? "No connections" : "No matches", icon: "point.3.connected.trianglepath.dotted",
                     detail: query.isEmpty ? "Link a page with [[ or add a subpage." : "Try another name.").centered
                     .frame(height: 300)
@@ -62,8 +93,9 @@ struct PageGraph: View {
                 diagram(visible)
             }
             HStack {
-                Text(matches.count == 1 ? "1 connection" : "\(matches.count) connections").foregroundStyle(FlightDeck.muted)
-                if matches.count > batch {
+                Text(depth == 0 ? "\(all.count) pages" : matches.count == 1 ? "1 connection" : "\(matches.count) connections")
+                    .foregroundStyle(FlightDeck.muted)
+                if depth != 0 && matches.count > batch {
                     Button { offset -= batch } label: { Image(systemName: "chevron.left") }
                         .iconControl("Previous connections").disabled(offset == 0)
                     Text("\(offset / batch + 1) / \((matches.count + batch - 1) / batch)")
@@ -86,13 +118,25 @@ struct PageGraph: View {
         .padding(16).frame(width: 538)
         .background(FlightDeck.field)
         .onChange(of: query) { offset = 0 }
-        .onChange(of: focus, initial: true) {
-            let span = DesktopTelemetry.begin(.graph)
-            query = ""
-            offset = 0
-            neighbours = PageNeighbour.connections(tree, around: focus)
-            span?.end([.rows: neighbours.count])
+        .onChange(of: tag) { offset = 0 }
+        .onChange(of: relation, initial: true) {
+            network = nil
+            tags = Set(tree.pages.values.flatMap { $0.page?.tags ?? [] }).sorted()
+            reload()
         }
+        .onChange(of: depth) { reload() }
+        .onChange(of: focus) {
+            query = ""
+            reload()
+        }
+    }
+
+    private func reload() {
+        let span = DesktopTelemetry.begin(.graph)
+        offset = 0
+        if depth == 0, network == nil { network = PageNetwork(tree, relation: relation) }
+        neighbours = depth == 0 ? [] : PageNetwork.nearby(tree, focus: focus, depth: depth, relation: relation)
+        span?.end([.rows: depth == 0 ? network?.nodes.count ?? 0 : neighbours.count])
     }
 
     private func diagram(_ visible: [PageNeighbour]) -> some View {

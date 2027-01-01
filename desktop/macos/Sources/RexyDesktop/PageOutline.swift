@@ -14,7 +14,7 @@ struct PageOutline {
     private(set) var parents = [UUID: UUID]()
     private(set) var branches = Set<UUID>()
 
-    init(_ tree: PageTree) {
+    init(_ tree: PageTree, order: [UUID]? = nil) {
         let pages = tree.pages
         var issues = [UUID: String]()
         var visited = Set<UUID>()
@@ -37,7 +37,12 @@ struct PageOutline {
             }
         }
 
+        var rank = [UUID: Int]()
+        for id in order ?? [] where rank[id] == nil { rank[id] = rank.count }
         let sorted = pages.keys.sorted { a, b in
+            let left = rank[a] ?? Int.max
+            let right = rank[b] ?? Int.max
+            if left != right { return left < right }
             let order = (pages[a]?.name ?? "").localizedStandardCompare(pages[b]?.name ?? "")
             return order == .orderedSame ? a < b : order == .orderedAscending
         }

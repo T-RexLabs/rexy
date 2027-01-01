@@ -47,6 +47,7 @@ struct LibraryEditor: View {
     let shared: Bool
     let store: LibraryStore
     var focusLink: String?
+    let createLink: (String) -> LibraryItem?
     let saved: (LibraryItem) -> Void
     let follow: (LibraryItem) -> Void
     let done: () -> Void
@@ -58,6 +59,7 @@ struct LibraryEditor: View {
     @State private var unreadableDraft = false
     @State private var editorID = UUID()
     @State private var selectionAvailable = false
+    @State private var previewOffset: Int?
     @State private var pending: Task<Void, Never>?
     @FocusState private var naming: Bool
 
@@ -89,14 +91,15 @@ struct LibraryEditor: View {
                 HStack(spacing: 10) {
                     TextField("Title", text: $draft.title).focused($naming)
                         .textFieldStyle(.plain).font(FlightDeck.TypeScale.title)
-                    Text(dirty || recovering ? "Unsaved" : "Saved")
-                        .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
-                    if !reading && selectionAvailable {
-                        Button("Ask about selection", action: askSelection)
-                            .disabled(dirty || model.busy || model.activeChat == nil || model.disconnected || model.localDraft)
-                            .help("Attach only the selected text to a new discussion")
-                    }
+                        .accessibilityLabel("Page title")
+                    Spacer(minLength: 0)
+                    Button(dirty || recovering ? "Save" : "Saved") { _ = save() }
+                        .keyboardShortcut("s", modifiers: .command)
+                        .disabled(!dirty && !recovering)
+                        .help("Save and continue editing")
+                        .fixedSize()
                     Button {
+                        previewOffset = controls.view?.selectedRange().location
                         reading.toggle()
                         if reading {
                             if let view = controls.view, view.window?.firstResponder === view {
@@ -107,6 +110,7 @@ struct LibraryEditor: View {
                         }
                     } label: {
                         Label(reading ? "Edit" : "Preview", systemImage: reading ? "pencil" : "eye")
+                            .frame(minWidth: 76)
                     }
                     .fixedSize()
                     Button { expanded.toggle() } label: {
@@ -116,7 +120,7 @@ struct LibraryEditor: View {
                     .fixedSize()
                     Button("Done") {
                         if save() { done() }
-                    }.keyboardShortcut("s", modifiers: .command).foregroundStyle(FlightDeck.accent)
+                    }.foregroundStyle(FlightDeck.accent).fixedSize()
                 }
                 if let scope, let page = item.page {
                     PageRelations(tree: scope.tree, page: page, metadata: !expanded, follow: visit)
@@ -127,7 +131,17 @@ struct LibraryEditor: View {
                 PagePropertiesEditor(tree: scope?.tree, shared: shared, page: $draft.page, tags: $draft.tags)
             }
             if markdown && !reading {
-                PageWritingBar(controls: controls, scope: scope, page: item.page?.id)
+                HStack(spacing: FlightDeck.Spacing.small) {
+                    PageWritingBar(controls: controls, scope: scope, page: item.page?.id,
+                                   create: createLink, selected: selectionAvailable)
+                    if selectionAvailable, model.activeChat != nil, !model.disconnected, !model.localDraft {
+                        Spacer(minLength: 0)
+                        Button("Ask Rexy", action: askSelection)
+                            .buttonStyle(ControlStyle(size: .compact))
+                            .disabled(dirty || model.busy)
+                            .help("Attach only the selected text to a new discussion")
+                    }
+                }
             }
             Hairline()
             // Keep the text view and its undo manager, selection and scroll
@@ -145,7 +159,23 @@ struct LibraryEditor: View {
                     .allowsHitTesting(!reading)
                     .accessibilityHidden(reading)
                     .disabled(reading)
-                if reading {
+                if draft.text.isEmpty && !reading {
+                    Text(markdown ? "Start writing or type / to insert a block" : "Start writing")
+                        .font(.system(size: size)).foregroundStyle(FlightDeck.muted)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .allowsHitTesting(false)
+                }
+                if reading, let scope, markdown, !draft.text.isEmpty {
+                    PageContent(source: draft.text, fonts: .init(size: size), tree: scope.tree,
+                                position: previewOffset, open: { id in
+                        if let target = scope.tree.pages[id] { visit(target) }
+                    }, toggle: { edit in
+                        guard let view = controls.view, view.string == draft.text else { return }
+                        let selection = view.selectedRange()
+                        view.insertText(edit.text, replacementRange: edit.range)
+                        view.setSelectedRange(selection)
+                    })
+                } else if reading {
                     PropertyPreview(text: draft.text, code: item.kind == .code, size: size, scope: scope, follow: visit)
                         .id(scope?.group.id)
                 }
@@ -171,7 +201,9 @@ struct LibraryEditor: View {
         }
         .padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(FlightDeck.field)
-        .onAppear { naming = item.name == "Untitled" && item.text.isEmpty }
+        .onAppear {
+            if item.name == "Untitled" && item.text.isEmpty { naming = true }
+        }
         .onChange(of: draft) { schedule() }
         .alert("Discard unsaved edits?", isPresented: $discard) {
             Button("Cancel", role: .cancel) {}

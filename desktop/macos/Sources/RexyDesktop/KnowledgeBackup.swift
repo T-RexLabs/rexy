@@ -35,10 +35,14 @@ extension LibraryStore {
                 items.append(item)
             }
             let ids = Set(items.compactMap(\.page?.id))
-            let header: Node = ["format": "knowledge-v1", "title": Node(base.name, .implicit, .doubleQuoted),
+            var header: Node = ["format": "knowledge-v1", "title": Node(base.name, .implicit, .doubleQuoted),
                                 "membership": Node(Self.membershipHash(ids))]
             let tree = PageTree(items)
-            let rows = items.sorted { $0.name < $1.name }.compactMap { item -> String? in
+            let ordered = PageOutline(tree, order: base.pageOrder).rows
+            if base.pageOrder != nil {
+                header["page_order"] = Node(ordered.map { Node($0.id.uuidString.lowercased()) })
+            }
+            let rows = ordered.compactMap { tree.pages[$0.id] }.compactMap { item -> String? in
                 guard let id = item.page?.id, let link = item.pageLink else { return nil }
                 let trail = tree.ancestors(id).compactMap(\.pageLink) + [link]
                 return "- " + trail.joined(separator: " / ")
@@ -71,6 +75,14 @@ extension LibraryStore {
             let ids = Set(filenames.compactMap { UUID(uuidString: String($0.dropLast(3))) })
             guard ids.count == filenames.count, Self.membershipHash(ids) == index.fields["membership"]?.string else {
                 throw ClientError("Missing or duplicate pages. Check the backup against index.md.")
+            }
+            if let field = index.fields["page_order"] {
+                guard let order = field.sequence else { throw ClientError("Check the page order in index.md.") }
+                let restored = order.compactMap { node in node.string.flatMap(UUID.init(uuidString:)) }
+                guard restored.count == order.count, restored.count == ids.count, Set(restored) == ids else {
+                    throw ClientError("Check the page order in index.md.")
+                }
+                group.pageOrder = restored
             }
             var existing = [UUID: LibraryItem]()
             for item in try entries().items {

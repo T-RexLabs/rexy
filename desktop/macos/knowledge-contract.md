@@ -24,6 +24,10 @@ Page IDs are independent of chat IDs. Parent is optional and applies wherever bo
 
 The index header has `format: knowledge-v1`, a title and a membership check. Sort uppercase hyphenated page UUIDs in ascending order, join them with LF without a trailing newline and compute the lowercase SHA-256 hex digest of the UTF-8 bytes. Put this digest in `membership`. It detects missing pages. It does not authenticate a backup. Keep page filenames lowercase. A page may include `rexy_kind` for its Library type. Omission defaults to Documents on restore. An image page has `rexy_kind: Images`, an `asset` filename based on the same UUID and an opening image link to `assets/<filename>` followed by a blank line.
 
+A page's `parent` applies in every base that contains it. Sibling order belongs to each base. A backup with custom ordering includes `page_order` in the frontmatter of `index.md`. This sequence lists each member UUID once in outline order. Restore validates it against membership. Order does not grant access or change parentage. Without an explicit order, siblings sort by title.
+
+The editor writes ordinary Markdown task lists and relative links. The fragment `#preview` on a page link requests an excerpt. An embedded image uses `assets/<filename>`. Resolve previews only within the current base. Leave unresolved references visible.
+
 On first use the desktop stages a complete copy in the current connection's Library folder. It compares the body, saved identity, membership dates and images against the original before publishing `Portable` with a single directory move. A failed conversion leaves the originals in place. Correct the reported source and reopen Library to retry. The old JSON and images remain a pre-migration snapshot. Further edits and deletions only affect the new store. Keep private bindings and collection records separate from `Portable/Pages`. Use the base backup action for an independent, scoped copy.
 
 ## Query and agent tools (Desktop v1)

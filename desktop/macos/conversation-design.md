@@ -359,7 +359,7 @@ output and a standalone ChatGPT conversation using gpt-6.3-astra.
 
 ## Reading across a knowledge base
 
-[Obsidian's local graph](https://obsidian.md/help/plugins/graph) lets the reader explore around a note. [Notion's links and backlinks](https://www.notion.com/help/create-links-and-backlinks) put the referring pages within reach of the document. In Rexy, a knowledge base is also an access boundary. Start at the current page and use only that base's page index. Combine multiple relationships to the same page. Keep the existing lists for quick keyboard navigation. Limit the graph to six neighbours at once and let the reader filter and inspect more before opening one.
+[Obsidian's local graph](https://obsidian.md/help/plugins/graph) lets the reader explore around a note. [Notion's links and backlinks](https://www.notion.com/help/create-links-and-backlinks) put the referring pages within reach of the document. In Rexy, a knowledge base is also an access boundary. Start at the current page and use only that base's page index. Combine multiple relationships to the same page. Keep the existing lists for quick keyboard navigation. Show up to six neighbours at once in the local view. The whole-base view includes disconnected pages and pairs a canvas with a searchable list.
 
 [Notion's editor](https://www.notion.com/help/writing-and-editing-basics) keeps common writing actions close to the text. Keep the Markdown source portable, add a checklist action and retain the same text view when the writer checks the rendered page. A preview should preserve selection, undo and the scroll position of the editor.
 
@@ -483,3 +483,17 @@ cut off the failure label, and a one-line error used the entire details area.
 The corrected row showed Failed and Draft in full. Expanding Details showed
 the single line below its control. Automated tests cover multiple proposals,
 edit states, dispatches across pages and mixed research outcomes.
+
+## Knowledge base authoring (222–226)
+
+Use the editor for portable Markdown. Command-S saves in place. Done returns to the reader. Type `/` on a blank line for blocks, or `[[` to link or create a page. Use Option-Up and Option-Down in the outline to reorder siblings. Option-Right nests a page under the previous sibling. Option-Left moves it up one level. Drop a page on **Pages** to move it to the root. Use Properties for changes to a parent shared across bases.
+
+These checks used a signed macOS development build with a disposable Engineering base and an offline server. No provider request was needed.
+
+| Story | Observation |
+| --- | --- |
+| 222 | Command-S originally closed the editor. After the change, a named child opened with typing focus. Save kept focus, Preview returned to the selected passage in section 21, and undo and redo still worked. The saved file contained one pair of bold delimiters. |
+| 223 | A task originally displayed as a bullet with literal brackets. Toggling it now changed the Markdown marker. Inserted a Mermaid diagram, a document and a small image. At 970 × 632 the first attempt wrapped actions and enlarged the image. The repeat kept Save and Done on one line and the image at its original size. |
+| 224 | The first pointer drag focused the row without moving it. After changing drop targeting, dragging Refreshing tokens onto Release checklist expanded that branch and changed the stored parent. Dragging Review notes to Pages kept it selected at the root. Keyboard moves changed level and order. Store tests checked cycles, stale moves, shared pages and backup order. |
+| 225 | An unmatched link search created a fourth page and inserted its relative link without leaving the editor. The backlinks list showed the referring passage. Automated checks excluded examples inside fences and pages outside the base. |
+| 226 | The whole-base graph showed all three original pages, including an isolated checklist. A line originally crossed the selected label. The repeat kept labels clear. Selecting a neighbour and going back restored the starting page. Tests checked relationship, depth, title and tag filters. |

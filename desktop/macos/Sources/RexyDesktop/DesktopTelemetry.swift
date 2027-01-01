@@ -52,6 +52,8 @@ enum DesktopOperation: String, Sendable {
     case terminalExit = "terminal.exit"
     case attachments = "attachments.index"
     case attachmentScroll = "attachments.scroll"
+    case pagePreview = "library.page_preview"
+    case pageArrange = "library.page_arrange"
     case pageSave = "library.page_save"
     case graph = "library.graph"
     case libraryScroll = "library.scroll"
