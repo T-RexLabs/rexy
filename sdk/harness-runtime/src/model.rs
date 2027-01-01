@@ -454,6 +454,12 @@ pub struct CacheTrace {
     /// Time from transport dispatch to the first parsed provider event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_event_ms: Option<u64>,
+    /// First nonempty text or tool argument delta, for transient diagnostics only.
+    #[serde(skip)]
+    pub first_delta_ms: Option<u64>,
+    /// Provider-reported subset of output tokens. Never persisted.
+    #[serde(skip)]
+    pub reasoning_tokens: Option<u64>,
     /// Number of parsed provider events including completion.
     #[serde(default)]
     pub stream_events: u64,

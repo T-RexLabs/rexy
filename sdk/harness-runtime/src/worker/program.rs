@@ -36,6 +36,7 @@ impl Run<'_, '_> {
         turn: &ModelTurn,
         arguments: &Value,
         program: &dyn ToolProgram,
+        argument_bytes: usize,
     ) -> Result<bool, Error> {
         let limits = program.limits().bounded();
         let deadline = self
@@ -57,20 +58,22 @@ impl Run<'_, '_> {
             checked_previous: false,
             error: None,
         };
+        let start = reads.run.gateway.timings.start();
         let result = if reads.cancelled() {
             Outcome::Failed("program_cancelled")
         } else {
-            let start = reads.run.gateway.timings.start();
-            let outcome = program.run(arguments, &mut reads);
-            reads.run.gateway.timings.finish(
-                reads.run.lease.session(),
-                turn.input_sequence,
-                crate::gateway::Operation::Program,
-                start,
-                !matches!(outcome, Outcome::Succeeded(_)),
-            );
-            outcome
+            program.run(arguments, &mut reads)
         };
+        let sample = start.map(|start| {
+            let mut sample = gateway::Timing::new(
+                turn.input_sequence,
+                gateway::Operation::Program,
+                start,
+                true,
+            );
+            sample.tool("program", argument_bytes, false);
+            sample
+        });
         if let Some(error) = reads.error {
             return Err(error);
         }
@@ -84,12 +87,15 @@ impl Run<'_, '_> {
                     .collect(),
             );
         }
+        let mut original_size = None;
         let outcome = match reads.failure.unwrap_or(result) {
             Outcome::Succeeded(value) => {
                 let mut output = details.clone();
                 output["result"] = value;
                 output["reads"] = json!(reads.sequences);
-                if serde_json::to_vec(&output)?.len() > gateway::MAX_PAYLOAD_BYTES {
+                let size = serde_json::to_vec(&output)?.len();
+                if size > gateway::MAX_PAYLOAD_BYTES {
+                    original_size = Some(size);
                     Outcome::Failed("program_output_limit")
                 } else {
                     Outcome::Succeeded(output)
@@ -108,15 +114,22 @@ impl Run<'_, '_> {
             if !reads.sequences.is_empty() {
                 details["reads"] = json!(reads.sequences);
             }
-            self.store.record_turn_action_outcome(
-                &self.lease,
-                parent,
-                ActionOutcome::Failed(&serde_json::to_vec(&details)?),
-                (self.clock)(),
-            )?;
+            let bytes = serde_json::to_vec(&details)?;
+            let record = ActionOutcome::Failed(&bytes);
+            self.gateway.timings.result(
+                self.lease.session(),
+                sample,
+                original_size.unwrap_or(bytes.len()),
+                record,
+            );
+            self.store
+                .record_turn_action_outcome(&self.lease, parent, record, (self.clock)())?;
             return Ok(false);
         }
-        let action = gateway::record_outcome(outcome, |record| {
+        let action = gateway::record_sized_outcome(outcome, |record, bytes| {
+            self.gateway
+                .timings
+                .result(self.lease.session(), sample, bytes, record);
             self.store
                 .record_turn_action_outcome(&self.lease, parent, record, (self.clock)())
         })?;
@@ -344,7 +357,7 @@ impl Reads<'_, '_, '_> {
             );
             match result {
                 Ok(Dispatch::Recorded(action)) => vec![Ok(action)],
-                Ok(Dispatch::Program(_)) => return Err(Error::Protocol),
+                Ok(Dispatch::Program(..)) => return Err(Error::Protocol),
                 Err(error) => vec![Err(error)],
             }
         };

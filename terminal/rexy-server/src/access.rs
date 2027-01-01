@@ -28,6 +28,7 @@ pub(crate) const PINS: [Capability<'static>; 2] = [
 
 pub(crate) struct Access {
     pending: Mutex<Option<Pending>>,
+    timings: Option<crate::timings::Samples>,
     stopping: Arc<AtomicBool>,
     workspace_root: PathBuf,
     pub(crate) https_grants: bool,
@@ -117,8 +118,10 @@ impl Access {
         stopping: Arc<AtomicBool>,
         workspace_root: PathBuf,
         https_grants: bool,
+        timings: Option<crate::timings::Samples>,
     ) -> Self {
         Self {
+            timings,
             pending: Mutex::new(None),
             stopping,
             workspace_root,
@@ -171,6 +174,24 @@ impl Access {
                 decision: None,
             });
         }
+        let start = self.timings.as_ref().map(|_| std::time::Instant::now());
+        let result = self.wait_for_decision(context);
+        if let (Some(samples), Some(start)) = (&self.timings, start) {
+            use harness_runtime::gateway::{Operation, Timing};
+            samples.record(
+                context.session,
+                Timing::new(
+                    context.input_sequence,
+                    Operation::Permission,
+                    start,
+                    result.is_err(),
+                ),
+            );
+        }
+        result
+    }
+
+    fn wait_for_decision(&self, context: &TurnContext<'_>) -> Result<(), &'static str> {
         loop {
             let expired = self.stopping.load(Ordering::Relaxed)
                 || context.pause_requested()

@@ -6,7 +6,24 @@ import Observation
 enum DesktopOperation: String, Sendable {
     case activity = "chat.activity_expand"
     case message = "chat.message"
+    case prepareMessage = "chat.prepare_message"
+    case registerMessage = "chat.register_trace"
+    case answerAppear = "chat.answer_appear"
     case admission = "harness.admission"
+    case inbox = "harness.inbox"
+    case route = "harness.route"
+    case catalog = "harness.catalog"
+    case context = "harness.context"
+    case memory = "harness.memory"
+    case classify = "harness.classify"
+    case persist = "harness.persist"
+    case policy = "harness.policy"
+    case permission = "harness.permission"
+    case retry = "harness.retry_wait"
+    case requeue = "harness.requeue"
+    case retryDelay = "harness.retry_delay"
+    case childWait = "harness.child_wait"
+    case child = "harness.child"
     case model = "harness.model"
     case summary = "harness.summary"
     case tool = "harness.tool"
@@ -104,6 +121,39 @@ enum DesktopOperation: String, Sendable {
 enum DesktopCount: String, Sendable {
     case blocks, headings, rows, cancelled, reused, failed, step
     case samples, dropped
+    case nested, delegated, retries
+    case modelCalls = "model_calls"
+    case toolCalls = "tool_calls"
+    case toolFailures = "tool_failures"
+    case nestedCalls = "nested_calls"
+    case childCalls = "child_calls"
+    case samplesDropped = "samples_dropped"
+    case providerKind = "provider_kind"
+    case modelFamily = "model_family"
+    case toolKind = "tool_kind"
+    case inputTokens = "input_tokens"
+    case outputTokens = "output_tokens"
+    case cachedTokens = "cached_tokens"
+    case reasoningTokens = "reasoning_tokens"
+    case cacheWriteTokens = "cache_write_tokens"
+    case contextWindow = "context_window"
+    case toolsOffered = "tools_offered"
+    case toolsRequested = "tools_requested"
+    case argumentBytes = "argument_bytes"
+    case resultBytes = "result_bytes"
+    case savedBytes = "saved_bytes"
+    case contextToolBytes = "context_tool_bytes"
+    case truncatedResults = "truncated_results"
+    case wireBytes = "wire_bytes"
+    case firstEvent = "first_event_ms"
+    case firstDelta = "first_delta_ms"
+    case rate = "tokens_per_second"
+    case retryIndex = "retry_index"
+    case batchSize = "batch_size"
+    case queue = "queue_ms"
+    case dispatch = "dispatch_us"
+    case scheduled = "scheduled_ms"
+    case requeues
     case gaps16 = "gaps_over_16ms"
     case maxDelay = "max_delay_us"
     case delayed = "delays_over_16ms"
@@ -135,6 +185,7 @@ final class DesktopSpan {
     }
 
     #if DEBUG
+    private var totals = MessageTotals()
     private var step = 0
     private var lastCallEnd: UInt64 = 0
 
@@ -153,15 +204,20 @@ final class DesktopSpan {
         let delay = now > received ? now - received : 0
         owner.record(.init(operation: operation, trace: trace, id: id,
                            duration: total - min(total, delay),
-                           counts: [.failed: failed ? 1 : 0, .cancelled: cancelled ? 1 : 0], end: received))
+                           counts: totals.finished(failed: failed, cancelled: cancelled), end: received))
     }
 
-    func interval(_ operation: DesktopOperation, end: UInt64, duration: UInt64, failed: Bool = false) {
+    func interval(_ operation: DesktopOperation, end: UInt64, duration: UInt64, failed: Bool = false,
+                  counts: [DesktopCount: Int] = [:]) {
         guard let owner, duration <= end else { return }
         lastCallEnd = max(lastCallEnd, end)
         step += 1
+        totals.include(operation, counts: counts, failed: failed)
+        var attributes = counts
+        attributes[.failed] = failed ? 1 : 0
+        attributes[.step] = step
         owner.record(.init(operation: operation, trace: trace, parent: id, duration: duration,
-                           counts: [.failed: failed ? 1 : 0, .step: step], end: end))
+                           counts: attributes, end: end))
     }
     #endif
 
@@ -287,7 +343,12 @@ final class DesktopTelemetry {
     // collector must never block the UI or create an unbounded queue of tasks.
     fileprivate func record(_ record: TraceRecord) {
         guard self === Self.current else { return }
-        guard pending.count < 128 else { dropped += 1; return }
+        if pending.count >= 128 {
+            dropped += 1
+            guard record.operation == .message,
+                  let index = pending.lastIndex(where: { $0.operation != .message }) else { return }
+            pending.remove(at: index)
+        }
         pending.append(record)
         guard flush == nil else { return }
         flush = Task { [weak self] in

@@ -206,6 +206,7 @@ public actor Workspace {
         public let end: UInt64
         public let duration: UInt64
         public let failed: Bool
+        public let counts: [String: Int]?
     }
 
     // Optional on older servers. Diagnostics must never change admission or retry a message.

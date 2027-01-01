@@ -270,6 +270,8 @@ fn serve_workspace(
         commands::PrivateChecks::new(&config.commands, readiness.clone()),
         stop.clone(),
     )?;
+    let timings = (private_desktop && cfg!(debug_assertions)).then(timings::Samples::default);
+    providers.timings.clone_from(&timings);
     let children_enabled = Arc::new(AtomicBool::new(config.resume_children));
     let mut sub_agent_workers = Vec::new();
     for providers in config.sub_agent_providers.drain(..) {
@@ -286,8 +288,8 @@ fn serve_workspace(
             store.skip_existing_children()?;
         }
         sub_agent_workers.push(child_worker::ChildWorker::start(
-            worker,
-            explorer,
+            (worker, explorer),
+            timings.clone(),
             store,
             children_enabled.clone(),
             providers,
@@ -300,6 +302,7 @@ fn serve_workspace(
         stop.clone(),
         config.workspace_path.clone(),
         config.info.sandbox.https_grants,
+        timings.clone(),
     ));
     let delegation_gate = delegation::Gate::new(
         access.clone(),
@@ -348,7 +351,6 @@ fn serve_workspace(
         .map_or((false, false, "profile"), commands::Host::capabilities);
     let watch = broker::Watch::new(&config.supervision);
     let report_ready = config.supervision.startup_report;
-    let timings = (private_desktop && cfg!(debug_assertions)).then(timings::Samples::default);
     let worker_timings = timings.clone();
     let worker_activity = watch.activity();
     let handle = thread::Builder::new()
@@ -364,9 +366,6 @@ fn serve_workspace(
                 config.commands,
             )
             .map_err(|error| error.to_string())?;
-            if let Some(samples) = worker_timings {
-                gateway.set_timing_observer(move |session, call| samples.record(session, call));
-            }
             gateway
                 .register_turn_tool(question::Ask)
                 .map_err(|error| error.to_string())?;
@@ -582,6 +581,9 @@ fn serve_workspace(
                             }),
                         },
                         |session, gateway| {
+                            if let Some(samples) = &worker_timings {
+                                samples.observe(session, gateway);
+                            }
                             configure_tools(routes.borrow_mut().as_mut(), session, gateway)
                         },
                     ),

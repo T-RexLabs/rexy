@@ -412,6 +412,13 @@ private struct TranscriptPane: View {
                     if row.first.kind == "assistant" {
                         let operations = index > 0 ? rows[index - 1].operations : []
                         reply(row.first, operations: operations, request: request, latest: index == rows.count - 1)
+                            #if DEBUG
+                            .onAppear {
+                                if let server = model.workspace, let session = model.sessionID {
+                                    DesktopTelemetry.current?.messages.appeared(row.first.sequence, on: server, session: session)
+                                }
+                            }
+                            #endif
                     } else if !row.operations.isEmpty {
                         VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
                             RexyWordmark()

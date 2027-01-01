@@ -215,6 +215,11 @@ impl<'a> Gateway<'a> {
         self.timings.0 = Some(std::sync::Arc::new(observer));
     }
 
+    /// Stop observing calls on subsequent worker activations.
+    pub fn clear_timing_observer(&mut self) {
+        self.timings = timing::Timings::default();
+    }
+
     /// Check host state before streaming and before saving a terminal reply.
     /// Tool calls and other actions are always processed normally.
     pub fn set_reply_guard(&mut self, policy: impl Fn(&crate::model::Request) -> ReplyGuard + 'a) {
@@ -335,6 +340,7 @@ impl<'a> Gateway<'a> {
         if matches.next().is_some() {
             return Err(Error::Denied);
         }
+        let timings = self.timings.clone();
         let tool = self.find_tool(capability).ok_or(Error::Unavailable)?;
         let input = serde_json::to_vec(&call.arguments)?;
         if input.len() > MAX_PAYLOAD_BYTES {
@@ -369,8 +375,19 @@ impl<'a> Gateway<'a> {
             request_payload: &request_payload,
             store,
         };
-        let outcome = tool.execute(&context, &call.arguments);
-        let saved = record_outcome(outcome, |record| {
+        let (outcome, mut sample) = timings.execute(0, Operation::Tool, || {
+            tool.execute(&context, &call.arguments)
+        });
+        if let Some(sample) = &mut sample {
+            sample.input = store
+                .latest_model_turn(lease.session())
+                .ok()
+                .flatten()
+                .map_or(0, |turn| turn.input_sequence);
+            sample.tool(call.name, input.len(), false);
+        }
+        let saved = record_sized_outcome(outcome, |record, bytes| {
+            timings.result(lease.session(), sample, bytes, record);
             store.record_action_outcome(lease, call.id, record, clock())
         })?;
         store.finish_cancellations(lease, clock())?;
@@ -447,6 +464,13 @@ pub(crate) fn record_outcome<T>(
     outcome: Outcome,
     persist: impl FnOnce(ActionOutcome<'_>) -> Result<T, harness_store::Error>,
 ) -> Result<T, Error> {
+    record_sized_outcome(outcome, |record, _| persist(record))
+}
+
+pub(crate) fn record_sized_outcome<T>(
+    outcome: Outcome,
+    persist: impl FnOnce(ActionOutcome<'_>, usize) -> Result<T, harness_store::Error>,
+) -> Result<T, Error> {
     let bytes;
     let recorded = match outcome {
         Outcome::Succeeded(output) => {
@@ -466,5 +490,5 @@ pub(crate) fn record_outcome<T>(
             ActionOutcome::Unknown(&bytes)
         }
     };
-    Ok(persist(recorded)?)
+    Ok(persist(recorded, bytes.len())?)
 }

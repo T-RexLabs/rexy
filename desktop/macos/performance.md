@@ -116,31 +116,68 @@ A separate launch added 1,000 synthetic conversations in ten projects to 28 loca
 ### Trace a desktop message
 
 Use the same two settings with a debug app and its matching debug server.
-In Jaeger select `rexy-desktop` and operation `chat.message`. Open a trace and
-compare its child spans. The root ends when the desktop event reader receives
-the answer or suspension. It does not time the next display refresh.
+In Jaeger select `rexy-desktop` and operation `chat.message`. Start with the
+root duration and counts. Then check which intervals overlap. Adding the
+durations of parallel reads, a program and its own reads, or a worker and
+its caller's wait will overstate the elapsed time.
 
 | Span | What it measures |
 | --- | --- |
-| `harness.admission` | The send operation, including the server receipt. |
-| `harness.model` | One actual provider attempt in the main conversation loop, including streaming. Retries produce separate spans. |
-| `harness.summary` | A provider request to compact conversation history. |
-| `harness.tool`, `harness.parallel_read` | Turn adapter execution. Concurrent reads can overlap. |
-| `harness.program` | A Code Mode program, including any calls within it. Do not add overlapping durations. |
-| `chat.answer_delivery` | From the recorded answer to its arrival in the UI model. Server event times have millisecond resolution. |
+| `chat.prepare_message`, `chat.register_trace`, `harness.admission` | Desktop preparation, observer registration and sending through server receipt. |
+| `harness.route`, `harness.inbox` | Worker setup and routing, then message import. When available, `queue_ms` is the age of the last imported message at import start. |
+| `harness.catalog`, `harness.context`, `harness.memory` | Tool selection, prompt preparation including compaction, and memory work. |
+| `harness.classify`, `harness.summary`, `harness.model` | Classification, compaction and main loop provider attempts. Routing can include classification. |
+| `harness.persist` | Recording a model request or response. |
+| `harness.policy`, `harness.permission` | Dispatch checks and time waiting for an operator decision. A wait can overlap a tool span. |
+| `harness.tool`, `harness.parallel_read`, `harness.program` | Adapter execution, individual batched reads and Code Mode programs. A batch can have one read. |
+| `harness.retry_wait`, `harness.requeue`, `harness.retry_delay` | In-worker backoff, scheduling a later activation with `scheduled_ms`, and the observed interval from suspension to restart. |
+| `harness.child`, `harness.child_wait` | A linked worker activation and the parent's wait for a worker. Its calls carry `delegated=1`. Independent scheduled work is outside this trace. |
+| `chat.answer_delivery` | Recorded answer to desktop receipt. Server event times have millisecond resolution. The root ends at receipt or a terminal suspension. |
+| `chat.answer_appear` | Foreground receipt to SwiftUI row appearance. This can extend past the root. A five-second timeout marks cancellation. It does not measure screen refresh. |
 
-Gaps can include queueing, context preparation, storage, policy checks and
-retry delays. The step counter follows completion order. A failed step can
-precede a successful reply. Child workers and independent scheduled work are
-outside the desktop message trace.
+Jaeger prefixes the following numeric attributes with `rexy.`.
 
-The SDK reports timings to an optional observer. The private desktop server
-holds at most 128 samples per observed conversation and at most 32 conversations.
-It accepts timing requests only on the private debug desktop connection. The
-desktop associates input sequences with admitted messages locally. Only the
-desktop exporter contacts the collector. No tool names, provider names,
-arguments, outputs, prompt IDs or session keys are exported. Turning tracing
-off discards pending exports and releases outstanding observations.
+- Compare `model_calls` (including classification and summaries), `tools_requested`
+  and `tool_calls`. Executions include the program and its `nested_calls`.
+  `child_calls` counts linked worker activations. `tool_failures` can be positive
+  on a successful message. `retries` counts attempts with `retry_index` above
+  zero within an activation. Check `requeues` separately for deferred retries.
+- Compare `argument_bytes` (JSON input), `result_bytes` (adapter result) and
+  `saved_bytes` (payload passed to storage after limits). `dispatch_us` measures
+  time from dispatch checks to execution, including scheduling. Compare reads
+  within the same `batch_size`.
+- On each model span check `context_tool_bytes` and `truncated_results`.
+  These describe all projected tool results in that prompt, including history.
+  `wire_bytes` measures the encoded Responses request body. A repeated result
+  can appear in several prompts. Missing fields mean the measurement was unavailable.
+- Compare `first_event_ms` with `first_delta_ms` for Responses streams. The
+  first nonempty text or tool argument delta can precede visible prose.
+  `tokens_per_second` uses output tokens and the whole attempt duration.
+  Compare `input_tokens` against `context_window` per request. Cached input
+  and reasoning output are subsets of the corresponding token counts.
+
+`provider_kind` values are 1 offline, 2 ChatGPT, 3 OpenAI Responses and 4
+Anthropic. `model_family` uses 1 for Claude and 4, 5 or 6 for GPT major versions.
+`tool_kind` values are 1 read, 2 list, 3 search, 4 Git, 5 edit, 6 command,
+7 web search, 8 web fetch, 9 Library query, 10 Library write, 11 knowledge
+lookup, 12 knowledge write, 13 stored tool result, 14 ask user, 15 program,
+16 delegate, 17 manage worker, 18 external read and 19 external replace.
+Zero means other in each category.
+
+The private debug server retains up to 128 samples per observed conversation
+and 32 conversations. Check `samples_dropped` for server overflow and `dropped`
+for desktop export queue loss. These are best-effort diagnostics. Do not use
+them for billing. The desktop assigns each sample to the latest contributing
+input when steering combines messages. Only the desktop exporter contacts
+the collector. Dynamic names, arguments, outputs, prompt IDs and session keys
+stay local. Turning tracing off discards pending exports and releases observations.
+
+For a counterexample, ask for a missing file and then a valid one if the
+first read fails. Counting only failed messages misses the recovery cost.
+In the native ChatGPT and OpenAI API runs, each successful reply used three
+model calls and two reads with one failure. Projected tool bytes increased
+from 0 to 37 to 206. In a separate parallel test, two 169-byte reads added
+338 bytes to the next prompt on both providers.
 
 A native offline CSS proposal initially took 632 ms until the trace closed.
 Delivery alone took 430 ms. Waking the event reader on admission and checking

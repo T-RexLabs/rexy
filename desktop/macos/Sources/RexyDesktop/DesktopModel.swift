@@ -1787,6 +1787,7 @@ final class DesktopModel: ObservableObject {
 
         #if DEBUG
         let trace = DesktopTelemetry.begin(.message)
+        let preparation = trace?.child(.prepareMessage)
         #endif
         let citations = proposal == nil ? includedCitations : []
         let pages = proposal == nil ? includedPages : []
@@ -1841,8 +1842,11 @@ final class DesktopModel: ObservableObject {
                     libraryGrants[destination] = grant
                 }
                 #if DEBUG
+                preparation?.end()
                 if let trace {
+                    let registration = trace.child(.registerMessage)
                     await DesktopTelemetry.current?.messages.start(trace, message: prompt.id, on: workspace, session: sessionID)
+                    registration?.end()
                 }
                 let admission = trace?.child(.admission)
                 defer { admission?.end([.failed: 1]) }
@@ -1904,6 +1908,7 @@ final class DesktopModel: ObservableObject {
                 #if DEBUG
                 if let trace, pending?.id == prompt.id {
                     DesktopTelemetry.current?.messages.reject(prompt.id, on: workspace, session: sessionID)
+                    preparation?.end([.failed: 1])
                     trace.end([.failed: 1])
                 }
                 #endif

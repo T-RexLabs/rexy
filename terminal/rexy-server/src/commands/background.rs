@@ -260,6 +260,7 @@ mod tests {
                     Arc::default(),
                     self.workspace.clone(),
                     false,
+                    None,
                 )),
             }
         }

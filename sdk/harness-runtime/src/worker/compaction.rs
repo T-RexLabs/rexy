@@ -631,13 +631,16 @@ impl Run<'_, '_> {
         let result = self
             .provider
             .complete_with_progress(&call, timeout, &mut |_| {});
-        self.gateway.timings.finish(
-            self.lease.session(),
-            latest,
-            crate::gateway::Operation::Summary,
-            start,
-            result.is_err(),
-        );
+        if let Some(start) = start {
+            let mut sample = crate::gateway::Timing::new(
+                latest,
+                crate::gateway::Operation::Summary,
+                start,
+                result.is_err(),
+            );
+            sample.model(&call, result.as_ref().ok(), self.context_window());
+            self.gateway.timings.report(self.lease.session(), sample);
+        }
         if let Some(observe) = &self.summary_observer {
             observe(self.lease.session(), false);
         }

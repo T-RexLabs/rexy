@@ -945,7 +945,7 @@ fn responses_fixture(api_key: bool) -> TestResult {
         let event = completed(
             &json!([{"type": "function_call", "call_id": "call_1", "name": "workspace_read",
                 "arguments": "{\"path\":\"README.md\"}"}]),
-            &usage(),
+            &json!({"input_tokens":4, "output_tokens":2, "output_tokens_details":{"reasoning_tokens":1}}),
         );
         let body = format!("data: {event}\n\n");
         write!(
@@ -971,6 +971,9 @@ fn responses_fixture(api_key: bool) -> TestResult {
     let trace = result.cache_trace.as_ref().ok_or("missing stream trace")?;
     assert_eq!(trace.stream_events, 1);
     assert!(trace.first_event_ms.is_some());
+    assert_eq!(trace.first_delta_ms, None);
+    assert_eq!(trace.reasoning_tokens, Some(1));
+    assert!(!serde_json::to_string(trace)?.contains("reasoning_tokens"));
     assert_eq!(
         result.content,
         Content::TurnTools {

@@ -411,7 +411,7 @@ pub trait ToolProgram {
 
 pub(crate) enum Dispatch {
     Recorded(TurnAction),
-    Program(Box<dyn ToolProgram>),
+    Program(Box<dyn ToolProgram>, usize),
 }
 
 /// Host assertion about the data a program call may consume.
@@ -550,7 +550,7 @@ enum TurnStart {
     /// The same call was recorded earlier; nothing is dispatched again.
     Existing(TurnAction),
     /// The intent is committed and the call may execute.
-    Dispatched { actor: String },
+    Dispatched { actor: String, bytes: usize },
 }
 
 /// Progress of one call within a concurrent batch.
@@ -561,6 +561,7 @@ enum TurnSlot {
     /// of executing.
     Dispatched {
         actor: String,
+        bytes: usize,
         refusal: Option<&'static str>,
     },
 }
@@ -720,7 +721,10 @@ impl<'a> Gateway<'a> {
         };
         Ok(match start {
             TurnActionStart::Existing(action) => TurnStart::Existing(action),
-            TurnActionStart::Dispatch => TurnStart::Dispatched { actor },
+            TurnActionStart::Dispatch => TurnStart::Dispatched {
+                actor,
+                bytes: input.len(),
+            },
         })
     }
 
@@ -740,12 +744,14 @@ impl<'a> Gateway<'a> {
         clock: &dyn Fn() -> i64,
         deadline_ms: i64,
     ) -> Vec<Result<TurnAction, Error>> {
+        let policy = self.timings.start();
         let mut slots: Vec<TurnSlot> = calls
             .iter()
             .map(|call| {
                 match self.start_turn_action(store, lease, &call.grant, &call.call, clock) {
                     Ok(TurnStart::Existing(action)) => TurnSlot::Settled(Ok(action)),
-                    Ok(TurnStart::Dispatched { actor }) => TurnSlot::Dispatched {
+                    Ok(TurnStart::Dispatched { actor, bytes }) => TurnSlot::Dispatched {
+                        bytes,
                         actor,
                         refusal: None,
                     },
@@ -755,16 +761,39 @@ impl<'a> Gateway<'a> {
             .collect();
 
         self.screen_dispatched(store, lease, calls, &mut slots, deadline_ms);
+        if let Some(first) = calls.first() {
+            self.timings.finish(
+                lease.session(),
+                first.grant.input_sequence,
+                super::Operation::Policy,
+                policy,
+                slots.iter().any(|slot| {
+                    matches!(
+                        slot,
+                        TurnSlot::Dispatched {
+                            refusal: Some(_),
+                            ..
+                        }
+                    )
+                }),
+            );
+        }
         let outcomes = self.run_reads(store, lease, calls, &slots, deadline_ms);
         calls
             .iter()
             .zip(slots)
             .zip(outcomes)
-            .map(|((call, slot), outcome)| match slot {
+            .map(|((call, slot), (outcome, mut sample))| match slot {
                 TurnSlot::Settled(result) => result,
-                TurnSlot::Dispatched { refusal, .. } => {
+                TurnSlot::Dispatched { refusal, bytes, .. } => {
+                    if let Some(sample) = &mut sample {
+                        sample.dispatch_delay(policy);
+                        sample.tool(call.call.name, bytes, call.grant.program_parent.is_some());
+                        sample.counts.insert("batch_size", calls.len() as u64);
+                    }
                     let outcome = refusal.map_or(outcome, Outcome::Failed);
-                    record_outcome(outcome, |record| {
+                    super::record_sized_outcome(outcome, |record, size| {
+                        self.timings.result(lease.session(), sample, size, record);
                         store.record_turn_action_outcome(lease, call.call.id, record, clock())
                     })
                 }
@@ -783,7 +812,7 @@ impl<'a> Gateway<'a> {
         deadline_ms: i64,
     ) {
         for (call, slot) in calls.iter().zip(slots) {
-            let TurnSlot::Dispatched { actor, refusal } = slot else {
+            let TurnSlot::Dispatched { actor, refusal, .. } = slot else {
                 continue;
             };
             let context = TurnContext {
@@ -825,7 +854,7 @@ impl<'a> Gateway<'a> {
         calls: &[TurnCall<'_>],
         slots: &[TurnSlot],
         deadline_ms: i64,
-    ) -> Vec<Outcome> {
+    ) -> Vec<(Outcome, Option<super::Timing>)> {
         let pause = AtomicBool::new(
             store
                 .worker_pause_requested(lease.session())
@@ -838,6 +867,7 @@ impl<'a> Gateway<'a> {
                 let TurnSlot::Dispatched {
                     actor,
                     refusal: None,
+                    ..
                 } = slot
                 else {
                     return None;
@@ -870,10 +900,9 @@ impl<'a> Gateway<'a> {
                     job.as_ref().map(|job| {
                         scope.spawn(move || {
                             let outcome = job.reader.map_or(
-                                Outcome::Failed("turn_tool_not_concurrent"),
+                                (Outcome::Failed("turn_tool_not_concurrent"), None),
                                 |reader| {
-                                    timings.tool(
-                                        job.context.session,
+                                    timings.execute(
                                         job.context.input_sequence,
                                         super::Operation::Read,
                                         || reader.execute_read(&job.context, job.arguments),
@@ -905,10 +934,10 @@ impl<'a> Gateway<'a> {
             handles
                 .into_iter()
                 .map(|handle| {
-                    handle.map_or(Outcome::Unknown("turn_tool_skipped"), |handle| {
+                    handle.map_or((Outcome::Unknown("turn_tool_skipped"), None), |handle| {
                         handle
                             .join()
-                            .unwrap_or(Outcome::Unknown("turn_tool_panicked"))
+                            .unwrap_or((Outcome::Unknown("turn_tool_panicked"), None))
                     })
                 })
                 .collect()
@@ -924,11 +953,19 @@ impl<'a> Gateway<'a> {
         clock: &dyn Fn() -> i64,
         deadline_ms: i64,
     ) -> Result<Dispatch, Error> {
-        let actor = match self.start_turn_action(store, lease, grant, call, clock)? {
+        let policy = self.timings.start();
+        let (actor, bytes) = match self.start_turn_action(store, lease, grant, call, clock)? {
             TurnStart::Existing(action) => return Ok(Dispatch::Recorded(action)),
-            TurnStart::Dispatched { actor } => actor,
+            TurnStart::Dispatched { actor, bytes } => (actor, bytes),
         };
         if !self.tool_allowed(store, lease.session(), call.name) {
+            self.timings.finish(
+                lease.session(),
+                grant.input_sequence,
+                super::Operation::Policy,
+                policy,
+                true,
+            );
             return record_outcome(Outcome::Failed("turn_tool_unavailable"), |record| {
                 store.record_turn_action_outcome(lease, call.id, record, clock())
             })
@@ -957,24 +994,35 @@ impl<'a> Gateway<'a> {
             .turn_policy
             .as_mut()
             .and_then(|policy| policy(&context, call.name, &call.arguments));
-        let outcome = if let Some(code) = refusal {
-            Outcome::Failed(code)
-        } else if !tool.available_for(store, lease.session()) {
-            Outcome::Failed("turn_tool_unavailable")
+        let refusal = refusal.or_else(|| {
+            (!tool.available_for(store, lease.session())).then_some("turn_tool_unavailable")
+        });
+        self.timings.finish(
+            lease.session(),
+            grant.input_sequence,
+            super::Operation::Policy,
+            policy,
+            refusal.is_some(),
+        );
+        let (outcome, mut sample) = if let Some(code) = refusal {
+            (Outcome::Failed(code), None)
         } else if let Some(program) = tool.program() {
             if grant.program_parent.is_none() && grant.operator_command.is_none() {
-                return Ok(Dispatch::Program(program));
+                return Ok(Dispatch::Program(program, bytes));
             }
-            Outcome::Failed("program_nested")
+            (Outcome::Failed("program_nested"), None)
         } else {
-            self.timings.tool(
-                lease.session(),
-                grant.input_sequence,
-                super::Operation::Tool,
-                || tool.execute(&context, &call.arguments),
-            )
+            self.timings
+                .execute(grant.input_sequence, super::Operation::Tool, || {
+                    tool.execute(&context, &call.arguments)
+                })
         };
-        record_outcome(outcome, |record| {
+        if let Some(sample) = &mut sample {
+            sample.dispatch_delay(policy);
+            sample.tool(call.name, bytes, grant.program_parent.is_some());
+        }
+        super::record_sized_outcome(outcome, |record, size| {
+            self.timings.result(lease.session(), sample, size, record);
             store.record_turn_action_outcome(lease, call.id, record, clock())
         })
         .map(Dispatch::Recorded)

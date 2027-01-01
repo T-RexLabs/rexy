@@ -100,7 +100,7 @@ extension DesktopModel {
                     }
                     self?.receiveReplies(page.events, in: chat)
                     #if DEBUG
-                    DesktopTelemetry.current?.messages.receive(page, on: server, session: chat.id)
+                    DesktopTelemetry.current?.messages.receive(page, on: server, session: chat.id, foreground: false)
                     #endif
                     cursor = page.through
                     for event in page.events {

@@ -1,5 +1,5 @@
 //! Best-effort transport on the private desktop pipe. No network or durable writes.
-use harness_runtime::gateway::{Operation, Timing};
+use harness_runtime::gateway::{Gateway, Operation, Timing};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -11,13 +11,73 @@ pub(crate) struct Samples(Arc<Mutex<HashMap<String, Observation>>>);
 struct Observation {
     touched: Instant,
     samples: Vec<(Timing, Duration)>,
+    dropped: usize,
+}
+
+pub(crate) struct ChildLink {
+    samples: Samples,
+    start: Instant,
+    owner: Arc<std::sync::OnceLock<(String, i64)>>,
+}
+
+impl ChildLink {
+    pub(crate) fn bind(&self, store: &harness_store::Store, session: &str) {
+        if let Ok(Some(parent)) = store.delegating_message(session) {
+            let _ = self.owner.set(parent);
+        }
+    }
+
+    pub(crate) fn finish(&self, failed: bool) {
+        if let Some((parent, source)) = self.owner.get() {
+            self.samples.record(
+                parent,
+                Timing::new(*source, Operation::Child, self.start, failed),
+            );
+        }
+    }
 }
 
 impl Samples {
+    pub(crate) fn active(&self) -> bool {
+        self.0.lock().is_ok_and(|active| !active.is_empty())
+    }
+
+    pub(crate) fn observe(&self, session: &str, gateway: &mut Gateway<'_>) {
+        if self
+            .0
+            .lock()
+            .is_ok_and(|active| active.contains_key(session))
+        {
+            let samples = self.clone();
+            gateway.set_timing_observer(move |session, call| samples.record(session, call));
+        } else {
+            gateway.clear_timing_observer();
+        }
+    }
+
+    pub(crate) fn observe_child(&self, gateway: &mut Gateway<'_>) -> ChildLink {
+        let link = ChildLink {
+            samples: self.clone(),
+            start: Instant::now(),
+            owner: Arc::default(),
+        };
+        let owner = link.owner.clone();
+        let samples = self.clone();
+        gateway.set_timing_observer(move |_, mut call| {
+            if let Some((session, source)) = owner.get() {
+                call.input = *source;
+                call.counts.insert("delegated", 1);
+                samples.record(session, call);
+            }
+        });
+        link
+    }
+
     pub(crate) fn record(&self, session: &str, call: Timing) {
         let Ok(end) = SystemTime::now().duration_since(UNIX_EPOCH) else {
             return;
         };
+        let end = end.saturating_sub(call.ended.elapsed());
         // Serialize only in-memory updates. Concurrent reads can finish together.
         let Ok(mut active) = self.0.lock() else {
             return;
@@ -26,6 +86,7 @@ impl Samples {
             return;
         };
         if slot.samples.len() >= 128 || slot.touched.elapsed() > Duration::from_secs(1800) {
+            slot.dropped = slot.dropped.saturating_add(1);
             return;
         }
         slot.samples.push((call, end));
@@ -43,6 +104,7 @@ impl Samples {
                     .or_insert_with(|| Observation {
                         touched: Instant::now(),
                         samples: Vec::new(),
+                        dropped: 0,
                     });
             }
         }
@@ -60,6 +122,12 @@ impl Samples {
             }
         }
         slot.samples = later;
+        if slot.dropped > 0 {
+            if let Some((last, _)) = rows.last_mut() {
+                last.counts
+                    .insert("samples_dropped", std::mem::take(&mut slot.dropped) as u64);
+            }
+        }
         if finish {
             active.remove(session);
         }
@@ -67,15 +135,8 @@ impl Samples {
         Value::Array(
             rows.into_iter()
                 .map(|(call, end)| {
-                    let operation = match call.operation {
-                        Operation::Model => "model",
-                        Operation::Summary => "summary",
-                        Operation::Tool => "tool",
-                        Operation::Read => "read",
-                        Operation::Program => "program",
-                    };
                     json!({
-                        "input": call.input, "operation": operation, "failed": call.failed,
+                        "input": call.input, "operation": call.operation, "counts": call.counts, "failed": call.failed,
                         "end": end.as_nanos(), "duration": call.elapsed.as_nanos()
                     })
                 })
@@ -93,6 +154,8 @@ mod tests {
             input,
             operation: Operation::Model,
             elapsed: Duration::from_micros(42),
+            ended: Instant::now(),
+            counts: std::collections::BTreeMap::new(),
             failed: false,
         }
     }
@@ -125,5 +188,6 @@ mod tests {
         }
         let result = samples.take("chat", 150, true);
         assert_eq!(result.as_array().map(Vec::len), Some(128));
+        assert_eq!(result[127]["counts"]["samples_dropped"], 22);
     }
 }

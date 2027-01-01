@@ -107,7 +107,20 @@ final class DesktopTelemetryTests: XCTestCase {
             }
             let answer = try XCTUnwrap(page.events.last { $0.kind == "assistant" })
             let calls = await server.timings(session, through: answer.sequence, finish: true)
-            XCTAssertEqual(calls.map(\.operation), ["model", "read", "model", "tool", "model"])
+            let executions = calls.filter { ["model", "read", "tool"].contains($0.operation) }
+            XCTAssertEqual(executions.map(\.operation), ["model", "read", "model", "tool", "model"])
+            for phase in ["inbox", "catalog", "context", "policy", "persist", "route"] {
+                XCTAssertTrue(calls.contains { $0.operation == phase }, phase)
+            }
+            let read = try XCTUnwrap(executions[1].counts)
+            XCTAssertEqual(read["tool_kind"], 1)
+            XCTAssertNotNil(read["dispatch_us"])
+            XCTAssertGreaterThan(read["argument_bytes"] ?? 0, 0)
+            XCTAssertGreaterThan(read["result_bytes"] ?? 0, 0)
+            XCTAssertEqual(read["result_bytes"], read["saved_bytes"])
+            XCTAssertEqual(executions.first?.counts?["tools_requested"], 1)
+            XCTAssertEqual(executions.first?.counts?["provider_kind"], 1)
+            XCTAssertGreaterThan(executions[2].counts?["context_tool_bytes"] ?? 0, 0)
             XCTAssertTrue(calls.allSatisfy { $0.duration > 0 && $0.end > $0.duration && !$0.failed })
             let replay = await server.timings(session, through: answer.sequence, finish: true)
             XCTAssertTrue(replay.isEmpty)
@@ -137,6 +150,62 @@ final class DesktopTelemetryTests: XCTestCase {
         XCTAssertTrue(spans.dropLast().allSatisfy { $0.trace == message.trace && $0.parent == message.id })
         XCTAssertEqual(spans[1].counts[.failed], 1)
         XCTAssertEqual(spans[2].duration, 900)
+    }
+
+    @MainActor
+    func testAutomaticWaitStaysInTraceUntilAnActualStop() throws {
+        DesktopTelemetry.configure(TraceConfiguration(environment: [
+            TraceConfiguration.destinationVariable: "http://localhost:4318",
+            TraceConfiguration.enabledVariable: "true"
+        ]))
+        defer { DesktopTelemetry.stop() }
+        let root = try XCTUnwrap(DesktopTelemetry.begin(.message))
+        var wait = ActivationWait()
+        func event(_ kind: String, _ reason: String, _ at: Int) throws -> Event {
+            let raw = try JSONSerialization.data(withJSONObject: [
+                "kind": kind, "reason": reason, "atMs": at, "sequence": at
+            ])
+            return try JSONDecoder().decode(Event.self, from: raw)
+        }
+        XCTAssertTrue(wait.continues(try event("suspended", "subagent_wait", 100), span: root))
+        XCTAssertFalse(wait.continues(try event("started", "", 130), span: root))
+        XCTAssertTrue(wait.continues(try event("suspended", "provider_retry_scheduled", 150), span: root))
+        XCTAssertFalse(wait.continues(try event("started", "", 220), span: root))
+        XCTAssertFalse(wait.continues(try event("suspended", "user_paused", 250), span: root))
+        XCTAssertEqual(DesktopTelemetry.current?.pending.map(\.operation), [.childWait, .retryDelay])
+        XCTAssertEqual(DesktopTelemetry.current?.pending.map(\.duration), [30_000_000, 70_000_000])
+    }
+
+    @MainActor
+    func testCountsStayNumericAndNestedCallsRemainDistinct() throws {
+        DesktopTelemetry.configure(TraceConfiguration(environment: [
+            TraceConfiguration.destinationVariable: "http://localhost:4318",
+            TraceConfiguration.enabledVariable: "true"
+        ]))
+        defer { DesktopTelemetry.stop() }
+        let root = try XCTUnwrap(DesktopTelemetry.begin(.message))
+        let decoder = JSONDecoder()
+        for (operation, counts) in [("model", ["input_tokens": 30, "retry_index": 1, "private_path": 7]),
+                                    ("read", ["nested": 1, "result_bytes": 100]),
+                                    ("program", ["result_bytes": 5]), ("secret", ["result_bytes": 8])] {
+            let raw = try JSONSerialization.data(withJSONObject: [
+                "operation": operation, "input": 7, "duration": 12, "end": 42, "failed": operation == "read",
+                "counts": counts
+            ])
+            MessageTraces.record(try decoder.decode(Workspace.Timing.self, from: raw), span: root)
+        }
+        root.finishMessage(received: 42, failed: false, cancelled: false)
+        let records = try XCTUnwrap(DesktopTelemetry.current?.pending)
+        let totals = try XCTUnwrap(records.last?.counts)
+        XCTAssertEqual(records.count, 4)
+        XCTAssertEqual(totals[.inputTokens], 30)
+        XCTAssertEqual(totals[.retries], 1)
+        XCTAssertEqual(totals[.toolCalls], 2)
+        XCTAssertEqual(totals[.nestedCalls], 1)
+        XCTAssertEqual(totals[.resultBytes], 105)
+        XCTAssertEqual(totals[.toolFailures], 1)
+        let json = try JSONSerialization.data(withJSONObject: records.map(\.json))
+        XCTAssertFalse(String(decoding: json, as: UTF8.self).contains("private_path"))
     }
 
     @MainActor

@@ -60,6 +60,8 @@ impl Snapshot {
             transport: "http".to_owned(),
             incremental: false,
             first_event_ms: None,
+            first_delta_ms: None,
+            reasoning_tokens: None,
             stream_events: 0,
             input_items: input.len(),
             wire_bytes: body.to_string().len(),
