@@ -18,14 +18,14 @@ final class WorkspaceTabsTests: XCTestCase {
             menu.delegate?.menuNeedsUpdate?(menu)
             return menu.items.dropFirst().filter { !$0.isSeparatorItem }.map(\.title)
         }
-        XCTAssertEqual(titles(), ["Files", "Library", "Knowledge bases", "Goal", "Plan"])
+        XCTAssertEqual(titles(), ["Files", "Context", "Knowledge bases", "Goal", "Plan"])
         XCTAssertGreaterThanOrEqual(menu.size.width, 212)
         XCTAssertEqual(menu.item(withTitle: "Files")?.keyEquivalent, "")
         let plan = try XCTUnwrap(menu.item(withTitle: "Plan"))
         XCTAssertEqual(plan.state, .off)
         model.options.goal = "Read the project brief"
         commands.plan()
-        XCTAssertEqual(titles(), ["Files", "Library", "Knowledge bases", "Goal", "Plan"])
+        XCTAssertEqual(titles(), ["Files", "Context", "Knowledge bases", "Goal", "Plan"])
         XCTAssertEqual(plan.state, .on)
     }
 

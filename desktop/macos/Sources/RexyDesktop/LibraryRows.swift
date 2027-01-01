@@ -33,6 +33,7 @@ struct LibraryRows: NSViewRepresentable {
             if count > 0 { return count == 1 ? "1 subpage" : "\(count) subpages" }
         }
         if item.isNote { return "Authored in Library" }
+        if item.isToolCopy { return item.sourceKind.rawValue + " · " + item.project + " · Saved copy" }
         if item.sourceKind == .imported { return "Imported · Saved copy" }
         let source = origins[item.origin] == nil ? " · Chat unavailable" : ""
         return (projectLabels[item.projectKey] ?? item.project) + " · " + item.ownership.rawValue + source

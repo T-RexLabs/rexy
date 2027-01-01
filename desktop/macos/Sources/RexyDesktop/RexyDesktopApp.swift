@@ -295,7 +295,7 @@ struct WorkspaceWindow: View {
             }
         }
         .sheet(isPresented: $model.pickingLibrary, onDismiss: finishLibrary) {
-            LibraryView().environmentObject(model)
+            ContextPicker().environmentObject(model)
         }
         .onChange(of: model.showingLibrary) {
             if !model.showingLibrary {

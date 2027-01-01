@@ -121,6 +121,8 @@ struct LibraryDetail: View {
                         Text("·")
                         if item.isNote {
                             Text(item.project == "No project" ? "Library note" : item.project + " · Library note")
+                        } else if item.isToolCopy {
+                            Text(verbatim: item.sourceKind.rawValue + " · " + item.project)
                         } else if item.origin.hasPrefix("import/") {
                             Text(item.kind == .image ? "Imported image" : "Imported text")
                         } else if origin != nil {

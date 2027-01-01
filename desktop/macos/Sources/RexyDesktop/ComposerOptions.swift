@@ -84,7 +84,7 @@ struct ComposerAddMenu: NSViewRepresentable {
         // A pull-down button reserves its first item for the closed state.
         add("", "plus", nil)
         add("Files", "paperclip", #selector(Commands.attach))
-        add("Library", "books.vertical", #selector(Commands.library))
+        add("Context", "at", #selector(Commands.library))
         menu.addItem(.separator())
         add("Knowledge bases", "folder.badge.gearshape", #selector(Commands.collections))
         add("Goal", "target", #selector(Commands.goal))

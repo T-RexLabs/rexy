@@ -12,7 +12,7 @@ final class MessageContextTests: XCTestCase {
     }
 
     @MainActor
-    private func withProject(_ check: (DesktopModel, URL) throws -> Void) async throws {
+    private func withProject(_ check: (DesktopModel, URL) async throws -> Void) async throws {
         guard let path = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else {
             throw XCTSkip("Set REXY_TEST_SERVER to the matching executable.")
         }
@@ -41,12 +41,40 @@ final class MessageContextTests: XCTestCase {
                 try await Task.sleep(for: .milliseconds(50))
             }
             XCTAssertNil(model.error)
-            try check(model, Workspace.projectRoot(project))
+            try await check(model, Workspace.projectRoot(project))
         } catch {
             await model.workspace?.close()
             throw error
         }
         await model.workspace?.close()
+    }
+
+    @MainActor
+    func testMixedContextValidatesSizeAndDestinationBeforeChangingDraft() async throws {
+        try await withProject { model, project in
+            let chat = try XCTUnwrap(model.activeChat)
+            let path = try await ContextSource.file("home/Menu.tsx").projectCopy(root: project, images: false, pathOnly: true)
+            let note = LibraryItem.note("Release", text: "Ship it")
+            let copy = ContextCopy(source: .library(note), file: try note.snapshot(image: nil))
+            model.draft = String(repeating: "å", count: 2040)
+            do {
+                try await model.addContext([path, copy], to: chat, workspace: model.workspace)
+                XCTFail("The combined message exceeds the UTF-8 limit.")
+            } catch { XCTAssertTrue(model.annotations.isEmpty) }
+            XCTAssertEqual(model.draft.utf8.count, 4080)
+            model.draft = "Check"
+            let other = SidebarChat(url: chat.url, id: "another", connection: chat.connection)
+            do {
+                try await model.addContext([path, copy], to: other, workspace: model.workspace)
+                XCTFail("The destination changed.")
+            } catch { XCTAssertTrue(model.annotations.isEmpty) }
+            try await model.addContext([path, copy], to: chat, workspace: model.workspace)
+            XCTAssertEqual(model.annotations.count, 2)
+            XCTAssertTrue(model.message.contains("home/Menu.tsx"))
+            XCTAssertFalse(model.message.contains("private"))
+            XCTAssertTrue(model.message.contains("Ship it"))
+            XCTAssertEqual(model.draft, "Check")
+        }
     }
 
     @MainActor

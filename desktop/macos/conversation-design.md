@@ -526,3 +526,17 @@ The signed macOS debug app used disposable projects and synthetic values. The te
 | 237 | Right-click did not reliably reach a heading menu. The visible menu added only the second section to an existing draft. Tests rejected an oversized addition and kept malformed choices and incomplete actions inert. |
 
 Local OTEL spans on the final provider runs measured reply preparation at 0.20 and 0.32 ms and Reading view opening at 40.51 and 40.90 ms. One earlier chart interaction measured 283 ms until the next main queue callback. This measurement includes other work on that queue. It does not isolate drawing time. The final separate scroll tests measured p95 intervals of 5.89–6.32 ms in the transcript and 8.72 and 8.49 ms in Reading view with no position drift. One transcript sample reached 20.67 ms. These measurements apply to the fixtures on this Mac.
+
+## Cross-tool context and attachments
+
+Previously, a terminal selection or a browser note could go into the current draft. A user who wanted to reuse it elsewhere first had to send it or copy it by hand. The composer search only covered Library items. The bookmark now saves the reviewed text directly. The picker holds the selection until the destination chat and all sources pass validation. The existing attachment importer commits the batch in one step.
+
+| Stories | Observed on macOS |
+| --- | --- |
+| 143, 238 | In the native review controls, saved a redacted terminal selection and a browser note with the original label off. Cancelled each editor. The original draft retained its text and gained no attachments. The saved browser copy included the site origin but excluded the route, query and private label. The terminal copy excluded the removed line. |
+| 239, 240 | Selected both saved copies in another chat. Switched a project file from Path only to Copy text and reviewed all three together. The picker showed 393 bytes and the existing draft survived. Tests also rejected an oversized UTF-8 message and a replacement symlink. |
+| 241 | Opened the picker with @. Changed Guide.md on disk after selecting it and a saved terminal excerpt. Rexy named Guide.md and blocked Add. Remove and refresh kept the terminal selection. Selecting the new revision attached both items with the current draft and no stale text. |
+
+A separate signed test build ran the native client with disposable projects, synthetic selections and the local server. The driver saved the two copies, switched conversations, and added a project file and a passage from a registered Markdown collection. Each run rejected a changed note with zero partial additions. After reselection, ChatGPT (gpt-6.3-astra) and OpenAI API (gpt-5.4-mini) each returned the four expected codes in order, including a different random file code per run. These checks used prepared selections and the app's send path. They did not exercise a live shell or website.
+
+Local traces recorded context.search, context.add and context.save. The four context.add spans across both final provider runs took 0.67–15.54 ms, including the two rejected attempts. These spans measure validation and draft insertion. They exclude provider time and screen drawing.

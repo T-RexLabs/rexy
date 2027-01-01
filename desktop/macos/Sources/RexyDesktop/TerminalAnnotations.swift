@@ -132,6 +132,7 @@ struct TerminalReview: View {
             HStack {
                 Label(pin.label, systemImage: "terminal").font(FlightDeck.TypeScale.heading)
                 Spacer()
+                SaveToolSnapshot(pin: proposed).disabled(empty)
                 if output != pin.terminalText {
                     Button("Reset text") { output = pin.terminalText }.buttonStyle(ControlStyle(size: .compact))
                 }

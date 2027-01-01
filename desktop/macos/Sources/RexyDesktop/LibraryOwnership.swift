@@ -5,6 +5,7 @@ enum LibraryOwnership: String, CaseIterable {
 }
 
 enum LibrarySource: String, CaseIterable {
+    case terminal = "Terminal", browser = "Browser"
     case chat = "Conversation", imported = "Import", library = "Library"
 }
 
@@ -20,6 +21,8 @@ extension LibraryItem {
 
     var sourceKind: LibrarySource {
         if isNote { return .library }
+        if origin.hasPrefix("terminal/") { return .terminal }
+        if origin.hasPrefix("browser/") { return .browser }
         return origin.hasPrefix("rexy#") ? .chat : .imported
     }
 

@@ -189,6 +189,7 @@ struct DraftReview: View {
                     .lineLimit(2)
                     .help(pin.targetTitle)
                 Spacer(minLength: 0)
+                if web || pin.isTerminalOutput { SaveToolSnapshot(pin: pin) }
                 if saved && web {
                     Button("Reselect") { model.reselect(pin, from: .context) }
                         .foregroundStyle(FlightDeck.accent)
@@ -449,6 +450,9 @@ struct AnnotationEditor: View {
                         dismiss()
                     }
                     .disabled(model.sending || model.connecting)
+                }
+                if proposed.selection?.unit == .css {
+                    SaveToolSnapshot(pin: proposed)
                 }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)

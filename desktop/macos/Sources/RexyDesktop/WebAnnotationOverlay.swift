@@ -223,6 +223,9 @@ private struct WebNoteEditor: View {
                     } label: { Image(systemName: "trash") }
                         .buttonStyle(.plain).help("Remove from draft").accessibilityLabel("Remove from draft")
                 }
+                if let proposal {
+                    SaveToolSnapshot(pin: proposal).disabled(editor.editingText && empty)
+                }
                 Spacer()
                 Button("Cancel") { browser.noteEditor = nil }.keyboardShortcut(.cancelAction)
                 Button(editor.editingText ? "Preview" : (saved ? "Save" : "Add note")) {

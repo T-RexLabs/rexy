@@ -104,9 +104,9 @@ struct FileSnapshot: Identifiable, Sendable {
         return value.hasPrefix("\u{feff}") ? String(value.dropFirst()) : value
     }
 
-    static func read(_ url: URL, imagesAllowed: Bool) throws -> FileSnapshot {
-        let name = url.lastPathComponent
-        guard url.isFileURL, !privateName(name), name.rangeOfCharacter(from: .controlCharacters) == nil else {
+    static func read(_ url: URL, imagesAllowed: Bool, projectPath: String? = nil) throws -> FileSnapshot {
+        let name = projectPath ?? url.lastPathComponent
+        guard url.isFileURL, !privateName(url.lastPathComponent), name.rangeOfCharacter(from: .controlCharacters) == nil else {
             throw ClientError("Choose a local file without credentials.")
         }
         let ext = url.pathExtension.lowercased()
