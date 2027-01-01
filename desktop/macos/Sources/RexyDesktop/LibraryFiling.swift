@@ -9,7 +9,7 @@ struct LibraryFiling: Sendable {
     var append = false
     var existing: LibraryItem?
 
-    func file(_ item: LibraryItem, in store: LibraryStore) throws -> LibraryItem {
+    func file(_ item: LibraryItem, in store: LibraryStore, image: String? = nil) throws -> LibraryItem {
         try LibraryStore.lock.withLock {
             let group = groups.first { $0.id == base }
             guard try store.collections() == groups, base == nil || group != nil else {
@@ -45,7 +45,7 @@ struct LibraryFiling: Sendable {
             var copy = item
             copy.page = PageProperties(parent: target?.page?.id)
             let result = try store.apply(LibraryChange(action: .save, items: [copy], source: nil,
-                                                       groups: groups, destination: base))
+                                                       groups: groups, destination: base), images: image.map { [copy.id: $0] } ?? [:])
             guard let saved = result.saved.first else { throw ClientError("Could not save this response.") }
             return saved
         }

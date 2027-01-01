@@ -171,6 +171,9 @@ struct LibraryDetail: View {
                 if let bitmap {
                     Image(nsImage: bitmap).resizable().scaledToFit()
                         .frame(maxWidth: .infinity, maxHeight: .infinity).accessibilityLabel(item.name)
+                    if !item.text.isEmpty {
+                        Text(verbatim: item.text).textSelection(.enabled).font(FlightDeck.TypeScale.interface)
+                    }
                 } else if let navigation, item.kind == .document, !choosing, let openPage {
                     PageContent(source: item.text, fonts: fonts, tree: navigation.tree, place: navigation.place,
                                 open: openPage,

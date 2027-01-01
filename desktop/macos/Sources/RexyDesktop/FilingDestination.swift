@@ -22,10 +22,12 @@ struct FilingDestination: View {
                 ForEach(groups) { Text(verbatim: $0.name).tag(Optional($0.id)) }
             }
             if base != nil {
-                Picker("Action", selection: $append) {
-                    Text(existing == nil ? "New page" : "Use saved copy").tag(false)
-                    Text("Append to page").tag(true)
-                }.pickerStyle(.segmented).labelsHidden()
+                if item.kind != .image {
+                    Picker("Action", selection: $append) {
+                        Text(existing == nil ? "New page" : "Use saved copy").tag(false)
+                        Text("Append to page").tag(true)
+                    }.pickerStyle(.segmented).labelsHidden()
+                }
                 if let scope, scope.group.id == base {
                     if append || existing == nil {
                         HStack {

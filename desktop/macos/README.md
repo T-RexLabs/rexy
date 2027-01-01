@@ -302,6 +302,13 @@ Put each project link such as `[Overview](docs/overview.pdf)` on its own line. A
 
 Local movies and audio show their duration and start paused. Supported Office and iWork files use Quick Look. For DOCX, XLSX and PPTX, **Text** shows selectable text, stored cell values or slide text from the local attachment reader. This view does not send the file or change the draft. Website links open in the browser when you choose them.
 
+### Reuse part of a reply
+
+- Enlarge a loaded image or PDF page. Choose **Select area**, then drag to mark the part you want. Add a note if needed. **Clear selection** returns to the whole preview. A crop is a snapshot of the displayed pixels. It does not change the file.
+- Choose **Text** in an enlarged PDF or a supported Office preview. For a presentation or spreadsheet, choose a visible slide or sheet and use the arrows to move between sections. Long sections are split into parts. Select a passage or choose **Select all** for the current part. A scanned page can be used as an image. Rexy does not perform OCR.
+- In **Diagram actions**, choose **Add source to message** to attach the original notation, or **Save diagram to Library** to keep a reusable copy.
+- **Add to message** adds an attachment to the current draft. Check it before sending. The bookmark saves a separate copy in Library or a knowledge base, with a link back to the original message. Use **@** in a different chat to find the copy. A saved image includes its note. No source file access is needed to reuse it.
+
 In a knowledge base, use **Graph** on a page to see its parent, subpages, links and backlinks. Select a neighbour to explore its connections, use Back to retrace your steps or choose **Open page**. Use **Preview** during an edit to check the formatting. Return to **Edit** to continue at your selection.
 
 ## Read code

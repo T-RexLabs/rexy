@@ -304,7 +304,7 @@ struct WorkspaceWindow: View {
             }
         }
         .sheet(item: $model.librarySave) { item in
-            SaveLibraryItem(item: item, image: nil, fromReply: true) { _ in }.environmentObject(model)
+            SaveLibraryItem(item: item, image: nil, fromReply: true, showSelection: item.kind == .diagram) { _ in }.environmentObject(model)
         }
         .task(id: model.fileImport?.id) {
             if let request = model.fileImport { await model.importFiles(request) }

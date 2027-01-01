@@ -390,6 +390,12 @@ struct ReplyBlocks: View, Equatable {
         }
     }
 
+    private func previewOrigin(_ index: Int) -> PreviewOrigin? {
+        guard !library, sequence > 0, let chat = model.activeChat else { return nil }
+        let source = LibraryOrigin(chat: chat, project: model.projectName, title: model.title, standalone: !model.hasProject)
+        return PreviewOrigin(source: source, anchor: ReplyAnchor(message: sequence, block: index))
+    }
+
     private var addToDraft: ((String) -> Void)? {
         guard !library, sequence > 0 else { return nil }
         return { _ = model.appendReplyText($0, separateBlock: true) }
@@ -435,16 +441,16 @@ struct ReplyBlocks: View, Equatable {
                        formatted: document.formatted, shared: inspection(i), complete: library || sequence > 0)
         case .image(let alt, let url):
             if library { Label(alt.isEmpty ? "External image" : alt, systemImage: "photo") }
-            else { ReplyImage(url: url, alt: alt).id(url) }
+            else { ReplyImage(url: url, alt: alt).id(url).environment(\.previewOrigin, previewOrigin(i)) }
         case .gallery(let items):
             if library { Text("Images · \(items.count)") }
-            else { ReplyGallery(items: items, project: document.project, shared: inspection(i)).id(items.map(\.url)) }
+            else { ReplyGallery(items: items, project: document.project, shared: inspection(i)).id(items.map(\.url)).environment(\.previewOrigin, previewOrigin(i)) }
         case .dot(let source, let graph):
             ReplyDiagram(source: source, graph: graph, shared: inspection(i)).id(source).font(fonts.code)
-                .contextMenu { saveVisual("dot", source, name: "DOT diagram", index: i) }
+                .environment(\.previewOrigin, previewOrigin(i))
         case .converted(let tag, let source, let graph):
             ReplyDiagram(source: source, graph: graph, format: tag, shared: inspection(i)).id(source).font(fonts.code)
-                .contextMenu { saveVisual(tag, source, name: tag.uppercased() + " diagram", index: i) }
+                .environment(\.previewOrigin, previewOrigin(i))
         case .equation(let equation):
             EquationView(equation: equation, size: fonts.size)
         case .choice(let choice):
@@ -467,18 +473,11 @@ struct ReplyBlocks: View, Equatable {
             ReplyChecklist(entries: entries, formatted: document.formatted,
                            shared: library || sequence <= 0 ? nil : model.replyCache.selection(at: anchor)).id(entries.map(\.label))
         case .resource(let resource):
-            ReplyPreview(item: resource, project: document.project, shared: inspection(i)).id(resource.url)
+            ReplyPreview(item: resource, project: document.project, shared: inspection(i)).id(resource.url).environment(\.previewOrigin, previewOrigin(i))
         case .diagram(let source):
-            ReplyDiagram(source: source, shared: inspection(i)).id(source).font(fonts.code)
-                .contextMenu {
-                    if !library && sequence > 0 {
-                        Button("Save diagram to Library…") {
-                            let index = document.blocks.prefix(i).filter { if case .diagram = $0 { return true }; return false }.count
-                            model.saveReply(sequence, kind: .diagram, part: index, name: "Mermaid diagram",
-                                            source: "```mermaid\n" + source + "```")
-                        }
-                    }
-                }
+            let index = document.blocks.prefix(i).filter { if case .diagram = $0 { return true }; return false }.count
+            ReplyDiagram(source: source, shared: inspection(i), diagramIndex: index).id(source).font(fonts.code)
+                .environment(\.previewOrigin, previewOrigin(i))
         case .plainCode(let source): Text(verbatim: source).font(fonts.code)
         case .code(let language, let source):
             FencedCode(language: language, source: source).font(fonts.code)

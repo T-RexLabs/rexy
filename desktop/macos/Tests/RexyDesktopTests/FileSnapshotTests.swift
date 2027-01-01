@@ -94,6 +94,9 @@ final class FileSnapshotTests: XCTestCase {
             "ppt/slides/slide2.xml": "<sld><p><t>First</t></p></sld>",
             "ppt/notesSlides/notesSlide1.xml": "<p><t>Notes</t></p>"
         ])
+        let slides = try FileSnapshot.read(deck, imagesAllowed: false, combineOffice: false)
+        XCTAssertEqual(slides.options.map(\.title), ["Slide 1", "Slide 2"])
+        XCTAssertEqual(slides.options.map(\.text), ["First", "Last"])
         XCTAssertEqual(try FileSnapshot.read(deck, imagesAllowed: false).preview, "[Slide 1]\nFirst\n\n[Slide 2]\nLast")
     }
 

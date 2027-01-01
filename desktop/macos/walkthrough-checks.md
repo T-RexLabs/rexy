@@ -260,6 +260,10 @@ For the native scroll check, run `REXY_LIBRARY_BENCHMARK=1 swift test --package-
 | 258 | Start with two local photos and an unloaded HTTPS image. Switch slides and panes, enlarge a local image, zoom, fit and press Escape. Check audio and video duration, initial pause and close during playback. Try a broken recording. |
 | 259 | Open a multi-page PDF and jump to the last page. Enlarge it, go back a page and close. Reopen from the other pane. Try a shorter replacement, a missing document and a malformed one. Switch a Word document between layout and selectable text. Check that the draft and message count did not change. |
 | 260 | In split view open a sequence diagram from its drawing. Zoom, pan, fit and close. Switch to Source, compare with Reading view and copy the original. Check a translated diagram and invalid syntax. |
+| 261 | Select a small region of a zoomed image and a PDF page in opposite drag directions. Check the crop, add a note and save. Clear the selection, switch pages and check that no crop crosses pages. |
+| 262 | Select one sentence, one stored spreadsheet value and a passage on slide two. Compare the saved and attached text. Try hidden content, an empty scan and an oversized selection. |
+| 263 | Save Mermaid and another notation from one reply. Expand the diagram and attach its source. Verify the original syntax, Library category and rendered preview. |
+| 264 | Cancel Save, then save an annotated crop and a passage. Reopen the copy without its project file, return to its source and attach in a second chat. Inspect the outgoing content before sending. Verify an unrelated draft and an unsupported image model. |
 
 ## Record the result
 

@@ -4,6 +4,7 @@ import SwiftUI
 struct PreviewCanvas: View {
     let image: NSImage
     let description: String
+    var selection: Binding<CGRect?>?
     @State private var step = 0
     @GestureState private var pinch: CGFloat = 1
 
@@ -15,6 +16,9 @@ struct PreviewCanvas: View {
             ScrollView([.horizontal, .vertical]) {
                 Image(nsImage: image).resizable()
                     .frame(width: image.size.width * fit * scale, height: image.size.height * fit * scale)
+                    .overlay {
+                        if let selection { RegionOverlay(selection: selection) }
+                    }
                     .frame(minWidth: area.size.width, minHeight: area.size.height)
                     .accessibilityLabel(Text(verbatim: description))
             }
@@ -88,7 +92,9 @@ struct PreviewPhoto: View {
         .buttonStyle(.plain).accessibilityLabel("Enlarge image").accessibilityHint(title).help("Enlarge image")
         .sheet(isPresented: $enlarged) {
             PreviewSheet(title: title.isEmpty ? "Image" : title) { EmptyView() } content: {
-                PreviewCanvas(image: image, description: title)
+                if let bitmap = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                    PictureInspection(image: bitmap, title: title.isEmpty ? "Image" : title)
+                }
             }
         }
     }

@@ -72,6 +72,8 @@ actor MermaidPreview {
 #endif
 
 struct ReplyDiagram: View {
+    @Environment(\.previewOrigin) private var origin
+    @EnvironmentObject private var model: DesktopModel
     let source: String
     var graph: String?
     var format: String?
@@ -80,6 +82,17 @@ struct ReplyDiagram: View {
         return graph == nil ? "Mermaid" : "DOT"
     }
     var shared: ReplyInspection?
+    var diagramIndex: Int?
+
+    private var markup: String {
+        let tag = format ?? (graph == nil ? "mermaid" : "dot")
+        return "```" + tag + "\n" + source + (source.hasSuffix("\n") ? "" : "\n") + "```"
+    }
+
+    private var reuse: some View {
+        PreviewActions(name: language + " diagram", selection: .diagram(markup, diagramIndex),
+                              compact: true, added: { expanded = false })
+    }
     @State private var local = ReplyInspection()
     private var state: ReplyInspection { shared ?? local }
     private var showSource: Bool { state.diagramSource }
@@ -121,6 +134,7 @@ struct ReplyDiagram: View {
                 Button { expanded = true } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
                     .iconControl("Expand diagram", size: .compact)
             }
+            reuse
         }
         .fixedSize()
     }
@@ -172,6 +186,14 @@ struct ReplyDiagram: View {
         }
         .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(FlightDeck.rule))
+        .contextMenu {
+            if let origin {
+                Button("Save diagram to Library…") {
+                    model.librarySave = PreviewCopy(origin: origin, name: language + " diagram", kind: .diagram,
+                                                    text: markup, diagramIndex: diagramIndex).item
+                }
+            }
+        }
         #if canImport(MermaidRender)
         .task(id: source) {
             guard preview == nil, !failed else { return }
@@ -187,6 +209,7 @@ struct ReplyDiagram: View {
             PreviewSheet(title: title) {
                 CopyCodeButton(source: source)
                 export
+                reuse
             } content: {
                 #if canImport(MermaidRender)
                 if let preview, let image = NSImage(data: preview.pdf) {

@@ -11,6 +11,13 @@ actor PDFPages {
         let count: Int
     }
 
+    func text(at index: Int) -> String? {
+        guard let document, document.allowsCopying, !Task.isCancelled,
+              let text = document.page(at: index)?.string, text.utf8.count <= FileSnapshot.textLimit,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return text
+    }
+
     func render(_ url: URL, index: Int, enlarged: Bool) -> Page? {
         guard !Task.isCancelled else { return nil }
         if document == nil { document = PDFDocument(url: url) }
@@ -30,6 +37,7 @@ struct PDFPagePreview: View {
     @State private var pages = PDFPages()
     @State private var count = 0
     @State private var expanded = false
+    @State private var textMode = false
 
     @ViewBuilder private var navigation: some View {
         if count > 1 {
@@ -43,6 +51,7 @@ struct PDFPagePreview: View {
             if expanded { Color.clear }
             else {
                 PDFRaster(file: file, pages: pages, state: state, count: $count, expanded: false) {
+                    textMode = false
                     expanded = true
                 }
             }
@@ -51,10 +60,49 @@ struct PDFPagePreview: View {
         .padding(.bottom, 8)
         .sheet(isPresented: $expanded) {
             PreviewSheet(title: file.lastPathComponent) {
+                Picker("Preview", selection: $textMode) {
+                    Text("Page").tag(false)
+                    Text("Text").tag(true)
+                }.labelsHidden().pickerStyle(.segmented).fixedSize()
                 navigation
             } content: {
-                PDFRaster(file: file, pages: pages, state: state, count: $count, expanded: true) {}
+                if textMode {
+                    PDFText(pages: pages, index: state.page, name: file.lastPathComponent) { expanded = false }
+                        .id(state.page)
+                } else {
+                    PDFRaster(file: file, pages: pages, state: state, count: $count, expanded: true) {}
+                }
             }
+        }
+    }
+}
+
+private struct PDFText: View {
+    let pages: PDFPages
+    let index: Int
+    let name: String
+    let added: () -> Void
+    @State private var text: String?
+    @State private var loaded = false
+
+    var body: some View {
+        VStack(spacing: 10) {
+            if let text {
+                PassagePreview(name: "\(name) · Page \(index + 1)", text: text, added: added)
+            } else if loaded {
+                Text("No selectable text on this page.").foregroundStyle(FlightDeck.muted)
+            } else {
+                ProgressView()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task {
+            let span = DesktopTelemetry.begin(.documentText)
+            let result = await pages.text(at: index)
+            span?.end([.cancelled: Task.isCancelled || result == nil ? 1 : 0])
+            guard !Task.isCancelled else { return }
+            text = result
+            loaded = true
         }
     }
 }
@@ -71,11 +119,11 @@ private struct PDFRaster: View {
 
     var body: some View {
         let index = state.page
-        Group {
+        VStack(spacing: 10) {
             if let result, result.index == index {
                 let label = "Page \(index + 1) of \(count)"
                 if expanded {
-                    PreviewCanvas(image: NSImage(cgImage: result.image, size: .zero), description: label)
+                    PictureInspection(image: result.image, title: "\(file.lastPathComponent) · Page \(index + 1)")
                         .id(index)
                 } else {
                     Button(action: enlarge) {

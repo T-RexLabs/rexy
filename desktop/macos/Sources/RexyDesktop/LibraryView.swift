@@ -7,6 +7,8 @@ struct SaveLibraryItem: View {
     let item: LibraryItem
     let image: String?
     var fromReply = false
+    var showSelection = false
+    @State private var thumbnail: NSImage?
     let saved: (LibraryItem) -> Void
     @State private var filing: LibraryFiling?
     @State private var writing = false
@@ -61,8 +63,24 @@ struct SaveLibraryItem: View {
                 Text("This copy stays on this Mac even if you delete the conversation.")
                     .foregroundStyle(FlightDeck.muted).fixedSize(horizontal: false, vertical: true)
             }
-            if item.isToolCopy {
-                Text("Selected text only").font(FlightDeck.TypeScale.label)
+            if showSelection, let image {
+                Group {
+                    if let thumbnail {
+                        Image(nsImage: thumbnail).resizable().scaledToFit()
+                            .accessibilityLabel("Selected image")
+                    } else { ProgressView() }
+                }
+                .frame(maxWidth: .infinity).frame(height: 116)
+                .task {
+                    guard let comma = image.firstIndex(of: ",") else { return }
+                    let preview = await Task.detached {
+                        Data(base64Encoded: String(image[image.index(after: comma)...])).flatMap(ReplyImage.thumbnail)
+                    }.value
+                    if let preview { thumbnail = NSImage(cgImage: preview, size: .zero) }
+                }
+            }
+            if item.isToolCopy || (showSelection && !item.text.isEmpty) {
+                Text(image == nil ? "Selected text" : "Image note").font(FlightDeck.TypeScale.label)
                 ScrollView {
                     Text(verbatim: item.text).font(FlightDeck.TypeScale.code).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -92,7 +110,7 @@ struct SaveLibraryItem: View {
                         do {
                             let store = try model.libraryStore()
                             if let filing {
-                                let result = try await Task.detached { [copy] in try filing.file(copy, in: store) }.value
+                                let result = try await Task.detached { [copy] in try filing.file(copy, in: store, image: image) }.value
                                 model.libraryReceipt = LibraryReceipt(reply: item.reference, item: result,
                                                                       base: filing.base, appended: filing.append)
                                 model.libraryRevision = UUID()

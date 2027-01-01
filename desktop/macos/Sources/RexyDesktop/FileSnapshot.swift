@@ -34,7 +34,7 @@ struct FileSnapshot: Identifiable, Sendable {
         options = []
     }
 
-    init(_ name: String, kind: String, parts: [DocumentPart], archive: Bool = false) throws {
+    init(_ name: String, kind: String, parts: [DocumentPart], archive: Bool = false, combine: Bool = true) throws {
         self.name = name
         self.kind = kind
         fixed = nil
@@ -46,7 +46,7 @@ struct FileSnapshot: Identifiable, Sendable {
             throw ClientError("Choose up to 1 MiB of text or export fewer pages.")
         }
         var choices = [DocumentPart]()
-        if !archive, readable.count > 1 {
+        if combine, !archive, readable.count > 1 {
             let all = readable.map { "[\($0.title)]\n\($0.text)" }.joined(separator: "\n\n")
             if all.utf8.count <= 3500 { choices.append(DocumentPart("All text", all)) }
         }
@@ -104,7 +104,7 @@ struct FileSnapshot: Identifiable, Sendable {
         return value.hasPrefix("\u{feff}") ? String(value.dropFirst()) : value
     }
 
-    static func read(_ url: URL, imagesAllowed: Bool, projectPath: String? = nil) throws -> FileSnapshot {
+    static func read(_ url: URL, imagesAllowed: Bool, projectPath: String? = nil, combineOffice: Bool = true) throws -> FileSnapshot {
         let name = projectPath ?? url.lastPathComponent
         guard url.isFileURL, !privateName(url.lastPathComponent), name.rangeOfCharacter(from: .controlCharacters) == nil else {
             throw ClientError("Choose a local file without credentials.")
@@ -143,7 +143,7 @@ struct FileSnapshot: Identifiable, Sendable {
             let archive = try DocumentArchive(data, office: true)
             let parts = try OfficeText.parts(archive, type: ext)
             let kind = ext == "xlsx" ? "Stored cell values" : ext == "pptx" ? "Slide text" : "Word text"
-            return try FileSnapshot(name, kind: kind, parts: parts)
+            return try FileSnapshot(name, kind: kind, parts: parts, combine: combineOffice)
         case "zip":
             let archive = try DocumentArchive(data, office: false)
             return try FileSnapshot(name, kind: "ZIP", parts: archive.choices(), archive: true)
@@ -160,6 +160,21 @@ struct FileSnapshot: Identifiable, Sendable {
         }
     }
 
+    private static let imageLimit = 2_949_000
+    private static let imageSide = 2048
+
+    // Only the viewer passes a PNG encoded from decoded pixels. A file import
+    // must always go through the decoder to strip metadata and extra frames.
+    static func previewPNG(_ data: Data, pixels: CGImage, name: String) throws -> String {
+        if data.count <= imageLimit, max(pixels.width, pixels.height) <= imageSide {
+            return "data:image/png;base64," + data.base64EncodedString()
+        }
+        guard let result = try image(data, name: name).fixed?.image else {
+            throw ClientError("Cannot prepare the image.")
+        }
+        return result
+    }
+
     private static func image(_ data: Data, name: String) throws -> FileSnapshot {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let type = CGImageSourceGetType(source),
@@ -169,7 +184,7 @@ struct FileSnapshot: Identifiable, Sendable {
               w > 0, h > 0, w <= 64_000_000 / h else {
             throw ClientError("Choose a valid image up to 64 megapixels.")
         }
-        for side in [2048, 1440, 960, 720] {
+        for side in [imageSide, 1440, 960, 720] {
             let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                             kCGImageSourceCreateThumbnailWithTransform: true,
                                             kCGImageSourceThumbnailMaxPixelSize: side]
@@ -177,7 +192,7 @@ struct FileSnapshot: Identifiable, Sendable {
             guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
                   let dest = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { break }
             CGImageDestinationAddImage(dest, image, nil)
-            guard CGImageDestinationFinalize(dest), data.length <= 2_949_000 else { continue }
+            guard CGImageDestinationFinalize(dest), data.length <= imageLimit else { continue }
             let item = Annotation(tabID: UUID(), image: "data:image/png;base64," + data.base64EncodedString(),
                                   label: "\(name) · \(image.width) × \(image.height)")
             let kind = CGImageSourceGetCount(source) > 1 ? "First frame" : "Image"

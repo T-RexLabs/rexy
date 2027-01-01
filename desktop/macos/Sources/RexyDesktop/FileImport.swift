@@ -40,6 +40,7 @@ struct SnapshotPreview: View {
                 Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: 230)
                     .accessibilityLabel(item.label)
                 Text("\(file.kind) · \(item.label)").lineLimit(2)
+                if !item.note.isEmpty { Text(verbatim: item.note).textSelection(.enabled) }
             } else {
                 Text("Path only. Rexy can read this file using project tools.")
             }

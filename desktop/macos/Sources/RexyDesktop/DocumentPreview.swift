@@ -44,7 +44,7 @@ struct DocumentPreview: View {
             defer { span?.end([.cancelled: Task.isCancelled || failed ? 1 : 0]) }
             guard item.resolve(project: project, current: model.hasProject ? model.root : nil) == file else { failed = true; return }
             let result = await Task.detached(priority: .userInitiated) { [file] in
-                try? FileSnapshot.read(file, imagesAllowed: false)
+                try? FileSnapshot.read(file, imagesAllowed: false, combineOffice: false)
             }.value
             guard !Task.isCancelled else { return }
             snapshot = result
@@ -57,22 +57,25 @@ struct DocumentPreview: View {
             ProjectPreview(file: file)
         } else if let snapshot {
             VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text(snapshot.kind).foregroundStyle(FlightDeck.muted)
-                    if snapshot.options.count > 1 {
+                let part = snapshot.options[snapshot.selected]
+                let cells = file.pathExtension.lowercased() == "xlsx"
+                if snapshot.options.count > 1 {
+                    HStack(spacing: 6) {
+                        Button { self.snapshot?.selected -= 1 } label: { Image(systemName: "chevron.left") }
+                            .iconControl("Previous section").disabled(snapshot.selected == 0)
                         Picker("Section", selection: Binding(get: { snapshot.selected }, set: { self.snapshot?.selected = $0 })) {
                             ForEach(snapshot.options.indices, id: \.self) { i in
                                 Text(verbatim: snapshot.options[i].title).tag(i)
                             }
                         }.labelsHidden()
+                        Button { self.snapshot?.selected += 1 } label: { Image(systemName: "chevron.right") }
+                            .iconControl("Next section").disabled(snapshot.selected + 1 == snapshot.options.count)
                     }
+                } else {
+                    Text(verbatim: part.title).foregroundStyle(FlightDeck.muted).font(FlightDeck.TypeScale.secondary)
                 }
-                .font(FlightDeck.TypeScale.secondary)
-                ScrollView {
-                    Text(verbatim: snapshot.preview)
-                        .font(FlightDeck.TypeScale.interface)
-                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                }.id(snapshot.selected)
+                PassagePreview(name: file.lastPathComponent + " · " + part.title, text: part.text, cells: cells,
+                               added: { expanded = false }).id(snapshot.selected)
             }.padding(12)
         } else if failed {
             Text("No readable text. Try Layout.").foregroundStyle(FlightDeck.muted)

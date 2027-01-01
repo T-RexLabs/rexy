@@ -73,7 +73,13 @@ struct LibraryItem: Identifiable, Codable, Sendable {
 
     var diagram: String? {
         guard kind == .diagram, let start = text.firstIndex(of: "\n"), text.hasSuffix("```") else { return nil }
-        return String(text[text.index(after: start)...].dropLast(3))
+        let source = String(text[text.index(after: start)...].dropLast(3))
+        let tag = String(text[..<start].dropFirst(3)).lowercased()
+        switch tag {
+        case "dot", "graphviz": return DotEdges.drawing(source)
+        case "d2", "plantuml", "puml": return AlternateDiagram.drawing(tag, source)
+        default: return source
+        }
     }
 
     func matches(_ query: String) -> Bool {
@@ -86,7 +92,9 @@ struct LibraryItem: Identifiable, Codable, Sendable {
     func snapshot(image: String?) throws -> FileSnapshot {
         if kind == .image {
             guard let image else { throw ClientError("This image is unavailable.") }
-            return FileSnapshot(name, kind: "Image", fixed: Annotation(tabID: UUID(), image: image, label: name))
+            var pin = Annotation(tabID: UUID(), image: image, label: name)
+            pin.note = text
+            return FileSnapshot(name, kind: "Image", fixed: pin)
         }
         // Reuse only what was shared. Never reinterpret an old project path as a new file grant.
         return try FileSnapshot(name, kind: "Text", parts: [DocumentPart("Full text", text)])

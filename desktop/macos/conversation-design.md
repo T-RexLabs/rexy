@@ -618,3 +618,16 @@ Native walkthrough on macOS, 1040 × 770. A temporary startup driver opened an i
 | 260 | The original single-row diagram toolbar competed with the title. In split view the controls wrapped under the title in chat and stayed inline in the wider reader. Clicking the drawing opened it. Zoom showed 141% then 200%, and Fit returned to 100%. Source carried over to the reader. Tests cover PDF content, original source, invalid input and alternative notation. |
 
 The initial keyboard check used a different key layout from the host. The API run verified zoom in, zoom out and reset on the active layout. The walkthrough did not exercise a physical pinch, external image download, spreadsheet or slide preview, or the export save panel.
+
+## Reusing media, passages and diagrams
+
+Stories 261–264 used the native macOS app at 1040 × 770. A temporary startup driver requested linked project files and a Mermaid diagram from each provider using gpt-6.3-astra. The walkthrough used native controls in chat and Reading view. The driver created a second conversation, attached the saved copies, checked the outgoing request for excluded content, sent it and followed the source link back.
+
+| Story | Observed result |
+| --- | --- |
+| 261 | Initially the expanded PDF stretched the controls and shrank the page. After grouping the controls, the fitted page filled the available height. Selecting the page two heading left out the orange bar. Both the save sheet and Context showed the crop and note. A reverse drag selected the red part of a picture. |
+| 262 | The earlier Office preview combined sections. The new selector skipped hidden content. Only slide two went into Library and only the selected cell text went into the draft. Changing PDF pages cleared the text selection. Cancelling a Word save kept the passage available for another attempt. |
+| 263 | A diagram previously required a context menu to save. Diagram actions saved the original Mermaid source and added it to a draft. Both providers identified Ridge as the final node from the saved copy. Unit tests cover an alternate notation and the distinct identity of separate selections. |
+| 264 | With the source picture and Office file moved out of the project, ChatGPT identified yellow, PINE48 and KITE74. The OpenAI API identified red, PINE83 and OAK92. The original conversation retained its reply, message count and unsent draft. |
+
+The slides and workbook used small XML archives to check text extraction. This does not verify their Quick Look layouts. The picture, PDF and Word file were local test documents. The preview prepares a bounded copy from the displayed content. The composer checks the attachment budget and Library owns storage. Leaving the view cancels delivery and the destination chat is checked again after preparation.
