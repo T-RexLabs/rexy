@@ -22,13 +22,11 @@ extension DesktopModel {
     }
 
     func libraryItems(_ source: LibraryOrigin) async throws -> [LibraryItem] {
-        let chat = source.chat
-        let prior = try earlierChats(chat.id, connection: chat.connection)
-        return try await source.items(previous: prior, binary: serverURL(), sessions: sessionsDirectory())
+        try await source.items(binary: serverURL(), sessions: sessionsDirectory())
     }
 
     // Reuse Library eligibility and extraction. A change of query never restarts discovery.
-    func discoverLinks(_ sources: [LibraryOrigin], publish: ([LibraryItem]) -> Void) async
+    func discoverLinks(_ sources: [LibraryOrigin], publish: ([LibraryItem]) async -> Void) async
         -> (items: [LibraryItem], incomplete: Bool) {
         var items = [LibraryItem]()
         var incomplete = false
@@ -40,7 +38,7 @@ extension DesktopModel {
                 items += try await libraryItems(source)
                 if Task.isCancelled { break }
                 if items.count > published, ContinuousClock.now >= next {
-                    publish(items)
+                    await publish(items)
                     published = items.count
                     next = .now + .milliseconds(200)
                 }
@@ -85,7 +83,9 @@ extension DesktopModel {
 }
 
 private extension LibraryOrigin {
-    func items(previous prior: [EarlierChat], binary: URL, sessions: URL) async throws -> [LibraryItem] {
+    func items(binary: URL, sessions: URL) async throws -> [LibraryItem] {
+        try Task.checkCancellation()
+        let prior = try EarlierChat.read(chat.id, connection: chat.connection, sessions: sessions)
         var cursor: Int64 = 0
         var batches = [[LibraryItem]]()
         while true {

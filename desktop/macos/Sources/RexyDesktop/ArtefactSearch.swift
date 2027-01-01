@@ -156,7 +156,9 @@ struct ArtefactSearch: View {
             .padding(.top, FlightDeck.Spacing.row)
             .frame(maxWidth: 840)
             .padding(.horizontal, FlightDeck.Spacing.section)
-            if visible.isEmpty && !loading {
+            if visible.isEmpty && loading {
+                Spacer(minLength: 0)
+            } else if visible.isEmpty {
                 EmptyPane(title: incomplete ? "No matches in available sources" : "No artefacts found",
                           icon: "books.vertical", detail: "Try a different phrase or clear the filters.")
                     .frame(maxHeight: .infinity)
@@ -191,7 +193,7 @@ struct ArtefactSearch: View {
                 .frame(maxWidth: .infinity)
             }
             .measureScrolling(.searchScroll)
-            .onChange(of: selected) {
+            .onChange(of: selected, initial: location.selectedItem != nil) {
                 guard let selected else { return }
                 reader.scrollTo(selected)
                 location.restoredArtefact(selected)
@@ -245,6 +247,17 @@ struct ArtefactSearch: View {
         matches = Matches(request: request, rows: result)
     }
 
+    // Resolve duplicates once per batch, outside the UI actor. Query changes
+    // filter this snapshot without rebuilding the Library or repeating the merge.
+    private func publish(saved: [LibraryItem], linked: [LibraryItem]) async {
+        let merged = await Task.detached(priority: .userInitiated) {
+            LibraryCatalog.merged(saved: saved, linked: linked)
+        }.value
+        guard !Task.isCancelled else { return }
+        items = merged
+        snapshot = UUID()
+    }
+
     private func load(_ chats: [LibraryOrigin], sources: Sources) async {
         discovering = true
         incomplete = false
@@ -270,8 +283,8 @@ struct ArtefactSearch: View {
         let cached = links.items(for: sources)
         read?.end([.rows: saved.count, .cancelled: 0, .reused: cached == nil ? 0 : 1])
         if let prior = cached {
-            items = LibraryCatalog(saved: saved, linked: prior).items
-            snapshot = UUID()
+            await publish(saved: saved, linked: prior)
+            guard !Task.isCancelled else { return }
             discovering = false
             return
         }
@@ -281,15 +294,14 @@ struct ArtefactSearch: View {
         var publishedCount = 0
         let result = await model.discoverLinks(chats) { batch in
             publishedCount = batch.count
-            items = LibraryCatalog(saved: saved, linked: batch).items
-            snapshot = UUID()
+            await publish(saved: saved, linked: batch)
         }
         linked?.end([.rows: result.items.count, .cancelled: Task.isCancelled ? 1 : 0])
         guard !Task.isCancelled else { return }
         // The last progressive batch can already contain the complete result.
         if result.items.count != publishedCount {
-            items = LibraryCatalog(saved: saved, linked: result.items).items
-            snapshot = UUID()
+            await publish(saved: saved, linked: result.items)
+            guard !Task.isCancelled else { return }
         }
         if !result.incomplete { links.store(result.items, for: sources) }
         incomplete = incomplete || result.incomplete

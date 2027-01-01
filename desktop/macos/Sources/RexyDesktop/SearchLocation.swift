@@ -114,9 +114,10 @@ final class SearchPreviews {
     private var reading = false
     private var waiting: [CheckedContinuation<Void, Never>] = []
 
-    func load(_ result: ConversationResult, model: DesktopModel) async throws -> String? {
-        // Avoid starting reads for transient rows during quick navigation.
-        try await Task.sleep(for: .milliseconds(45))
+    func load(_ result: ConversationResult, model: DesktopModel, first: Bool) async throws -> String? {
+        // The first row is already waiting for focus. Debounce only rows
+        // that are likely to disappear during scrolling.
+        if !first { try await Task.sleep(for: .milliseconds(45)) }
         if reading { await withCheckedContinuation { waiting.append($0) } }
         reading = true
         defer {

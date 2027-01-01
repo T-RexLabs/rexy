@@ -52,25 +52,33 @@ struct EarlierChat: Codable, Equatable, Identifiable {
         let bytes = lines.joined(separator: "\n").utf8.suffix(maxBytes)
         return String(decoding: bytes.drop(while: { $0 & 0xC0 == 0x80 }), as: UTF8.self)
     }
-}
 
-extension DesktopModel {
-    func archiveURL(_ id: String, connection: String) throws -> URL {
+    static func archiveURL(_ id: String, connection: String, sessions: URL) throws -> URL {
         guard UUID(uuidString: id) != nil, !connection.isEmpty,
               connection.allSatisfy({ $0.isLetter || $0.isNumber || "-_".contains($0) }) else {
             throw ClientError("Invalid conversation reference.")
         }
-        let base = try sessionsDirectory().deletingLastPathComponent()
+        let base = sessions.deletingLastPathComponent()
             .appendingPathComponent("ConversationMoves", isDirectory: true)
             .appendingPathComponent(connection, isDirectory: true)
-        return base.appendingPathComponent(id + ".json")
+        return base.appendingPathComponent(id + ".json", isDirectory: false)
+    }
+
+    static func read(_ id: String, connection: String, sessions: URL) throws -> [EarlierChat] {
+        guard UUID(uuidString: id) != nil else { return [] }
+        let file = try archiveURL(id, connection: connection, sessions: sessions)
+        guard FileManager.default.fileExists(atPath: file.path) else { return [] }
+        return try JSONDecoder().decode([EarlierChat].self, from: Data(contentsOf: file))
+    }
+}
+
+extension DesktopModel {
+    func archiveURL(_ id: String, connection: String) throws -> URL {
+        try EarlierChat.archiveURL(id, connection: connection, sessions: sessionsDirectory())
     }
 
     func earlierChats(_ id: String, connection: String? = nil) throws -> [EarlierChat] {
-        guard UUID(uuidString: id) != nil else { return [] }
-        let file = try archiveURL(id, connection: connection ?? connectionKey)
-        guard FileManager.default.fileExists(atPath: file.path) else { return [] }
-        return try JSONDecoder().decode([EarlierChat].self, from: Data(contentsOf: file))
+        try EarlierChat.read(id, connection: connection ?? connectionKey, sessions: sessionsDirectory())
     }
 
     func saveMove(to id: String, connection: String) async throws {

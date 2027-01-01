@@ -95,9 +95,13 @@ final class LibraryCatalog {
     init(saved: [LibraryItem] = [], linked: [LibraryItem] = [], groups: [KnowledgeCollection] = []) {
         self.saved = saved
         self.groups = groups
-        var ids = Set(saved.map(\.id))
-        items = saved + linked.filter { ids.insert($0.id).inserted }
+        items = Self.merged(saved: saved, linked: linked)
         projects = Set(items.map(\.project)).sorted()
+    }
+
+    nonisolated static func merged(saved: [LibraryItem], linked: [LibraryItem]) -> [LibraryItem] {
+        var ids = Set(saved.map(\.id))
+        return saved + linked.filter { ids.insert($0.id).inserted }
     }
 
     func scope(_ id: UUID?) -> LibraryScope? {

@@ -23,9 +23,18 @@ extension DesktopModel {
                 if let latest { return latest }
             }
         }
-        let earlier = try earlierChats(id, connection: chat.connection)
+        return try await chat.matchEarlier(term: term, sessions: sessionsDirectory())
+    }
+}
+
+extension SidebarChat {
+    // Scan the move archive on the generic executor like stored message reads.
+    func matchEarlier(term: String, sessions: URL) async throws -> ConversationMatch? {
+        try Task.checkCancellation()
+        let earlier = try EarlierChat.read(id, connection: connection, sessions: sessions)
         let lines = earlier.flatMap(\.lines)
         for index in lines.indices.reversed() {
+            try Task.checkCancellation()
             if let hit = ConversationMatch(text: lines[index].text, term: term, sequence: -Int64(index + 1)) { return hit }
         }
         return nil

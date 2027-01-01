@@ -251,6 +251,44 @@ miss shorter interruptions. The candidate skipped the repeat linked scan on
 all five returns. No preview reads or message searches started behind the
 artefact list.
 
+### Cold focus and main-thread delays
+
+Repeat the 37-chat route above with a 1400 × 840 window. Start with the
+composer focused. Send Command-K through AppKit. For a separate focus
+check, poll the window's first responder every 2 ms until the editor or
+its delegate changes. The composer and Search can share the same native
+text view. Checking only its class can report success before Search owns
+the keyboard. The native measurement includes key dispatch and time spent
+waiting for the next poll on the main thread.
+
+On this Mac, alternate five fresh debug launches of each build with a
+separate copy of the same offline history. Collect OTEL traces with local
+Jaeger. Report medians in milliseconds. Use a separate run to type at the
+first observed handoff so typing does not cancel the first preview.
+
+| Operation | 87cf74a | Focus before results |
+| --- | ---: | ---: |
+| Cold Search callback | 69.7 | 43.4 |
+| Cold field focus | 91.7 | 61.4 |
+| Native editor handoff | 101.8 | 74.0 |
+| First preview | 118.9 | 99.1 |
+| Switch to Artefacts | 29.9 | 30.2 |
+| Switch to Conversations | 34.7 | 35.6 |
+| Open linked item | 87.9 | 71.0 |
+| Back to Search callback | 42.4 | 19.5 |
+| Back to field focus | 55.0 | 28.0 |
+| Back to selected result | 87.0 | 53.5 |
+| Open saved item | 85.8 | 72.1 |
+
+Count foreground delay samples that overlap the route from the first
+Search open through the final document visit. There were 17 samples over
+32 ms before and 9 after. The maximum fell from 87.2 to 56.2 ms. The
+remaining samples coincided with cold opening (2), switching scope (4)
+and opening documents (3). The two scope medians increased by less than
+1 ms. The 50 ms probe cannot establish a frame rate or exclude shorter
+stalls. All five returns restored the selected item, checked saved items
+again and reused the completed link scan.
+
 ## Data limits and release decision
 
 The exporter accepts fixed operation names and numeric counts. It adds generated trace and span IDs, timestamps, service name and app version. It excludes user, project and session IDs, message content, file paths, URLs from the workspace, credentials, screenshots and error text. A collector can still see connection metadata and when the app is in use. Choose a destination you trust.

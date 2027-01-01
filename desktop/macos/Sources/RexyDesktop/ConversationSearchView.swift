@@ -8,6 +8,7 @@ struct ConversationSearch: View {
     let headerHeight: CGFloat
     let inset: CGFloat
     let open: (ConversationResult) -> Void
+    @State private var showResults = false
     // Keep an already rendered recent list for the return trip. Never run a
     // message scan or start preview reads behind the artefact list.
     @State private var parked: ConversationSearchScope?
@@ -30,29 +31,33 @@ struct ConversationSearch: View {
         VStack(spacing: 0) {
             header
             Hairline()
-            SearchInput(location: location) { key in
+            SearchInput(location: location, showResults: $showResults) { key in
                 if location.artefacts { matches?.navigate(key, location: location, model: model) }
                 else { navigate(key) }
             }
             .frame(maxWidth: 840)
             .padding(.horizontal, FlightDeck.Spacing.section)
             .padding(.top, FlightDeck.Spacing.section)
-            filterBar
-                .frame(maxWidth: 840)
-                .padding(.horizontal, FlightDeck.Spacing.section)
-                .padding(.top, FlightDeck.Spacing.row)
-            ZStack {
-                if !location.artefacts || parked != nil {
-                    conversations
-                        .opacity(location.artefacts ? 0 : 1)
-                        .allowsHitTesting(!location.artefacts)
-                        .accessibilityHidden(location.artefacts)
-                        .disabled(location.artefacts)
+            if showResults || location.artefacts {
+                filterBar
+                    .frame(maxWidth: 840)
+                    .padding(.horizontal, FlightDeck.Spacing.section)
+                    .padding(.top, FlightDeck.Spacing.row)
+                ZStack {
+                    if !location.artefacts || parked != nil {
+                        conversations
+                            .opacity(location.artefacts ? 0 : 1)
+                            .allowsHitTesting(!location.artefacts)
+                            .accessibilityHidden(location.artefacts)
+                            .disabled(location.artefacts)
+                    }
+                    if location.artefacts {
+                        ArtefactSearch(location: location, matches: $matches, links: links)
+                            .id(model.connectionKey)
+                    }
                 }
-                if location.artefacts {
-                    ArtefactSearch(location: location, matches: $matches, links: links)
-                        .id(model.connectionKey)
-                }
+            } else {
+                Spacer(minLength: 0)
             }
         }
         .background(FlightDeck.background)
@@ -123,6 +128,7 @@ struct ConversationSearch: View {
         let active = location.artefacts == artefacts
         return Button {
             guard !active else { return }
+            showResults = true
             DesktopTelemetry.interaction(artefacts ? .switchArtefacts : .switchConversations)
             parked = artefacts && location.query.isEmpty ? scope : nil
             location.artefacts = artefacts
@@ -177,7 +183,8 @@ struct ConversationSearch: View {
                     ForEach(results) { result in
                         SearchResultRow(result: result, project: projectName(result.id.url), term: term,
                                         duplicate: duplicates.contains(result.id), selected: result.id == selected?.id,
-                                        previews: previews, loading: loading || location.artefacts) {
+                                        previews: previews, loading: loading || location.artefacts,
+                                        first: result.id == results.first?.id) {
                             choose(result)
                         }
                         .disabled(model.busy)
@@ -363,6 +370,7 @@ extension ConversationSearch {
 // Focus changes update the field border without rebuilding the result set.
 struct SearchInput: View {
     @Bindable var location: SearchLocation
+    @Binding var showResults: Bool
     let navigate: (KeyEquivalent) -> Void
     @FocusState private var focused: Bool
 
@@ -374,6 +382,15 @@ struct SearchInput: View {
             .overlay(RoundedRectangle(cornerRadius: FlightDeck.Radius.row)
                 .strokeBorder(focused ? FlightDeck.accent.opacity(0.65) : FlightDeck.rule))
             .onChange(of: focused) { if focused { location.fieldFocused() } }
+            // Let AppKit hand over the field editor before building the list.
+            // A background window may never grant keyboard focus.
+            .task(id: focused) {
+                guard !showResults else { return }
+                if location.artefacts { showResults = true; return }
+                if focused { await Task.yield() }
+                else { try? await Task.sleep(for: .milliseconds(100)) }
+                if !Task.isCancelled { showResults = true }
+            }
             .onChange(of: location.artefacts) { focused = true }
             .onChange(of: location.filters) { focused = true }
             .onChange(of: location.order) { focused = true }
@@ -419,6 +436,7 @@ private struct SearchResultRow: View {
     let selected: Bool
     let previews: SearchPreviews
     let loading: Bool
+    let first: Bool
     let open: () -> Void
     @State private var hovered = false
     @State private var preview: String?
@@ -481,7 +499,7 @@ private struct SearchResultRow: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
         .task(id: loading || result.match != nil || result.draftPreview != nil) {
             guard !loading, snippet == nil else { return }
-            let text = try? await previews.load(result, model: model)
+            let text = try? await previews.load(result, model: model, first: first)
             if !Task.isCancelled, let text {
                 preview = text
                 model.conversationSearch.previewLoaded()
@@ -522,6 +540,8 @@ private struct SearchFilterMenu: NSViewRepresentable {
 
     final class Control: NSPopUpButton {
         var choose: ((Int) -> Void)?
+        var titles: [String] = []
+        var selected: Int?
         override var acceptsFirstResponder: Bool { true }
         override var canBecomeKeyView: Bool { true }
 
@@ -548,10 +568,14 @@ private struct SearchFilterMenu: NSViewRepresentable {
         control.choose = choose
         control.setAccessibilityLabel(name)
         control.setAccessibilityValue(selected.map { titles[$0] } ?? "")
-        if control.itemTitles.dropFirst().elementsEqual(titles) {
+        let sameMenu = control.titles == titles
+        if sameMenu && control.selected == selected { return }
+        control.selected = selected
+        if sameMenu {
             for item in control.itemArray.dropFirst() { item.state = item.tag == selected ? .on : .off }
             return
         }
+        control.titles = titles
         let menu = NSMenu()
         menu.addItem(withTitle: "", action: nil, keyEquivalent: "")
         for (index, title) in titles.enumerated() {

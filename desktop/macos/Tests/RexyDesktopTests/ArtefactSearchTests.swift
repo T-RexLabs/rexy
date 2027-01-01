@@ -18,7 +18,9 @@ final class ArtefactSearchTests: XCTestCase {
         let linked = other.item(2, .image, "Orchid.png", "")
         var note = LibraryItem.note("Independent", text: "Orchid")
         note.saved = Date(timeIntervalSince1970: 0)
-        let items = LibraryCatalog(saved: [note, saved], linked: [original, linked]).items
+        let items = LibraryCatalog.merged(saved: [note, saved], linked: [original, linked, linked])
+        XCTAssertEqual(items.map(\.id), [note.id, saved.id, linked.id])
+        XCTAssertEqual(items.map(\.text), [note.text, saved.text, linked.text])
         let origins = [first.chat.reference: first, other.chat.reference: other]
         func find(_ term: String, _ filters: ArtefactFilters = .init()) throws -> [String] {
             try ArtefactHit.find(items, origins: origins, query: term, filters: filters).map(\.id)

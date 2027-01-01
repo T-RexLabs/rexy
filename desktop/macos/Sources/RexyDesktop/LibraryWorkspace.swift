@@ -817,22 +817,26 @@ struct LibraryWorkspace: View {
             let preparation = try pending ?? LibraryPreparation(store: model.libraryStore(), revision: model.libraryRevision)
             let (catalog, entries) = try await preparation.value()
             guard !Task.isCancelled else { return }
-            if location.searchReturn != nil { linked = [] }
+            let sources = model.libraryOrigins()
+            // Resolve the target before publishing a catalog. Publishing a
+            // saved-only catalog first lays out the wrong document state.
+            if location.searchReturn != nil {
+                if let id = location.document, !entries.items.contains(where: { $0.id == id }),
+                   let source = sources.first(where: { id.hasPrefix($0.chat.reference + "/") }) {
+                    let links = try await model.libraryItems(source)
+                    guard !Task.isCancelled, location.document == id else { return }
+                    linked = links
+                } else {
+                    linked = []
+                }
+            }
             index = LibraryCatalog(saved: entries.items, linked: linked, groups: catalog)
             if let filter = location.filters.filter, index.scope(filter) == nil { location.selectBase(nil) }
             if let scope, !location.adding { location.selection.formIntersection(scope.group.members.keys) }
             loaded = true
             incomplete = entries.incomplete
-            let sources = model.libraryOrigins()
             origins = Dictionary(sources.map { ($0.chat.reference, $0.chat) }, uniquingKeysWith: { first, _ in first })
-            if location.searchReturn != nil, let id = location.document {
-                if !index.saved.contains(where: { $0.id == id }),
-                   let source = sources.first(where: { id.hasPrefix($0.chat.reference + "/") }) {
-                    let links = try await model.libraryItems(source)
-                    guard !Task.isCancelled, location.document == id else { return }
-                    linked = links
-                    index = LibraryCatalog(saved: entries.items, linked: links, groups: catalog)
-                }
+            if location.searchReturn != nil, location.document != nil {
                 if document == nil { location.finishOpening(cancelled: true) }
             } else if (location.page == .all || location.adding) && !discovering {
                 discovering = true

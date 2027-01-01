@@ -163,23 +163,25 @@ struct WorkspaceWindow: View {
                     WorkspaceDivider(name: "Sidebar width", width: columns.sidebar, range: columns.sidebarRange,
                                      preference: $sidebarWidth)
                 }
-                if model.showingSearch {
-                    // The page consumes the remainder of the window. Its rows
-                    // and filters do not participate in split width negotiation.
+                if browsing {
+                    // Both destinations fill the same space. Switching between
+                    // them does not need to negotiate new split widths.
                     GeometryReader { area in
-                        ConversationSearch(location: model.conversationSearch, links: searchLinks, headerHeight: headerHeight,
-                                           inset: showsSidebar ? 0 : windowInset) { result in
-                            archive = model.projects[result.id.url.path]?.archived.contains(result.id.id) == true
-                            model.openSearchResult(result)
-                            sidebarReveal = UUID()
+                        if model.showingSearch {
+                            ConversationSearch(location: model.conversationSearch, links: searchLinks, headerHeight: headerHeight,
+                                               inset: showsSidebar ? 0 : windowInset) { result in
+                                archive = model.projects[result.id.url.path]?.archived.contains(result.id.id) == true
+                                model.openSearchResult(result)
+                                sidebarReveal = UUID()
+                            }
+                            .onChange(of: archive, initial: true) { model.conversationSearch.followSidebar(archive: archive) }
+                            .frame(width: area.size.width, height: area.size.height)
+                        } else {
+                            LibraryWorkspace(location: model.libraryLocation, headerHeight: headerHeight,
+                                             inset: showsSidebar ? 0 : windowInset)
+                                .id(model.connectionKey)
                         }
-                        .onChange(of: archive, initial: true) { model.conversationSearch.followSidebar(archive: archive) }
-                        .frame(width: area.size.width, height: area.size.height)
                     }
-                } else if model.showingLibrary {
-                    LibraryWorkspace(location: model.libraryLocation, headerHeight: headerHeight,
-                                     inset: showsSidebar ? 0 : windowInset)
-                        .id(model.connectionKey)
                 }
                 if (!model.showingLibrary && model.layout != .workspace) || keepTranscript {
                     ConversationView(headerHeight: headerHeight, headerInset: showsSidebar ? 0 : windowInset,
@@ -296,7 +298,10 @@ struct WorkspaceWindow: View {
             LibraryView().environmentObject(model)
         }
         .onChange(of: model.showingLibrary) {
-            if !model.showingLibrary { finishLibrary() }
+            if !model.showingLibrary {
+                if !model.showingSearch { sidebarReveal = UUID() }
+                finishLibrary()
+            }
         }
         .sheet(item: $model.librarySave) { item in
             SaveLibraryItem(item: item, image: nil, fromReply: true) { _ in }.environmentObject(model)
@@ -402,7 +407,9 @@ struct WorkspaceWindow: View {
                                 in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
             }
             .accessibilityAddTraits(model.showingLibrary && !model.showingSearch ? .isSelected : [])
-            ProjectSidebar(archive: $archive, reveal: sidebarReveal, compact: width < 236)
+            // The chat list has the same selection throughout a Search ↔ Library visit.
+            ProjectSidebar(archive: $archive, browsing: model.showingSearch || model.showingLibrary,
+                           reveal: sidebarReveal, compact: width < 236)
                 .padding(.top, FlightDeck.Spacing.small)
             Hairline().padding(.horizontal, -10)
             SettingsLink {

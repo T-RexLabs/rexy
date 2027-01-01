@@ -4,6 +4,30 @@ import XCTest
 @testable import RexyDesktop
 
 final class ConversationSearchTests: XCTestCase {
+    func testMovedSearchPreservesConnectionAndLatestLinePosition() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sessions = root.appendingPathComponent("Sessions", isDirectory: true)
+        let chat = SidebarChat(url: root, id: UUID().uuidString, connection: "offline")
+        let file = try EarlierChat.archiveURL(chat.id, connection: chat.connection, sessions: sessions)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let entry = EarlierChat(id: "old", path: root.path, name: "Old project", title: "Survey", pending: 0,
+                                lines: [.init(user: true, text: "Orchid"), .init(user: false, text: "New orchid")])
+        try JSONEncoder().encode([entry]).write(to: file)
+        let result = try await chat.matchEarlier(term: "orchid", sessions: sessions)
+        XCTAssertEqual(result?.sequence, -2)
+        XCTAssertEqual(result?.excerpt, "New orchid")
+        let other = SidebarChat(url: root, id: chat.id, connection: "other")
+        let missing = try await other.matchEarlier(term: "orchid", sessions: sessions)
+        XCTAssertNil(missing)
+        XCTAssertThrowsError(try EarlierChat.read(chat.id, connection: "../offline", sessions: sessions))
+        try Data("broken".utf8).write(to: file)
+        do {
+            _ = try await chat.matchEarlier(term: "orchid", sessions: sessions)
+            XCTFail("An unreadable move archive must surface as incomplete search.")
+        } catch is DecodingError {}
+    }
+
     @MainActor
     func testOpeningAndClosingSearchDoesNotInvalidateUnrelatedViews() throws {
         _ = NSApplication.shared
