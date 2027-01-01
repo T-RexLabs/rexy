@@ -1055,6 +1055,7 @@ final class DesktopModel: ObservableObject {
         let key = tabKey(sessionID)
         tabs.save(key: key, root: root)
         historyDefaults.set(layout == .chat, forKey: key + ".hidden")
+        historyDefaults.set(layout == .workspace, forKey: key + ".expanded")
         if !previous.isEmpty { historyDefaults.set(includePrevious, forKey: key + ".include") }
     }
 
@@ -1153,7 +1154,7 @@ final class DesktopModel: ObservableObject {
             return
         }
         guard let workspace, !busy, id != sessionID else { return }
-        revealConversation()
+        // Keep the outgoing layout intact until both preparation and save finish.
         tabs.cancelLookup()
         tabs.appWindow.stop()
         connecting = true
@@ -1223,7 +1224,13 @@ final class DesktopModel: ObservableObject {
         tabs.appWindow.stop()
         tabs = saved?.tabs ?? WorkspaceTabs()
         if saved == nil, let root { tabs.restore(key: tabKey(id), root: root) }
-        layout = tabs.items.isEmpty || historyDefaults.bool(forKey: tabKey(id) + ".hidden") ? .chat : .split
+        let key = tabKey(id)
+        if tabs.items.isEmpty || historyDefaults.bool(forKey: key + ".hidden") {
+            layout = .chat
+        } else {
+            let revealChat = messageLocation != nil || attachmentSearch?.chat.id == id
+            layout = !revealChat && historyDefaults.bool(forKey: key + ".expanded") ? .workspace : .split
+        }
         previous = []
         do { previous = try earlierChats(id) }
         catch { self.error = "Unable to load previous messages. " + error.localizedDescription }
@@ -2134,7 +2141,7 @@ extension DesktopModel {
         forgetKnowledge(SidebarChat(url: visit.url, id: id, connection: visit.connection))
         let tab = tabKey(id, project: visit.url.path, connection: visit.connection)
         UserDefaults.standard.removeObject(forKey: tab)
-        for suffix in [".goal", ".include", ".hidden"] {
+        for suffix in [".goal", ".include", ".hidden", ".expanded"] {
             historyDefaults.removeObject(forKey: tab + suffix)
         }
         if UUID(uuidString: id) != nil {

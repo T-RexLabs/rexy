@@ -15,6 +15,8 @@ struct SavedTab: Codable, Equatable {
     var linkedPreview: Bool?
     var position: FilePosition?
     var block: Int?
+    var browserPosition: BrowserPosition?
+    var returnToPicker: Bool?
 
     @MainActor
     init(_ tab: WorkspaceTab, root: URL) {
@@ -26,6 +28,7 @@ struct SavedTab: Codable, Equatable {
         switch tab.content {
         case .browser(let browser):
             kind = "browser"
+            browserPosition = browser.position
             if let url = browser.webView.url ?? URL(string: browser.address), BrowserModel.allowed(url),
                var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) {
                 parts.query = nil
@@ -74,6 +77,7 @@ extension WorkspaceTabs {
            let selected = snapshot(active) {
             retained[Self.restorationLimit - 1] = selected
         }
+        if !retained.isEmpty && returnToPicker { retained[0].returnToPicker = true }
         return retained
     }
 

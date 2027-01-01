@@ -26,6 +26,7 @@ enum PreviewWidth: String, CaseIterable {
 @Observable
 final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     let webView: WKWebView
+    let scroll = BrowserScroll()
     var address = UserDefaults.standard.string(forKey: "desktop.home") ?? ""
     var title = "Browser"
     var favicon: NSImage?
@@ -249,6 +250,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
         self.recentSites = recentSites ?? .shared
         let config = WKWebViewConfiguration()
         config.websiteDataStore = store
+        scroll.install(config.userContentController)
         // Track unsaved input in the isolated world without collecting form values.
         config.userContentController.addUserScript(WKUserScript(source: """
             for (const event of ["input", "change"]) {
@@ -623,6 +625,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        scroll.started()
         responseError = nil
         refreshID = UUID()
         if navigation == nil || refresh?.navigation !== navigation {
@@ -669,6 +672,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, AnnotationSurface {
             if let navigationGeneration { recentSites.record(url, startedIn: navigationGeneration) }
             loadIcon(url)
         }
+        scroll.restore(in: webView)
         updateTitle()
         pageLoaded = true
         loading = false

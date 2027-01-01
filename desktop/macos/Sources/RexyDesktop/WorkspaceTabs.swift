@@ -77,6 +77,7 @@ struct WorkspaceTab: Identifiable {
 final class WorkspaceTabs {
     private(set) var items: [WorkspaceTab] = []
     private(set) var active: WorkspaceTab
+    @ObservationIgnored private var recentTabs = [UUID]()
     let appWindow = MacWindowModel()
     private let store = WKWebsiteDataStore.nonPersistent()
     // The event stream carries image markers only. Keep a bounded, in-memory
@@ -106,7 +107,7 @@ final class WorkspaceTabs {
         let lines: ClosedRange<Int>
     }
     private(set) var lineRequest: LineRequest?
-    private enum Closed { case page(URL), addressDraft(String), file(URL?), app, attachments, changes, reading(ReadingLocation) }
+    private enum Closed { case browser(String, Bool, BrowserPosition), file(URL?), app, attachments, changes, reading(ReadingLocation) }
     private var closed: [(content: Closed, index: Int, position: FilePosition?)] = []
     var projectSearch = ProjectSearch()
     var fileRevision = UUID()
@@ -223,8 +224,11 @@ final class WorkspaceTabs {
         guard let entry = closed.popLast() else { return nil }
         let count = items.count
         switch entry.content {
-        case .page(let url): newBrowser(url)
-        case .addressDraft(let text): newBrowser().address = text
+        case .browser(let address, let opened, let position):
+            let browser = newBrowser()
+            browser.address = address
+            browser.restorePosition(position)
+            if opened { browser.navigate() }
         case .file(let url):
             if let url, !WorkspaceReference.isAvailable(url) {
                 return "Cannot reopen \(url.lastPathComponent). The file is unavailable or its path has changed."
@@ -261,6 +265,7 @@ final class WorkspaceTabs {
                     browser.address = address
                     if entry.linkedPreview == true { browser.restorePreview(address) }
                 }
+                if let position = entry.browserPosition { browser.restorePosition(position) }
                 tab = WorkspaceTab(content: .browser(browser))
                 routeLinks(browser, from: tab.id)
             case "file":
@@ -299,6 +304,7 @@ final class WorkspaceTabs {
         positions = restored
         items = next
         active = next[min(selection, next.count - 1)]
+        returnToPicker = entries.first?.returnToPicker == true
     }
 
     // No browser or captured window exists until the user opens a tool.
@@ -470,6 +476,10 @@ final class WorkspaceTabs {
             location.measurement = ReadingMeasurement(target: location.block)
         }
         #endif
+        if active.id != tab.id {
+            recentTabs.removeAll { $0 == tab.id || $0 == active.id }
+            if items.contains(where: { $0.id == active.id }) { recentTabs.append(active.id) }
+        }
         active = tab
         if case .files(let file?) = tab.content {
             recentFiles.removeAll { $0 == file }
@@ -515,9 +525,9 @@ final class WorkspaceTabs {
         case .browser(let browser):
             if browser.pageLoaded, let url = browser.webView.url,
                BrowserModel.allowed(url), browser.address == url.absoluteString {
-                content = .page(url)
+                content = .browser(url.absoluteString, true, browser.position)
             } else {
-                content = .addressDraft(browser.address)
+                content = .browser(browser.address, false, browser.position)
             }
             browser.close()
         case .files(let url): content = .file(url)
@@ -533,11 +543,13 @@ final class WorkspaceTabs {
         if closed.count > 16 { closed.removeFirst() }
         if case .changes = tab.content { patch = nil }
         if case .app = tab.content { appWindow.stop() }
+        recentTabs.removeAll { $0 == tab.id }
         items.remove(at: index)
         if items.isEmpty {
             active = WorkspaceTab(content: .files(nil))
         } else if active.id == tab.id {
-            select(items[min(index, items.count - 1)])
+            let previous = recentTabs.last.flatMap { id in items.first { $0.id == id } }
+            select(previous ?? items[min(index, items.count - 1)])
         }
     }
 
@@ -549,6 +561,7 @@ final class WorkspaceTabs {
 
     func shutDown() {
         projectSearch = ProjectSearch()
+        recentTabs.removeAll()
         positions.removeAll()
         recentFiles.removeAll()
         lineRequest = nil

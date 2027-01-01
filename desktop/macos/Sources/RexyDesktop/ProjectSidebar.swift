@@ -142,7 +142,10 @@ extension DesktopModel {
 
     func openHistory(_ url: URL, id: String?) {
         guard !busy, !libraryEditing else { return }
-        if showingSearch { revealConversation() }
+        if showingSearch {
+            if let id, id == sessionID && url == root { revealConversation() }
+            else { leaveSearch() }
+        }
         showingLibrary = false
         if let root, Workspace.projectRoot(url) == root,
            projects[url.path] == nil || url == root {

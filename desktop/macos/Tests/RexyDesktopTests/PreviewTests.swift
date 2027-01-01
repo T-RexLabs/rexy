@@ -73,6 +73,27 @@ final class PreviewTests: XCTestCase {
         try await check(browser, file)
     }
 
+    func testPositionAppliesOnlyAfterOpeningTheExactSavedPage() async throws {
+        try await withPage { browser, _ in
+            try await waitFor { browser.position.top == 320 }
+            let saved = browser.position
+            for suffix in ["", "/other", "?token=test"] {
+                let restored = BrowserModel(store: .nonPersistent(), recentSites: browser.recentSites)
+                defer { restored.close() }
+                restored.webView.frame = browser.webView.frame
+                restored.address = browser.address
+                restored.restorePosition(saved)
+                XCTAssertNil(restored.webView.url)
+                restored.address += suffix
+                restored.navigate()
+                try await waitFor { restored.pageLoaded }
+                let top = try await restored.webView.evaluateJavaScript("scrollY")
+                XCTAssertEqual(top as? Int, suffix.isEmpty ? 320 : 0)
+                if !suffix.isEmpty { XCTAssertNil(restored.position.top) }
+            }
+        }
+    }
+
     func testAppliedHistoryAndFailureRecovery() async throws {
         try await withPage { browser, file in
             let history = browser.historyImages

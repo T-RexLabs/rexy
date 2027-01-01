@@ -186,7 +186,7 @@ extension DesktopModel {
         guard !libraryEditing, !busy, let project = projects[chat.url.path], project.connectionKey == chat.connection,
               project.rows.contains(where: { $0.id == chat.id }), !project.hidden.contains(chat.id),
               project.relocated?.contains(chat.id) != true else { return }
-        revealConversation()
+        if chat == activeChat { revealConversation() } else { leaveSearch() }
         messageLocation = result.match?.sequence.map {
             MessageLocation(session: chat.id, sequence: $0, project: chat.url.path)
         }

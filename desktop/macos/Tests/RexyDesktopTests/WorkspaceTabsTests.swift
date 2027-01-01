@@ -285,6 +285,7 @@ final class WorkspaceTabsTests: XCTestCase {
         model.openSource("first.md", at: 3)
         XCTAssertEqual(model.tabs.lineRequest?.lines, 3...3)
         let firstTabs = model.tabs
+        model.layout = .workspace
         let other = UUID().uuidString
         model.select(other)
         try await waitFor { !model.connecting }
@@ -293,6 +294,16 @@ final class WorkspaceTabsTests: XCTestCase {
         model.select(first)
         try await waitFor { !model.connecting }
         XCTAssertTrue(model.tabs === firstTabs)
+        XCTAssertEqual(model.layout, .workspace)
+        model.showSearch()
+        model.openHistory(try XCTUnwrap(model.root), id: other)
+        try await waitFor { !model.connecting }
+        XCTAssertFalse(model.showingSearch)
+        XCTAssertEqual(model.sessionID, other)
+        model.select(first)
+        try await waitFor { !model.connecting }
+        XCTAssertEqual(model.layout, .workspace)
+        model.toggleWorkspaceFocus()
         XCTAssertNil(model.tabs.lineRequest)
         model.newBrowser()
         let tab = model.tabs.active.id
@@ -815,6 +826,26 @@ extension WorkspaceTabsTests {
     }
 
     @MainActor
+    func testClosingTemporaryTabReturnsToLastUsedTool() throws {
+        _ = NSApplication.shared
+        let tabs = WorkspaceTabs()
+        defer { tabs.shutDown() }
+        tabs.newBrowser()
+        let page = tabs.active
+        tabs.show(.files(nil))
+        let file = tabs.active
+        tabs.show(.changes)
+        let changes = tabs.active
+        tabs.select(page)
+        tabs.select(changes)
+        tabs.reorder(file.id, to: changes.id)
+        tabs.close(changes)
+        XCTAssertEqual(tabs.active.id, page.id)
+        tabs.close(page)
+        XCTAssertEqual(tabs.active.id, file.id)
+    }
+
+    @MainActor
     func testReorderReopenAndRestoreWithoutNavigation() async throws {
         _ = NSApplication.shared
         let tabs = WorkspaceTabs()
@@ -824,6 +855,9 @@ extension WorkspaceTabsTests {
         tabs.show(.files(nil))
         tabs.show(.changes)
         guard case .browser(let web) = browser.content else { return XCTFail() }
+        web.width = .phone
+        web.zoom = 125
+        tabs.returnToPicker = true
         web.address = "https://example.org/page?secret=yes#token"
         tabs.reorder(browser.id, to: tabs.items[2].id)
         XCTAssertEqual(tabs.items[2].id, browser.id)
@@ -834,9 +868,16 @@ extension WorkspaceTabsTests {
         let root = URL(fileURLWithPath: "/tmp")
         let entry = SavedTab(browser, root: root)
         XCTAssertEqual(entry.value, "https://example.org/page")
+        let snapshot = try JSONEncoder().encode(tabs.savedTabs(root: root))
+        XCTAssertFalse(String(decoding: snapshot, as: UTF8.self).contains("secret"))
+        tabs.restore(try JSONDecoder().decode([SavedTab].self, from: snapshot), root: root)
+        XCTAssertTrue(tabs.returnToPicker)
         tabs.restore([entry], root: root)
         guard case .browser(let restored) = tabs.active.content else { return XCTFail() }
+        XCTAssertEqual(restored.width, .phone)
+        XCTAssertEqual(restored.zoom, 125)
         XCTAssertNil(restored.webView.url)
+        XCTAssertFalse(tabs.returnToPicker)
     }
 }
 
