@@ -4,122 +4,200 @@ import SwiftUI
 struct ConversationSearch: View {
     @EnvironmentObject private var model: DesktopModel
     @FocusState private var focused: Bool
-    @State private var query = ""
-    @State private var filters: ConversationFilters
-    @State private var selection: SidebarChat?
-    @State private var hovered: SidebarChat?
+    @Bindable var location: SearchLocation
+    let headerHeight: CGFloat
+    let inset: CGFloat
+    let open: (ConversationResult) -> Void
+    @State private var previews = SearchPreviews()
     @State private var scanned: ConversationSearchScope?
     @State private var messages: [SidebarChat: ConversationMatch] = [:]
     @State private var searching = false
     @State private var incomplete = false
-    let commands: (String) -> Void
-    let open: (ConversationResult) -> Void
 
-    init(project: URL?, archive: Bool, commands: @escaping (String) -> Void, open: @escaping (ConversationResult) -> Void) {
-        _filters = State(initialValue: ConversationFilters(project: project, archive: archive))
-        self.commands = commands
-        self.open = open
+    private var scope: ConversationSearchScope {
+        ConversationSearchScope(model, query: location.query, filters: location.filters)
+    }
+
+    private func rows(_ scope: ConversationSearchScope) -> [ConversationResult] {
+        location.order.arrange(scope.results(messages: scanned == scope ? messages : [:]))
     }
 
     var body: some View {
-        let scope = ConversationSearchScope(model, query: query, filters: filters)
-        let results = scope.results(messages: scanned == scope ? messages : [:])
-        let duplicates = ConversationResult.duplicateTitles(in: results)
-        let selected = results.first { $0.id == selection } ?? results.first
+        let scope = self.scope
+        let results = rows(scope)
         let loading = scope.searchesMessages && (scanned != scope || searching)
         let unavailable = scanned == scope && incomplete
         VStack(spacing: 0) {
-            SearchField(prompt: "Search conversations", icon: "magnifyingglass", query: $query,
-                        focused: $focused, navigate: navigate)
-            filterBar
+            header
             Hairline()
+            VStack(spacing: FlightDeck.Spacing.row) {
+                SearchField(prompt: "Search conversations, messages and drafts", icon: "magnifyingglass",
+                            query: $location.query, focused: $focused, navigate: navigate, showsClose: false)
+                    .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
+                    .overlay(RoundedRectangle(cornerRadius: FlightDeck.Radius.row)
+                        .strokeBorder(focused ? FlightDeck.accent.opacity(0.65) : FlightDeck.rule))
+                filterBar
+                HStack(spacing: FlightDeck.Spacing.small) {
+                    Text(results.count == 1 ? "1 conversation" : "\(results.count) conversations")
+                    if loading {
+                        ProgressView().controlSize(.small)
+                        Text("Searching messages…")
+                    } else if unavailable {
+                        Text("Some conversations unavailable").foregroundStyle(FlightDeck.warning)
+                    }
+                    Spacer()
+                    filterMenu("Sort by", icon: "arrow.up.arrow.down", value: $location.order,
+                               options: SearchLocation.Order.allCases) { $0.rawValue }.fixedSize()
+                }
+                .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
+                .padding(.top, FlightDeck.Spacing.small)
+                Hairline()
+            }
+            .padding(.top, FlightDeck.Spacing.section)
+            .frame(maxWidth: 840)
+            .padding(.horizontal, FlightDeck.Spacing.section)
             if results.isEmpty {
                 emptyState(loading: loading, unavailable: unavailable)
             } else {
-                ScrollViewReader { reader in
-                    ScrollView {
-                        LazyVStack(spacing: 2) {
-                            ForEach(results) { result in
-                                row(result, term: scope.term, duplicate: duplicates.contains(result.id), selected: result.id == selected?.id)
-                            }
-                        }
-                        .padding(FlightDeck.Spacing.small)
-                    }
-                    .onChange(of: selected?.id) {
-                        if let selected { reader.scrollTo(selected.id) }
-                    }
-                }
-            }
-            Hairline()
-            SearchFooter(action: "Open", hasResults: !results.isEmpty) {
-                if loading {
-                    ProgressView().controlSize(.small)
-                    Text("Searching messages…")
-                } else if unavailable {
-                    Text("Some conversations unavailable").foregroundStyle(FlightDeck.warning)
-                } else {
-                    Text(results.count == 1 ? "1 conversation" : "\(results.count) conversations")
-                }
-                if query.isEmpty {
-                    Button("> Commands") { commands("") }
-                        .help("Type > to search for commands")
-                }
+                resultList(results, term: scope.term, loading: loading)
             }
         }
-        .onChange(of: query) {
-            if query.hasPrefix(">") { commands(String(query.dropFirst()).trimmingCharacters(in: .whitespaces)) }
+        .background(FlightDeck.background)
+        .foregroundStyle(FlightDeck.text)
+        .buttonStyle(.plain)
+        .onChange(of: location.query) {
+            location.selection = nil
+            if location.query.hasPrefix(">") {
+                let text = String(location.query.dropFirst()).trimmingCharacters(in: .whitespaces)
+                location.query = ""
+                model.presentSearch(.commandQuery(text))
+            }
         }
-        .onChange(of: filters) { focused = true }
+        .onChange(of: location.filters) { location.selection = nil; focused = true }
+        .onChange(of: location.order) { location.selection = nil; focused = true }
+        .onChange(of: location.focusRequest) {
+            if focused, let editor = NSApp.keyWindow?.firstResponder as? NSTextView, !editor.hasMarkedText() {
+                editor.selectAll(nil)
+            }
+            focused = true
+        }
         .task(id: scope) { await search(scope) }
     }
 
+    private var header: some View {
+        HStack(spacing: FlightDeck.Spacing.row) {
+            if !model.showsSidebar {
+                PanelButton(icon: "sidebar.left", title: "Show sidebar", action: model.toggleSidebar)
+            }
+            Text("Search").font(FlightDeck.TypeScale.title)
+            Spacer()
+            let palette = DesktopCommand.palette.info(model)
+            Button { model.runCommand(.palette) } label: {
+                Label("Commands", systemImage: palette.symbol)
+                    .padding(.horizontal, FlightDeck.Spacing.small)
+                    .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
+            }
+            .keyboardShortcut(palette.shortcut)
+            .help(Text(verbatim: [palette.title, palette.keys].compactMap { $0 }.joined(separator: " ")))
+            Button(action: model.leaveSearch) { Image(systemName: "xmark") }
+                .iconControl(model.showingLibrary ? "Return to Library" : "Close search")
+                .keyboardShortcut(.cancelAction)
+        }
+        .buttonStyle(ControlStyle())
+        .padding(.leading, inset + 18).padding(.trailing, FlightDeck.Control.panelInset)
+        .frame(height: headerHeight).background(TitleDragArea())
+    }
+
+    private func resultList(_ results: [ConversationResult], term: String, loading: Bool) -> some View {
+        let duplicates = ConversationResult.duplicateTitles(in: results)
+        let selected = results.first { $0.id == location.selection } ?? results.first
+        return ScrollViewReader { reader in
+            ScrollView {
+                LazyVStack(spacing: FlightDeck.Spacing.tight) {
+                    ForEach(results) { result in
+                        SearchResultRow(result: result, project: projectName(result.id.url), term: term,
+                                        duplicate: duplicates.contains(result.id), selected: result.id == selected?.id,
+                                        previews: previews, loading: loading) {
+                            choose(result)
+                        }
+                        .disabled(model.busy)
+                    }
+                }
+                .frame(maxWidth: 840)
+                .padding(.horizontal, FlightDeck.Spacing.section)
+                .padding(.vertical, FlightDeck.Spacing.small)
+                .frame(maxWidth: .infinity)
+            }
+            .measureScrolling(.searchScroll)
+            .onChange(of: selected?.id, initial: true) {
+                if let selected { reader.scrollTo(selected.id) }
+            }
+        }
+    }
+
+    private func choose(_ result: ConversationResult) {
+        location.selection = result.id
+        open(result)
+    }
+
     private func navigate(_ key: KeyEquivalent) {
-        // Message hits can arrive without another edit to the text field.
-        // Resolve the selection when the key is pressed.
-        let scope = ConversationSearchScope(model, query: query, filters: filters)
-        let rows = scope.results(messages: scanned == scope ? messages : [:])
+        let rows = rows(scope)
         guard !rows.isEmpty else { return }
-        let index = rows.firstIndex { $0.id == selection } ?? 0
+        let index = rows.firstIndex { $0.id == location.selection } ?? 0
         if key == .return {
-            if !model.busy { open(rows[index]) }
+            if !model.busy { choose(rows[index]) }
         } else {
             let next = index + (key == .downArrow ? 1 : -1)
-            if rows.indices.contains(next) { selection = rows[next].id }
+            if rows.indices.contains(next) { location.selection = rows[next].id }
         }
     }
 
     private var filterBar: some View {
-        HStack(spacing: FlightDeck.Spacing.small) {
-            filterMenu("Project", icon: "folder", value: $filters.project,
-                       options: [nil] + model.sortedProjects.map(Optional.some)) {
-                $0.map(projectName) ?? "All projects"
-            }
-            filterMenu("Search in", icon: "text.alignleft", value: $filters.field,
-                       options: ConversationFilters.Field.allCases) { $0.rawValue }.fixedSize()
-            filterMenu("Last activity", icon: "calendar", value: $filters.activity,
-                       options: ConversationFilters.Activity.allCases) { $0.rawValue }.fixedSize()
-            Button { filters.pinned.toggle() } label: {
-                filterLabel("Pinned", icon: filters.pinned ? "pin.fill" : "pin", active: filters.pinned, menu: false)
-            }
-            .keyboardAction { filters.pinned.toggle() }
-            .accessibilityAddTraits(filters.pinned ? .isSelected : [])
-            if filters.archive || model.sortedProjects.contains(where: { model.projects[$0.path]?.archived.isEmpty == false }) {
-                Button { filters.archive.toggle() } label: {
-                    filterLabel("Archived", icon: "archivebox", active: filters.archive, menu: false)
-                }
-                .keyboardAction { filters.archive.toggle() }
-                .accessibilityAddTraits(filters.archive ? .isSelected : [])
-            }
-            Spacer(minLength: 0)
-            if filters != ConversationFilters() {
-                Button("Reset") { filters = ConversationFilters() }
-                    .foregroundStyle(FlightDeck.accent)
-                    .keyboardAction { filters = ConversationFilters() }
-                    .accessibilityLabel("Reset filters")
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: FlightDeck.Spacing.small) {
+                criteria
+                states
+            }.fixedSize(horizontal: true, vertical: false)
+            VStack(alignment: .leading, spacing: FlightDeck.Spacing.small) {
+                HStack(spacing: FlightDeck.Spacing.small) { criteria }
+                HStack(spacing: FlightDeck.Spacing.small) { states }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .font(FlightDeck.TypeScale.secondary)
-        .padding(.horizontal, FlightDeck.Spacing.panel).padding(.bottom, FlightDeck.Spacing.row)
+    }
+
+    @ViewBuilder private var criteria: some View {
+        filterMenu("Project", icon: "folder", value: $location.filters.project,
+                   options: [nil] + model.sortedProjects.map(Optional.some)) {
+            $0.map(projectName) ?? "All projects"
+        }.frame(maxWidth: 196, alignment: .leading)
+        filterMenu("Search in", icon: "text.alignleft", value: $location.filters.field,
+                   options: ConversationFilters.Field.allCases) { $0.rawValue }.fixedSize()
+        filterMenu("Last activity", icon: "calendar", value: $location.filters.activity,
+                   options: ConversationFilters.Activity.allCases) { $0.rawValue }.fixedSize()
+    }
+
+    @ViewBuilder private var states: some View {
+        toggle("Pinned", icon: "pin", value: $location.filters.pinned)
+        toggle("Unread", icon: "envelope", value: $location.filters.unread)
+        if location.filters.archive || model.sortedProjects.contains(where: { model.projects[$0.path]?.archived.isEmpty == false }) {
+            toggle("Archived", icon: "archivebox", value: $location.filters.archive)
+        }
+        if location.filters != ConversationFilters() {
+            Button("Reset") { location.filters = ConversationFilters() }
+                .foregroundStyle(FlightDeck.accent)
+                .keyboardAction { location.filters = ConversationFilters() }
+                .accessibilityLabel("Reset filters")
+        }
+    }
+
+    private func toggle(_ name: String, icon: String, value: Binding<Bool>) -> some View {
+        Button { value.wrappedValue.toggle() } label: {
+            filterLabel(name, icon: icon, active: value.wrappedValue, menu: false)
+        }
+        .keyboardAction { value.wrappedValue.toggle() }
+        .accessibilityAddTraits(value.wrappedValue ? .isSelected : [])
     }
 
     private func filterMenu<Value: Equatable>(_ name: String, icon: String, value: Binding<Value>,
@@ -154,69 +232,11 @@ struct ConversationSearch: View {
         model.isChats(url) ? "No project" : model.projectLabel(url)
     }
 
-    private func row(_ result: ConversationResult, term: String, duplicate: Bool, selected: Bool) -> some View {
-        Button { open(result) } label: {
-            HStack(alignment: .firstTextBaseline, spacing: FlightDeck.Spacing.row) {
-                Image(systemName: result.pinned ? "pin.fill" : "bubble.left")
-                    .foregroundStyle(selected ? FlightDeck.accent : FlightDeck.muted)
-                VStack(alignment: .leading, spacing: FlightDeck.Spacing.tight) {
-                    HStack(spacing: FlightDeck.Spacing.small) {
-                        highlighted(result.title, term: term)
-                            .font(FlightDeck.TypeScale.label).lineLimit(1).truncationMode(.middle)
-                        if result.hasDraft {
-                            Text("Draft").foregroundStyle(FlightDeck.accent).font(FlightDeck.TypeScale.caption)
-                        }
-                        Spacer(minLength: 0)
-                        Text(projectName(result.id.url)).lineLimit(1).truncationMode(.middle)
-                            .frame(maxWidth: 165, alignment: .trailing)
-                        if let date = result.activity {
-                            Text(date, format: .dateTime.month(.abbreviated).day().year()).fixedSize()
-                        }
-                    }
-                    .font(FlightDeck.TypeScale.secondary)
-                    if duplicate {
-                        HStack(spacing: FlightDeck.Spacing.small) {
-                            if let date = result.activity {
-                                Text(date, format: .dateTime.hour().minute().second())
-                            }
-                            Text(verbatim: "#" + result.id.reference.suffix(6))
-                        }
-                        .font(FlightDeck.TypeScale.caption.monospacedDigit())
-                    }
-                    if let match = result.match, match.excerpt != result.title {
-                        highlighted(match.excerpt, term: term).lineLimit(2)
-                            .font(FlightDeck.TypeScale.secondary).multilineTextAlignment(.leading)
-                    }
-                }
-            }
-            .foregroundStyle(FlightDeck.muted)
-            .padding(.horizontal, FlightDeck.Spacing.row).padding(.vertical, FlightDeck.Spacing.row)
-            .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
-            .background(selected ? FlightDeck.active : hovered == result.id ? FlightDeck.panel : .clear,
-                        in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
-            .contentShape(Rectangle())
-        }
-        .onHover { inside in
-            if inside { hovered = result.id }
-            else if hovered == result.id { hovered = nil }
-        }
-        .disabled(model.busy)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    private func highlighted(_ text: String, term: String) -> Text {
-        var value = AttributedString(text)
-        if !term.isEmpty, let range = value.range(of: term, options: [.caseInsensitive, .diacriticInsensitive]) {
-            value[range].foregroundColor = FlightDeck.accent
-        }
-        return Text(value).foregroundColor(FlightDeck.text)
-    }
-
     private func emptyState(loading: Bool, unavailable: Bool) -> some View {
         VStack(spacing: FlightDeck.Spacing.small) {
             if loading {
                 Color.clear
-            } else if filters.field == .messages && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            } else if location.filters.field == .messages && location.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text("Enter a phrase to search messages")
             } else {
                 EmptyPane(title: unavailable ? "No matches in available conversations" : "No conversations found",
@@ -229,7 +249,6 @@ struct ConversationSearch: View {
 
     private func search(_ scope: ConversationSearchScope) async {
         guard !Task.isCancelled else { return }
-        selection = nil
         messages = [:]
         scanned = scope
         incomplete = false
@@ -260,6 +279,86 @@ struct ConversationSearch: View {
         guard !Task.isCancelled else { return }
         if hits.count != messages.count { messages = hits }
         searching = false
+    }
+}
+
+private struct SearchResultRow: View {
+    @EnvironmentObject private var model: DesktopModel
+    let result: ConversationResult
+    let project: String
+    let term: String
+    let duplicate: Bool
+    let selected: Bool
+    let previews: SearchPreviews
+    let loading: Bool
+    let open: () -> Void
+    @State private var hovered = false
+    @State private var preview: String?
+
+    private var snippet: String? {
+        if let match = result.match { return match.excerpt }
+        return result.draftPreview ?? preview
+    }
+
+    var body: some View {
+        Button(action: open) {
+            VStack(alignment: .leading, spacing: FlightDeck.Spacing.compact) {
+                HStack(spacing: FlightDeck.Spacing.small) {
+                    if result.unread {
+                        Circle().fill(FlightDeck.accent).frame(width: 7, height: 7).accessibilityLabel("Unread")
+                    }
+                    highlighted(result.title, term: term)
+                        .font(FlightDeck.TypeScale.heading).foregroundStyle(FlightDeck.text).lineLimit(1).truncationMode(.middle)
+                    if result.pinned { Image(systemName: "pin.fill").accessibilityLabel("Pinned") }
+                    if result.hasDraft { Text("Draft").foregroundStyle(FlightDeck.accent) }
+                    Spacer(minLength: 0)
+                    if let date = result.activity {
+                        Text(date, format: .dateTime.month(.abbreviated).day().year()).fixedSize()
+                    }
+                }
+                if let snippet, snippet != result.title {
+                    highlighted(snippet, term: term)
+                        .lineLimit(2).font(FlightDeck.TypeScale.interface)
+                        .multilineTextAlignment(.leading).foregroundStyle(FlightDeck.muted)
+                }
+                HStack(spacing: FlightDeck.Spacing.compact) {
+                    Label(project, systemImage: model.isChats(result.id.url) ? "bubble.left" : "folder")
+                        .lineLimit(1).truncationMode(.middle)
+                    if let match = result.match {
+                        Text("·")
+                        Text(match.sequence != nil ? "Message" : result.attachmentID != nil ? "Attachment" : "Draft match")
+                    }
+                    if duplicate {
+                        Text("·")
+                        if let date = result.activity { Text(date, format: .dateTime.hour().minute().second()) }
+                        Text(verbatim: "#" + result.id.reference.suffix(6))
+                    }
+                }
+                .font(FlightDeck.TypeScale.secondary)
+            }
+            .font(FlightDeck.TypeScale.secondary)
+            .foregroundStyle(FlightDeck.muted)
+            .padding(FlightDeck.Spacing.row)
+            .frame(maxWidth: .infinity, minHeight: 88, alignment: .leading)
+            .background(selected ? FlightDeck.active : hovered ? FlightDeck.panel : .clear,
+                        in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
+            .contentShape(Rectangle())
+        }
+        .onHover { hovered = $0 }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .task(id: loading || result.match != nil || result.draftPreview != nil) {
+            guard !loading, snippet == nil else { return }
+            let text = try? await previews.load(result, model: model)
+            if !Task.isCancelled { preview = text }
+        }
+    }
+
+    private func highlighted(_ text: String, term: String) -> Text {
+        var value = AttributedString(text)
+        if !term.isEmpty, let range = value.range(of: term, options: [.caseInsensitive, .diacriticInsensitive]) {
+            value[range].foregroundColor = FlightDeck.accent
+        }
+        return Text(value)
     }
 }
 

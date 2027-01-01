@@ -377,3 +377,20 @@ These results come from an isolated macOS development build with a temporary pro
 | 204 | A jump to a search hit left the conversation following the latest message. The corrected view showed the centered arrow. Clicking it returned to the latest reply. The trace showed one anchor restoration instead of two. |
 | 205 | The captured Quick Look surface was blank for media. Native image and PDF previews showed the generated files. The movie started paused and advanced by 0.5 seconds during a playback check. The DOT diagram rendered and a checklist changed from one completed item to two. |
 | 206–207 | A linked subpage appeared as one neighbour with both relationships. Selecting it showed the inverse relationships. A text edit reached the local store. The editor kept its selection and undo history after preview. |
+
+### Conversation search as a destination
+
+Stories 200 and 209 replace the modal interaction above. In the previous window,
+opening Search disabled the sidebar and limited results to a 664 × 490 panel.
+The native offline check used an isolated history with repeated titles at
+1400 × 840 and 970 × 660. Search occupied the main body. The sidebar opened
+Library directly. Escape restored the selected range in a draft. The command
+palette closed independently, and Return opened the selected chat.
+
+The first project filter returned zero conversations because the same folder
+was addressed through two paths. Resolving the chosen folder to its existing
+history entry returned all 24 eligible chats in the final screenshot run.
+Unread narrowed that list to one. Reset retained the phrase. Control-N,
+Control-P and the arrow keys moved the selection. The palette shortcut initially
+failed with the field focused. Binding the registered shortcut to the page
+header action opened it from that field.

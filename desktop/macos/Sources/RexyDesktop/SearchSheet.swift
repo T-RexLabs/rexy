@@ -30,7 +30,6 @@ extension EnvironmentValues {
 
 struct SearchSheet: View {
     enum Destination {
-        case chat(ConversationResult)
         case project(URL, ProjectMove?)
         case command(DesktopCommand)
         case file(ProjectFileTarget)
@@ -38,14 +37,12 @@ struct SearchSheet: View {
 
     @EnvironmentObject private var model: DesktopModel
     @State var mode: SearchMode
-    let archive: Bool
     let open: (Destination) -> Void
-    @State private var commandQuery = ""
     @State private var initialSearch: ProjectSearch?
 
-    private var initialProject: URL? {
-        if case .group(let url) = mode { return url }
-        return nil
+    private var commandQuery: String {
+        if case .commandQuery(let query) = mode { return query }
+        return ""
     }
 
     var body: some View {
@@ -53,15 +50,9 @@ struct SearchSheet: View {
             switch mode {
             case .projects(let move):
                 ProjectFinder(move: move) { open(.project($0, move)) }
-            case .conversations, .group:
-                ConversationSearch(project: initialProject, archive: archive, commands: { text in
-                    commandQuery = text
-                    mode = .commands
-                }) { open(.chat($0)) }
-            case .commands:
+            case .commands, .commandQuery:
                 CommandPalette(query: commandQuery) { command in
                     switch command {
-                    case .search: mode = .conversations
                     case .findProject:
                         guard command.info(model).enabled else { return }
                         model.recordCommand(command)
@@ -117,6 +108,7 @@ struct SearchField: View {
     @Binding var query: String
     let focused: FocusState<Bool>.Binding
     let navigate: (KeyEquivalent) -> Void
+    var showsClose = true
 
     var body: some View {
         HStack(spacing: 12) {
@@ -148,17 +140,19 @@ struct SearchField: View {
                     .iconControl("Clear search")
                     .foregroundStyle(FlightDeck.muted)
             }
-            Button {
-                if let searchPresentation { searchPresentation.wrappedValue = nil } else { dismiss() }
-            } label: {
-                Image(systemName: "xmark")
+            if showsClose {
+                Button {
+                    if let searchPresentation { searchPresentation.wrappedValue = nil } else { dismiss() }
+                } label: {
+                    Image(systemName: "xmark")
+                }
+                .keyboardShortcut(.cancelAction)
+                .iconControl("Close search")
+                .foregroundStyle(FlightDeck.muted)
             }
-            .keyboardShortcut(.cancelAction)
-            .iconControl("Close search")
-            .foregroundStyle(FlightDeck.muted)
         }
         .font(FlightDeck.TypeScale.title)
-        .padding(.horizontal, 18).frame(height: 54)
+        .padding(.horizontal, showsClose ? 18 : 14).frame(height: showsClose ? 54 : 42)
     }
 }
 

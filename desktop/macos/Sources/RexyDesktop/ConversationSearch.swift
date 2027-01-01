@@ -60,6 +60,7 @@ struct ConversationFilters: Equatable {
     var project: URL?
     var field = Field.all
     var activity = Activity.any
+    var unread = false
     var pinned = false
     var archive = false
 }
@@ -70,6 +71,8 @@ struct ConversationResult: Identifiable, Equatable {
     let activity: Date?
     let pinned: Bool
     let hasDraft: Bool
+    var unread = false
+    var draftPreview: String?
     var match: ConversationMatch?
     var attachmentID: UUID?
 
@@ -115,10 +118,12 @@ struct ConversationSearchScope: Equatable {
         lastMessage = term.isEmpty ? nil : model.transcript.messages.last?.sequence
         let start = filters.activity.start(at: now)
         var rows: [ConversationResult] = []
-        for url in model.sortedProjects where filters.project == nil || filters.project == url {
+        for url in model.sortedProjects where filters.project == nil || filters.project?.path == url.path {
             guard let item = model.projects[url.path] else { continue }
             for row in item.visible(search: "", archive: filters.archive) {
                 let pinned = item.pinned.contains(row.id)
+                let unread = item.isUnread(row.id, connection: item.connectionKey)
+                if filters.unread && !unread { continue }
                 if filters.pinned && !pinned { continue }
                 if let start, (row.activity ?? .distantPast) < start { continue }
                 let chat = SidebarChat(url: url, id: row.id, connection: item.connectionKey)
@@ -131,7 +136,9 @@ struct ConversationSearchScope: Equatable {
                     && (filters.field == .all || filters.field == .drafts)
                 let match = searchDraft ? draft?.match(term) : nil
                 rows.append(ConversationResult(id: chat, title: title, activity: row.activity,
-                                               pinned: pinned, hasDraft: hasDraft, match: match?.hit,
+                                               pinned: pinned, hasDraft: hasDraft, unread: unread,
+                                               draftPreview: draft.flatMap { SearchExcerpt.draft($0, title: title) },
+                                               match: match?.hit,
                                                attachmentID: match?.attachmentID))
             }
         }
@@ -166,10 +173,8 @@ struct ConversationSearchScope: Equatable {
 
 extension DesktopModel {
     func openSearchResult(_ result: ConversationResult) {
-        guard !libraryEditing else { return }
-        showingLibrary = false
         let chat = result.id
-        guard !busy, let project = projects[chat.url.path], project.connectionKey == chat.connection,
+        guard !libraryEditing, !busy, let project = projects[chat.url.path], project.connectionKey == chat.connection,
               project.rows.contains(where: { $0.id == chat.id }), !project.hidden.contains(chat.id),
               project.relocated?.contains(chat.id) != true else { return }
         revealConversation()

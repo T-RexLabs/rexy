@@ -4,6 +4,50 @@ import XCTest
 
 final class ConversationSearchTests: XCTestCase {
     @MainActor
+    func testSearchIsAWindowDestinationAndPickersRemainIndependent() throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = DesktopModel(historyDefaults: defaults)
+        defer { model.tabs.shutDown() }
+        let folder = URL(fileURLWithPath: "/tmp/Fieldwork")
+        model.recent = [folder]
+        model.layout = .workspace
+        model.showSearch(project: URL(fileURLWithPath: folder.path, isDirectory: true))
+        XCTAssertEqual(model.conversationSearch.filters.project, folder)
+        XCTAssertTrue(model.showingSearch)
+        XCTAssertTrue(model.showsSidebar)
+        XCTAssertNil(model.searchMode)
+        model.conversationSearch.followSidebar(archive: true)
+        XCTAssertTrue(model.conversationSearch.filters.archive)
+        model.conversationSearch.filters.archive = false
+        model.conversationSearch.followSidebar(archive: true)
+        XCTAssertFalse(model.conversationSearch.filters.archive)
+        model.conversationSearch.query = "sapphire"
+        model.runCommand(.palette)
+        XCTAssertEqual(model.searchMode, .commands)
+        model.searchMode = nil
+        XCTAssertTrue(model.showingSearch)
+        model.leaveSearch()
+        XCTAssertFalse(model.showsSidebar)
+        model.runCommand(.search)
+        XCTAssertEqual(model.conversationSearch.filters.project, folder)
+        XCTAssertEqual(model.conversationSearch.query, "sapphire")
+        model.runCommand(.library)
+        XCTAssertTrue(model.showingLibrary)
+        XCTAssertFalse(model.showingSearch)
+        model.recent = []
+        model.runCommand(.search)
+        XCTAssertNil(model.conversationSearch.filters.project)
+        model.leaveSearch()
+        XCTAssertTrue(model.showingLibrary)
+        model.libraryEditing = true
+        model.runCommand(.search)
+        XCTAssertFalse(model.showingSearch)
+    }
+
+    @MainActor
     func testFiltersNarrowLocalCandidatesBeforeMessageSearch() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -26,6 +70,8 @@ final class ConversationSearchTests: XCTestCase {
         history.record(sessions, active: nil, provider: "offline")
         history.collapsed = true
         history.pinned = ["1", "3"]
+        history.setUnread(true, for: "3", connection: history.connectionKey)
+        history.setUnread(true, for: "1", connection: "other")
         history.hidden = ["4"]
         history.relocated = ["5"]
         history.archived = ["6"]
@@ -37,12 +83,18 @@ final class ConversationSearchTests: XCTestCase {
                 .results().map { $0.id.id }
         }
         XCTAssertEqual(ids(.init()), ["3", "2", "1", "0"])
+        let directory = URL(fileURLWithPath: url.path, isDirectory: true)
+        XCTAssertEqual(ids(.init(project: directory)), ["3", "2", "1", "0"])
         XCTAssertEqual(ids(.init(activity: .today)), ["3"])
         XCTAssertEqual(ids(.init(activity: .week)), ["3", "2"])
         XCTAssertEqual(ids(.init(activity: .month)), ["3", "2", "1"])
         XCTAssertEqual(ids(.init(pinned: true)), ["3", "1"])
         XCTAssertEqual(ids(.init(activity: .week, pinned: true)), ["3"])
         XCTAssertEqual(ids(.init(archive: true)), ["6"])
+        XCTAssertEqual(ids(.init(unread: true, pinned: true)), ["3"])
+        let rows = ConversationSearchScope(model, query: "", filters: .init()).results()
+        XCTAssertEqual(SearchLocation.Order.oldest.arrange(rows).map(\.id.id), ["0", "1", "2", "3"])
+        XCTAssertEqual(SearchLocation.Order.title.arrange(rows).map(\.title), rows.map(\.title).sorted())
         let messages = ConversationSearchScope(model, query: "resume", filters: .init(field: .messages, pinned: true))
         XCTAssertEqual(messages.candidates.map { $0.id.id }, ["3", "1"])
         XCTAssertTrue(messages.results().isEmpty)
@@ -59,7 +111,9 @@ final class ConversationSearchTests: XCTestCase {
         XCTAssertEqual(lookup.results().map(\.id), [source])
         model.projects[url.path]?.connection = "other"
         XCTAssertTrue(ConversationSearchScope(model, query: source.reference, filters: .init()).results().isEmpty)
+        model.showSearch()
         model.openSearchResult(try XCTUnwrap(results.first))
+        XCTAssertTrue(model.showingSearch, "A removed or reconnected result must not navigate")
         XCTAssertNil(model.messageLocation)
     }
 }

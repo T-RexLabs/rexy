@@ -257,7 +257,8 @@ See the [portable format and query contract](knowledge-contract.md). Search and 
 | --- | --- | --- |
 | 194 | Reach projects past a long history. | Start with months of chats. Find a pinned project, a recent project and an empty folder without scrolling through unrelated conversations. Open an older general chat. |
 | 199 | Manage projects without risking my work. | Find projects above general chats. Rename, pin and remove a project. Cancel removal, then remove the active project. Check for running jobs. Reopen its folder and verify the original files and conversations. |
-| 200 | Find one conversation from Search. | Open Search, narrow by project and return to the result. Inspect the same filter from a project's menu. Dismiss with Escape, the close control or a click outside. Restore the draft selection. Try Return to open a result. |
+| 200 | Find one conversation without losing my place. | Open Search from the sidebar or keyboard. Keep the sidebar available. Narrow to a project, open a result and come back to the same search. From Library and from a draft, check that Escape returns to where you started. |
+| 209 | Tell similar conversations apart. | Compare titles, excerpts, projects and activity dates. Show only unread, pinned chats, then clear the filters without losing the text. Sort by oldest first or title. Check a narrow window and a project with archived conversations. |
 | 195 | Tell similar destinations apart. | Find a project by the end of its name. Distinguish two same-day conversations with the same title. Move the intended one to a similarly named folder. |
 | 196 | See where I landed. | Open an older conversation from Search, return from Library and reopen the sidebar. Scroll away while another chat updates. |
 | 197 | Manage a range across screens. | Select 30 chats, scroll beyond the first one, check the project and count, and cancel. Try a different group and verify the selection. |

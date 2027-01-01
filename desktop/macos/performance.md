@@ -65,7 +65,7 @@ Use an isolated project for measurements. Repeat without capturing screenshots o
 
 | Workflow | Operations | What to check |
 | --- | --- | --- |
-| Navigation | `sidebar.scroll`, `project.open`, `project.remove`, `chat.search` | Compare opening a project with resuming a chat. Compare `search.open` and `search.close` with `chat.search_candidates` for local filtering. Message search excludes the typing delay. |
+| Navigation | `sidebar.scroll`, `project.open`, `project.remove`, `chat.search` | Compare opening a project with resuming a chat. Compare `search.open` and `search.close` with `chat.search_candidates` for local filtering. Message search excludes the typing delay. Check `search.preview` for a visible result’s local read and `search.scroll` for scrolling the results. Neither includes the phrase or excerpt. |
 | Conversation | `chat.jump_latest`, `chat.restore_anchor`, `reply.diagram`, `reply.chart`, `reply.preview`, `reply.pdf_page` | Separate restoring a position from drawing a diagram, displaying a chart, resolving a file and rendering a PDF page. |
 | Workspace | `workspace.open`, `workspace.close_tab`, `reading.close`, `terminal.start`, `terminal.exit`, `attachments.index`, `attachments.scroll` | Compare the explicit workspace with opening a tool directly. Terminal start ends at launch, before the prompt is ready. |
 | Knowledge | `library.scroll`, `library.graph`, `library.page_save` | Compare scrolling, looking up adjacent pages and saving an edit. |

@@ -154,10 +154,10 @@ final class DesktopModel: ObservableObject {
     }
     @Published var sidebarVisible = true
 
-    var showsSidebar: Bool { sidebarVisible && (showingLibrary || layout != .workspace) }
+    var showsSidebar: Bool { sidebarVisible && (showingSearch || showingLibrary || layout != .workspace) }
 
     func toggleSidebar() {
-        if !showingLibrary && layout == .workspace {
+        if !showingSearch && !showingLibrary && layout == .workspace {
             sidebarVisible = true
             layout = .split
         } else {
@@ -193,15 +193,17 @@ final class DesktopModel: ObservableObject {
     // Expanding the workspace removes the composer and its AppKit field editor.
     private var expandedSelection: (session: String, range: NSRange)?
 
+    func rememberComposerSelection() {
+        expandedSelection = nil
+        if let sessionID, let editor = NSApp.keyWindow?.firstResponder as? NSTextView,
+           editor.isEditable, !editor.hasMarkedText(), editor.string == draft {
+            expandedSelection = (sessionID, editor.selectedRange())
+        }
+    }
+
     func toggleWorkspaceFocus() {
         guard !tabs.items.isEmpty else { return }
-        if layout != .workspace {
-            expandedSelection = nil
-            if let sessionID, let editor = NSApp.keyWindow?.firstResponder as? NSTextView,
-               editor.isEditable, !editor.hasMarkedText(), editor.string == draft {
-                expandedSelection = (sessionID, editor.selectedRange())
-            }
-        }
+        if layout != .workspace { rememberComposerSelection() }
         #if DEBUG
         if case .reading(let location) = tabs.active.content {
             location.resize?.end([.cancelled: 1])
@@ -217,6 +219,25 @@ final class DesktopModel: ObservableObject {
               NSMaxRange(saved.range) <= draft.utf16.count else { return nil }
         return saved.range
     }
+    let conversationSearch = SearchLocation()
+    @Published private(set) var showingSearch = false
+
+    func showSearch(project: URL? = nil) {
+        guard !libraryEditing else { return }
+        if !showingSearch {
+            if !showingLibrary && layout != .workspace { rememberComposerSelection() }
+            DesktopTelemetry.interaction(.searchOpen)
+            showingSearch = true
+        }
+        conversationSearch.focus(project: project, available: sortedProjects)
+    }
+
+    func leaveSearch() {
+        guard showingSearch else { return }
+        DesktopTelemetry.interaction(.searchClose)
+        showingSearch = false
+    }
+
     var searchFocus: SearchFocus?
     var libraryFocus: SearchFocus?
     @Published var showingLibrary = false
@@ -452,6 +473,7 @@ final class DesktopModel: ObservableObject {
     }
 
     func revealWorkspace() {
+        leaveSearch()
         if libraryDiscussion != nil {
             guard !libraryEditing else {
                 error = "Finish saving the page before opening a workspace tab."
@@ -1105,7 +1127,10 @@ final class DesktopModel: ObservableObject {
 
     func select(_ id: String, showReview: Bool = false, library: LibrarySwitch? = nil) {
         guard !libraryEditing else { return }
-        if library == nil { showingLibrary = false }
+        if library == nil {
+            leaveSearch()
+            showingLibrary = false
+        }
         if let root, let item = projects[root.path], historyConnection != nil,
            id != sessionID, let slot = desiredSlot(in: item, for: id), slot != activeConnection {
             openUsingConnection(root, requested: id, showReview: showReview, library: library)
@@ -1328,6 +1353,7 @@ final class DesktopModel: ObservableObject {
     }
 
     func revealConversation() {
+        leaveSearch()
         if layout == .workspace { layout = .split }
     }
 

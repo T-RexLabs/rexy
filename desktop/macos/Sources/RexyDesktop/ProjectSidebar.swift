@@ -142,6 +142,7 @@ extension DesktopModel {
 
     func openHistory(_ url: URL, id: String?) {
         guard !busy, !libraryEditing else { return }
+        if showingSearch { revealConversation() }
         showingLibrary = false
         if let root, Workspace.projectRoot(url) == root,
            projects[url.path] == nil || url == root {
@@ -190,14 +191,14 @@ struct ProjectSidebar: View {
     private struct Destination: Equatable {
         let chat: SidebarChat?
         let request: UUID
-        let library: Bool
+        let browsing: Bool
     }
 
     var body: some View {
         let urls = model.sortedProjects
         let chats = model.chatsURL
         let folders = urls.filter { $0.path != chats?.path }
-        let destination = Destination(chat: model.activeChat, request: reveal, library: model.showingLibrary)
+        let destination = Destination(chat: model.activeChat, request: reveal, browsing: model.showingLibrary || model.showingSearch)
         VStack(spacing: FlightDeck.Spacing.tight) {
             if let anchor = selection.anchor, let item = model.projects[anchor.url.path],
                selection.applies(to: anchor.url, connection: item.connectionKey) {
@@ -240,7 +241,7 @@ struct ProjectSidebar: View {
                     }
                 }
                 .task(id: destination) {
-                    guard !destination.library, let chat = destination.chat else { return }
+                    guard !destination.browsing, let chat = destination.chat else { return }
                     selection = SidebarSelection()
                     guard let item = model.projects[chat.url.path], item.connectionKey == chat.connection else { return }
                     archive = item.archived.contains(chat.id)
@@ -252,7 +253,7 @@ struct ProjectSidebar: View {
                 }
             }
         }
-        .onChange(of: model.showingLibrary) { selection = SidebarSelection() }
+        .onChange(of: destination.browsing) { selection = SidebarSelection() }
         .task(id: pendingScope) { await refreshCounts(pendingScope) }
         .onChange(of: model.activeChat) { selection = SidebarSelection() }
         .onChange(of: archive) { selection = SidebarSelection() }
@@ -396,7 +397,7 @@ struct ProjectSidebar: View {
                         .padding(.leading, 24).disabled(model.busy)
                 }
                 ForEach(shown) { row in
-                    let selected = !model.showingLibrary && current && model.sessionID == row.id
+                    let selected = !model.showingSearch && !model.showingLibrary && current && model.sessionID == row.id
                     let draft = model.composerDraft(row.id, in: url, connection: item.connectionKey)
                     let title = row.name == "New conversation" ? draft?.sidebarTitle ?? "New chat" : row.name
                     let source = SidebarChat(url: url, id: row.id, connection: item.connectionKey)
@@ -527,7 +528,7 @@ struct ProjectSidebar: View {
 
     @ViewBuilder
     private func projectActions(_ url: URL, item: ProjectHistory, general: Bool) -> some View {
-        Button("Search conversations…") { model.presentSearch(.group(url)) }
+        Button("Search conversations…") { model.showSearch(project: url) }
         if !general {
             Button("Rename in Sidebar…") {
                 name = item.projectName ?? url.lastPathComponent

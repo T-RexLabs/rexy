@@ -145,9 +145,10 @@ struct WorkspaceWindow: View {
             let showsSidebar = model.showsSidebar
             // Keep the already visible transcript at its split width while expanding a reader.
             // Never mount an invisible chat on launch or for a different tab.
-            let keepTranscript = !model.showingLibrary && model.layout == .workspace && splitReader == model.tabs.active.id
+            let browsing = model.showingSearch || model.showingLibrary
+            let keepTranscript = !browsing && model.layout == .workspace && splitReader == model.tabs.active.id
             let columns = WorkspaceColumns(width: proxy.size.width, showsSidebar: showsSidebar || (keepTranscript && model.sidebarVisible),
-                                           split: !model.showingLibrary && (model.layout == .split || keepTranscript), sidebarWidth: sidebarWidth,
+                                           split: !browsing && (model.layout == .split || keepTranscript), sidebarWidth: sidebarWidth,
                                            chatWidth: chatWidth)
             HStack(spacing: 0) {
                 if showsSidebar {
@@ -155,7 +156,15 @@ struct WorkspaceWindow: View {
                     WorkspaceDivider(name: "Sidebar width", width: columns.sidebar, range: columns.sidebarRange,
                                      preference: $sidebarWidth)
                 }
-                if model.showingLibrary {
+                if model.showingSearch {
+                    ConversationSearch(location: model.conversationSearch, headerHeight: headerHeight,
+                                       inset: showsSidebar ? 0 : windowInset) { result in
+                        archive = model.projects[result.id.url.path]?.archived.contains(result.id.id) == true
+                        model.openSearchResult(result)
+                        sidebarReveal = UUID()
+                    }
+                    .onChange(of: archive, initial: true) { model.conversationSearch.followSidebar(archive: archive) }
+                } else if model.showingLibrary {
                     LibraryWorkspace(location: model.libraryLocation, headerHeight: headerHeight,
                                      inset: showsSidebar ? 0 : windowInset)
                         .id(model.connectionKey)
@@ -180,7 +189,7 @@ struct WorkspaceWindow: View {
                                          preference: $chatWidth)
                     }
                 }
-                if !model.showingLibrary && model.layout != .chat {
+                if !browsing && model.layout != .chat {
                     InspectorWorkspace(tabs: model.tabs, headerHeight: headerHeight,
                                        headerInset: model.layout == .workspace ? windowInset : 0)
                         .frame(maxWidth: .infinity)
@@ -216,7 +225,7 @@ struct WorkspaceWindow: View {
             }
         }
         // A native sheet transition stalls the main queue on every invocation.
-        // Keep the search surface modal while retaining the workspace underneath.
+        // Only transient command and file pickers block the rest of the window.
         .allowsHitTesting(model.searchMode == nil)
         .accessibilityHidden(model.searchMode != nil)
         .disabled(model.searchMode != nil)
@@ -225,7 +234,7 @@ struct WorkspaceWindow: View {
                 ZStack {
                     Color.black.opacity(0.38).ignoresSafeArea()
                         .onTapGesture { model.searchMode = nil }
-                    SearchSheet(mode: mode, archive: archive) { result in
+                    SearchSheet(mode: mode) { result in
                         searchDestination = result
                         model.searchMode = nil
                     }
@@ -334,17 +343,13 @@ struct WorkspaceWindow: View {
         searchDestination = nil
         defer { model.searchFocus = nil }
         switch destination {
-        case .chat(let result):
-            archive = model.projects[result.id.url.path]?.archived.contains(result.id.id) == true
-            model.openSearchResult(result)
-            sidebarReveal = UUID()
         case .project(let url, let move):
             model.chooseProject(url, move: move)
             if move == nil { sidebarReveal = UUID() }
         case .file(let result): model.openProjectFile(result)
         case .command(let command): model.runCommand(command, remember: true)
         case nil:
-            if model.searchFocus?.restore() != true && model.layout == .chat {
+            if model.searchFocus?.restore() != true && !model.showingSearch && model.layout == .chat {
                 model.composerRequest = UUID()
             }
         }
@@ -370,14 +375,17 @@ struct WorkspaceWindow: View {
             .padding(.top, FlightDeck.Spacing.tight)
             Button { model.runCommand(.search) } label: {
                 navigationLabel("Search", icon: "magnifyingglass", shortcut: "⌘ K")
-            }
-            .accessibilityLabel("Search conversations")
-            Button { model.runCommand(.library) } label: {
-                navigationLabel("Library", icon: "books.vertical")
-                    .background(model.showingLibrary ? FlightDeck.active : .clear,
+                    .background(model.showingSearch ? FlightDeck.active : .clear,
                                 in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
             }
-            .accessibilityAddTraits(model.showingLibrary ? .isSelected : [])
+            .accessibilityLabel("Search conversations")
+            .accessibilityAddTraits(model.showingSearch ? .isSelected : [])
+            Button { model.runCommand(.library) } label: {
+                navigationLabel("Library", icon: "books.vertical")
+                    .background(model.showingLibrary && !model.showingSearch ? FlightDeck.active : .clear,
+                                in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
+            }
+            .accessibilityAddTraits(model.showingLibrary && !model.showingSearch ? .isSelected : [])
             ProjectSidebar(archive: $archive, reveal: sidebarReveal, compact: width < 236)
                 .padding(.top, FlightDeck.Spacing.small)
             Hairline().padding(.horizontal, -10)

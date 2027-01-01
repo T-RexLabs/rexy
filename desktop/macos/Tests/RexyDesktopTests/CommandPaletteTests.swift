@@ -35,8 +35,10 @@ final class CommandPaletteTests: XCTestCase {
         XCTAssertNil(DesktopCommand.attach.info(model).shortcut)
         model.runCommand(.palette)
         XCTAssertEqual(model.searchMode, .commands)
+        model.searchMode = nil
         model.runCommand(.search)
-        XCTAssertEqual(model.searchMode, .conversations)
+        XCTAssertNil(model.searchMode)
+        XCTAssertTrue(model.showingSearch)
         XCTAssertTrue(model.recentCommands.isEmpty)
     }
 

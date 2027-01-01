@@ -2,8 +2,8 @@ import RexyClient
 import SwiftUI
 
 enum SearchMode: Hashable, Identifiable {
-    case conversations, commands, files, projectText
-    case group(URL)
+    case commands, files, projectText
+    case commandQuery(String)
     case projects(ProjectMove?)
     var id: Self { self }
 }
@@ -216,7 +216,12 @@ extension DesktopModel {
 
     func runCommand(_ command: DesktopCommand, remember: Bool = false) {
         guard command.info(self).enabled else { return }
-        if showingLibrary {
+        let returningToLibrary = showingSearch && showingLibrary
+        switch command {
+        case .sidebar, .palette, .search, .findProject, .quickOpen, .findInProject: break
+        default: leaveSearch()
+        }
+        if showingLibrary && !showingSearch {
             let chatCommands: Set<DesktopCommand> = [.pause, .resume, .retry, .compose, .plan, .goal, .attach, .reviewContext]
             let inDiscussion = libraryDiscussion != nil && chatCommands.contains(command)
             if inDiscussion && libraryDiscussion?.hidden == true { showDiscussion() }
@@ -237,12 +242,12 @@ extension DesktopModel {
                 libraryLocation = LibraryLocation(connection: connectionKey)
             }
             if command == .projectNotes { libraryLocation.open(.project) }
-            if command == .library && (showingLibrary || (libraryLocation.page == .project && !hasProject)) {
+            if command == .library && ((showingLibrary && !returningToLibrary) || (libraryLocation.page == .project && !hasProject)) {
                 libraryLocation.open(.all)
             }
             if command == .collections { libraryLocation.open(.bases) }
             showingLibrary = true
-        case .search: presentSearch(.conversations)
+        case .search: showSearch()
         case .quickOpen: presentSearch(.files)
         case .findInProject: presentSearch(.projectText)
         case .newChat: newChat()

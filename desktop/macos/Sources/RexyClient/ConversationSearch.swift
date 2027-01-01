@@ -14,11 +14,28 @@ public struct ConversationMatch: Equatable, Sendable {
         self.sequence = sequence
     }
 
+    /// One local page is sufficient for a browsing preview. Do not expose
+    /// tool payloads, prompt wrappers or attachment contents in the excerpt.
+    public static func preview(in events: [Event], offline: Bool, title: String) -> String? {
+        for event in events.reversed() {
+            guard let text = event.text, event.kind == "user" || event.kind == "assistant" else { continue }
+            let source = event.kind == "user" ? caption(text, offline: offline) : text
+            let sample = source.prefix(240).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            if sample.isEmpty || sample == title { continue }
+            return sample + (!source.dropFirst(240).isEmpty ? "…" : "")
+        }
+        return nil
+    }
+
+    private static func caption(_ text: String, offline: Bool) -> String {
+        ReviewRequest.caption(text, offline: offline) ?? ReviewRequest.chatCaption(text) ?? text
+    }
+
     public static func find(in events: [Event], term: String, offline: Bool) -> Self? {
         for event in events.reversed() {
             guard let text = event.text, event.kind == "user" || event.kind == "assistant" else { continue }
             let content = event.kind == "user"
-                ? ReviewRequest.caption(text, offline: offline) ?? ReviewRequest.chatCaption(text) ?? text
+                ? caption(text, offline: offline)
                 : text
             guard let hit = Self(text: content, term: term, sequence: event.sequence) else { continue }
             #if os(macOS)

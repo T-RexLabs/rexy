@@ -120,6 +120,16 @@ extension ConversationTests {
         XCTAssertNil(history.preferredSession(in: [], connection: "openai-team"))
     }
 
+    func testPreviewHidesToolEventsAndSkipsTheConversationTitle() throws {
+        let events = try JSONDecoder().decode([Event].self, from: Data("""
+        [{"sequence":1,"kind":"user","text":"Plan"},
+         {"sequence":2,"kind":"assistant","text":"Review\\n  the budget."},
+         {"sequence":3,"kind":"tool","text":"private"}]
+        """.utf8))
+        XCTAssertEqual(ConversationMatch.preview(in: events, offline: false, title: "Plan"), "Review the budget.")
+        XCTAssertNil(ConversationMatch.preview(in: [events[0], events[2]], offline: false, title: "Plan"))
+    }
+
     func testMessageSearchMatchesLatestVisibleTextAndIgnoresToolOutput() throws {
         let events = try JSONDecoder().decode([Event].self, from: Data("""
         [{"sequence":1,"kind":"user","text":"What is the translation?"},
