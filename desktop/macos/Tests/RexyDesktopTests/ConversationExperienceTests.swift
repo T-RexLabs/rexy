@@ -119,6 +119,25 @@ final class ConversationExperienceTests: XCTestCase {
         XCTAssertEqual(TranscriptPosition.recentStart(in: try rows([1, 65_537, 1]), limit: 96), 2)
     }
 
+    func testOlderTextPairsStayLazyButInteractiveRepliesKeepTheirState() throws {
+        func history(_ rich: String? = nil, count: Int = 128) throws -> [ConversationRow] {
+            let events = (0..<count).map { index in
+                ["sequence": index + 1, "kind": index.isMultiple(of: 2) ? "user" : "assistant",
+                 "text": index == 65 ? (rich ?? "Answer") : "A short message"] as [String: Any]
+            }
+            let data = try JSONSerialization.data(withJSONObject: events)
+            return ConversationRow.group(try JSONDecoder().decode([Event].self, from: data))
+        }
+        XCTAssertEqual(TranscriptPosition.renderStart(in: try history(count: 4)), 0)
+        XCTAssertEqual(TranscriptPosition.renderStart(in: try history(count: 127)), 118)
+        XCTAssertEqual(TranscriptPosition.renderStart(in: try history()), 120)
+        for text in ["| a | b |", "```mermaid", "![photo](picture.png)", "https://example.org"] {
+            let rows = try history(text)
+            let start = TranscriptPosition.renderStart(in: rows)
+            XCTAssertEqual(start, 64)
+        }
+    }
+
     func testReverseScrollCancelsPendingJumpDuringLazyReflow() {
         let bottom = CGRect(x: 0, y: -64_141, width: 935, height: 64_778)
         let earlier = CGRect(x: 0, y: -63_072, width: 935, height: 64_791)

@@ -23,7 +23,10 @@ public enum DesktopAction: Equatable, Sendable {
 
     public static func pageRequest(in text: String) -> (url: URL, selector: String?)? {
         let prose = userText(text).components(separatedBy: "\n\n").first ?? ""
-        guard !prose.contains(" · Web "), !prose.hasPrefix("Project file: "), !prose.hasPrefix("Attached file: "),
+        // Only an explicit scheme or a loopback host can yield a page.
+        // Avoid URL and file-path parsing for every word as history scrolls.
+        guard prose.contains(":") || prose.contains("localhost") || prose.contains("127.0.0.1"),
+              !prose.contains(" · Web "), !prose.hasPrefix("Project file: "), !prose.hasPrefix("Attached file: "),
               !prose.hasPrefix("Review #"), !prose.contains("```") else { return nil }
         let punctuation = CharacterSet(charactersIn: ".,!?;()<>\"‘’“”`")
         var page: URL?

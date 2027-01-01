@@ -407,8 +407,9 @@ struct ProjectSidebar: View {
                 }
                 ForEach(shown) { row in
                     let selected = !browsing && current && model.sessionID == row.id
-                    let draft = model.composerDraft(row.id, in: url, connection: item.connectionKey)
-                    let title = row.name == "New conversation" ? draft?.sidebarTitle ?? "New chat" : row.name
+                    let unnamed = row.name == "New conversation"
+                    let draft = model.sidebarDraft(row.id, in: url, connection: item.connectionKey, needsTitle: unnamed)
+                    let title = unnamed ? draft.title ?? "New chat" : row.name
                     let source = SidebarChat(url: url, id: row.id, connection: item.connectionKey)
                     let state = model.status(source)
                     let marked = selecting && selection.ids.contains(row.id)
@@ -425,7 +426,7 @@ struct ProjectSidebar: View {
                         model.messageLocation = nil
                         model.openHistory(url, id: row.id)
                     } label: {
-                        conversation(row, name: title, draft: draft, state: state, selected: highlighted, current: current,
+                        conversation(row, name: title, unsent: draft.unsent, attachmentCount: draft.attachments, state: state, selected: highlighted, current: current,
                                      pinned: item.pinned.contains(row.id), unread: unread)
                     }
                     .id(source)
@@ -590,10 +591,8 @@ struct ProjectSidebar: View {
 
     private var chatIndent: CGFloat { compact ? FlightDeck.Spacing.compact : FlightDeck.Spacing.row }
 
-    private func conversation(_ row: ProjectHistory.Row, name: String, draft: ComposerDraft?,
+    private func conversation(_ row: ProjectHistory.Row, name: String, unsent: Bool, attachmentCount: Int,
                               state: ChatWork?, selected: Bool, current: Bool, pinned: Bool, unread: Bool) -> some View {
-        let attachmentCount = draft?.annotations.count ?? 0
-        let unsent = draft?.unsent == true
         let count = countedServer == currentServer && !selected ? counts[row.id] : nil
         let pending = current ? count ?? model.lastPendingCount(row.id) ?? 0 : 0
         return HStack(alignment: .firstTextBaseline, spacing: FlightDeck.Spacing.compact) {

@@ -15,18 +15,8 @@ struct ConversationView: View {
     var retained = false
     @EnvironmentObject private var model: DesktopModel
 
-    @Environment(\.controlActiveState) private var windowState
-    @State private var following = true
-    // A section jump suspends following even when the target already fits
-    // at the end. Only offer a jump if there is actually more to see.
-    @State private var atBottom = true
-    @State private var reading = false
-    @State private var geometry = TranscriptGeometry()
     @State private var navigation = ReplyNavigation()
     @State private var composerHeight: CGFloat = 0
-    @State private var contentHeight: CGFloat?
-    @AppStorage("desktop.bodySize") private var bodySize = FlightDeck.TypeScale.Conversation.defaultSize
-    private var fonts: FlightDeck.TypeScale.Conversation { .init(size: bodySize) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -183,23 +173,92 @@ struct ConversationView: View {
     }
 
     private var transcript: some View {
+        TranscriptHost(model: model, navigation: navigation, retained: retained)
+    }
+}
+
+// Composer edits should not make AppKit lay out the entire transcript.
+// The parent supplies the viewport. Never ask the history for an intrinsic
+// size, and leave the scroll view mounted across keystrokes and resizes.
+private struct TranscriptHost: NSViewRepresentable {
+    let model: DesktopModel
+    let navigation: ReplyNavigation
+    let retained: Bool
+
+    func makeNSView(context: Context) -> NSHostingView<TranscriptPane> {
+        let view = NSHostingView(rootView: pane(context))
+        view.sizingOptions = []
+        return view
+    }
+
+    func updateNSView(_ view: NSHostingView<TranscriptPane>, context: Context) {
+        let current = view.rootView
+        if current.model !== model || current.navigation !== navigation ||
+            current.retained != retained || current.enabled != context.environment.isEnabled {
+            view.rootView = pane(context)
+        }
+    }
+
+    private func pane(_ context: Context) -> TranscriptPane {
+        TranscriptPane(model: model, navigation: navigation, retained: retained, enabled: context.environment.isEnabled)
+    }
+}
+
+private struct TranscriptPane: View {
+    @ObservedObject var model: DesktopModel
+    let navigation: ReplyNavigation
+    let retained: Bool
+    let enabled: Bool
+
+    @Environment(\.controlActiveState) private var windowState
+    @State private var following = true
+    // A section jump suspends following even when the target already fits
+    // at the end. Only offer a jump if there is actually more to see.
+    @State private var atBottom = true
+    @State private var reading = false
+    @State private var geometry = TranscriptGeometry()
+    @State private var contentHeight: CGFloat?
+    @AppStorage("desktop.bodySize") private var bodySize = FlightDeck.TypeScale.Conversation.defaultSize
+    private var fonts: FlightDeck.TypeScale.Conversation { .init(size: bodySize) }
+
+    var body: some View {
         GeometryReader { viewport in
             messages(viewport: viewport.size)
         }
+        .environmentObject(model)
+        .disclosureGroupStyle(SectionDisclosureStyle())
+        .tint(FlightDeck.accent)
+        .foregroundStyle(FlightDeck.text)
+        .disabled(!enabled)
+        .accessibilityHidden(retained)
     }
 
     private func messages(viewport: CGSize) -> some View {
         ScrollViewReader { reader in
             let rows = model.transcript.rows
-            let recent = TranscriptPosition.recentStart(in: rows, limit: TranscriptPosition.rowLimit)
+            let recent = TranscriptPosition.renderStart(in: rows)
             let hasLazyHistory = recent > 0 || !model.previous.isEmpty
             ScrollView {
                 VStack(alignment: .leading, spacing: FlightDeck.Spacing.transcript) {
-                    if hasLazyHistory {
+                    if !model.previous.isEmpty {
                         LazyVStack(alignment: .leading, spacing: FlightDeck.Spacing.transcript) {
                             PreviousConversation(fonts: fonts)
-                            messages(rows, in: 0..<recent)
                         }
+                    }
+                    if recent > 0 {
+                        // Include spacing in each measured pair. SwiftUI can
+                        // otherwise add another gap when it revises its estimate.
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(0..<((recent + 1) / 2), id: \.self) { pair in
+                                let first = pair * 2
+                                VStack(alignment: .leading, spacing: FlightDeck.Spacing.transcript) {
+                                    messages(rows, in: first..<min(first + 2, recent))
+                                }
+                                .padding(.bottom, FlightDeck.Spacing.transcript)
+                                .id(HistoryAnchor(first: rows[first].id))
+                            }
+                        }
+                        .padding(.bottom, -FlightDeck.Spacing.transcript)
                     }
                     messages(rows, in: recent..<rows.count)
                     if model.generating, let draft = model.transcript.draft, !draft.isEmpty {
@@ -303,6 +362,13 @@ struct ConversationView: View {
                     let span = DesktopTelemetry.begin(.restore)
                     defer { span?.end([.cancelled: Task.isCancelled ? 1 : 0]) }
                     following = false
+                    // A nested message ID is available only after its lazy
+                    // container enters the viewport. Materialize that pair first.
+                    if let index = rows[..<recent].firstIndex(where: { $0.id == target.sequence }) {
+                        reader.scrollTo(HistoryAnchor(first: rows[index - index % 2].id), anchor: .top)
+                        await Task.yield()
+                        guard !Task.isCancelled else { return }
+                    }
                     switch target.target {
                     case .message:
                         reader.scrollTo(target.sequence, anchor: .center)
@@ -853,6 +919,30 @@ enum TranscriptPosition {
     // during the first scroll repeatedly invalidates the document height and
     // moves the reader. Bound the interactive tail by row count and source size.
     static let rowLimit = 96
+
+    // Keep four turns ready around the live edge. A pair gives the lazy
+    // stack a more representative height than alternating short prompts
+    // and tall replies. Keep interactive content and async previews mounted
+    // within the existing byte and row limits so their height and state survive.
+    static func renderStart(in rows: [ConversationRow]) -> Int {
+        let start = recentStart(in: rows, limit: rowLimit)
+        let tail = max(start, (rows.count - 8) / 2 * 2)
+        guard tail > start else { return start }
+        for index in start..<tail {
+            let event = rows[index].first
+            // Keep the pair containing the first possible interactive
+            // block and everything after it. A new diagram near the bottom
+            // should not remount all the prose above it.
+            let boundary = max(start, index - index % 2)
+            guard event.kind == "assistant" || event.kind == "user" else { return boundary }
+            if let text = event.text,
+               text.contains("```") || text.contains("|") || text.contains("[") || text.contains("://") {
+                return boundary
+            }
+        }
+        return tail
+    }
+
     static func recentStart(in rows: [ConversationRow], limit: Int) -> Int {
         // A long request should not displace otherwise affordable replies.
         // Keep both budgets bounded, even for one-sided or interrupted chats.
@@ -883,6 +973,10 @@ enum TranscriptPosition {
         guard let previous, previous.size == frame.size else { return following }
         return following && frame.minY <= previous.minY + 0.5
     }
+}
+
+private struct HistoryAnchor: Hashable {
+    let first: Int64
 }
 
 private enum ScrollTarget: Equatable {

@@ -487,6 +487,78 @@ as stable position.
 The desktop owns the view and replay work. No Rust resource lifetimes,
 telemetry settings or acceptance thresholds changed.
 
+## Scrolling and typing across 64 turns
+
+The earlier 96-row limit split the 128-row workload between individually
+estimated rows and a large, eagerly rendered tail. Alternating short
+prompts and taller responses made the estimate unstable. In a narrow
+window a first attempt to group rows still added one extra 20-point
+gap on reverse scrolling. Each pair now owns its spacing. The pair
+anchor also lets Search and Reading view reach a message before SwiftUI
+has created the nested target.
+
+Keep the latest eight or nine ordinary rows mounted. Within the existing
+row and byte budgets, retain the first pair with a tool or possible
+interactive content and the rows after it. This conservative check can
+also retain prose that contains markup characters. Loading every table
+and diagram lazily caused up to 2,978 points of drift in a 48-turn
+trial. Offscreen tables now reserve the toolbar space while deferring
+its controls. Filtering and VoiceOver keep their controls.
+
+The transcript has its own AppKit hosting view. The containing layout
+supplies the size. Editing the composer no longer requires a layout
+pass through every message. The sidebar observes the empty state of
+named chats and still reads the actual draft for an unnamed chat's
+title.
+
+Use the same debug helpers and environment as the 48-turn run above.
+Set `REXY_SCROLL_TURNS=64` with `REXY_SCROLL_SECTIONS=1` for the
+longer case. The tests keep the original one-point tolerance and
+also jump to a middle reply after restoring the latest reply. The
+typing sample uses 21 consecutive draft updates after scrolling.
+
+| Native fixture | First display | Scroll step p95 by pass | Steps over 16.67 ms of 360 | Worst draft step | Reopen | Resume |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| 64 turns with sections | 199 | 15.67 / 15.42 / 15.61 | 10 | 2.77 | 173 | 229 |
+| 48 turns with sections | 132 | 13.51 / 15.48 / 13.83 | 8 | 2.38 | 157 | 211 |
+| 48 turns with tables and diagrams | 764 | 9.22 / 8.78 / 8.11 | 1 | 7.68 | 693 | 941 |
+
+All three runs held position with zero drift. These debug times are in
+milliseconds. Compared with the earlier 48-turn measurements above,
+the smaller initial layout moved some work to scrolling. The narrow
+sectioned fixture now has eight steps over 16.67 ms, up from one.
+The diagram fixture still takes longer to open than text.
+
+For the full signed app, the local Jaeger runs used the same window,
+offline server, two visits and 120-step reversals described above.
+A temporary driver added two 21-character draft checks after each
+scroll, one immediate and one with 55 ms between updates. It then
+inserted 23 characters through the focused AppKit editor with 45 ms
+between updates, checked both strings after each character and jumped
+to the middle answer. The timed steps include layout and display work
+and exclude the pacing waits. The editor check does not measure a
+physical keyboard or the time to present a frame.
+
+| Signed desktop app | 64 before | 64 after | 48 before | 48 after |
+| --- | ---: | ---: | ---: | ---: |
+| Time to latest reply | 492.9 / 651.6 | 235.9 / 221.8 | 467.1 / 459.9 | 240.0 / 204.3 |
+| Longest main thread delay | 332.3 | 76.4 | 325.6 | 65.6 |
+| Step p95 | 25.5 / 24.2 | 18.9 / 19.2 | 18.5 / 18.4 | 18.5 / 18.6 |
+| Largest position error in points | 1.0 | 0.0 | 0.0 | 0.0 |
+| Steps over 16.67 ms of 240 | 101 | 23 | 50 | 45 |
+| Callback gaps over 33 ms | 19 | 2 | 2 | 2 |
+| Draft steps over 16.67 ms of 84 | 30 | 3 | 17 | 5 |
+| Native editor steps over 16.67 ms of 46 | 13 | 3 | 3 | 1 |
+| Editor p95 | 21.7 / 21.8 | 18.5 / 14.9 | 20.6 / 16.5 | 15.1 / 5.5 |
+
+Before uses `da10c85`. Pairs of times refer to the first and second
+visit. The longest main thread delay fell on both workloads. The
+48-turn full-window step p95 changed little. Both full-window
+workloads still have steps above 16.67 ms and a few long display
+callback gaps. Two passes do not establish a sustained frame rate.
+These changes are confined to the desktop client. No Rust resource
+lifetimes, telemetry defaults or test tolerances changed.
+
 ## Data limits and release decision
 
 The exporter accepts fixed operation names and numeric counts. It adds generated trace and span IDs, timestamps, service name and app version. It excludes user, project and session IDs, message content, file paths, URLs from the workspace, credentials, screenshots and error text. A collector can still see connection metadata and when the app is in use. Choose a destination you trust.

@@ -538,8 +538,7 @@ struct ReplyBlocks: View, Equatable {
         if rendered.runs.contains(where: { $0.link?.scheme == "rexy-file" }) {
             ReplyParagraph(rendered: rendered, project: document.project).textSelection(.enabled)
         } else if rendered.runs.contains(where: { $0.link != nil }) {
-            Text(rendered)
-                .textSelection(.enabled)
+            ReaderLabel(text: Text(rendered))
                 .tint(FlightDeck.inlineCode)
                 .environment(\.openURL, OpenURLAction { url in
                     if library, url.scheme == "rexy-page", let id = UUID(uuidString: url.lastPathComponent) {

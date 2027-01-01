@@ -131,6 +131,9 @@ final class ReviewTests: XCTestCase {
         XCTAssertEqual(DesktopAction.requestedPage(in: "Open localhost:3000 and inspect the hero.")?.absoluteString,
                        "http://localhost:3000")
         XCTAssertEqual(DesktopAction.requestedPage(in: "See https://example.com/hero.")?.path, "/hero")
+        for host in ["localhost", "127.0.0.1", "[::1]"] {
+            XCTAssertEqual(DesktopAction.requestedPage(in: "Open " + host + "/intro")?.path, "/intro")
+        }
         for text in ["http://user:pass@example.com", "file:///tmp/file", "See site.css.",
                      "Project file: site.css\nhttps://example.com", "Hello\n" + DesktopAction.instructions] {
             XCTAssertNil(DesktopAction.requestedPage(in: text))

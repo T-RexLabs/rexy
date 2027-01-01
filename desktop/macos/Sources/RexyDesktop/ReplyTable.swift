@@ -52,6 +52,7 @@ struct ReplyTable<Cell: View>: View {
     var shared: ReplyInspection?
     var complete = true
     @State private var local = ReplyInspection()
+    @Environment(\.readerPreview) private var preview
     @State private var filtering = false
     @FocusState private var focused: Bool
     private var state: ReplyInspection { shared ?? local }
@@ -64,7 +65,11 @@ struct ReplyTable<Cell: View>: View {
         let active = comparisons.first { $0.column == state.metric }
         VStack(alignment: .leading, spacing: 0) {
             if complete {
-                toolbar(visible, options: comparisons, comparing: active != nil)
+                if preview && !filtering {
+                    Color.clear.frame(height: FlightDeck.Control.compact + 8)
+                } else {
+                    toolbar(visible, options: comparisons, comparing: active != nil)
+                }
                 Hairline()
             }
             if count == 0 {

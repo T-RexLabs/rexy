@@ -128,7 +128,7 @@ final class TranscriptScrollTests: XCTestCase {
         try await wait { !model.connecting }
         let client = try XCTUnwrap(model.workspace)
         let session = try XCTUnwrap(model.sessionID)
-        let turns = env["REXY_SCROLL_LONG"] == "1" ? 48 : 16
+        let turns = env["REXY_SCROLL_TURNS"] == "64" ? 64 : (env["REXY_SCROLL_LONG"] == "1" ? 48 : 16)
         for turn in 1...turns {
             try await client.send(Prompt(Self.question(turn)), to: session)
             try await wait { model.transcript.messages.count == turn * 2 && !model.generating }
@@ -151,7 +151,7 @@ final class TranscriptScrollTests: XCTestCase {
         let document = try XCTUnwrap(scroll.documentView)
         XCTAssertGreaterThan(document.frame.height, 6000)
         print("SCROLL viewport=\(clip.bounds.size) height=\(document.frame.height)")
-        // The entire fixture fits the retained window. Scrolling must not
+        // The fixture crosses the lazy history boundary. Scrolling must not
         // change its height or move the requested position as rows load.
         let initialHeight = document.frame.height
         for pass in 1...3 {
@@ -195,8 +195,13 @@ final class TranscriptScrollTests: XCTestCase {
             typing.append((CACurrentMediaTime() - start) * 1000)
         }
         typing.sort()
-        print(String(format: "DRAFT median=%.2f max=%.2f", typing[typing.count / 2], typing.last ?? 0))
+        print(String(format: "DRAFT median=%.2f p95=%.2f max=%.2f over16=%d", typing[typing.count / 2],
+                     typing[Int(Double(typing.count) * 0.95)], typing.last ?? 0, typing.filter { $0 > 16.67 }.count))
+        XCTAssertEqual(model.draft, "Repeat the comparison")
+        let root = try XCTUnwrap(model.root)
+        XCTAssertTrue(model.sidebarDraft(session, in: root, connection: model.connectionKey, needsTitle: false).unsent)
         model.draft = ""
+        XCTAssertFalse(model.sidebarDraft(session, in: root, connection: model.connectionKey, needsTitle: false).unsent)
         let before = model.transcript.messages.map(\.sequence)
         model.startInCurrentProject()
         try await wait { !model.connecting && !model.loadingTranscript && model.sessionID != session }
@@ -229,6 +234,14 @@ final class TranscriptScrollTests: XCTestCase {
         try await checkRestoredTranscript(view, height: initialHeight)
         print(String(format: "RESUME latest=%.2f", (CACurrentMediaTime() - launch) * 1000))
         XCTAssertEqual(resumed.transcript.messages.map(\.sequence), before)
+        // The middle answer is initially offscreen. A lazy pair must
+        // materialize before the nested reply anchor can be resolved.
+        let restored = try XCTUnwrap(Self.transcript(view))
+        resumed.showPassage(before[turns + 1], section: nil)
+        try await wait {
+            let offset = restored.contentView.bounds.minY
+            return offset > initialHeight * 0.4 && offset < initialHeight * 0.65
+        }
         await resumed.workspace?.close()
     }
 

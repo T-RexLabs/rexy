@@ -6,6 +6,7 @@ import SwiftUI
 @Observable
 private final class ComposerInput {
     var text = ""
+    var hasText = false
     var ranking: [KnowledgeIndex.Ranked]?
 }
 
@@ -113,6 +114,8 @@ final class DesktopModel: ObservableObject {
         set {
             guard newValue != input.text else { return }
             input.text = newValue
+            let hasText = !newValue.isEmpty
+            if input.hasText != hasText { input.hasText = hasText }
             rankDraft()
         }
     }
@@ -385,6 +388,17 @@ final class DesktopModel: ObservableObject {
     func draftStatus(_ id: String) -> (text: String, count: Int) {
         guard let root, let value = composerDraft(id, in: root, connection: connectionKey) else { return ("", 0) }
         return (value.text, value.annotations.count)
+    }
+
+    // A named conversation only needs a badge. Avoid rebuilding the
+    // sidebar for every keystroke after the draft becomes nonempty.
+    func sidebarDraft(_ id: String, in url: URL, connection: String, needsTitle: Bool)
+        -> (title: String?, unsent: Bool, attachments: Int) {
+        if !needsTitle, id == sessionID, url == root, connection == connectionKey {
+            return (nil, input.hasText || options.plan || !annotations.isEmpty, annotations.count)
+        }
+        let saved = composerDraft(id, in: url, connection: connection)
+        return (needsTitle ? saved?.sidebarTitle : nil, saved?.unsent == true, saved?.annotations.count ?? 0)
     }
 
     func composerDraft(_ id: String, in url: URL, connection: String) -> ComposerDraft? {
