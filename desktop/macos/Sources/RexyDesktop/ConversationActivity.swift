@@ -9,6 +9,16 @@ extension EventPage {
         return draft != nil || step == "writing_reply" || step == "waiting_for_model"
     }
 
+    // A provider can finish between any two polls. Bound the wait during
+    // generation without polling idle or paused conversations more often.
+    func nextPoll(afterAdmission elapsed: Duration) -> Duration {
+        if paused == true { return .milliseconds(500) }
+        if elapsed < .milliseconds(90) { return .milliseconds(90) }
+        if generatingReply { return .milliseconds(125) }
+        if elapsed < .milliseconds(290) { return .milliseconds(210) }
+        return .milliseconds(500)
+    }
+
     var progress: String? {
         guard !more, paused != true else { return nil }
         if activity?.summarizing == true { return "Summarizing conversation" }

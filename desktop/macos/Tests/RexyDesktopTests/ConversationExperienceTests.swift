@@ -129,21 +129,26 @@ final class ConversationExperienceTests: XCTestCase {
         """)
         XCTAssertEqual(waiting.progress, "Waiting for a response")
         XCTAssertTrue(waiting.generatingReply)
+        XCTAssertEqual(waiting.nextPoll(afterAdmission: .seconds(3)), .milliseconds(125))
         let working = try page("""
         {"events":[],"through":1,"more":false,"activity":{"work":{"step":"tool","name":"workspace.search"}}}
         """)
         XCTAssertEqual(working.progress, "Searching the project")
         XCTAssertFalse(working.generatingReply)
+        XCTAssertEqual(working.nextPoll(afterAdmission: .seconds(3)), .milliseconds(500))
         XCTAssertTrue(try page(#"{"through":2,"more":false,"events":[],"draft":"partial"}"#).generatingReply)
         let paused = try page("""
         {"events":[],"through":1,"more":false,"paused":true,"draft":"partial","conversation":{"waiting":1}}
         """)
         XCTAssertNil(paused.progress)
         XCTAssertFalse(paused.generatingReply)
+        XCTAssertEqual(paused.nextPoll(afterAdmission: .seconds(3)), .milliseconds(500))
         let idle = try page("""
         {"events":[],"through":1,"more":false,"activity":{"records":[]},"conversation":{"waiting":0}}
         """)
         XCTAssertNil(idle.progress)
+        XCTAssertEqual(idle.nextPoll(afterAdmission: .seconds(3)), .milliseconds(500))
+        XCTAssertEqual(idle.nextPoll(afterAdmission: .zero), .milliseconds(90))
     }
 
     @MainActor

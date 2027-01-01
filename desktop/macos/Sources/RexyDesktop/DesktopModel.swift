@@ -1342,11 +1342,9 @@ final class DesktopModel: ObservableObject {
                         }
                     }
                     if !page.more, !Task.isCancelled {
-                        // Wake the existing reader on admission. Give fast replies two
-                        // early polls, then return to the idle interval.
                         let elapsed = self?.lastAdmission?.duration(to: .now) ?? .seconds(1)
-                        let delay = elapsed < .milliseconds(90) ? 90 : elapsed < .milliseconds(290) ? 210 : 500
-                        let wait = Task<Void, Never> { try? await Task.sleep(for: .milliseconds(delay)) }
+                        let delay = page.nextPoll(afterAdmission: elapsed)
+                        let wait = Task<Void, Never> { try? await Task.sleep(for: delay) }
                         self?.pollDelay = wait
                         await withTaskCancellationHandler { await wait.value } onCancel: { wait.cancel() }
                     }

@@ -129,6 +129,15 @@ The repeat trace covered three model attempts, a read and a proposal tool.
 The new root excludes the time to collect diagnostic samples after receipt.
 A missing-file check marked the read as failed and the final reply as successful.
 
+For a live check, ask each provider to read a unique value from a temporary
+file. Verify the answer and check that admission, two model calls, the read
+and answer delivery share one message trace. The idle poll interval left a
+completed OpenAI reply waiting 548 ms. Checking every 125 ms during active
+generation reduced observed delivery to 168 ms. ChatGPT delivery went from
+68 to 47 ms. These are single samples per provider and build. Local IPC and
+main-thread work can add to the interval. Paused and idle chats keep the
+500 ms interval.
+
 ### Search artefacts
 
 Compare `search.artefacts.saved` and `search.artefacts.linked` separately.
