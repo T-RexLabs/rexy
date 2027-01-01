@@ -394,3 +394,46 @@ Unread narrowed that list to one. Reset retained the phrase. Control-N,
 Control-P and the arrow keys moved the selection. The palette shortcut initially
 failed with the field focused. Binding the registered shortcut to the page
 header action opened it from that field.
+
+### Artefacts in Search (proposal)
+
+A user remembers the heading of a saved explanation or the name of a document,
+but cannot remember the conversation. They need to open that item and then
+return to the same results. Today Search can find a conversation by its text.
+Only Library can resolve an item reference to the saved copy.
+
+Add a **Conversations / Artefacts** scope next to the query. Keep Conversations
+as the default. Preserve the phrase and keep each scope's filters and selection
+separate. An exact `rexy-item#` reference can select Artefacts directly.
+Show the item title, kind, a short matching passage, origin and date. Return
+opens the item in Library. Offer **Open source** when the original message is
+available. Back restores Search. Opening an item grants no access to the model.
+Attaching it to a message stays a separate action.
+
+1. **Saved items first.** Reuse the current connection's `LibraryStore` and
+   `LibraryItem.matches`. Load once off the main thread on entering Artefacts.
+   Search notes, imported documents, saved replies, sections, code and diagrams.
+   Match images by their metadata. Defer media loading until preview. Use type,
+   origin and date filters. Resolve project scope by chat reference and folder
+   identity. Two folders can have the same display name. Keep independent and
+   orphaned copies visible in All projects.
+2. **Linked items next.** Share the cancellable discovery work in
+   `LibraryWorkspace.discoverLinked`. Use the same eligible origins as Library.
+   This adds shared document excerpts, image references and Mermaid diagrams.
+   Merge in batches with `LibraryCatalog` so a saved copy wins over a linked
+   result with the same ID. Show partial results if a source is unavailable.
+   Cancel stale work on navigation or connection changes. Refresh on edits,
+   deletion, moves or changes to source visibility. Keep recovery drafts private.
+
+In one isolated native check, reading 18 saved entries took 14 ms. Scanning 27
+chats for linked items took 224 ms and returned zero items. Those are local
+elapsed times, separate from the [Search traces](performance.md#cold-search-opens).
+Running discovery on every open or keystroke would add work even for someone
+looking only for a chat. Start with an in-memory catalogue for the visit.
+Measure cold open, first hit, cancellation and memory use with large documents
+before adding a persistent index.
+
+Verify an edited copy against its original, a deleted source with a surviving
+copy, two projects with the same name and a connection switch during discovery.
+Conversation-only visits must perform zero Library reads for Search. Trace
+durations and counts only. Do not export titles, references or search text.
