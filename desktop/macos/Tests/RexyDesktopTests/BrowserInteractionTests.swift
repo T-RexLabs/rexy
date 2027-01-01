@@ -45,6 +45,26 @@ final class BrowserInteractionTests: XCTestCase {
         XCTAssertEqual(result as? [Int], expected, line: line)
     }
 
+    func testVisitingAnotherNoteDoesNotDiscardGestureRedo() async throws {
+        let browser = try await page()
+        defer { browser.close() }
+        let first = try XCTUnwrap(browser.history.current)
+        browser.nudge(CGSize(width: 0, height: 25))
+        let moved = try XCTUnwrap(browser.history.current)
+        browser.locate("select", value: "p")
+        try await waitFor { browser.history.current?.tag == "p" }
+        let second = try XCTUnwrap(browser.history.current)
+        browser.nudge(CGSize(width: 0, height: 18))
+        browser.undo()
+        XCTAssertTrue(browser.history.canRedo)
+        browser.history.focus(first)
+        XCTAssertEqual(browser.history.current, moved)
+        XCTAssertTrue(browser.history.canRedo)
+        browser.redo()
+        XCTAssertEqual(browser.history.current?.webTargetID, second.webTargetID)
+        XCTAssertEqual(browser.history.placements.count, 2)
+    }
+
     func testStackPreviewMovesOnlyCollidingNeighborsAndCanBeToggled() async throws {
         let browser = try await page()
         defer { browser.close() }

@@ -6,6 +6,14 @@ import SwiftTerm
 struct TerminalPane: View {
     @EnvironmentObject private var model: DesktopModel
     let session: TerminalSession
+    @FocusState private var editingName: Bool
+    @State private var naming = false
+    @State private var name = ""
+
+    private func rename() {
+        session.rename(name)
+        naming = false
+    }
 
     var body: some View {
         #if canImport(SwiftTerm)
@@ -14,23 +22,59 @@ struct TerminalPane: View {
                 TerminalLinePicker(session: session, capture: capture)
             } else {
                 HStack(spacing: 10) {
-                    Text(session.shell).lineLimit(1)
-                        .help("Local shell started in " + session.directory.path)
-                    Spacer(minLength: 0)
-                    Button { model.runCommand(.terminalScreen) } label: {
-                        Label("Attach screen", systemImage: "text.badge.plus")
+                    if naming {
+                        TextField("Terminal name", text: $name)
+                            .textFieldStyle(.roundedBorder)
+                            .focused($editingName)
+                            .onSubmit { rename() }
+                            .onExitCommand { naming = false }
+                            .task {
+                                await Task.yield()
+                                if !Task.isCancelled { editingName = true }
+                            }
+                        Button("Reset") { name = ""; rename() }
+                            .help("Restore " + session.originalTitle)
+                        Button("Cancel") { naming = false }
+                        Button("Save") { rename() }.buttonStyle(.borderedProminent)
+                    } else {
+                        Button {
+                            name = session.title
+                            naming = true
+                        } label: {
+                            Label(session.shell, systemImage: "pencil").lineLimit(1)
+                        }
+                        .accessibilityLabel("Rename terminal")
+                        .help("Rename terminal · Started in " + session.directory.path)
+                        Spacer(minLength: 0)
+                        Button { model.runCommand(.find) } label: { Image(systemName: "magnifyingglass") }
+                            .iconControl("Find in Terminal")
+                            .keyboardShortcut(DesktopCommand.find.info(model).shortcut)
+                            .help("Find in terminal (⌘F)")
+                        Button { model.runCommand(.terminalScreen) } label: {
+                            Label("Attach screen", systemImage: "text.badge.plus")
+                        }
+                        .disabled(!DesktopCommand.terminalScreen.info(model).enabled)
+                        .help("Review the visible terminal text before attaching it to chat")
+                        Button { model.captureTerminal(selection: true) } label: {
+                            Label("Annotate", systemImage: "bubble.left")
+                        }
+                        .disabled(!DesktopCommand.terminalLines.info(model).enabled)
+                        .help("Comment on selected text or freeze the screen to pick lines")
                     }
-                    .help("Review the visible terminal text before attaching it to chat")
-                    Button { model.captureTerminal(selection: true) } label: {
-                        Label("Annotate", systemImage: "bubble.left")
-                    }
-                    .help("Comment on selected text or freeze the screen to pick lines")
                 }
-                .disabled(!DesktopCommand.terminalScreen.info(model).enabled)
+                .onChange(of: naming) {
+                    guard !naming else { return }
+                    if session.finding { model.findRequest = UUID() }
+                    else if let view = session.view { view.window?.makeFirstResponder(view) }
+                }
                 .buttonStyle(ControlStyle())
                 .paneToolbar()
                 .font(FlightDeck.TypeScale.interface).foregroundStyle(FlightDeck.muted)
                 Hairline()
+                if session.finding {
+                    TerminalFindBar(session: session)
+                    Hairline()
+                }
                 if let view = session.view {
                     ShellHost(view: view).id(ObjectIdentifier(view))
                         .padding(8).background(FlightDeck.background)
@@ -64,6 +108,42 @@ struct TerminalPane: View {
 }
 
 #if canImport(SwiftTerm)
+private struct TerminalFindBar: View {
+    @EnvironmentObject private var model: DesktopModel
+    @Bindable var session: TerminalSession
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            TextField("Find in terminal", text: $session.query)
+                .textFieldStyle(.plain)
+                .focused($focused)
+                .onSubmit { session.find(previous: NSEvent.modifierFlags.contains(.shift)) }
+                .onExitCommand { close() }
+            Text(session.matchStatus).fixedSize().foregroundStyle(FlightDeck.muted)
+            Button { session.find(previous: true) } label: { Image(systemName: "chevron.up") }
+                .iconControl("Previous match", size: .compact).disabled(session.query.isEmpty)
+            Button { session.find() } label: { Image(systemName: "chevron.down") }
+                .iconControl("Next match", size: .compact).disabled(session.query.isEmpty)
+            Button { close() } label: { Image(systemName: "xmark") }
+                .iconControl("Close terminal search", size: .compact)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .font(FlightDeck.TypeScale.interface)
+        .onChange(of: model.findRequest) { focused = true }
+        .onChange(of: session.query) { session.find(reset: true) }
+        .task {
+            await Task.yield()
+            if !Task.isCancelled { focused = true }
+        }
+    }
+
+    private func close() {
+        session.closeFind()
+        if let view = session.view { view.window?.makeFirstResponder(view) }
+    }
+}
+
 private struct TerminalLinePicker: View {
     @EnvironmentObject private var model: DesktopModel
     let session: TerminalSession

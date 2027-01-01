@@ -122,7 +122,13 @@ enum DesktopCommand: String, CaseIterable, Identifiable {
             return Info(.project, "Quick Open…", "doc.text.magnifyingglass", "find file search path jump to line",
                         .init("p"), enabled: project && !model.editingWebNote)
         case .openFile: return Info(.project, "Open File…", "doc", "choose", .init("o", modifiers: shift), enabled: project)
-        case .find: return Info(.project, "Find in File", "magnifyingglass", "search text", .init("f"), enabled: model.commandFile != nil)
+        case .find:
+            if let shell = model.tabs.activeTerminal, model.layout != .chat, model.workspacePicker == nil,
+               !model.showingLibrary && !model.showingSearch {
+                return Info(.workspace, "Find in Terminal", "magnifyingglass", "search output scrollback",
+                            .init("f"), enabled: shell.frozen == nil && !model.connecting)
+            }
+            return Info(.project, "Find in File", "magnifyingglass", "search text", .init("f"), enabled: model.commandFile != nil)
         case .revealFile: return Info(.project, "Reveal File in Finder", "folder", "show", enabled: model.commandFile != nil)
         case .changes:
             return Info(.workspace, model.review.pending > 0 ? "Review Changes" : "Show Changes",
@@ -280,7 +286,9 @@ extension DesktopModel {
         case .configuration: chooseProject(offline: false)
         case .files: browseProjectFiles()
         case .openFile: chooseFile()
-        case .find: findRequest = UUID()
+        case .find:
+            if let session = tabs.activeTerminal { session.finding = true }
+            findRequest = UUID()
         case .revealFile:
             if let file = commandFile { NSWorkspace.shared.activateFileViewerSelecting([file]) }
         case .changes: showChanges()

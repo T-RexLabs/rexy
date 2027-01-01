@@ -9,7 +9,19 @@ import SwiftTerm
 @MainActor
 @Observable
 final class TerminalSession {
-    let title: String
+    private(set) var title: String
+    let originalTitle: String
+    var finding = false
+    var query = ""
+    private(set) var matchStatus = ""
+
+    func rename(_ name: String) {
+        let cleaned = name.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).joined(separator: " ")
+        title = cleaned.isEmpty ? originalTitle : String(cleaned.prefix(48))
+        #if canImport(SwiftTerm)
+        view?.setAccessibilityLabel(title)
+        #endif
+    }
     let directory: URL
     private(set) var result: String?
     private(set) var stopped = false
@@ -17,6 +29,7 @@ final class TerminalSession {
     var frozen: TerminalLines?
 
     init(title: String, directory: URL) {
+        originalTitle = title
         self.title = title
         self.directory = directory
     }
@@ -31,10 +44,31 @@ final class TerminalSession {
         set { (view as? ShellView)?.annotateSelection = newValue }
     }
 
+    func find(previous: Bool = false, reset: Bool = false) {
+        guard let view, frozen == nil else { return }
+        if reset { view.clearSearch() }
+        guard !query.isEmpty else { matchStatus = ""; return }
+        let span = DesktopTelemetry.begin(.terminalFind)
+        defer { span?.end() }
+        let found = previous ? view.findPrevious(query) : view.findNext(query)
+        guard found else { matchStatus = "No matches"; return }
+        let count = view.searchMatchSummary(query)
+        matchStatus = count.index > 0 && count.total < 1000 ? "\(count.index) of \(count.total)" : "Match"
+    }
+
+    func closeFind() {
+        guard finding else { return }
+        finding = false
+        query = ""
+        matchStatus = ""
+        view?.clearSearch()
+    }
+
     func start(executable: String = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh") {
         guard !stopped, view == nil || result != nil else { return }
         let span = DesktopTelemetry.begin(.terminalStart)
         defer { span?.end() }
+        closeFind()
         frozen = nil
         result = nil
         let terminal = ShellView(frame: NSRect(x: 0, y: 0, width: 640, height: 400))
@@ -44,6 +78,7 @@ final class TerminalSession {
         terminal.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         terminal.nativeBackgroundColor = NSColor(FlightDeck.background)
         terminal.nativeForegroundColor = NSColor(FlightDeck.text)
+        terminal.session = self
         terminal.processDelegate = self
         terminal.terminalDelegate = io
         view = terminal
@@ -73,12 +108,14 @@ final class TerminalSession {
         onCleanExit = nil
         annotateSelection = nil
         frozen = nil
+        closeFind()
         stopped = true
         view?.terminate()
         view = nil
     }
 
     func finishCapture() {
+        closeFind()
         view?.selectNone()
         if frozen != nil { (view as? ShellView)?.focusOnMount = false }
         frozen = nil
@@ -154,6 +191,7 @@ private final class ShellView: LocalProcessTerminalView {
     }
 
     // A reattached shell must not intercept the user's next message.
+    weak var session: TerminalSession?
     var focusOnMount = true
 
     override func viewDidMoveToWindow() {
@@ -176,7 +214,8 @@ private final class ShellView: LocalProcessTerminalView {
         // The picker restores the composer's caret as it dismisses.
         // Wait until AppKit has installed the terminal in its final window.
         DispatchQueue.main.async { [weak self, weak window] in
-            guard let self, let window, self.window === window, window.attachedSheet == nil else { return }
+            guard let self, let window, self.window === window, window.attachedSheet == nil,
+                  self.session?.finding != true else { return }
             window.makeFirstResponder(self)
         }
     }

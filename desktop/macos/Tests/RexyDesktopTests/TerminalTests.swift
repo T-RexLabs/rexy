@@ -66,6 +66,42 @@ final class TerminalTests: XCTestCase {
         try await waitFor { tabs.items.isEmpty }
     }
 
+    func testNamedTerminalFindsOnlyTheSelectedScrollbackText() async throws {
+        _ = NSApplication.shared
+        let tabs = WorkspaceTabs()
+        defer { tabs.shutDown() }
+        let folder = FileManager.default.temporaryDirectory
+        tabs.newTerminal(in: folder)
+        let shell = try XCTUnwrap(tabs.activeTerminal)
+        shell.start(executable: "/bin/sh")
+        shell.rename("  Build\nlogs ")
+        XCTAssertEqual(tabs.active.title, "Build logs")
+        let view = try XCTUnwrap(shell.view)
+        view.send(txt: "printf 'HIT_%s\\n' 319; echo PRIVATE; printf 'HIT_%s\\n' 319; seq 1 80; echo DONE_QA\r")
+        try await waitFor { shell.snapshot(selection: false)?.contains("80\nDONE_QA") == true }
+        XCTAssertFalse(shell.snapshot(selection: false)?.contains("HIT_319") == true)
+        shell.finding = true
+        shell.query = "HIT_319"
+        shell.find(reset: true)
+        let first = shell.matchStatus
+        shell.find()
+        XCTAssertNotEqual(first, shell.matchStatus)
+        shell.find(previous: true)
+        XCTAssertEqual(shell.matchStatus, first)
+        XCTAssertEqual(shell.snapshot(selection: true), "HIT_319")
+        tabs.newTerminal(in: folder)
+        XCTAssertEqual(tabs.activeTerminal?.query, "")
+        XCTAssertTrue(tabs.savedTabs(root: folder).isEmpty)
+        tabs.close(tabs.active)
+        XCTAssertTrue(tabs.activeTerminal === shell)
+        XCTAssertEqual(shell.query, "HIT_319")
+        shell.closeFind()
+        XCTAssertEqual(shell.query, "")
+        XCTAssertTrue(shell.snapshot(selection: true)?.isEmpty ?? true)
+        shell.rename("")
+        XCTAssertEqual(shell.title, "Terminal")
+    }
+
     func testInteractiveShellStartsInProjectAndRetainsExitOutputUntilRestart() async throws {
         _ = NSApplication.shared
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("shell " + UUID().uuidString)
@@ -185,6 +221,21 @@ final class TerminalTests: XCTestCase {
         capture.selected = [2]
         XCTAssertEqual(capture.label, "Line 3")
         XCTAssertEqual(capture.excerpt, "two")
+    }
+
+    func testNamedTerminalAndPageNotesKeepTheReadableLabels() throws {
+        let header = "http://localhost · Web <h1> in 578 × 627 · x, y, width, height (32, 96, 497, 52) CSS px."
+        let question = "Which route?\n\n" + header + "\nLabel: h1 · Summit Willow\nNote: Check trail name"
+        let value = try XCTUnwrap(Annotation.terminal(tabID: UUID(), title: "Trail build", selection: true,
+                                                       text: "RIDGE_842"))
+        let message = Annotation.message(question, with: [value])
+        let compact = try XCTUnwrap(UserMessage.compactTerminal(message))
+        XCTAssertEqual(UserMessage.summary(compact, offline: false),
+                       "Which route?\n\nHeading · Summit Willow\nCheck trail name\n\nTrail build · Selection · RIDGE_842")
+        XCTAssertTrue(message.contains(header))
+        let moved = question.replacingOccurrences(of: ") CSS px.", with: "). Proposed offset (0, 12) CSS px.")
+        XCTAssertEqual(UserMessage.summary(moved, offline: false),
+                       "Which route?\n\nHeading · Summit Willow · Move heading by (0, 12) CSS px.\nCheck trail name")
     }
 
     func testChatSummaryKeepsQuestionNotesAndShortValues() throws {

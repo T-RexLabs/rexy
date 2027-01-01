@@ -230,7 +230,8 @@ extension DesktopModel {
                          then action: @escaping (Annotation) -> Void) -> Bool {
         guard browser.interacting || (!target.isInViewport && target.webTargetID != nil) else { return false }
         browser.resumeAnnotations(reveal: target.webTargetID) { [weak self] in
-            guard let self, let updated = self.annotations.first(where: { $0.id == pin.id }) else { return }
+            guard let self, self.tabs.active.id == pin.tabID,
+                  let updated = self.annotations.first(where: { $0.id == pin.id }) else { return }
             if let value = updated.selection, !value.isInViewport {
                 self.editor = updated
             } else {
@@ -273,7 +274,7 @@ extension DesktopModel {
         case .browser(let browser) where browser.surfaceID == pin.surfaceID && browser.picking:
             if restoreIfNeeded(pin, on: browser, target: selection, then: { [weak self] in self?.reveal($0) }) { return }
             browser.cancelLookup()
-            browser.history.record(selection)
+            browser.history.focus(selection)
             if selection.webTargetID != nil {
                 browser.remeasureTargets(in: browser.webView.bounds.size)
             }

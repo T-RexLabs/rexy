@@ -22,7 +22,7 @@ extension DesktopModel {
         if review.pending > 0 { items.append(.changes) }
         if !annotations.isEmpty { items.append(.reviewContext) }
         if commandBrowser != nil { items += [.annotate, .address] }
-        if commandFile != nil { items.append(.find) }
+        if DesktopCommand.find.info(self).enabled { items.append(.find) }
         if !hasProject { items += [.openProject, .newProject, .attach] }
         else { items += [.preview, .files, .browser] }
         return items

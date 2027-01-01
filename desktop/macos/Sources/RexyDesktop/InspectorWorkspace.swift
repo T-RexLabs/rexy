@@ -191,7 +191,7 @@ struct InspectorWorkspace: View {
         switch tabs.active.content {
         case .browser(let browser): BrowserPane(tabID: tabs.active.id, browser: browser)
         case .files(let url): FilePane(tabID: tabs.active.id, file: url)
-        case .terminal(let session): TerminalPane(session: session)
+        case .terminal(let session): TerminalPane(session: session).id(ObjectIdentifier(session))
         case .attachments: ChatAttachmentsPane()
         case .app: MacWindowPane(tabID: tabs.active.id, window: tabs.appWindow)
         case .changes: ChangesPane(tabs: tabs)

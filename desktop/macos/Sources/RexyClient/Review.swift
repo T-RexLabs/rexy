@@ -190,6 +190,11 @@ public enum ReviewRequest {
                 target = String(original)
             }
             lines = lines.dropFirst()
+            let summary = caption.hasPrefix("Selected ") ? target : target + " · " + caption
+            if lines.isEmpty { return summary }
+            if lines.first?.hasPrefix("Note: ") == true {
+                return summary + "\n" + lines.joined(separator: "\n").dropFirst("Note: ".count)
+            }
         }
         let prefix = "Replacement text: "
         guard let change = lines.first, change.hasPrefix(prefix),

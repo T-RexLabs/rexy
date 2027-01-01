@@ -177,6 +177,9 @@ See the [portable format and query contract](knowledge-contract.md). Search and 
 | 80 | Change a field and scroll a list with one approval. | Select a text field and a scrollbar. Check the exact replacement and position. Verify the app changes in order and the password field is unavailable. |
 | 81 | Pause a sequence and keep my own edits. | Pause after one step. Resume without repeating it. If I changed the next field, keep my edit and offer a fresh inspection for the remaining work. |
 | 19 | Experiment before editing. | Move two elements, rename a link and explain one change. Keep all but the last adjustment. Leave the source untouched. |
+| 249 | Come back to the same workspace. | Switch chats and projects with a tool expanded, hidden or split. Reopen the chat after a restart. Keep the active tab and layout. Closing a temporary tab returns to the last tool I used, even after reordering. |
+| 250 | Resume a browser preview deliberately. | Reopen a phone preview at its zoom and reading position. A restored address must wait for me to open it. Never replay a form, restore private URL parameters or scroll an unrelated page. |
+| 251 | Move between notes on one page. | Annotate two distant elements. Use the site, then jump back to either note from the page. Keep other tabs’ notes and terminal output out of the list. Preserve moves, undo and redo. |
 | 107 | Use the page between annotations. | Open a menu, type or scroll without ending the preview. Switch back to annotating and keep the same targets, notes and undo history. |
 | 108 | Move a heading without covering the paragraph. | Make room in a stack or row. Switch to a free move for an intentional overlap. See the difference and undo it before sending. |
 | 109 | Trust a move after the page changes. | Return to a scrolled page. Keep notes on their original elements, recover replaced targets and tell Rexy which moves should affect nearby content. |
@@ -257,6 +260,8 @@ See the [portable format and query contract](knowledge-contract.md). Search and 
 | 101 | Navigate as I read. | Start halfway down a long answer. Find my current section and jump to another without scrolling to either end. Distinguish repeated headings and return to the start. |
 | 102 | Keep one answer beside chat. | Open the section I am reading alongside the conversation. Follow up, open a short answer too and return to the guide without losing my place. |
 | 103 | Keep my bearings in a split window. | Narrow the reader, expand it again and find the same section. Return to that passage in chat. Check that the chat controls follow the answer I scroll to. |
+| 252 | Tell my shells apart. | Name two terminals for their tasks, switch chats and return to the same shell. Keep names and shell state out of restored tabs. |
+| 253 | Find earlier terminal output. | Find a past error, move between matches and annotate the selected text. Keep the search local to its terminal. Clear it without sending keystrokes to the shell or changing the draft. |
 | 104 | Run a command beside my chat. | Open Terminal from the workspace or command palette. Start in my project or home folder. Switch tabs and conversations without losing running commands or mixing up shells. |
 | 203 | Finish a shell session naturally. | Type exit or press Control-D in the shell. Check that only its tab closes. Exit with an explicit failure code to inspect the output and restart. Keep frozen output available while annotating. |
 | 105 | Ask about terminal output. | Select text to annotate it or attach the visible screen. Check the exact snapshot and add a comment before sending. Keep the rest of the session private. |

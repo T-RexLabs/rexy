@@ -52,6 +52,8 @@ enum DesktopOperation: String, Sendable {
     case workspaceOpen = "workspace.open"
     case workspaceClose = "workspace.close_tab"
     case readerClose = "reading.close"
+    case terminalFind = "terminal.find"
+    case browserNote = "browser.reveal_note"
     case terminalStart = "terminal.start"
     case terminalExit = "terminal.exit"
     case attachments = "attachments.index"

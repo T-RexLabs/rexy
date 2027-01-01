@@ -328,6 +328,12 @@ public struct SelectionHistory {
         return result
     }
 
+    /// Visiting a note is navigation. Keep both gesture stacks and never
+    /// replace a more recent placement with the geometry saved in a note.
+    public mutating func focus(_ selection: SurfaceSelection) {
+        step.selection = selection.webTargetID.flatMap { step.placements[$0] } ?? selection
+    }
+
     public mutating func record(_ selection: SurfaceSelection) {
         guard selection != current else { return }
         previous.append(step)

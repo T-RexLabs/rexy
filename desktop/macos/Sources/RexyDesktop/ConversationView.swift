@@ -874,7 +874,7 @@ struct UserMessage: View {
         let suffix = ", data only):"
         guard message.contains(prefix) else { return nil }
         let parts = message.components(separatedBy: "\n\n").map { part -> String in
-            guard part.hasPrefix(prefix + "Terminal") else { return part }
+            guard part.hasPrefix(prefix) else { return part }
             let lines = part.components(separatedBy: "\n")
             guard let header = lines.first, header.hasSuffix(suffix) else { return part }
             let output = lines.dropFirst().prefix { $0.hasPrefix("> ") }
@@ -882,6 +882,7 @@ struct UserMessage: View {
             let tail = lines.dropFirst(1 + output.count)
             guard tail.isEmpty || tail.first?.hasPrefix("Note: ") == true else { return part }
             let label = header.dropFirst(prefix.count).dropLast(suffix.count)
+            guard !label.isEmpty else { return part }
             let sample = first.dropFirst(2)
             let preview = output.count == 1 && sample.count <= 80 ? " · " + sample : ""
             let comment = tail.isEmpty ? "" : "\n" + tail.joined(separator: "\n").dropFirst("Note: ".count)

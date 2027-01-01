@@ -337,6 +337,38 @@ struct BrowserPane: View {
         }
     }
 
+    @ViewBuilder private var pageNotes: some View {
+        let notes = model.annotations.enumerated().filter {
+            $0.element.tabID == tabID && $0.element.surfaceID == browser.surfaceID && $0.element.selection != nil
+        }
+        if notes.isEmpty {
+            Button { model.review.showingDraft.toggle() } label: {
+                Label("\(model.annotations.count)", systemImage: "bubble.left")
+            }.buttonStyle(.plain).help("Review annotations")
+        } else {
+            Menu {
+                Section("On this page") {
+                    ForEach(notes, id: \.element.id) { index, note in
+                        Button {
+                            DesktopTelemetry.interaction(.browserNote)
+                            model.reveal(note)
+                        } label: {
+                            let text = note.note.isEmpty ? model.attachmentTitle(note) : note.note
+                            Text(verbatim: "\(index + 1). " + String(text.prefix(72)).replacingOccurrences(of: "\n", with: " "))
+                        }
+                    }
+                }
+                Divider()
+                Button("Review all attachments") { model.review.showingDraft = true }
+            } label: {
+                Label("\(notes.count)", systemImage: "bubble.left")
+            }
+            .fixedSize()
+            .accessibilityLabel("Notes on this page")
+            .help("Jump to a page note or review all attachments")
+        }
+    }
+
     private var footer: some View {
         HStack {
             Menu {
@@ -390,7 +422,7 @@ struct BrowserPane: View {
                     .disabled(browser.zoom == 100)
                 Hairline()
                 Picker("Zoom", selection: $browser.zoom) {
-                    ForEach([75, 90, 100, 110, 125, 150], id: \.self) { Text("\($0)%").tag($0) }
+                    ForEach(BrowserPosition.zoomLevels, id: \.self) { Text("\($0)%").tag($0) }
                 }
             } label: {
                 Text("\(browser.zoom)%")
@@ -398,19 +430,8 @@ struct BrowserPane: View {
             .fixedSize()
             .help("Page zoom")
             .accessibilityLabel("Page zoom, \(browser.zoom) percent")
-            Button {
-                model.review.showingDraft.toggle()
-            } label: {
-                let count = model.annotations.count
-                if model.layout == .workspace && count > 0 {
-                    Label(count == 1 ? "Review 1 note" : "Review \(count) notes", systemImage: "bubble.left")
-                        .foregroundStyle(FlightDeck.accent).fixedSize()
-                } else {
-                    Label("\(count)", systemImage: "bubble.left")
-                }
-            }
-            .buttonStyle(.plain).help("Review annotations")
-            .disabled(browser.noteEditor != nil || model.annotations.isEmpty)
+            pageNotes
+                .disabled(browser.noteEditor != nil || browser.reselection != nil || model.annotations.isEmpty)
         }
         .menuStyle(.borderlessButton).tint(FlightDeck.muted)
         .menuIndicator(.visible)
