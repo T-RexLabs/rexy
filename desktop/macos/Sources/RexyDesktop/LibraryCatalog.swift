@@ -25,11 +25,14 @@ struct LibraryFilters: Equatable {
     var tags = Set<String>()
     var under: UUID?
     var status: String?
-    var savedOnly = false
+    var ownership: LibraryOwnership?
+    var source: LibrarySource?
+    var availability: LibraryAvailability?
+    var created = LibraryPeriod.any
+    var modified = LibraryPeriod.any
     var sort = LibrarySort.recent
-    var notesOnly = false
 
-    func results(_ items: [LibraryItem], scope: LibraryScope?, adding: Bool) throws -> [LibraryItem] {
+    func results(_ items: [LibraryItem], scope: LibraryScope?, adding: Bool, chats: Set<String> = [], now: Date = Date()) throws -> [LibraryItem] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let candidates: [LibraryItem]
         if let scope, !adding {
@@ -45,16 +48,26 @@ struct LibraryFilters: Equatable {
                 return item.matches(term)
             }
         }
+        let createdRange = created.interval(now)
+        let modifiedRange = modified.interval(now)
         let rows = candidates.filter { item in
-            (!notesOnly || item.isNote) && (!savedOnly || item.saved != nil)
-                && (project == nil || project == item.project) && (kind == nil || kind == item.kind)
+            guard project == nil || project == item.projectKey, kind == nil || kind == item.kind,
+                  ownership == nil || ownership == item.ownership,
+                  source == nil || source == item.sourceKind,
+                  availability == nil || availability == item.availability(chats),
+                  createdRange.contains(item.createdAt), modifiedRange.contains(item.updatedAt) else { return false }
+            if scope == nil || adding {
+                if let status, item.page?.status.lowercased() != status.lowercased() { return false }
+                if !tags.isEmpty && !tags.isSubset(of: Set(item.page?.tags.map { $0.lowercased() } ?? [])) { return false }
+            }
+            return true
         }
         if scope != nil, !adding, sort == .title || sort == .recent { return rows }
         switch sort {
         case .size: return rows.sorted { $0.text.utf8.count > $1.text.utf8.count }
-        case .created: return rows.sorted { ($0.saved ?? .distantPast) > ($1.saved ?? .distantPast) }
+        case .created: return rows.sorted { ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) }
         case .recent: return rows.sorted {
-            ($0.modified ?? $0.saved ?? .distantPast) > ($1.modified ?? $1.saved ?? .distantPast)
+            ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast)
         }
         case .title: return rows.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         }
@@ -88,15 +101,17 @@ final class LibraryCatalog {
     let saved: [LibraryItem]
     let groups: [KnowledgeCollection]
     let items: [LibraryItem]
-    let projects: [String]
+    let chats: Set<String>
+    lazy var projects = LibraryProject.choices(items)
+    lazy var projectLabels = Dictionary(uniqueKeysWithValues: projects.map { ($0.id, $0.label) })
     private var scopes = [UUID: LibraryScope]()
     private var last: (filters: LibraryFilters, base: UUID?, adding: Bool, result: LibraryResults)?
 
-    init(saved: [LibraryItem] = [], linked: [LibraryItem] = [], groups: [KnowledgeCollection] = []) {
+    init(saved: [LibraryItem] = [], linked: [LibraryItem] = [], groups: [KnowledgeCollection] = [], chats: Set<String> = []) {
         self.saved = saved
         self.groups = groups
         items = Self.merged(saved: saved, linked: linked)
-        projects = Set(items.map(\.project)).sorted()
+        self.chats = chats
     }
 
     nonisolated static func merged(saved: [LibraryItem], linked: [LibraryItem]) -> [LibraryItem] {
@@ -119,7 +134,7 @@ final class LibraryCatalog {
         if let last, last.filters == filters, last.base == id, last.adding == location.adding { return last.result }
         let scope = scope(id)
         guard id == nil || scope != nil else { return LibraryResults([], scope: nil, invalid: true) }
-        let rows = try? filters.results(items, scope: scope, adding: location.adding)
+        let rows = try? filters.results(items, scope: scope, adding: location.adding, chats: chats)
         let result = LibraryResults(rows ?? [], scope: location.adding ? nil : scope, invalid: rows == nil)
         last = (filters, id, location.adding, result)
         return result

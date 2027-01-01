@@ -133,6 +133,16 @@ extension LibraryStore {
                     throw ClientError("Select saved copies or refresh Library.")
                 }
             } else {
+                if change.action == .delete, FileManager.default.fileExists(atPath: draftURL(item).path) {
+                    throw ClientError("“\(item.name)” has unsaved changes. Review them in Source health before deleting.")
+                }
+                if change.action == .delete, let asset = item.page?.asset {
+                    let info = try? assets.appendingPathComponent(asset)
+                        .resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                    guard info?.isRegularFile == true, info?.isSymbolicLink == false else {
+                        throw ClientError("Check the missing or invalid image for “\(item.name)” before deleting.")
+                    }
+                }
                 guard let current = entry(item.digest), current.saved == item.saved, current.page == item.page else {
                     throw ClientError("“\(item.name)” changed. Refresh Library before trying again.")
                 }
@@ -155,6 +165,10 @@ extension LibraryStore {
                 if entry(item.digest)?.page == item.page {
                     for index in groups.indices where groups[index].contains(item) {
                         result.groups[index].set(item, included: true)
+                        if let order = groups[index].pageOrder {
+                            let retained = Set(result.groups[index].pageOrder ?? []).union([item.page?.id].compactMap { $0 })
+                            result.groups[index].pageOrder = order.filter(retained.contains)
+                        }
                     }
                 }
             }

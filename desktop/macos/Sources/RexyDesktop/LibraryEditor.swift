@@ -61,6 +61,8 @@ struct LibraryEditor: View {
     @State private var selectionAvailable = false
     @State private var previewOffset: Int?
     @State private var pending: Task<Void, Never>?
+    @State private var checkpoint: Task<Void, Never>?
+    @State private var checkpointed = false
     @FocusState private var naming: Bool
 
     private var dirty: Bool { draft.changed(from: item) }
@@ -78,6 +80,10 @@ struct LibraryEditor: View {
         .onAppear { restoreDraft() }
         .onDisappear {
             pending?.cancel()
+            checkpoint?.cancel()
+            if dirty && (checkpointed || recovering) {
+                try? store.checkpoint(item, draft: draft, interrupted: !recovering)
+            }
             model.libraryEditing = false
         }
     }
@@ -186,7 +192,7 @@ struct LibraryEditor: View {
                     HStack {
                         if !unreadableDraft {
                             Button("Compare latest", action: compare)
-                            Button("Keep draft") {
+                            Button("Keep changes on this Mac") {
                                 if keepDraft() { finish() }
                             }
                         }
@@ -216,36 +222,49 @@ struct LibraryEditor: View {
     private func restoreDraft() {
         do {
             guard let record = try store.recovery(item) else { return }
+            if record.canResume(item) {
+                checkpointed = true
+                draft = record.draft
+                editorID = UUID()
+                reading = false
+                if !dirty { _ = clearDraft() }
+                return
+            }
             item = record.original
             draft = record.draft
             editorID = UUID()
             reading = false
             recovering = true
             model.libraryEditing = true
-            failure = "Recovered an unsaved draft. Compare it with the current file."
+            failure = "Recovered unsaved changes. Compare them with the current file."
         } catch {
             unreadableDraft = true
-            failure = "Cannot read the local draft. Check Source health before editing."
+            failure = "Cannot read the recovery file. Check Source health before editing."
         }
     }
 
     private func keepDraft() -> Bool {
         pending?.cancel()
+        checkpoint?.cancel()
+        checkpoint = nil
         do {
             try store.checkpoint(item, draft: draft)
             recovering = true
             return true
         } catch {
-            failure = "Could not keep this draft. " + error.localizedDescription
+            failure = "Could not keep these changes. " + error.localizedDescription
             return false
         }
     }
 
     private func clearDraft() -> Bool {
         pending?.cancel()
-        guard recovering else { return true }
+        guard recovering || checkpointed else { return true }
+        checkpoint?.cancel()
+        checkpoint = nil
         do {
             try store.clearRecovery(item)
+            checkpointed = false
             recovering = false
             return true
         } catch {
@@ -263,7 +282,7 @@ struct LibraryEditor: View {
     private func compare() {
         pending?.cancel()
         guard let latest = store.entry(item.digest) else {
-            failure = "The file is missing or unreadable. Keep your draft and check Source health."
+            failure = "The file is missing or unreadable. Keep your edits and check Source health."
             return
         }
         do {
@@ -308,13 +327,35 @@ struct LibraryEditor: View {
         if save() { follow(target) }
     }
 
+    // Bound disk writes during continuous typing. Cancellation and the store lock
+    // ensure an older checkpoint cannot reappear after saving or undoing an edit.
+    private func protectEdits() {
+        guard !unreadableDraft, checkpoint == nil else { return }
+        checkpointed = true
+        checkpoint = Task {
+            while !Task.isCancelled {
+                let snapshot = draft
+                let write = Task.detached(priority: .utility) { [store, item] in
+                    try store.checkpoint(item, draft: snapshot, interrupted: true)
+                }
+                // A failed checkpoint must not suppress the normal save and its error handling.
+                _ = await withTaskCancellationHandler { await write.result } onCancel: { write.cancel() }
+                do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+                if snapshot == draft { break }
+            }
+            if !Task.isCancelled { checkpoint = nil }
+        }
+    }
+
     private func schedule() {
         pending?.cancel()
         model.libraryEditing = dirty || recovering
         guard dirty || recovering else {
-            failure = unreadableDraft ? "Cannot read the local draft. Check Source health before editing." : nil
+            if checkpointed && !clearDraft() { return }
+            failure = unreadableDraft ? "Cannot read the recovery file. Check Source health before editing." : nil
             return
         }
+        if !recovering { protectEdits() }
         pending = Task {
             try? await Task.sleep(for: .milliseconds(350))
             guard !Task.isCancelled else { return }
@@ -325,14 +366,19 @@ struct LibraryEditor: View {
 
     private func save() -> Bool {
         if unreadableDraft && dirty {
-            failure = "Cannot replace an unreadable draft. Save your changes as a copy."
+            failure = "Cannot replace an unreadable recovery file. Save your changes as a copy."
             return false
         }
         if recovering, store.entry(item.digest)?.page?.revision != item.page?.revision {
             compare()
             return false
         }
-        guard dirty else { return clearDraft() }
+        guard dirty else {
+            guard clearDraft() else { return false }
+            failure = nil
+            model.libraryEditing = false
+            return true
+        }
         let span = DesktopTelemetry.begin(.pageSave)
         defer { span?.end([.cancelled: failure == nil ? 0 : 1]) }
         do {

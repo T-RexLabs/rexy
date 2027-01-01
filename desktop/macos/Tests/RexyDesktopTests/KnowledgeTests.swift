@@ -454,7 +454,7 @@ extension KnowledgeTests {
         browser.filters.project = "No project"
         XCTAssertEqual(LibraryCatalog(saved: reopened, groups: [group]).results(browser).rows.map(\.text), ["Tamarind route 42"])
         browser.open(.bases, base: group.id)
-        browser.filters.notesOnly = true
+        browser.filters.ownership = .authored
         XCTAssertEqual(LibraryCatalog(saved: reopened, groups: [group]).results(browser).rows.map(\.name), ["Trails"])
         let scoped = try KnowledgeIndex(store: store, enabled: [group.id], selection: [prior.digest])
         XCTAssertEqual(scoped.matches("Tamarind route", budget: 4096).map(\.excerpt), ["Tamarind route 42"])

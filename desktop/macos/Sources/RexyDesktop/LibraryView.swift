@@ -31,7 +31,7 @@ struct SaveLibraryItem: View {
         let passage = sections[section]
         return LibraryItem(origin: item.origin, sequence: item.sequence, part: section, kind: .section,
                            project: item.project, conversation: item.conversation,
-                           name: String(passage.name.prefix(100)), text: passage.text)
+                           name: String(passage.name.prefix(100)), text: passage.text, projectID: item.projectID, projectHint: item.projectHint)
     }
     @State private var error: String?
     @FocusState private var focused: Bool
@@ -142,7 +142,7 @@ struct LibraryView: View {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let matches = items.filter { item in
             (!savedOnly || item.saved != nil) && (kind == nil || kind == item.kind)
-                && (project == nil || project == item.project) && item.matches(term)
+                && (project == nil || project == item.projectKey) && item.matches(term)
         }
         guard alphabetical else { return matches }
         return matches.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -220,7 +220,9 @@ struct LibraryView: View {
             }.labelsHidden().frame(width: 134)
             Picker("Project", selection: $project) {
                 Text("All projects").tag(String?.none)
-                ForEach(Set(items.map(\.project)).sorted(), id: \.self) { value in Text(value).tag(Optional(value)) }
+                ForEach(LibraryProject.choices(items)) { value in
+                    Text(verbatim: value.label).tag(Optional(value.id))
+                }
             }.labelsHidden().frame(maxWidth: 196)
             if kind != nil || project != nil || savedOnly {
                 Button("Reset") { kind = nil; project = nil; savedOnly = false }.buttonStyle(ControlStyle())
@@ -339,7 +341,8 @@ struct LibraryView: View {
         do {
             let store = try model.libraryStore()
             let entries = try await Task.detached { try store.entries() }.value
-            saved = entries.items
+            let records = Dictionary(sources.map { ($0.chat.reference, $0) }, uniquingKeysWith: { first, _ in first })
+            saved = entries.items.map { $0.resolvingProject(in: records) }
             incomplete = entries.incomplete
         } catch { self.error = error.localizedDescription }
         for source in sources {

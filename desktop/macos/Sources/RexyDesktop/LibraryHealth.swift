@@ -5,8 +5,8 @@ import UniformTypeIdentifiers
 
 struct SourceIssue: Identifiable, Sendable {
     enum Kind: String, Sendable {
-        case draft = "Unsaved draft"
-        case damagedDraft = "Unreadable draft"
+        case draft = "Unsaved changes"
+        case damagedDraft = "Unreadable recovery file"
         case page = "Missing page"
         case image = "Missing image"
         case invalid = "Unreadable page"
@@ -92,7 +92,7 @@ extension LibraryStore {
                 defer {
                     if damaged {
                         report.issues.append(SourceIssue(kind: .damagedDraft, item: item,
-                            detail: "Check the local draft for \(page.filename) before editing.", file: draftURL(item)))
+                            detail: "Check the recovery file for \(page.filename) before editing.", file: draftURL(item)))
                     }
                 }
                 do {
@@ -104,7 +104,7 @@ extension LibraryStore {
                 } catch {
                     if let draft = pending {
                         report.issues.append(SourceIssue(kind: .draft, item: draft.original,
-                            detail: "The original file is unavailable. You can still save your draft as a copy."))
+                            detail: "The original file is unavailable. You can still save your changes as a copy."))
                     }
                     let missing = Self.absent(url)
                     report.issues.append(SourceIssue(kind: missing ? .page : .invalid, item: item,

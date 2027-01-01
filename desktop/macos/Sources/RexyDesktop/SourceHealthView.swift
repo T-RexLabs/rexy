@@ -71,7 +71,7 @@ struct SourceHealthView: View {
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 16) {
                 switch issue.kind {
-                case .draft: Button("Recover draft") { open(issue) }
+                case .draft: Button("Review changes") { open(issue) }
                 case .cycle, .parent:
                     if issue.item?.kind != .image { Button("Edit properties") { open(issue) } }
                 case .link: Button("Edit link") { open(issue) }

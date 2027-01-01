@@ -8,6 +8,7 @@ struct LibraryHistory: Sendable {
         let url: URL
         let name: String
         let history: ProjectHistory
+        var standalone = false
     }
 
     let folders: [Folder]
@@ -18,7 +19,7 @@ struct LibraryHistory: Sendable {
             let history = folder.history
             for row in history.visible(search: "", archive: false) where !history.isIncoming(row.id) {
                 let chat = SidebarChat(url: folder.url, id: row.id, connection: history.connectionKey)
-                result.append(LibraryOrigin(chat: chat, project: folder.name, title: row.name, activity: row.activity))
+                result.append(LibraryOrigin(chat: chat, project: folder.name, title: row.name, activity: row.activity, standalone: folder.standalone))
             }
         }
         return result.sorted { ($0.activity ?? .distantPast) > ($1.activity ?? .distantPast) }
@@ -46,7 +47,7 @@ extension DesktopModel {
         let folders: [LibraryHistory.Folder] = sortedProjects.compactMap { url in
             guard let history = projects[url.path], history.connectionKey == connectionKey,
                   history.localOnly != true else { return nil }
-            return .init(url: url, name: isChats(url) ? "No project" : projectLabel(url), history: history)
+            return .init(url: url, name: isChats(url) ? "No project" : projectLabel(url), history: history, standalone: isChats(url))
         }
         return LibraryHistory(folders: folders)
     }
@@ -94,7 +95,7 @@ extension DesktopModel {
         guard let chat = activeChat, let text = transcript.messages.first(where: {
             $0.sequence == sequence && $0.kind == "assistant"
         })?.text else { return }
-        let origin = LibraryOrigin(chat: chat, project: projectName, title: title)
+        let origin = LibraryOrigin(chat: chat, project: projectName, title: title, standalone: !hasProject)
         if kind == .section {
             let sections = LibraryPassages(text).sections
             guard sections.indices.contains(part) else { return }

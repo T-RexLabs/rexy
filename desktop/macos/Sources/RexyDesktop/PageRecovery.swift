@@ -1,10 +1,16 @@
 import Foundation
 import RexyClient
 
-/// Only failed saves need a checkpoint. Store it with the private binding, outside portable Pages.
+/// Keep recovery data with the private binding, outside portable pages and chat retrieval.
 struct PageRecovery: Codable, Sendable {
     let original: LibraryItem
     let draft: PageDraft
+    var interrupted: Bool?
+
+    func canResume(_ current: LibraryItem) -> Bool {
+        interrupted == true && original.id == current.id
+            && original.page == current.page && original.saved == current.saved
+    }
 }
 
 extension LibraryStore {
@@ -20,11 +26,12 @@ extension LibraryStore {
         }
     }
 
-    func checkpoint(_ item: LibraryItem, draft: PageDraft) throws {
+    func checkpoint(_ item: LibraryItem, draft: PageDraft, interrupted: Bool = false) throws {
         try Self.lock.withLock {
             try verifyDraftOwner(item)
-            let data = try JSONEncoder().encode(PageRecovery(original: item, draft: draft))
-            guard data.count <= 16 << 20 else { throw ClientError("The draft is too large to keep locally.") }
+            try Task.checkCancellation()
+            let data = try JSONEncoder().encode(PageRecovery(original: item, draft: draft, interrupted: interrupted))
+            guard data.count <= 16 << 20 else { throw ClientError("The recovery file is too large to keep locally.") }
             try data.write(to: draftURL(item), options: .atomic)
         }
     }
@@ -38,7 +45,7 @@ extension LibraryStore {
             let record = try JSONDecoder().decode(PageRecovery.self, from: data)
             guard record.original.id == item.id, record.original.saved == item.saved,
                   record.original.page?.id == item.page?.id, record.draft.page.id == item.page?.id else {
-                throw ClientError("The draft belongs to another page.")
+                throw ClientError("The recovery file belongs to another page.")
             }
             return record
         }

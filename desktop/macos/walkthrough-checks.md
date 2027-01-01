@@ -193,7 +193,7 @@ Use disposable folders, synthetic content and a local page with a stylesheet, a 
 | 178 | Append to an explicitly chosen shared page. Check its tags and links, code fences, duplicate protection and unsent drafts. Change the target externally with the picker open and verify the write stops. |
 | 179 | Use matching text in two pages. Send only one excerpt. From the answer open the matching passage, go back, restart and repeat. Move the passage, then remove the page. Verify the warning and original excerpt each time, including an older message without a locator. |
 | 180 | Edit the same Markdown page externally and in Rexy. Change different lines and overlapping properties. Compare, edit the result and save. Change the disk revision during review and verify the second edit survives. |
-| 181 | Keep a failed draft, restart, recover from Source health, then save or discard. Check draft contents do not enter retrieval or backups. Verify that a deleted page does not leave a draft. |
+| 181 | Keep unsaved changes on this Mac, restart and use Source health to review them. Verify that deletion is blocked and retrieval and backups exclude the changes. Save or discard them and retry deletion. |
 | 182 | Check a base with a missing page, invalid YAML, missing image, broken relative link and parent cycle. Compare the report with a healthy base. Check that the source names and actions agree with the files. |
 | 183 | Open a broken link in Edit and a missing parent in Properties. Restore the original file from backup. Try a mismatched file and an occupied target first. Recheck after a manual repair and verify the original selection and filter. |
 | 184 | In a fresh chat with each live provider, ask for a total across two tables named in two reference files without naming Code Mode. Check for one program, four recorded file reads and a correct total. Inspect the model follow-up for intermediate filenames or raw rows. Also test a multi-page target, a simple lookup and a refused read. |
@@ -216,6 +216,16 @@ Use disposable folders, synthetic content and a local page with a stylesheet, a 
 | 156 | Start with the existing JSON store. Simulate an interrupted conversion, duplicate IDs and a changed source. Ensure retries are safe, shared pages remain shared, and rollback leaves the original store intact. |
 
 For the native scroll check, run `REXY_LIBRARY_BENCHMARK=1 swift test --package-path desktop/macos --filter LibraryScrollTests` from the repository root. Add `REXY_LIBRARY_GRID=1` for cards or `REXY_LIBRARY_LARGE=1` for 1,000 notes. Compare the first and second passes on the same host. Timings cover scroll, layout and display work. Use Instruments on the signed app to check presentation delays separately.
+
+### Library ownership and storage
+
+| ID | Check |
+| --- | --- |
+| 227 | Save a linked item and remove the saved copy. Reopen the link. Save again, remove the conversation and check the independent copy. |
+| 228 | Give two different folders the same display name. Combine project, dates and source filters with tags and status. Clear the filters inside a base and outside it. Check the attachment picker as well. |
+| 229 | Share a page between two bases. Compare the total with the sizes of the Markdown, private records and binary assets on disk. Check a missing asset, a source chat outside history and a long list. |
+| 230 | Review old independent copies. Change the period, clear selection, cancel deletion and check the files. Try an external edit or a new membership after preview. Delete only a disposable copy and reopen. |
+| 231 | Interrupt editing and recover the text. Compare a conflicting revision. Attempt bulk deletion while unsaved changes exist. Verify the check happens before any file or membership changes. |
 
 ## Record the result
 

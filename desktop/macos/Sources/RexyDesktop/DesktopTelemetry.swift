@@ -18,6 +18,7 @@ enum DesktopOperation: String, Sendable {
     case replay = "chat.replay"
     case render = "reply.prepare"
     case library = "library.load"
+    case libraryStorage = "library.storage"
     case reading = "reading.open"
     case geometry = "reading.geometry"
     case firstLayout = "reading.first_layout"

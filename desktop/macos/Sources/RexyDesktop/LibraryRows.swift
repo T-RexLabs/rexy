@@ -5,6 +5,7 @@ struct LibraryRows: NSViewRepresentable {
     let scope: LibraryScope?
     let grid: Bool
     let origins: [String: SidebarChat]
+    var projectLabels = [String: String]()
     let staged: Set<String>
     let stamp: UUID
     let open: (LibraryItem) -> Void
@@ -31,7 +32,10 @@ struct LibraryRows: NSViewRepresentable {
             let count = tree.subpages(page.id).count
             if count > 0 { return count == 1 ? "1 subpage" : "\(count) subpages" }
         }
-        return item.isNote ? "Library note" : item.project + (item.saved == nil ? " · Linked" : " · Saved")
+        if item.isNote { return "Authored in Library" }
+        if item.sourceKind == .imported { return "Imported · Saved copy" }
+        let source = origins[item.origin] == nil ? " · Chat unavailable" : ""
+        return (projectLabels[item.projectKey] ?? item.project) + " · " + item.ownership.rawValue + source
     }
 }
 
@@ -96,7 +100,7 @@ final class LibraryCell: NSView {
         subtitleLabel.stringValue = subtitle
         symbol.image = NSImage(systemSymbolName: staged ? "checkmark.circle.fill" : item.kind.symbol, accessibilityDescription: nil)
         var info = [String]()
-        if !grid, let date = item.modified ?? item.saved { info.append(date.formatted(date: .abbreviated, time: .omitted)) }
+        if !grid, let date = item.updatedAt { info.append(date.formatted(date: .abbreviated, time: .omitted)) }
         if group != nil && !grid { info.append(item.kind == .image ? "Attach only" : item.text.isEmpty ? "Empty" : "Ready") }
         details.alignment = .right
         details.stringValue = info.joined(separator: "    ")

@@ -31,6 +31,10 @@ struct LibraryItem: Identifiable, Codable, Sendable {
     var saved: Date?
     var modified: Date?
     var page: PageProperties?
+    // Private binding only. The portable Markdown never contains the project path.
+    var projectID: String?
+    var projectHint: String?
+    var linkedAt: Date?
     var isNote: Bool { origin.hasPrefix("local-note/") }
 
     static func note(_ name: String, text: String = "") -> Self {
@@ -94,14 +98,31 @@ struct LibraryOrigin: Sendable {
     let project: String
     let title: String
     var activity: Date?
+    var standalone = false
+
+    var projectID: String {
+        if standalone { return LibraryProject.none }
+        let bytes = SHA256.hash(data: Data(chat.url.standardizedFileURL.path.utf8))
+        return Data(bytes).base64EncodedString()
+    }
 
     func item(_ sequence: Int64, _ kind: LibraryItem.Kind, _ name: String,
               _ text: String, part: Int = 0) -> LibraryItem {
         LibraryItem(origin: chat.reference, sequence: sequence, part: part, kind: kind, project: project,
-                    conversation: title, name: String(name.prefix(100)), text: text)
+                    conversation: title, name: String(name.prefix(100)), text: text, projectID: projectID,
+                    projectHint: standalone ? nil : chat.url.deletingLastPathComponent().lastPathComponent)
     }
 
     func linked(_ event: Event, previous: [EarlierChat]) -> [LibraryItem] {
+        let date = event.atMs.map { Date(timeIntervalSince1970: Double($0) / 1000) }
+        return extract(event, previous: previous).map { source in
+            var item = source
+            item.linkedAt = date
+            return item
+        }
+    }
+
+    private func extract(_ event: Event, previous: [EarlierChat]) -> [LibraryItem] {
         guard let raw = event.text else { return [] }
         if event.kind == "assistant" {
             guard raw.contains("```"), raw.localizedCaseInsensitiveContains("mermaid") else { return [] }

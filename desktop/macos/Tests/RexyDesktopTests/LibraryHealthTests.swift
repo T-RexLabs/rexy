@@ -65,6 +65,9 @@ final class LibraryHealthTests: XCTestCase {
         try reopened.clearRecovery(saved)
         XCTAssertNil(try reopened.recovery(saved))
         try reopened.checkpoint(saved, draft: draft)
+        XCTAssertThrowsError(try reopened.delete(saved))
+        XCTAssertEqual(try reopened.recovery(saved)?.draft, draft)
+        try reopened.clearRecovery(saved)
         try reopened.delete(saved)
         XCTAssertFalse(FileManager.default.fileExists(atPath: reopened.draftURL(saved).path))
     }

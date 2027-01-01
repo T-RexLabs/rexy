@@ -20,6 +20,14 @@ See [Architecture](89fe029e-6307-43cb-b448-494adbc30ea9.md).
 
 Page IDs are independent of chat IDs. Parent is optional and applies wherever both pages are present. A shared item has one body and one parent. A base only shows its own members. A link never adds a member. Validate identity, missing targets and cycles before traversal. Preserve unknown metadata. Use a fresh private base identity on restore so old permissions cannot apply. Keep origin locators, session settings, membership pins, credentials and derived indexes outside portable files. Retain the old store during migration. Verify content, asset bytes and membership before publishing the replacement.
 
+### Local Library management
+
+The private binding can record a project key derived from the standardized folder path, a short label to distinguish same-name projects and a linked message timestamp. These values grant no access. If an older copy has no key, use its visible source chat to identify the project. Keep an unresolved project separate from named projects. Chat availability means that the source is listed in the active connection's visible history. It does not guarantee that the server can reopen the event.
+
+Storage reports sum logical file lengths in the active Library directory. Each page includes its private binding, Markdown, optional image and any recovery record. Remaining regular files contribute to Other data. Base totals include shared pages in each base. The overall total counts each file once. Exclude symbolic links, source chats, external files and separate backups.
+
+The local review interval defaults to zero. A nonzero interval selects saved copies outside bases by elapsed days since modification, falling back to the save date. Only a confirmed deletion can remove items. Validate the selected page revisions, current memberships, recovery records and asset presence before detaching anything. A recoverable edit requires resolution before deletion. A checkpoint from an interrupted edit can resume automatically only against the same copy and page revision.
+
 ### Backup and migration
 
 The index header has `format: knowledge-v1`, a title and a membership check. Sort uppercase hyphenated page UUIDs in ascending order, join them with LF without a trailing newline and compute the lowercase SHA-256 hex digest of the UTF-8 bytes. Put this digest in `membership`. It detects missing pages. It does not authenticate a backup. Keep page filenames lowercase. A page may include `rexy_kind` for its Library type. Omission defaults to Documents on restore. An image page has `rexy_kind: Images`, an `asset` filename based on the same UUID and an opening image link to `assets/<filename>` followed by a blank line.

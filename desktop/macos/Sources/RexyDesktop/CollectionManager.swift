@@ -1,7 +1,7 @@
 import SwiftUI
 import RexyClient
 
-enum LibraryPage { case all, bases, project }
+enum LibraryPage { case all, bases, project, storage }
 enum LibrarySort: String, CaseIterable { case recent = "Modified", created = "Created", title = "Name", size = "Text size" }
 
 /// Keep view state for one connection. A filter never grants access to a project.
@@ -104,7 +104,6 @@ final class LibraryLocation: ObservableObject {
         filters.tags = []
         filters.status = nil
         filters.under = nil
-        filters.notesOnly = false
         position = LibraryPosition()
         selection = []
     }
@@ -152,10 +151,9 @@ struct BaseControls: View {
                 Text("Choose from Library").font(FlightDeck.TypeScale.heading)
                 Spacer()
             } else {
-                Picker("Content", selection: $location.filters.notesOnly) {
-                    Text("All items").tag(false)
-                    Text("Notes").tag(true)
-                }.labelsHidden().pickerStyle(.segmented).frame(width: 162)
+                if location.base == nil {
+                    Text(group.name).font(FlightDeck.TypeScale.heading).lineLimit(1).help(group.name)
+                }
                 Spacer()
                 Menu {
                     if let chat, model.libraryDiscussion == nil {

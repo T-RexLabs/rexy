@@ -92,9 +92,20 @@ struct LibraryChangeEditor: View {
         case .remove:
             Text("Remove from “\(change.source?.name ?? "")” only. The saved content stays in Library and any other bases.")
         case .delete:
-            Text("Permanently delete the saved content from this Mac. Original files and conversations stay unchanged.")
+            if change.items.contains(where: \.isNote) {
+                Text("This permanently deletes the selected Library content, including authored pages. You cannot undo this.")
+            } else {
+                Text("Permanently delete the saved copies from this Mac. Original files and conversations stay unchanged.")
+                if change.items.contains(where: { $0.sourceKind == .chat }) {
+                    Text("Available chat items can still appear as links.")
+                }
+            }
             if !change.affectedBases.isEmpty {
-                Text("Also removed from " + change.affectedBases.joined(separator: ", "))
+                let affected = "Also removed from " + change.affectedBases.joined(separator: ", ")
+                ViewThatFits(in: .vertical) {
+                    Text(verbatim: affected).fixedSize(horizontal: false, vertical: true)
+                    ScrollView { Text(verbatim: affected) }
+                }.frame(maxHeight: 96, alignment: .leading)
             }
         case .move:
             Text("Move from “\(change.source?.name ?? "")”. Other memberships stay unchanged.")

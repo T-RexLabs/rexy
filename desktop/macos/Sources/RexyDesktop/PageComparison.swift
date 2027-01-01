@@ -20,7 +20,7 @@ struct PageComparison: View {
             HStack {
                 Label("Compare changes", systemImage: "rectangle.split.2x1").font(FlightDeck.TypeScale.title)
                 Spacer()
-                Button("Back to draft", action: cancel)
+                Button("Back to editing", action: cancel)
                 Button("Save result") {
                     do { try apply(merge) }
                     catch { self.error = error.localizedDescription }
@@ -54,7 +54,7 @@ struct PageComparison: View {
                 VStack(alignment: .leading) {
                     Picker("Compare with", selection: $showDraft) {
                         Text("Latest file").tag(false)
-                        Text("My draft").tag(true)
+                        Text("My edits").tag(true)
                     }.labelsHidden().pickerStyle(.segmented)
                     let source = showDraft ? merge.local : merge.disk
                     Text(verbatim: source.title).lineLimit(1).font(FlightDeck.TypeScale.heading)
@@ -76,7 +76,7 @@ struct PageComparison: View {
 
     private func option(_ field: PageMerge.Field, latest: Bool) -> some View {
         let source = latest ? merge.disk : merge.local
-        let title = latest ? "Latest" : "Draft"
+        let title = latest ? "Latest" : "My edits"
         let value: String
         switch field {
         case .body: value = ""

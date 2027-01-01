@@ -497,3 +497,17 @@ These checks used a signed macOS development build with a disposable Engineering
 | 224 | The first pointer drag focused the row without moving it. After changing drop targeting, dragging Refreshing tokens onto Release checklist expanded that branch and changed the stored parent. Dragging Review notes to Pages kept it selected at the root. Keyboard moves changed level and order. Store tests checked cycles, stale moves, shared pages and backup order. |
 | 225 | An unmatched link search created a fourth page and inserted its relative link without leaving the editor. The backlinks list showed the referring passage. Automated checks excluded examples inside fences and pages outside the base. |
 | 226 | The whole-base graph showed all three original pages, including an isolated checklist. A line originally crossed the selected label. The repeat kept labels clear. Selecting a neighbour and going back restored the starting page. Tests checked relationship, depth, title and tag filters. |
+
+## Library content management (stories 142 and 227–231)
+
+Used signed macOS development builds at 970 × 632 with an isolated profile, local server and disposable data. No provider requests were involved. The deletion check used a verified equivalent copy of the active Library.
+
+| Story | Check and observation |
+| --- | --- |
+| 227 | The desktop and server integration test removed the original conversation after saving an excerpt. The link disappeared from history and the saved text remained available. A separate test removed the independent copy and retained the source file. |
+| 228 | Previously both Trek projects shared a filter label. The native picker distinguished North and South. North returned two items. Adding the older date range left one. Adding Import left none. Reset restored all eight. Tests repeated the combined filters inside a base and at the Library root. |
+| 229 | Text size alone assigned zero bytes to the image body. The storage view included the binary asset and matched the 58,141 bytes on disk. A 713-byte page appeared in both Engineering and Support and counted once overall. Changing groups cleared the selection. Automated checks used an invalid image link and verified that deleting the batch failed before detaching pages. |
+| 230 | Back from a document restored the retention preview. Cancel preserved the selected 614-byte copy. Confirming deletion reduced the total to 57,527 bytes and left seven items and both bases intact. A second run showed eight candidates among 104 items. Saving the 90-day preference, reopening storage and restoring Keep everything left all 104 items in place. |
+| 231 | Opening Edit on a page with an interrupted checkpoint restored its text. The local save wrote that text and cleared the checkpoint. A regression test that previously allowed deleting a page with unsaved edits now verifies that its recovery file survives the refused deletion. Tests also covered changes on disk after review. |
+
+Two local OTEL storage spans for 104 items measured 13.63 and 14.57 ms. These measure the storage task, including the background file scan. The separate Library scrolling benchmark measured p95 intervals of 7.18 and 6.01 ms, with no samples above 33 ms. These results describe the test runs on this Mac.

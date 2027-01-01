@@ -63,6 +63,9 @@ struct LibraryWorkspace: View {
     @State private var loaded = false
     @State private var incomplete = false
     @State private var checkingSources = false
+    @State private var storageRevision = UUID()
+    @State private var storageList = StorageList.all
+    @State private var retentionPreview: LibraryRetention?
     @State private var focusLink: String?
     @State private var failure: String?
     @State private var revision = UUID()
@@ -167,6 +170,11 @@ struct LibraryWorkspace: View {
             if loading || discovering { LibraryLoading() }
             else { EmptyPane(title: "Item unavailable", icon: "doc.questionmark",
                              detail: "Go back to choose another item.").centered }
+        } else if location.page == .storage {
+            LibraryStorageView(catalog: index, revision: storageRevision, incomplete: incomplete, list: $storageList,
+                               preview: $retentionPreview,
+                               open: { location.follow($0) }, remove: { manage(.delete, $0) },
+                               refresh: { revision = UUID() }, health: { checkingSources = true })
         } else if location.page == .bases, location.base == nil {
             bases
         } else if location.base != nil && base == nil {
@@ -241,7 +249,7 @@ struct LibraryWorkspace: View {
                     content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
             }
-            if let notice, failure == nil, !location.adding, location.document == nil, location.page == .all || base != nil {
+            if let notice, failure == nil, !location.adding, location.document == nil, location.page == .all || location.page == .storage || base != nil {
                 HStack {
                     Text(verbatim: notice)
                     Spacer()
@@ -375,7 +383,8 @@ struct LibraryWorkspace: View {
                 }
             }
             let headerBase = displayedBase
-            Text(headerBase?.name ?? (location.page == .bases && document == nil ? "Knowledge bases" : "Library"))
+            let title = location.page == .storage ? "Library storage" : "Library"
+            Text(headerBase?.name ?? (location.page == .bases && document == nil ? "Knowledge bases" : title))
                 .font(FlightDeck.TypeScale.title).lineLimit(1)
             if let document, base == nil, let context = pageScope(document) {
                 let memberships = groups.filter { $0.contains(document) }
@@ -399,7 +408,7 @@ struct LibraryWorkspace: View {
                         .disabled(!DesktopCommand.projectNotes.info(model).enabled)
                 }
             }
-            if location.document == nil && location.page != .project && !location.adding {
+            if location.document == nil && location.page != .project && location.page != .storage && !location.adding {
                 if location.page == .bases && base == nil {
                     Button("Restore base…", action: restore).disabled(!loaded || importing)
                     Button("New base") { naming = KnowledgeCollection(name: "") }.disabled(!loaded)
@@ -506,6 +515,12 @@ struct LibraryWorkspace: View {
             }
             search
             filters
+            if !location.filters.summary.isEmpty {
+                let summary = location.filters.summary.joined(separator: " · ")
+                Text(verbatim: summary).font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
+                    .lineLimit(2).help(summary).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, FlightDeck.Spacing.section)
+            }
             if result.invalid {
                 EmptyPane(title: "Check your filters", icon: "line.3.horizontal.decrease.circle",
                           detail: "Use a unique page name or ID for parent and under.").centered
@@ -531,7 +546,8 @@ struct LibraryWorkspace: View {
                 EmptyPane(title: "Your Library", icon: "books.vertical",
                           detail: "Create a note, import files or save a reply.").centered
             } else {
-                LibraryRows(rows: rows, scope: scope, grid: grid, origins: origins, staged: Set(order),
+                LibraryRows(rows: rows, scope: scope, grid: grid, origins: origins, projectLabels: index.projectLabels,
+                            staged: Set(order),
                             stamp: result.id, open: { item in
                                 location.documentBase = pageScope(item)?.group.id
                                 location.document = item.id
@@ -540,7 +556,16 @@ struct LibraryWorkspace: View {
             Hairline()
             HStack {
                 Text(rows.count == 1 ? "1 item" : "\(rows.count) items")
-                if !location.adding {
+                if location.page == .all && location.selection.isEmpty {
+                    Button {
+                        storageList = .all
+                        retentionPreview = nil
+                        location.visit(.storage)
+                    } label: {
+                        Label("Manage storage", systemImage: "internaldrive")
+                    }.buttonStyle(ControlStyle(size: .compact))
+                }
+                if !location.adding && location.selection.isEmpty {
                     Button { checkingSources = true } label: {
                         Label("Source health", systemImage: "heart.text.square")
                     }.buttonStyle(ControlStyle(size: .compact))
@@ -583,8 +608,12 @@ struct LibraryWorkspace: View {
     private var filters: some View {
         SearchFilterLayout(trailing: true) {
             HStack(spacing: FlightDeck.Spacing.small) {
+                let projects = index.projects
+                let names = index.projectLabels
                 filterMenu("Project", icon: "folder", value: $location.filters.project,
-                           options: [nil] + index.projects.map(Optional.some)) { $0 ?? "All projects" }
+                           options: [nil] + projects.map { Optional($0.id) }) { choice in
+                    choice.map { names[$0] ?? LibraryProject.unknown } ?? "All projects"
+                }.frame(maxWidth: 154, alignment: .leading)
                     .frame(maxWidth: 165, alignment: .leading)
                 filterMenu("Type", icon: "doc", value: $location.filters.kind,
                            options: [nil] + LibraryItem.Kind.allCases.map(Optional.some)) { $0?.rawValue ?? "All types" }
@@ -600,19 +629,16 @@ struct LibraryWorkspace: View {
             }
             .fixedSize(horizontal: true, vertical: false)
             HStack(spacing: FlightDeck.Spacing.small) {
-                if let scope, !location.adding { PageFilters(location: location, members: scope.members) }
+                LibraryRefinements(location: location, members: location.adding ? index.saved : scope?.members ?? index.saved)
                 Menu {
-                    if base == nil { Toggle("Saved only", isOn: $location.filters.savedOnly) }
                     Picker("Sort by", selection: $location.filters.sort) {
                         ForEach(LibrarySort.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }
-                    Button("Reset filters") { location.clearFilters() }
                 } label: {
-                    filterLabel(location.filters.savedOnly ? "Saved" : location.filters.sort.rawValue,
-                                icon: "arrow.up.arrow.down", active: location.filters.savedOnly)
+                    filterLabel(location.filters.sort.rawValue, icon: "arrow.up.arrow.down", active: false)
                 }
                 .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-                .accessibilityLabel("Sort and filter")
+                .accessibilityLabel("Sort Library")
                 Button { grid.toggle() } label: { Image(systemName: grid ? "list.bullet" : "square.grid.2x2") }
                     .iconControl(grid ? "List view" : "Grid view")
             }
@@ -810,12 +836,13 @@ struct LibraryWorkspace: View {
     }
 
     private func publish(_ result: LibraryChangeResult, removing: [LibraryItem] = []) {
+        storageRevision = UUID()
         let removed = Set(removing.map(\.id))
         for id in removed { staged[id] = nil }
         order.removeAll { removed.contains($0) }
         let replaced = removed.union(result.saved.map(\.id))
         let saved = result.saved + index.saved.filter { !replaced.contains($0.id) }
-        index = LibraryCatalog(saved: saved, linked: linked, groups: result.groups)
+        index = LibraryCatalog(saved: saved, linked: linked, groups: result.groups, chats: index.chats)
         model.refreshKnowledge()
         if !result.failures.isEmpty {
             failure = result.failures.joined(separator: "\n")
@@ -824,8 +851,9 @@ struct LibraryWorkspace: View {
     }
 
     private func remember(_ item: LibraryItem) {
+        storageRevision = UUID()
         let saved = [item] + index.saved.filter { $0.id != item.id }
-        index = LibraryCatalog(saved: saved, linked: linked, groups: groups)
+        index = LibraryCatalog(saved: saved, linked: linked, groups: groups, chats: index.chats)
         location.document = item.id
         if let chat = model.activeChat, !model.enabledCollections(in: chat).isEmpty {
             model.refreshKnowledge()
@@ -843,7 +871,8 @@ struct LibraryWorkspace: View {
         let store = try model.libraryStore()
         guard try store.collections() == groups else { throw ClientError("Knowledge bases changed. Refresh Library.") }
         try store.writeCollections(next)
-        index = LibraryCatalog(saved: index.saved, linked: linked, groups: next)
+        storageRevision = UUID()
+        index = LibraryCatalog(saved: index.saved, linked: linked, groups: next, chats: index.chats)
         model.refreshKnowledge()
     }
 
@@ -893,9 +922,11 @@ struct LibraryWorkspace: View {
                     linked = []
                 }
             }
-            index = LibraryCatalog(saved: entries.items, linked: linked, groups: catalog)
+            let saved = entries.items.map { $0.resolvingProject(in: sources.lookup) }
+            index = LibraryCatalog(saved: saved, linked: linked, groups: catalog, chats: Set(sources.lookup.keys))
             if let filter = location.filters.filter, index.scope(filter) == nil { location.selectBase(nil) }
             if let scope, !location.adding { location.selection.formIntersection(scope.group.members.keys) }
+            storageRevision = UUID()
             loaded = true
             incomplete = entries.incomplete
             origins = sources.lookup.mapValues(\.chat)
@@ -922,7 +953,7 @@ struct LibraryWorkspace: View {
         let result = await model.discoverLinks(sources) { batch in
             if !discovered {
                 linked = batch
-                index = LibraryCatalog(saved: index.saved, linked: batch, groups: groups)
+                index = LibraryCatalog(saved: index.saved, linked: batch, groups: groups, chats: index.chats)
             }
         }
         guard !Task.isCancelled else { return }
@@ -930,7 +961,7 @@ struct LibraryWorkspace: View {
         let items = result.items
         if discovered || items.count != linked.count {
             linked = items
-            index = LibraryCatalog(saved: index.saved, linked: items, groups: groups)
+            index = LibraryCatalog(saved: index.saved, linked: items, groups: groups, chats: index.chats)
         }
         discovered = location.searchReturn == nil
         discovering = false
