@@ -240,6 +240,15 @@ public actor Workspace {
     private struct Receipt: Decodable { let accepted: Bool }
     private struct TaskPage: Decodable { let edits: [EditSummary] }
 
+    public func editHistory(_ session: String, before: Int64?) async throws -> EditHistoryPage {
+        struct Query: Encodable {
+            let session: String
+            let before: Int64?
+        }
+        guard ready.contains(session) else { throw ClientError("Open the conversation before browsing changes.") }
+        return try await connection.call("edit.history", Query(session: session, before: before))
+    }
+
     public func edits(_ session: String, source: Int64) async throws -> [EditSummary] {
         struct Query: Encodable {
             let session: String

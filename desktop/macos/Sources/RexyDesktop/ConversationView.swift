@@ -349,7 +349,7 @@ struct ConversationView: View {
                             .fill(FlightDeck.accent.opacity(0.10)).padding(-5)
                     }
                 }
-                .task(id: model.review.items.map(\.id)) {
+                .task(id: model.review.recentIDs) {
                     if let request { await model.linkEdits(request) }
                 }
                 if let request {

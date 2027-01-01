@@ -221,6 +221,9 @@ See the [portable format and query contract](knowledge-contract.md). Search and 
 | --- | --- | --- |
 | 82 | Know what I have only drafted. | Attach a page move and an app note while a proposal awaits my decision. Check what will be sent, then return to the same diff. |
 | 83 | Decide on the right change. | Compare two alternatives for the same file at laptop width. Comment on a line, request a revision, reject the first and apply only the one I choose. |
+| 246 | Find a project edit by its purpose. | Browse Changes by request and file. Filter pending or applied changes. Search file paths and request text. Reach older decisions beyond the latest 32 entries without making chat startup scan the ledger. |
+| 247 | Compare revisions before deciding. | See which proposal a revision came from. Compare two saved diffs for the same file at narrow and wide widths. With three or more versions, choose any pair. Open the intended version to act on it. No comparison changes the project or selects an edit for approval. |
+| 248 | Return to a decision safely. | Open an older proposal, recheck the project, and reject it or request a revision. Keep a draft separate. Applying a different alternative must prevent a stale write. Direct edits and Library pages keep their existing permissions. |
 | 84 | Check the result of a discussion. | Ask for advice without editing. Propose a change from the answer. Check what is on disk before and after the decision and return to the loaded preview. |
 | 5 | Act on an explanation. | Tell Rexy “Make that change” without repeating the discussion. Try once with review first and once with direct editing. |
 | 26 | Refine ordinary edits freely. | Revise the heading three times in conversation. Stay on the page and avoid repeated approval. |

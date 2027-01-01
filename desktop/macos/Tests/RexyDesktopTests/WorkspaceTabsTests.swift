@@ -530,6 +530,12 @@ final class WorkspaceTabsTests: XCTestCase {
         }
         let previous = try XCTUnwrap(first)
         let current = try XCTUnwrap(model.review.displayed)
+        await model.review.loadHistory(session: try XCTUnwrap(model.sessionID), on: server)
+        XCTAssertNil(model.review.historyIssue)
+        XCTAssertEqual(model.review.items.count, 2)
+        XCTAssertEqual(model.review.displayed, current)
+        XCTAssertNotNil(model.review.sources[current.edit.id])
+        XCTAssertNotNil(model.review.sources[previous.edit.id])
         XCTAssertNotEqual(previous.edit.id, current.edit.id)
         XCTAssertEqual(model.review.nextPending, previous.edit)
         XCTAssertFalse(model.review.canDecide(previous))

@@ -34,6 +34,7 @@ struct ChangesPane: View {
                 } else {
                     Picker("Changes", selection: $review.section) {
                         Text("Edits").tag(ReviewModel.Section.edits)
+                        Text("History").tag(ReviewModel.Section.history)
                         Text("Summary").tag(ReviewModel.Section.summary)
                     }
                     .labelsHidden()
@@ -68,6 +69,8 @@ struct ChangesPane: View {
             Hairline()
             if let patch = tabs.patch {
                 TextPreview(file: patch, diff: true)
+            } else if review.section == .history {
+                ChangeHistoryView(review: review).id(model.sessionID)
             } else if review.section == .summary {
                 ConversationChanges(review: review).id(model.sessionID)
             } else {

@@ -40,7 +40,26 @@ public struct ReviewedEdit: Equatable, Sendable {
     public let base: Base
 }
 
+public struct EditHistoryPage: Decodable, Sendable {
+    public struct Entry: Decodable, Sendable {
+        public let edit: EditSummary
+        public let source: Int64?
+    }
+
+    public let entries: [Entry]
+    public let before: Int64?
+}
+
 public enum ReviewRequest {
+    /// Display lineage only for a complete revision envelope bound to this saved parent.
+    public static func parent(of text: String, among edits: [Int64: EditSummary]) -> Int64? {
+        guard let marker = text.range(of: "\n" + instructions + "\n\n") else { return nil }
+        let header = text[..<marker.lowerBound]
+        guard let id = revisionNumber(header), let edit = edits[id],
+              header.contains("#\(id) · \(edit.path)\nDiff digest: \(edit.digest)\n") else { return nil }
+        return id
+    }
+
     /// Display only. The original prompt remains available for copying and review.
     public static func offlineCaption(_ text: String) -> String? {
         let prefix = ":review-css "

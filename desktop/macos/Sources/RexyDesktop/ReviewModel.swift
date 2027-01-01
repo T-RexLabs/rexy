@@ -6,7 +6,7 @@ import RexyClient
 @MainActor
 @Observable
 final class ReviewModel {
-    enum Section { case edits, summary }
+    enum Section { case edits, history, summary }
 
     var split = false
     var showingDraft = false {
@@ -32,6 +32,59 @@ final class ReviewModel {
     var access: FileAccess = .readOnly
     var enabled: Bool { access == .review }
     private(set) var items: [EditSummary] = []
+    private var recent = [EditSummary]()
+    // Older pages already carry their source. Loading one must not restart
+    // attribution requests for every visible message.
+    var recentIDs: [Int64] { recent.map(\.id) }
+    private(set) var historyBefore: Int64?
+    private(set) var historyIssue: String?
+    private(set) var fetchingHistory = false
+    private var historyHead: Int64?
+    var historyQuery = ""
+    var historyFilter = ChangeHistory.Filter.all
+
+    // Only the event stream can supply pending decisions. History extends the
+    // resolved tail without treating old applications as new preview updates.
+    func loadHistory(session: String, on server: Workspace, more: Bool = false) async {
+        guard !fetchingHistory, !more || historyBefore != nil else { return }
+        fetchingHistory = true
+        historyIssue = nil
+        defer { fetchingHistory = false }
+        let cursor = more ? historyBefore : nil
+        do {
+            let page = try await server.editHistory(session, before: cursor)
+            try Task.checkCancellation()
+            var seen = Set(items.map(\.id))
+            var additional = [EditSummary]()
+            var attribution = sources
+            for row in page.entries {
+                let edit = row.edit
+                if let source = row.source { attribution[edit.id] = source }
+                guard edit.state != .pending && edit.state != .applying,
+                      seen.insert(edit.id).inserted else { continue }
+                if edit.state == .applied { applied.insert(edit.id) }
+                additional.append(edit)
+            }
+            if sources != attribution { sources = attribution }
+            if !additional.isEmpty { items += additional }
+            // Preserve a previously loaded tail only if the pages overlap.
+            if more || !page.entries.contains(where: { $0.edit.id == historyHead }) {
+                historyBefore = page.before
+            }
+            if !more { historyHead = page.entries.first?.edit.id }
+        } catch {
+            if !Task.isCancelled { historyIssue = error.localizedDescription }
+        }
+    }
+
+    private func replaceRecent(_ latest: [EditSummary]) {
+        recent = latest
+        let ids = Set(latest.map(\.id))
+        items = latest + items.filter {
+            (historyHead != nil || $0.id == selected) &&
+            $0.state != .pending && $0.state != .applying && !ids.contains($0.id)
+        }
+    }
     private(set) var selected: Int64?
     private(set) var focusLine: Int?
     private(set) var displayed: ReviewedEdit?
@@ -54,8 +107,8 @@ final class ReviewModel {
     private(set) var alternatives: [Int64: String] = [:]
 
     var competingIDs: [Int64] {
-        items.filter { edit in
-            items.contains { other in
+        recent.filter { edit in
+            recent.contains { other in
                 guard other.id != edit.id, other.path == edit.path else { return false }
                 if other.state == .pending && edit.state == .pending { return true }
                 guard let request = sources[edit.id] else { return false }
@@ -67,15 +120,15 @@ final class ReviewModel {
     // Only fetch a saved diff for ambiguous rows. The selected approval and
     // its live base check remain independent of these read-only previews.
     func describeAlternatives(session: String, on server: Workspace) async {
-        let ids = competingIDs
+        let ids = Set(competingIDs)
         var previews = alternatives.filter { ids.contains($0.key) }
-        for edit in items where ids.contains(edit.id) && previews[edit.id] == nil {
+        for edit in recent where ids.contains(edit.id) && previews[edit.id] == nil {
             guard !Task.isCancelled else { return }
             if let diff = try? await server.savedDiff(session, edit: edit) {
                 previews[edit.id] = Self.sample(UnifiedDiff(diff))
             }
         }
-        guard !Task.isCancelled, competingIDs == ids else { return }
+        guard !Task.isCancelled, Set(competingIDs) == ids else { return }
         alternatives = previews
     }
 
@@ -188,11 +241,11 @@ final class ReviewModel {
         guard let confirmed = FileAccess(rawValue: page.mode ?? "") else { return }
         if access != confirmed { access = confirmed }
         let latest = page.edits ?? []
-        if latest != items {
+        if latest != recent {
             let previous = Set(items.map(\.id))
             let previousLatest = items.first(where: { $0.state == .applied })?.id
             let applied = latest.first { $0.state == .applied && !items.contains($0) }
-            items = latest
+            replaceRecent(latest)
             if !deciding {
                 if applied != nil, let current, current.state == .pending {
                     // A chat edit can invalidate a pending diff in the same file.
@@ -279,9 +332,20 @@ final class ReviewModel {
         do {
             try await server.decide(snapshot, approve: approve)
             let page = try await server.events(snapshot.session, after: 0)
-            items = page.edits ?? []
+            replaceRecent(page.edits ?? [])
+            // Resolving an old pending edit can immediately push it out of the
+            // pending-first event window. Confirm that exact edit without replay.
+            if current == nil, snapshot.edit.id < Int64.max {
+                let history = try await server.editHistory(snapshot.session, before: snapshot.edit.id + 1)
+                if let row = history.entries.first, row.edit.id == snapshot.edit.id,
+                   row.edit.digest == snapshot.edit.digest, row.edit.state != .pending,
+                   row.edit.state != .applying, current == nil {
+                    items.append(row.edit)
+                    sources[row.edit.id] = row.source
+                }
+            }
             guard FileAccess(rawValue: page.mode ?? "") != nil, let current, current.digest == snapshot.edit.digest,
-                  current.state != .pending else {
+                  current.state != .pending, current.state != .applying else {
                 throw ClientError("No final edit status returned.")
             }
         } catch {

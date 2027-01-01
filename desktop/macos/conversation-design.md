@@ -561,3 +561,21 @@ The signed offline macOS app used disposable pages with a parent, child, link an
 | 243 | Changing the second H2 to H3 preserved the first H2. Undo and Redo restored the expected markers. Tests also cover Body, Unicode, blank lines, CRLF and fenced examples. |
 | 244 | Following the link and returning twice restored the same heading and scroll position. Results restored the one matching Library row. From global Search, Search results restored the Artefacts scope, query and selected row. Closing Search returned to the filtered Library. |
 | 245 | Initially Edit selected the right line while the viewport stayed at the top. Revealing the line after layout made the heading visible. A native window test checks both the selection and visible rectangle. Preview preserved selected link-adjacent text. Done showed the updated status and the original section. |
+
+## Project edit review and revisions
+
+[Codex review](https://learn.chatgpt.com/docs/code-review?surface=app) scopes a review to a turn or a wider set of changes. [VS Code](https://code.visualstudio.com/docs/agents/run/review-code-edits) keeps file inspection distinct from accepting or discarding edits. [Cursor](https://cursor.com/docs/agent/review) supports review during an active task.
+
+In Rexy the request is the starting point. The same file can appear in unrelated requests, and separate revisions can still need a decision. History groups by the recorded request. A revision joins that group only when its saved parent matches. A missing request gets a neutral label. File names alone never establish a revision. The comparison shows two original patches because they can have different starting contents.
+
+Edits holds the live decision. Summary shows the combined result. History is read-only until the user opens a specific edit. This preserves existing direct edits, group undo and Library editing. Chat updates stay bounded, and older decisions load on demand. A decision on an old pending edit may move out of the chat update immediately. In that case the client checks its number and digest in History without sending the decision again.
+
+### Walkthrough results for stories 246–248
+
+A signed test build ran the native desktop client against disposable Ridgeline projects. A fixture sent the requests through the app to live ChatGPT and OpenAI API connections. The review, search, comparison and decision checks used the native controls.
+
+| Story | Observed result |
+| --- | --- |
+| 246 | Searching for “instead” found the API revision. Compare still showed the filtered-out original. Returning to History restored the filter. A separate 33-edit server test verified paging and session isolation. The Swift integration test left the oldest edit pending, rejected 32 newer edits, then confirmed the oldest decision without a second write. |
+| 247 | ChatGPT and the API both returned a second proposal for the same heading. The saved diffs showed the original and revised wording. In a separate ChatGPT run, selecting the first proposal again produced two sibling revisions. Comparing those revisions survived switching from stacked to side by side. The file stayed untouched. |
+| 248 | With ChatGPT, rejecting the original and applying the revision changed just the heading. With the API, applying the revision first blocked the outdated original and still allowed rejection. A local file change during comparison also blocked approval. Restoring the file allowed a fresh check, while switching to Read only kept Apply unavailable. The unrelated composer draft survived each run. |

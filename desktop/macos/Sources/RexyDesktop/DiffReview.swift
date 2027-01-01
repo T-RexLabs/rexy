@@ -52,7 +52,7 @@ struct DiffReview: View {
                     Divider()
                     footer(current)
                 } else {
-                    editMenu(nil).padding()
+                    Button("Browse history") { review.section = .history }.padding()
                     Spacer()
                 }
             }
@@ -89,40 +89,10 @@ struct DiffReview: View {
         }
     }
 
-    private func editMenu(_ current: EditSummary?) -> some View {
-        Menu {
-            ForEach(review.items) { edit in
-                Button {
-                    model.showEdits(edit)
-                } label: {
-                    let sample = review.alternatives[edit.id].map { " · \($0)" } ?? ""
-                    let label = "#\(edit.id) · \(edit.path) · \(review.status(edit))\(sample)"
-                    if edit.id == current?.id {
-                        Label(label, systemImage: "checkmark")
-                    } else {
-                        Text(verbatim: label)
-                    }
-                }
-            }
-        } label: {
-            Text(current.map { "#\($0.id)" } ?? "Choose edit")
-                .monospacedDigit()
-        }
-        .menuStyle(.borderlessButton).fixedSize()
-        .disabled(review.deciding)
-        .accessibilityLabel("Choose edit")
-        .accessibilityValue(current.map { "#\($0.id)" } ?? "")
-        .help("Switch between \(review.items.count) edits")
-    }
-
     private func details(_ edit: EditSummary) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                if review.items.count > 1 {
-                    editMenu(edit)
-                } else {
-                    Text("#\(edit.id)").monospacedDigit().foregroundStyle(FlightDeck.muted)
-                }
+                Text("#\(edit.id)").monospacedDigit().foregroundStyle(FlightDeck.muted)
                 let file = Label { Text(verbatim: edit.path).lineLimit(1).truncationMode(.middle) } icon: {
                     Image(systemName: "doc.text")
                 }.font(FlightDeck.TypeScale.label)

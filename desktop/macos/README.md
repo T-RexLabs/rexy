@@ -327,6 +327,10 @@ With **Edit files**, ask for a change and follow up in the same conversation. Fo
 
 Choose **Changes** in the workspace picker and then **Summary** to compare each file’s first recorded contents with the result of the applied edits in this chat. A file disappears from the summary when its edits cancel out. If you move the chat away and back, the summary starts when you return. Select **Earlier in** with the project name to inspect an earlier visit in read-only mode. **Edits** keeps individual diffs, decisions and reversals for the current visit. Select a numbered change in the conversation to open its diff.
 
+Open **Changes → History** to find project edits by request. Search loaded entries by file path, request text or number. Filter by decision and use **Load older edits** for earlier entries. History keeps the current chat and project together. A revision appears with its original request when Rexy can verify the link to the saved parent.
+
+Choose **Compare** beside an edit to see saved diffs for the same file. When there are more than two loaded versions, choose the second version. Expand the workspace for a side-by-side comparison. Each diff uses the project contents at the time of its proposal. Choose **Open** on a version to check it against the current project before deciding. Comparing never applies, rejects or supersedes an edit.
+
 - Choose **Undo** in chat for the last applied edit. If a request produced multiple edits, **Undo 2 edits** (or the matching count) reverses them together. Open an individual diff to target just that edit before a group reversal. Group undo requires a complete request in the latest 32 entries, up to eight files, and matching file contents. A conflict blocks the request. Choose **Redo** on the undone edit to restore it. Each action creates a new entry in Edits.
 - In Summary, use **Revert change** to restore one of several separate blocks in a file. **Revert file** restores the whole file to its state before the first edit in this conversation.
 - **Ask before editing** stages the reversal for review. A reversal that removes a file always needs approval. **Read only** allows inspection.
@@ -418,7 +422,7 @@ Line comments identify their proposal, file and line. Click the chip to return t
 - The server modes for **Read only**, **Edit files** and **Ask before editing** are `plan`, `edit_files` and `review`. Desktop restricts editing tools to workspace list, read, search, edit, replace and apply_patch. Shell commands and extension tools are unavailable.
 - If the private server disconnects, you can still copy your draft. Choose **Reconnect** or select the conversation in the sidebar. Rexy keeps the tabs, draft and attachments in memory while it reconnects to the same project and provider. It does not send the draft automatically.
 - The web inspector reads main-frame geometry, computed styles and short labels and eligible plain text on explicit selection. Use a region for canvas content and frames. Attached web notes include the origin (scheme, host and port), tag or region, geometry and user note. They omit the route, credentials, query, fragment, page title, form values and page text by default. Expand **Message text** in **Context** to inspect the geometry. Select **Include original label** in the note editor to share the original label. Only sending submits attachments. The combined message must fit 4,096 UTF-8 bytes.
-- Remote shell sharing and automatic source matching are future work. The Changes panel lists the latest 32 ledger entries with pending edits first.
+- Remote shell sharing and automatic source matching are future work. Chat updates include up to 32 entries with pending edits first. History loads older edits in pages of 32 on demand.
 
 ## Verify
 

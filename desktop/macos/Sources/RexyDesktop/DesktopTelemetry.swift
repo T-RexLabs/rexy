@@ -60,6 +60,7 @@ enum DesktopOperation: String, Sendable {
     case pageArrange = "library.page_arrange"
     case pageSave = "library.page_save"
     case graph = "library.graph"
+    case editHistoryScroll = "changes.history.scroll"
     case libraryScroll = "library.scroll"
     case media = "reply.preview"
     case pdfPage = "reply.pdf_page"
