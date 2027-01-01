@@ -604,3 +604,17 @@ Stories 254–257 were exercised in the native macOS app with ChatGPT and the Op
 | 257 | The selected value survived switching through Data and Source and back to Chart. The draft retained its initial text and received the chart title, Moss and 20. The first long draft showed the beginning. The final API run showed the last value with the insertion point at the end. Neither provider received another message. |
 
 Inspection state belongs to a message and block in the open conversation. It clears with the reply cache on conversation changes. The two new optional telemetry events record filter and comparison interactions without recording text or values. The native controls reuse the composer budget and Library save path. There is no change to the server, tools or verification contracts.
+
+## Inspecting media and documents in a reply
+
+A gallery selection, PDF page and diagram source choice belong to a reply block. They last for the open conversation. Each preview owns its file, player or image. Opening Reading view alone does not grant another preview access. The expanded PDF draws one page at a higher resolution and suspends the inline raster while open. The Office text view uses the bounded attachment reader locally. The optional document text span records cancellation or failure without a filename or content.
+
+Native walkthrough on macOS, 1040 × 770. A temporary startup driver opened an isolated project and requested six standalone Markdown links and a Mermaid sequence from ChatGPT and the OpenAI API using gpt-6.3-astra. The links referred to synthetic local files. The providers supplied the replies. Native interactions exercised the controls. Both runs ended with the original reply, message count and unsent draft intact.
+
+| Story | Observed result |
+| --- | --- |
+| 258 | Previously local pictures stopped at the inline thumbnail and a new pane started at image one. The second image now stayed selected in both panes. The other pane still required Preview. Retry opened a restored missing image. Both six-second recordings started paused. Started video on the ChatGPT run and audio on the API run, then closed each during playback. |
+| 259 | Previously a PDF required sequential navigation and Office files only offered Quick Look. Entering 3 opened the last page. Moving back in the enlarged view returned to page 2 in chat. Opening the PDF in Reading view also showed page 2. Layout and Text both exposed marker 62 in the Word file. Tests cover a shorter PDF, invalid data and a link replaced with one outside the project. |
+| 260 | The original single-row diagram toolbar competed with the title. In split view the controls wrapped under the title in chat and stayed inline in the wider reader. Clicking the drawing opened it. Zoom showed 141% then 200%, and Fit returned to 100%. Source carried over to the reader. Tests cover PDF content, original source, invalid input and alternative notation. |
+
+The initial keyboard check used a different key layout from the host. The API run verified zoom in, zoom out and reset on the active layout. The walkthrough did not exercise a physical pinch, external image download, spreadsheet or slide preview, or the export save panel.

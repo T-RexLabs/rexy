@@ -10,6 +10,11 @@ final class ReplyInspection {
     var filter = ""
     var metric: Int?
 
+    // Share navigation only. Files, network consent and players belong to the open preview.
+    var slide = 0
+    var page = 0
+    var diagramSource = false
+
     func resetTable() {
         sort = ReplySort()
         filter = ""

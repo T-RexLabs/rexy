@@ -79,7 +79,10 @@ struct ReplyDiagram: View {
         if let format { return format == "d2" ? "D2" : "PlantUML" }
         return graph == nil ? "Mermaid" : "DOT"
     }
-    @State private var showSource = false
+    var shared: ReplyInspection?
+    @State private var local = ReplyInspection()
+    private var state: ReplyInspection { shared ?? local }
+    private var showSource: Bool { state.diagramSource }
     @State private var expanded = false
     #if canImport(MermaidRender)
     @State private var preview: MermaidPreview.Drawing?
@@ -99,29 +102,41 @@ struct ReplyDiagram: View {
         #endif
     }
 
+    private var actions: some View {
+        HStack(spacing: 6) {
+            if ready {
+                Button { state.diagramSource.toggle() } label: {
+                    Text("Diagram").hidden().overlay {
+                        Text(showSource ? "Diagram" : "Source")
+                    }
+                }
+                .fixedSize()
+                .buttonStyle(ControlStyle(size: .compact))
+                .accessibilityLabel(showSource ? "Diagram" : "Source")
+                .help(showSource ? "Show diagram" : "Show source")
+            }
+            CopyCodeButton(source: source)
+            if ready {
+                export
+                Button { expanded = true } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
+                    .iconControl("Expand diagram", size: .compact)
+            }
+        }
+        .fixedSize()
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Text(showSource || failed ? language : title)
-                    .fontWeight(.medium).lineLimit(1)
-                Spacer(minLength: 0)
-                if ready {
-                    Button { showSource.toggle() } label: {
-                        Text("Diagram").hidden().overlay {
-                            Text(showSource ? "Diagram" : "Source")
-                        }
-                    }
-                    .fixedSize()
-                    .buttonStyle(ControlStyle(size: .compact))
-                    .accessibilityLabel(showSource ? "Diagram" : "Source")
-                    .help(showSource ? "Show diagram" : "Show source")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    Text(showSource || failed ? language : title).fontWeight(.medium).fixedSize()
+                    Spacer(minLength: 0)
+                    actions
                 }
-                CopyCodeButton(source: source)
-                if ready {
-                    export
-                    Button { expanded = true } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
-                        .iconControl("Expand diagram", size: .compact)
-                }
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(showSource || failed ? language : title).fontWeight(.medium)
+                    actions
+                }.frame(maxWidth: .infinity, alignment: .leading)
             }
             .fixedSize(horizontal: false, vertical: true)
             .font(FlightDeck.TypeScale.secondary)
@@ -140,10 +155,13 @@ struct ReplyDiagram: View {
                 #if canImport(MermaidRender)
                 if let preview {
                     let bitmap = preview.thumbnail
-                    Image(bitmap, scale: 2, label: Text(verbatim: preview.description))
-                        .resizable().scaledToFit()
-                        .frame(maxWidth: CGFloat(bitmap.width) / 2, maxHeight: CGFloat(bitmap.height) / 2)
-                        .padding(10)
+                    Button { expanded = true } label: {
+                        Image(bitmap, scale: 2, label: Text(verbatim: preview.description))
+                            .resizable().scaledToFit()
+                            .frame(maxWidth: CGFloat(bitmap.width) / 2, maxHeight: CGFloat(bitmap.height) / 2)
+                            .padding(10).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).help("Expand diagram").accessibilityHint("Expand diagram")
                 } else {
                     ProgressView("Drawing diagram…").frame(height: 110)
                 }
@@ -166,17 +184,13 @@ struct ReplyDiagram: View {
         }
         #endif
         .sheet(isPresented: $expanded) {
-            VStack {
-                HStack {
-                    Text(title).font(FlightDeck.TypeScale.heading)
-                    Spacer()
-                    CopyCodeButton(source: source)
-                    export
-                    Button("Done") { expanded = false }.keyboardShortcut(.cancelAction)
-                }
+            PreviewSheet(title: title) {
+                CopyCodeButton(source: source)
+                export
+            } content: {
                 #if canImport(MermaidRender)
                 if let preview, let image = NSImage(data: preview.pdf) {
-                    DiagramDetail(image: image, description: preview.description)
+                    PreviewCanvas(image: image, description: preview.description)
                 }
                 #else
                 ScrollView([.horizontal, .vertical]) {
@@ -184,36 +198,6 @@ struct ReplyDiagram: View {
                 }
                 #endif
             }
-            .padding(16).frame(width: 780, height: 560)
-        }
-    }
-}
-
-private struct DiagramDetail: View {
-    let image: NSImage
-    let description: String
-    @State private var zoom: CGFloat = 1
-
-    var body: some View {
-        GeometryReader { area in
-            let fit = min(area.size.width / image.size.width, area.size.height / image.size.height)
-            ScrollView([.horizontal, .vertical]) {
-                Image(nsImage: image).resizable()
-                    .frame(width: image.size.width * fit * zoom, height: image.size.height * fit * zoom)
-                    .frame(minWidth: area.size.width, minHeight: area.size.height)
-                    .accessibilityLabel(Text(verbatim: description))
-            }
-            .scrollBounceBehavior(.basedOnSize)
-        }
-        .background(FlightDeck.field)
-        HStack {
-            Button { zoom /= 2 } label: { Image(systemName: "minus") }
-                .iconControl("Zoom out").disabled(zoom <= 1)
-            Button("Fit") { zoom = 1 }
-                .buttonStyle(ControlStyle()).disabled(zoom == 1)
-                .help("Fit diagram to window")
-            Button { zoom *= 2 } label: { Image(systemName: "plus") }
-                .iconControl("Zoom in").disabled(zoom >= 4)
         }
     }
 }

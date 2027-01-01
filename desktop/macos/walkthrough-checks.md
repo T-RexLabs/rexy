@@ -257,6 +257,9 @@ For the native scroll check, run `REXY_LIBRARY_BENCHMARK=1 swift test --package-
 | 255 | Compare positive, zero and negative values. Try a column with mixed currencies, incomplete values or duplicate labels. Reorder and filter bars, then return to the original table. |
 | 256 | Change two tasks, append unfinished tasks to an existing draft, then complete the list and reset. Verify the draft and event count. |
 | 257 | Inspect a chart point, switch panes and add the value. Open Data, sort values, check Source and return to Chart. Check that the answer is unchanged and no turn was submitted. |
+| 258 | Start with two local photos and an unloaded HTTPS image. Switch slides and panes, enlarge a local image, zoom, fit and press Escape. Check audio and video duration, initial pause and close during playback. Try a broken recording. |
+| 259 | Open a multi-page PDF and jump to the last page. Enlarge it, go back a page and close. Reopen from the other pane. Try a shorter replacement, a missing document and a malformed one. Switch a Word document between layout and selectable text. Check that the draft and message count did not change. |
+| 260 | In split view open a sequence diagram from its drawing. Zoom, pan, fit and close. Switch to Source, compare with Reading view and copy the original. Check a translated diagram and invalid syntax. |
 
 ## Record the result
 

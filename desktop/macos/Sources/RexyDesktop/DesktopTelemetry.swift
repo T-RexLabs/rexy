@@ -66,6 +66,7 @@ enum DesktopOperation: String, Sendable {
     case libraryScroll = "library.scroll"
     case media = "reply.preview"
     case pdfPage = "reply.pdf_page"
+    case documentText = "reply.document_text"
     case mediaLoad = "reply.load_media"
     case replyReuse = "reply.reuse"
     case tableFilter = "reply.table.filter"

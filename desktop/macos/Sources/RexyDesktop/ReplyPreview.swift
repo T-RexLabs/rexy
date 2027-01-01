@@ -1,6 +1,4 @@
 import AVKit
-import PDFKit
-import QuickLookUI
 import RexyClient
 import SwiftUI
 
@@ -57,17 +55,21 @@ struct ReplyResource {
 struct ReplyGallery: View {
     let items: [ReplyResource]
     let project: URL?
-    @State private var index = 0
+    var shared: ReplyInspection?
+    @State private var fallback = ReplyInspection()
+
+    private var state: ReplyInspection { shared ?? fallback }
+    private var index: Int { min(state.slide, items.count - 1) }
 
     var body: some View {
         VStack(spacing: 6) {
             HStack(spacing: 8) {
                 Label("Images", systemImage: "photo.on.rectangle")
                 Spacer()
-                Button { index -= 1 } label: { Image(systemName: "chevron.left") }
+                Button { state.slide = index - 1 } label: { Image(systemName: "chevron.left") }
                     .iconControl("Previous image", size: .compact).disabled(index == 0)
                 Text("\(index + 1) / \(items.count)").monospacedDigit()
-                Button { index += 1 } label: { Image(systemName: "chevron.right") }
+                Button { state.slide = index + 1 } label: { Image(systemName: "chevron.right") }
                     .iconControl("Next image", size: .compact).disabled(index + 1 == items.count)
             }.font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
             let item = items[index]
@@ -84,6 +86,8 @@ struct ReplyPreview: View {
     @EnvironmentObject private var model: DesktopModel
     let item: ReplyResource
     let project: URL?
+    var shared: ReplyInspection?
+    @State private var fallback = ReplyInspection()
     @State private var file: URL?
     @State private var failed = false
 
@@ -113,7 +117,7 @@ struct ReplyPreview: View {
                             .lineLimit(1).truncationMode(.middle)
                     }
                     Spacer()
-                    if local { Text(file == nil ? "Preview" : "Close").fixedSize() }
+                    if local { Text(failed ? "Retry" : file == nil ? "Preview" : "Close").fixedSize() }
                     else { Image(systemName: "arrow.up.right") }
                 }
                 .padding(10).contentShape(Rectangle())
@@ -121,17 +125,18 @@ struct ReplyPreview: View {
             .buttonStyle(ControlStyle())
             .help(local ? "Preview project file" : "Open in Browser")
             if failed { Text("File unavailable in this project.").foregroundStyle(FlightDeck.muted).padding(8) }
-            if let file, model.root == project {
+            if let file, let project, model.hasProject, model.root == project {
                 Group {
                     switch item.kind {
-                    case .pdf: PDFPagePreview(file: file)
+                    case .pdf: PDFPagePreview(file: file, state: shared ?? fallback)
                     case .movie, .audio, .photo: ProjectMedia(file: file, kind: item.kind)
-                    case .document: ProjectPreview(file: file)
+                    case .document: DocumentPreview(file: file, project: project, item: item)
                     case .website: EmptyView()
                     }
                 }
+                .id(file)
                 .frame(maxWidth: .infinity)
-                .frame(height: item.kind == .photo ? nil : item.kind == .audio ? 54 : 320)
+                .frame(height: item.kind == .photo ? nil : item.kind == .audio ? 80 : 320)
                 .frame(maxHeight: 320)
                 .padding(.bottom, item.kind == .photo ? 10 : 0)
             }
@@ -164,21 +169,28 @@ private struct ProjectMedia: View {
     let kind: ReplyResource.Kind
     @State private var image: CGImage?
     @State private var player: AVPlayer?
+    @State private var durationLabel = ""
     @State private var failed = false
 
     var body: some View {
         Group {
             if let player {
-                if kind == .audio {
-                    AudioControls(player: player).padding(.horizontal, 10)
-                } else {
-                    VideoPlayer(player: player).onDisappear { player.pause() }
+                VStack(spacing: 6) {
+                    if kind == .audio {
+                        AudioControls(player: player).padding(.horizontal, 10)
+                    } else {
+                        VideoPlayer(player: player)
+                    }
+                    Text(verbatim: durationLabel)
+                        .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
+                        .padding(.bottom, 8)
                 }
+                .onDisappear { player.pause() }
             } else if let image {
-                Image(image, scale: 2, label: Text(verbatim: file.lastPathComponent))
-                    .resizable().scaledToFit().frame(maxWidth: CGFloat(image.width), maxHeight: CGFloat(image.height))
+                PreviewPhoto(image: NSImage(cgImage: image, size: .zero), title: file.lastPathComponent)
             } else if failed {
-                Text("Preview unavailable.").foregroundStyle(FlightDeck.muted)
+                Text(kind == .photo ? "Cannot display this image." : "Cannot play this recording.")
+                    .foregroundStyle(FlightDeck.muted)
             } else {
                 ProgressView()
             }
@@ -195,6 +207,8 @@ private struct ProjectMedia: View {
                 guard !Task.isCancelled else { return }
                 guard let (canPlay, duration) = playable, canPlay, duration.seconds.isFinite,
                       duration.seconds > 0 else { failed = true; return }
+                let time = Duration.seconds(duration.seconds).formatted(.time(pattern: .minuteSecond))
+                durationLabel = "\(kind == .movie ? "Video" : "Audio") · \(time)"
                 player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
             } else {
                 let result = await ReplyImage.localThumbnail(file)
@@ -203,80 +217,5 @@ private struct ProjectMedia: View {
                 failed = result == nil
             }
         }
-    }
-}
-
-// Draw one page at a time. Avoid a nested PDF scroll view competing
-// with transcript navigation, and never run a document action.
-private actor PDFPages {
-    private var document: PDFDocument?
-
-    func thumbnail(_ url: URL, index: Int) -> (CGImage, Int)? {
-        guard !Task.isCancelled else { return nil }
-        if document == nil { document = PDFDocument(url: url) }
-        guard let document, !document.isLocked, let page = document.page(at: index),
-              let image = page.thumbnail(of: CGSize(width: 1280, height: 560), for: .cropBox)
-                  .cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
-        return (image, document.pageCount)
-    }
-}
-
-private struct PDFPagePreview: View {
-    let file: URL
-    @State private var pages = PDFPages()
-    @State private var index = 0
-    @State private var count = 0
-    @State private var image: CGImage?
-    @State private var failed = false
-
-    var body: some View {
-        VStack {
-            if let image {
-                Image(image, scale: 2, label: Text("PDF preview, page \(index + 1)")).resizable().scaledToFit()
-            } else if failed {
-                Text("Cannot preview this PDF.").foregroundStyle(FlightDeck.muted)
-            } else {
-                ProgressView()
-            }
-            if count > 1 {
-                HStack {
-                    Button { index -= 1 } label: { Image(systemName: "chevron.left") }
-                        .iconControl("Previous page").disabled(index == 0)
-                    Text("\(index + 1) / \(count)").monospacedDigit()
-                    Button { index += 1 } label: { Image(systemName: "chevron.right") }
-                        .iconControl("Next page").disabled(index + 1 >= count)
-                }
-            }
-        }
-        .padding(.bottom, 8)
-        .task(id: index) {
-            let span = DesktopTelemetry.begin(.pdfPage)
-            image = nil
-            let result = await pages.thumbnail(file, index: index)
-            span?.end([.cancelled: Task.isCancelled || result == nil ? 1 : 0])
-            guard !Task.isCancelled else { return }
-            failed = result == nil
-            image = result?.0
-            count = result?.1 ?? count
-        }
-    }
-}
-
-private struct ProjectPreview: NSViewRepresentable {
-    let file: URL
-
-    func makeNSView(context: Context) -> NSView {
-        guard let view = QLPreviewView(frame: CGRect(x: 0, y: 0, width: 480, height: 320), style: .normal) else {
-            return NSTextField(labelWithString: "Preview unavailable on this Mac.")
-        }
-        view.autostarts = false
-        view.previewItem = file as NSURL
-        return view
-    }
-
-    func updateNSView(_ view: NSView, context: Context) {}
-
-    static func dismantleNSView(_ view: NSView, coordinator: ()) {
-        (view as? QLPreviewView)?.close()
     }
 }

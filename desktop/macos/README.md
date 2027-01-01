@@ -298,7 +298,9 @@ A `chart` fence accepts a single bar, line, area or point series with up to 96 u
 {"type":"area","title":"Builds","data":[{"label":"Monday","value":2},{"label":"Tuesday","value":5}]}
 ```
 
-Put each project link such as `[Overview](docs/overview.pdf)` on its own line. Adjacent images form a gallery. Choose **Preview** to open a local file. PDFs show one page at a time. Local movies and audio have playback controls. Supported Office and iWork files use Quick Look. Website links open in the browser when you choose them.
+Put each project link such as `[Overview](docs/overview.pdf)` on its own line. Adjacent images form a gallery. Choose **Preview** to open a local file. Click a photo, PDF page or diagram to enlarge it. Pinch to zoom or use the zoom controls, then **Fit** or ⌘0 to reset. For a PDF, enter the page number and press Return. Chat and Reading view share the page number, gallery position and diagram source choice for that answer while the conversation is open. Each pane opens files only on request.
+
+Local movies and audio show their duration and start paused. Supported Office and iWork files use Quick Look. For DOCX, XLSX and PPTX, **Text** shows selectable text, stored cell values or slide text from the local attachment reader. This view does not send the file or change the draft. Website links open in the browser when you choose them.
 
 In a knowledge base, use **Graph** on a page to see its parent, subpages, links and backlinks. Select a neighbour to explore its connections, use Back to retrace your steps or choose **Open page**. Use **Preview** during an edit to check the formatting. Return to **Edit** to continue at your selection.
 

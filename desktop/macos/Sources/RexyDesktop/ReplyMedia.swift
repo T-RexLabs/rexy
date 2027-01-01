@@ -143,7 +143,6 @@ struct ReplyImage: View {
     @EnvironmentObject private var model: DesktopModel
     let url: URL
     let alt: String
-    @State private var enlarged = false
     @State private var loading = false
     @State private var failed = false
     @State private var image: NSImage?
@@ -152,23 +151,7 @@ struct ReplyImage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             if let image {
-                Button { enlarged = true } label: {
-                    Image(nsImage: image).resizable().scaledToFit()
-                        .frame(maxWidth: image.size.width, maxHeight: min(320, image.size.height))
-                        .clipShape(RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
-                }
-                .buttonStyle(.plain).accessibilityLabel("Enlarge image").help("Enlarge image")
-                .sheet(isPresented: $enlarged) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Image(nsImage: image).resizable().scaledToFit().accessibilityLabel(alt)
-                        HStack {
-                            Text(verbatim: alt).lineLimit(2)
-                            Spacer()
-                            Button("Done") { enlarged = false }.keyboardShortcut(.cancelAction)
-                        }
-                    }
-                    .padding(16).frame(width: 720, height: 520).background(FlightDeck.background)
-                }
+                PreviewPhoto(image: image, title: alt)
             }
             if !alt.isEmpty { Text(verbatim: alt).lineLimit(3) }
             HStack {

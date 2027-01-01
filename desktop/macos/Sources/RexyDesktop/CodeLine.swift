@@ -438,12 +438,12 @@ struct ReplyBlocks: View, Equatable {
             else { ReplyImage(url: url, alt: alt).id(url) }
         case .gallery(let items):
             if library { Text("Images · \(items.count)") }
-            else { ReplyGallery(items: items, project: document.project).id(items.map(\.url)) }
+            else { ReplyGallery(items: items, project: document.project, shared: inspection(i)).id(items.map(\.url)) }
         case .dot(let source, let graph):
-            ReplyDiagram(source: source, graph: graph).id(source).font(fonts.code)
+            ReplyDiagram(source: source, graph: graph, shared: inspection(i)).id(source).font(fonts.code)
                 .contextMenu { saveVisual("dot", source, name: "DOT diagram", index: i) }
         case .converted(let tag, let source, let graph):
-            ReplyDiagram(source: source, graph: graph, format: tag).id(source).font(fonts.code)
+            ReplyDiagram(source: source, graph: graph, format: tag, shared: inspection(i)).id(source).font(fonts.code)
                 .contextMenu { saveVisual(tag, source, name: tag.uppercased() + " diagram", index: i) }
         case .equation(let equation):
             EquationView(equation: equation, size: fonts.size)
@@ -467,9 +467,9 @@ struct ReplyBlocks: View, Equatable {
             ReplyChecklist(entries: entries, formatted: document.formatted,
                            shared: library || sequence <= 0 ? nil : model.replyCache.selection(at: anchor)).id(entries.map(\.label))
         case .resource(let resource):
-            ReplyPreview(item: resource, project: document.project).id(resource.url)
+            ReplyPreview(item: resource, project: document.project, shared: inspection(i)).id(resource.url)
         case .diagram(let source):
-            ReplyDiagram(source: source).id(source).font(fonts.code)
+            ReplyDiagram(source: source, shared: inspection(i)).id(source).font(fonts.code)
                 .contextMenu {
                     if !library && sequence > 0 {
                         Button("Save diagram to Library…") {
