@@ -282,7 +282,7 @@ impl Run<'_, '_> {
     /// still agree. Compaction, provider changes and changed retrieved memory
     /// deliberately establish a new prefix.
     pub(super) fn append_saved_context(&self, request: &mut Request) -> Result<(), Error> {
-        if prepare_project_context(request) {
+        if prepare_desktop_context(request) {
             return Ok(());
         }
         if !request
@@ -556,17 +556,23 @@ fn transient(message: &Message) -> bool {
 
 // Keep the current desktop file checks after the question they apply to.
 // Replaying old host snapshots can associate a check with the wrong turn.
-fn prepare_project_context(request: &mut Request) -> bool {
+fn prepare_desktop_context(request: &mut Request) -> bool {
     let Some(state) = crate::model::work_state(request) else {
         return false;
     };
-    if state["host"]["desktop"] != "project" {
+    if !matches!(
+        state["host"]["desktop"].as_str(),
+        Some("project" | "no_project")
+    ) {
         return false;
     }
     request
         .messages
         .sort_by_key(|item| item.kind == super::work::WORK_STATE);
-    super::compaction::project_file_reads(&mut request.messages, state["continuation"].is_object());
+    super::compaction::project_desktop_results(
+        &mut request.messages,
+        state["continuation"].is_object(),
+    );
     true
 }
 
@@ -1101,6 +1107,102 @@ mod tests {
         request(history)
     }
 
+    fn mixed_history(scope: &str) -> Request {
+        let mut input = desktop_history(5);
+        input.messages[0].text = serde_json::json!({"host":{"desktop":scope}}).to_string();
+        let hits = ["one", "two"]
+            .map(|name| {
+                format!(
+                    "Title: {name}\nURL: https://example.org/{name}\nHighlights: {}\n",
+                    "é".repeat(900)
+                )
+            })
+            .join("\n");
+        for (index, tool, value) in [
+            (
+                3,
+                "web.fetch",
+                serde_json::json!({"source":"web","text":format!("# Title\nURL: https://example.org/page\n\n{}needle", "é".repeat(2000)), "truncated":true}),
+            ),
+            (
+                7,
+                "web.search",
+                serde_json::json!({"source":"web","text":hits,"truncated":false}),
+            ),
+            (
+                11,
+                "tools.execute",
+                serde_json::json!({"reads":[8,9],"result":vec!["selected";400]}),
+            ),
+        ] {
+            input.messages[index - 1].text = serde_json::json!({"name":tool}).to_string();
+            input.messages[index].text = value.to_string();
+        }
+        input
+    }
+
+    #[test]
+    fn desktop_shortens_old_web_and_program_results_without_losing_references(
+    ) -> Result<(), serde_json::Error> {
+        for scope in ["project", "no_project"] {
+            let mut input = mixed_history(scope);
+            let original = input.messages[1..].to_vec();
+            assert!(super::prepare_desktop_context(&mut input));
+            let fetch: serde_json::Value = serde_json::from_str(&input.messages[2].text)?;
+            assert_eq!(fetch["truncated"], true);
+            assert!(fetch["excerpt"]
+                .as_str()
+                .is_some_and(|s| s.contains("https://example.org/page") && !s.contains("needle")));
+            let search: serde_json::Value = serde_json::from_str(&input.messages[6].text)?;
+            assert_eq!(search["results"][0]["title"], "one");
+            assert_eq!(search["results"][1]["url"], "https://example.org/two");
+            let program: serde_json::Value = serde_json::from_str(&input.messages[10].text)?;
+            assert_eq!(program["reads"], serde_json::json!([8, 9]));
+            assert_eq!(program["items"], 400);
+            assert!(program.get("result").is_none());
+            for (index, (before, after)) in original.iter().zip(&input.messages).enumerate() {
+                if [2, 6, 10].contains(&index) {
+                    assert!(after.text.len() < 1024 && after.text.contains("omitted"));
+                    assert_eq!(before.action_id, after.action_id);
+                } else {
+                    assert_eq!(before, after);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_cited_or_uncertain_tool_results_stay_intact() {
+        let mut named = mixed_history("project");
+        named.messages.push(note(
+            21,
+            "message",
+            "Use https://example.org/page, #7 and #11",
+        ));
+        let mut warning = mixed_history("project");
+        warning.messages[3].truncated = true;
+        warning.messages[7].text = "bad search".repeat(350);
+        warning.messages[11]
+            .text
+            .insert_str(1, r#""warning":"missing field","#);
+        let mut pending = mixed_history("project");
+        pending.messages[3].action_state = Some("failed".into());
+        pending.messages[7].text = pending.messages[7].text.replace("Title: two", "Title: ");
+        pending.messages[11]
+            .text
+            .insert_str(1, r#""pending_pages":[{}],"#);
+        for mut input in [named, warning, pending] {
+            let original = input.messages[1..].to_vec();
+            super::prepare_desktop_context(&mut input);
+            assert_eq!(&input.messages[..original.len()], &original);
+        }
+        let mut terminal = mixed_history("terminal");
+        let before = terminal.clone();
+        assert!(!super::prepare_desktop_context(&mut terminal));
+        assert_eq!(before, terminal);
+    }
+
     #[test]
     fn desktop_long_reads_keep_recent_turns_and_restore_named_evidence() {
         let mut input = desktop_history(32);
@@ -1110,7 +1212,7 @@ mod tests {
             "Check file-1.rs and #7 from the original reads",
         ));
         let original = input.messages[1..].to_vec();
-        assert!(super::prepare_project_context(&mut input));
+        assert!(super::prepare_desktop_context(&mut input));
         for (before, after) in original.iter().zip(&input.messages) {
             if before.kind != "tool_result" || before.sequence <= 7 || before.sequence > 120 {
                 assert_eq!(before, after);
@@ -1131,14 +1233,14 @@ mod tests {
         let mut continuing = input.clone();
         continuing.messages[0].text = r#"{"host":{"desktop":"project"},"continuation":{}}"#.into();
         let original = continuing.messages[1..].to_vec();
-        super::prepare_project_context(&mut continuing);
+        super::prepare_desktop_context(&mut continuing);
         assert_eq!(&continuing.messages[..original.len()], &original);
 
         input.messages[7].text = input.messages[3].text.clone();
         input
             .messages
             .push(note(21, "message", "Check #3, then #110."));
-        super::prepare_project_context(&mut input);
+        super::prepare_desktop_context(&mut input);
         assert_eq!(input.messages[2], original[2]);
         assert!(input.messages[6].text.contains("omitted"));
         assert!(input.messages[10].text.contains("omitted"));
@@ -1150,14 +1252,14 @@ mod tests {
         let mut pending = input.clone();
         pending.messages[20].text = r#"{"content":{"finish":"commentary"}}"#.into();
         let original = pending.messages[1..].to_vec();
-        super::prepare_project_context(&mut pending);
+        super::prepare_desktop_context(&mut pending);
         assert_eq!(&pending.messages[..original.len()], &original);
 
         input.messages[3].truncated = true;
         input.messages[7].action_state = Some("failed".into());
         input.messages[11].text = input.messages[11].text.replace("false", "true");
         let original = input.messages[1..].to_vec();
-        super::prepare_project_context(&mut input);
+        super::prepare_desktop_context(&mut input);
         assert_eq!(&input.messages[..original.len()], &original);
     }
 
@@ -1197,7 +1299,7 @@ mod tests {
         messages.push(note(13, "message", "Now?"));
         let mut input = request(messages);
         let original = input.messages[1..].to_vec();
-        assert!(super::prepare_project_context(&mut input));
+        assert!(super::prepare_desktop_context(&mut input));
         assert_eq!(input.messages.last(), Some(&state));
         assert_eq!(&input.messages[2..original.len()], &original[2..]);
         assert!(input.messages[1].text.contains("#4"));

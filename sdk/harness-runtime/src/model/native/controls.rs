@@ -34,9 +34,10 @@ pub(super) fn offered(request: &Request) -> Vec<NativeTool> {
     }
     let present = |key: &str| state.get(key).is_some_and(|value| !value.is_null());
     let host_owned = state["host_owned_verification"] == true;
+    let desktop = state["host"]["desktop"] == "project" && !host_owned;
     let mut tools = Vec::new();
     if !request.turn_tools.is_empty() {
-        tools.push(update_plan(host_owned));
+        tools.push(update_plan(host_owned, desktop));
     }
     tools.push(request_user_input());
     if state["goal_proposals_available"] == true {
@@ -72,15 +73,18 @@ fn task_focus() -> Value {
     })
 }
 
-fn update_plan(host_owned: bool) -> NativeTool {
+fn update_plan(host_owned: bool, desktop: bool) -> NativeTool {
     let ids = json!({"type":"array","items":{"type":"integer","minimum":0}});
     let intent = if host_owned {
         "Include an intent with the first useful step of substantial work."
     } else {
         "For substantial implementation, create an intent once with the profile, steps and observable outcomes."
     };
-    tool(
-        UPDATE_PLAN,
+    // Desktop projects cannot run commands or check out repositories.
+    // Keep the same plan schema and evidence requirements on both hosts.
+    let description = if desktop {
+        "For substantial work create intent with steps and outcomes. Separate implementation from external checks. Update only changed tasks by ID before switching. Use focus for the next task. Continue independent work. Only the user may change scope. For discussion set proposed and wait for approval. Skip status questions.".to_owned()
+    } else {
         format!(
             "Create a plan or update only the tasks that changed. {intent} \
              Separate implementation from checks that depend on hardware, credentials or deployment. \
@@ -92,7 +96,11 @@ fn update_plan(host_owned: bool) -> NativeTool {
              Use focus for the next task and its working notes. Send changes with useful calls or before a final reply. \
              Omitted tasks keep their state. Only the user can change scope. Quote their instruction for first, defer, remove or restore. \
              For discussion set goal_change.proposed and wait for approval. Skip status questions and unrelated requests."
-        ),
+        )
+    };
+    tool(
+        UPDATE_PLAN,
+        description,
         json!({
             "type": "object",
             "properties": {

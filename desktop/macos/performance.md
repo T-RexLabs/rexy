@@ -271,6 +271,55 @@ or citing a result such as `#7` keeps matching observations in the input if
 they are still available in the conversation projection. This does not verify
 the current file revision.
 
+### Web results, Code Mode and repeated tool definitions
+
+The desktop harness applies the same 2 KiB threshold and three-reply
+schedule to older web and Code Mode results in project and standalone
+chats. Search keeps all hit titles and URLs. Fetch keeps the title, URL,
+opening excerpt and source truncation flag. Code Mode keeps the result
+shape and child read IDs. Failed calls, clipped event records, unrecognized
+web formats and program envelopes with extra fields such as pending pages
+stay intact. Cite a result by sequence or name a fetched URL to include
+the original observation while it remains in the projected history.
+
+For a native check, start a read-only project chat on each provider with
+web access enabled. Fetch RFC 8259 with an 8,000-character limit, return
+the lines of a 104-line CSV with Code Mode, search for the RFC with eight
+hits and return a 120-string array from Lua. Ask five follow-up questions
+without tools, ending with recall of entries 2 and 119 from the earlier
+reply. Compare the first and last `harness.model` spans in Jaeger.
+
+On baseline `d03cbca`, the first request used 4,411 input tokens. Both
+providers used 3,841 after the change with the same six offered tools. First-request
+`wire_bytes` fell by 2,791 on both paths. The shorter tool descriptions
+account for 2,199 bytes and the Code Mode instructions for 592 bytes.
+Each request still includes the tool schemas.
+
+To isolate the effect on **identical saved results**, reopen each baseline
+chat in the new build and repeat the final question. The second measurement
+includes one more exchange. Each recall used one model call and no tools.
+
+| Provider | Tool history bytes, turn 9 → 10 | Input tokens, turn 9 → 10 |
+| --- | ---: | ---: |
+| ChatGPT | 14,931 → 1,973 | 9,372 → 5,137 |
+| OpenAI API | 14,928 → 1,970 | 9,407 → 5,172 |
+
+Both returned the correct entries. Naming the original RFC URL restored
+7,635 bytes on each path. Both identified RFC 7159 without another fetch.
+
+With the old CSV instructions ChatGPT aggregated the lines and the API
+provider declined the explicit Lua body. The baseline API run
+needed a rephrased request in place of one follow-up. Both new runs returned
+the requested 4,055-byte result and correctly reported 104 lines and 24
+units in the final row. On turns 5, 6 and 9 the new runs carried 18,951,
+5,323 and 2,101 tool bytes, respectively. Both ended at 5,011 input tokens.
+
+Each nine-turn run used 13 model calls. Total input fell from 103,942
+(ChatGPT) and 102,140 (API) to 93,774 on each. API uncached input **rose**
+from 10,184 to 14,348 tokens. The API reused only 3,785 tokens on turns
+6 and 9 when the prefix changed. These single runs include different CSV
+outputs and cache states. They do not establish lower cost or latency.
+
 ### Search artefacts
 
 Time scope button presses with `search.switch_artefacts` and

@@ -1006,3 +1006,24 @@ fn desktop_capabilities_follow_the_chat_and_project_permissions() {
         assert!(tool_names(&Catalog::of(&project)).contains(&"workspace_read"));
     }
 }
+
+#[test]
+fn desktop_tool_descriptions_keep_the_same_routes_and_argument_contracts() {
+    let mut project = request(vec![state(
+        &json!({"host":{"workspace_mode":"plan","desktop":"project"}}),
+    )]);
+    project.turn_tools.push(turn_tool("tools.execute"));
+    let mut terminal = project.clone();
+    terminal.messages = vec![state(&json!({"host":{"workspace_mode":"plan"}}))];
+    let full = Catalog::of(&terminal);
+    let concise = Catalog::of(&project);
+    assert_eq!(tool_names(&full), tool_names(&concise));
+    for (before, after) in full.definitions().iter().zip(concise.definitions()) {
+        assert_eq!(before.parameters, after.parameters);
+        if after.name == "update_plan" {
+            assert!(after.description.len() < before.description.len() / 2);
+        }
+    }
+    let text = prompt::system(prompt::BASE, &project);
+    assert!(text.contains("explicit safe Lua") && text.contains("rexy.rows"));
+}

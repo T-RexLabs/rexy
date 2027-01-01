@@ -90,6 +90,13 @@ impl TurnTool for Adapter {
     }
 
     fn description(&self) -> &'static str {
+        if std::env::var_os("REXY_DESKTOP").is_some_and(|value| value == "1") {
+            return match self.kind {
+                Kind::List => "List up to 500 children. Use pattern for recursive matches. Narrow if truncated.",
+                Kind::Read => "Read numbered UTF-8 lines (1 MiB file, 24 KiB/page). Prefer whole files. Continue with next.first, next.offset (byte within line) and revision, including for clipped lines. items returns line objects.",
+                Kind::Search => "Search UTF-8 lines recursively. Set query or queries. Rust regex supports (?i). Returns items (path,line,text), up to 100 matches/24 KiB. Skips generated and ignored paths by default. Pass next as after with unchanged options. Pages are live. Narrow truncated results without next. Incomplete results cannot establish absence.",
+            };
+        }
         match self.kind {
             Kind::List => "List files and subdirectories, up to 500 items per call. Set pattern to find paths recursively, for example **/*.rs. If truncated, list narrower directories or use a more specific pattern.",
             Kind::Read => {

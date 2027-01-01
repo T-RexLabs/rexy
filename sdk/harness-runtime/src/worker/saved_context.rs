@@ -96,7 +96,7 @@ fn source_card(sequence: i64, tool: &str, bytes: &[u8]) -> Option<Vec<u8>> {
     let text = value["text"].as_str()?;
     let mut card = match tool {
         "web.fetch" => fetched_page(text),
-        "web.search" => search_results(text)?,
+        "web.search" => search_results(text, SEARCH_HIGHLIGHT_BYTES)?,
         _ => return None,
     };
     card["source"] = json!("web");
@@ -122,7 +122,7 @@ fn fetched_page(text: &str) -> Value {
 
 /// Preserve the identity of every search hit before shortening its highlights.
 /// Do not shorten an unrecognized provider format; it may hide source links.
-fn search_results(text: &str) -> Option<Value> {
+fn search_results(text: &str, highlight_limit: usize) -> Option<Value> {
     let mut starts = Vec::new();
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
@@ -144,12 +144,87 @@ fn search_results(text: &str) -> Option<Value> {
             url,
             highlights,
         } = harness_store::WebSearchHit::parse(hit)?;
-        hits.push(json!({
-            "title":title,"url":url,"highlight_excerpt":prefix(highlights, SEARCH_HIGHLIGHT_BYTES),
-            "highlights_omitted":highlights.len() > SEARCH_HIGHLIGHT_BYTES
-        }));
+        let mut hit = json!({"title":title,"url":url});
+        if highlight_limit > 0 {
+            hit["highlight_excerpt"] = json!(prefix(highlights, highlight_limit));
+            hit["highlights_omitted"] = json!(highlights.len() > highlight_limit);
+        }
+        hits.push(hit);
     }
     Some(json!({"results":hits}))
+}
+
+/// Desktop has no session history lookup tool. Keep the source identity and
+/// original coverage flags, and let an explicit citation select the full record.
+pub(super) fn desktop_card(tool: &str, text: &str, question: &str) -> Option<String> {
+    let output: Value = serde_json::from_str(text).ok()?;
+    let mut card = match tool {
+        "web.fetch" | "web.search" if output["source"] == "web" => {
+            let body = output["text"].as_str()?;
+            let truncated = output["truncated"].as_bool()?;
+            let mut web = if tool == "web.search" {
+                search_results(body, 0)?
+            } else {
+                let header = body.split_once("\n\n")?.0;
+                let url = header.lines().last()?.strip_prefix("URL: ")?;
+                if !(url.starts_with("https://") || url.starts_with("http://"))
+                    || question.contains(url)
+                {
+                    return None;
+                }
+                // Do not cut through a long title or URL.
+                json!({"excerpt": prefix(body, 480.max(header.len()))})
+            };
+            web["source"] = json!("web");
+            web["truncated"] = json!(truncated);
+            web
+        }
+        "tools.execute" => program_card(&output)?,
+        _ => return None,
+    };
+    card["omitted"] = json!("Historical content shortened. A user citation by #result restores the original. Do not infer missing details.");
+    let encoded = card.to_string();
+    (encoded.len() < text.len()).then_some(encoded)
+}
+
+/// Never drop a diagnostic, pending cursor or reuse provenance. Preserve
+/// the child IDs, but never expand their private intermediate results.
+fn program_card(output: &Value) -> Option<Value> {
+    if output.as_object()?.len() != 2 {
+        return None;
+    }
+    let reads = output["reads"].as_array()?;
+    if reads.iter().any(|id| !id.is_i64()) {
+        return None;
+    }
+    let mut card = match &output["result"] {
+        Value::Array(values) => json!({"type":"array","items":values.len()}),
+        Value::String(value) => json!({"type":"string","bytes":value.len()}),
+        Value::Object(fields) => {
+            // Keep status-bearing objects intact. Unknown structured results
+            // can carry nested diagnostics or links required for attribution.
+            if fields.values().any(|v| !v.is_string() && !v.is_number())
+                || fields.keys().any(|key| {
+                    matches!(
+                        key.as_str(),
+                        "warning"
+                            | "error"
+                            | "pending_pages"
+                            | "truncated"
+                            | "incomplete"
+                            | "next"
+                            | "status"
+                    )
+                })
+            {
+                return None;
+            }
+            json!({"type":"object","keys":fields.keys().collect::<Vec<_>>()})
+        }
+        _ => return None,
+    };
+    card["reads"] = json!(reads);
+    Some(card)
 }
 
 fn prefix(text: &str, limit: usize) -> &str {
@@ -163,6 +238,28 @@ fn prefix(text: &str, limit: usize) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_program_cards_preserve_coverage_and_reuse_information() {
+        let payload = "雪".repeat(900);
+        let mut output = json!({"reads":[8], "result":{"data":payload}});
+        let card = program_card(&output);
+        assert_eq!(
+            card,
+            Some(json!({"type":"object","keys":["data"],"reads":[8]}))
+        );
+        output["result"]["status"] = json!("partial");
+        assert!(program_card(&output).is_none());
+        output["result"] = json!({"data":payload, "nested":{"next":1}});
+        assert!(program_card(&output).is_none());
+        output["result"] = json!(payload);
+        assert_eq!(
+            program_card(&output),
+            Some(json!({"type":"string","bytes":2700,"reads":[8]}))
+        );
+        output["reused"] = json!(7);
+        assert!(program_card(&output).is_none());
+    }
 
     #[test]
     fn card_is_stable_and_distinguishes_projection_from_source_truncation(
@@ -199,7 +296,7 @@ mod tests {
         assert_eq!(value["results"][1]["url"], "https://example.com/two");
         assert_eq!(value["results"][0]["highlights_omitted"], true);
         assert_eq!(value["results"][1]["highlight_excerpt"], "late answer");
-        assert!(search_results("unrecognized").is_none());
+        assert!(search_results("unrecognized", SEARCH_HIGHLIGHT_BYTES).is_none());
         Ok(())
     }
 }

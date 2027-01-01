@@ -219,7 +219,7 @@ fn archived_read(text: &str, question: &str) -> Option<String> {
 
 /// Shorten only the desktop model input. The durable ledger and normal
 /// checkpoints keep their original observations for later questions.
-pub(super) fn project_file_reads(messages: &mut [Message], protect_sources: bool) {
+pub(super) fn project_desktop_results(messages: &mut [Message], protect_sources: bool) {
     const LARGE_READ: usize = 2 * 1024;
     let cutoff = if !protect_sources
         && messages
@@ -258,11 +258,22 @@ pub(super) fn project_file_reads(messages: &mut [Message], protect_sources: bool
             continue;
         }
         let name = message.action_id.as_deref().and_then(|id| names.get(id));
-        if name.is_none_or(|name| name != "workspace.read") {
-            continue;
-        }
         // An explicitly cited copy may itself precede another archived copy.
         if cited.contains(&message.sequence) {
+            continue;
+        }
+        let large_history = index < cutoff && message.text.len() >= LARGE_READ;
+        let Some(tool) = name.map(String::as_str) else {
+            continue;
+        };
+        if tool != "workspace.read" {
+            if large_history && matches!(tool, "web.search" | "web.fetch" | "tools.execute") {
+                if let Some(card) =
+                    super::saved_context::desktop_card(tool, &message.text, question)
+                {
+                    replacements.push((index, card));
+                }
+            }
             continue;
         }
         if let Some(sequence) = latest.get(message.text.as_str()) {
@@ -272,7 +283,7 @@ pub(super) fn project_file_reads(messages: &mut [Message], protect_sources: bool
             }
         } else {
             latest.insert(message.text.as_str(), message.sequence);
-            if index < cutoff && message.text.len() >= LARGE_READ {
+            if large_history {
                 if let Some(reference) = archived_read(&message.text, question) {
                     replacements.push((index, reference));
                 }
