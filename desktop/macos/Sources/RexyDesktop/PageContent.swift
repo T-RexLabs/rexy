@@ -96,7 +96,8 @@ struct PageContent: View {
     let source: String
     let fonts: FlightDeck.TypeScale.Conversation
     let tree: PageTree
-    var position: Int?
+    @ObservedObject var place: PagePlace
+    @Namespace private var viewport
     let open: (UUID) -> Void
     var toggle: ((PageEdit) -> Void)?
     @State private var parts = [PagePart]()
@@ -107,46 +108,63 @@ struct PageContent: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: fonts.size) {
                     ForEach(parts) { part in
-                        switch part.kind {
-                        case .markdown:
-                            if let document = rendered[part.id] {
-                                PageReadingBody(document: document, fonts: fonts, openPage: open)
-                                    .id(part.id)
+                        Group {
+                            switch part.kind {
+                            case .markdown:
+                                if let document = rendered[part.id] {
+                                    PageReadingBody(document: document, fonts: fonts, openPage: open)
+                                }
+                            case .task(let label, let checked):
+                                Toggle(isOn: Binding(get: { checked }, set: { _ in
+                                    if let edit = part.toggle(in: source) { toggle?(edit) }
+                                })) {
+                                    Text(verbatim: label).font(fonts.body).strikethrough(checked)
+                                }
+                                .toggleStyle(.checkbox).disabled(toggle == nil)
+                            case .preview(let id, let asset):
+                                if let item = tree.pages[id], item.page?.asset == asset {
+                                    PageEmbed(item: item) { open(id) }
+                                } else {
+                                    Label("Unavailable in this base", systemImage: "link.badge.plus")
+                                        .foregroundStyle(FlightDeck.muted)
+                                }
                             }
-                        case .task(let label, let checked):
-                            Toggle(isOn: Binding(get: { checked }, set: { _ in
-                                if let edit = part.toggle(in: source) { toggle?(edit) }
-                            })) {
-                                Text(verbatim: label).font(fonts.body).strikethrough(checked)
-                            }
-                            .toggleStyle(.checkbox).disabled(toggle == nil)
-                            .id(part.id)
-                        case .preview(let id, let asset):
-                            if let item = tree.pages[id], item.page?.asset == asset {
-                                PageEmbed(item: item) { open(id) }.id(part.id)
-                            } else {
-                                Label("Unavailable in this base", systemImage: "link.badge.plus")
-                                    .foregroundStyle(FlightDeck.muted).id(part.id)
-                            }
+                        }
+                        .id(part.id)
+                        .onGeometryChange(for: Bool.self) { proxy in
+                            let frame = proxy.frame(in: .named(viewport))
+                            return frame.minY <= 1 && frame.maxY > 1
+                        } action: { atTop in
+                            if atTop { place.offset = part.id }
                         }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .coordinateSpace(name: viewport)
             .measureScrolling(.libraryScroll)
+            .onChange(of: place.request) {
+                reveal(place.offset, in: reader)
+            }
             .task(id: source) {
                 let span = DesktopTelemetry.begin(.pagePreview)
-                let initial = parts.isEmpty
+                let restore = parts.isEmpty ? place.offset : 0
                 parts = PagePart.parse(source)
                 prepare()
                 span?.end([.blocks: parts.count])
-                if initial, let position, let part = parts.last(where: { $0.id <= position }) {
+                if restore > 0 {
                     await Task.yield()
-                    if !Task.isCancelled { reader.scrollTo(part.id, anchor: .top) }
+                    if !Task.isCancelled { reveal(restore, in: reader) }
                 }
             }
             .onChange(of: fonts.size) { prepare() }
         }
+    }
+
+    private func reveal(_ offset: Int, in reader: ScrollViewProxy) {
+        guard let part = parts.last(where: { $0.id <= offset }) ?? parts.first else { return }
+        reader.scrollTo(part.id, anchor: .top)
+        place.offset = part.id
     }
 
     private func prepare() {

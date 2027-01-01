@@ -20,6 +20,23 @@ final class PageTextView: NSTextView {
     var markdown = true
     var bodyFont = NSFont.systemFont(ofSize: FlightDeck.TypeScale.Conversation.defaultSize)
 
+    func goTo(_ offset: Int) {
+        let target = NSRange(location: min(max(0, offset), string.utf16.count), length: 0)
+        guard Range(target, in: string) != nil else { return }
+        setSelectedRange(target)
+        // The text view needs its final width before it can lay out the target line.
+        guard target.location < string.utf16.count, let manager = layoutManager,
+              let scroll = enclosingScrollView else {
+            scrollRangeToVisible(target)
+            return
+        }
+        let glyph = manager.glyphIndexForCharacter(at: target.location)
+        let line = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        let top = line.minY + textContainerOrigin.y
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, top)))
+        scroll.reflectScrolledClipView(scroll.contentView)
+    }
+
     func apply(_ edit: PageEdit) {
         window?.makeFirstResponder(self)
         breakUndoCoalescing()
@@ -115,6 +132,7 @@ struct PageText: NSViewRepresentable {
     let controls: PageWritingControls
     let links: Bool
     var focusLink: String?
+    var initialOffset = 0
 
     final class Coordinator: NSObject, NSTextViewDelegate, NSTextStorageDelegate {
         var value: Binding<String>
@@ -174,6 +192,7 @@ struct PageText: NSViewRepresentable {
         if focus {
             view.focusOnAttach = { view in
                 view.window?.makeFirstResponder(view)
+                if initialOffset > 0 { view.goTo(initialOffset) }
                 if let focusLink {
                     for match in view.string.matches(of: #/\]\((?:\.\/)?([a-fA-F0-9-]{36}\.md)(?:#[^)]*)?\)/#)
                         where match.1 == focusLink {

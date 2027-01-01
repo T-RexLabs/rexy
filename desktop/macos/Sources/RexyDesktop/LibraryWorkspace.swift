@@ -146,7 +146,7 @@ struct LibraryWorkspace: View {
         if let editing, let page = editing.page, let store = try? model.libraryStore() {
             LibraryEditor(item: editing, draft: PageDraft(editing, page: page),
                           expanded: $expandedProperties, reading: expandedProperties,
-                          scope: pageScope(editing), shared: groups.filter { $0.contains(editing) }.count > 1,
+                          place: location.place, scope: pageScope(editing), shared: groups.filter { $0.contains(editing) }.count > 1,
                           store: store, focusLink: focusLink, createLink: createLink, saved: remember, follow: { target in
                 self.editing = nil
                 location.follow(target)
@@ -348,6 +348,25 @@ struct LibraryWorkspace: View {
         return pageScope(document)?.group
     }
 
+    private var needsResultsButton: Bool {
+        guard location.hasPreviousPage, document != nil else { return false }
+        if location.searchReturn != nil || compact { return true }
+        // The expanded Pages outline already includes Back to results.
+        guard let workspace else { return true }
+        return !showPages(workspace)
+    }
+
+    private func returnToResults() {
+        editing = nil
+        if let origin = location.searchReturn {
+            model.libraryLocation = origin.previous
+            model.showingLibrary = origin.wasOpen
+            model.showSearch()
+        } else {
+            location.returnToResults()
+        }
+    }
+
     private var header: some View {
         HStack(spacing: FlightDeck.Spacing.row) {
             if !model.showsSidebar {
@@ -355,15 +374,19 @@ struct LibraryWorkspace: View {
             }
             if location.document != nil || location.page != .all {
                 Button {
-                    editing = nil
-                    if location.returnsToSearch, let origin = location.searchReturn {
-                        model.libraryLocation = origin.previous
-                        model.showingLibrary = origin.wasOpen
-                        model.showSearch()
+                    if location.returnsToSearch {
+                        returnToResults()
                     } else {
+                        editing = nil
                         location.back()
                     }
                 } label: { Image(systemName: "chevron.left") }.iconControl("Back")
+            }
+            if location.canGoForward {
+                Button {
+                    editing = nil
+                    location.forward()
+                } label: { Image(systemName: "chevron.right") }.iconControl("Forward")
             }
             if let workspace {
                 let shown = compact ? showPagePicker : showPages(workspace)
@@ -401,6 +424,14 @@ struct LibraryWorkspace: View {
                 ProgressView().controlSize(.small)
             }
             Spacer()
+            if needsResultsButton {
+                Button(action: returnToResults) {
+                    Label(location.searchReturn == nil ? "Results" : "Search results",
+                          systemImage: location.searchReturn == nil ? "list.bullet" : "magnifyingglass")
+                }
+                .fixedSize()
+                .help("Return directly to the original results")
+            }
             if location.page == .all && location.document == nil {
                 Button("Knowledge bases") { location.visit(.bases) }
                 if model.hasProject {
@@ -649,7 +680,8 @@ struct LibraryWorkspace: View {
 
     private func pageNavigation(_ item: LibraryItem) -> PageNavigation? {
         guard let context = pageScope(item), let page = item.page else { return nil }
-        return PageNavigation(tree: context.tree, item: item, page: page, base: context.group, follow: location.follow,
+        return PageNavigation(tree: context.tree, item: item, page: page, base: context.group, place: location.place,
+                              follow: location.follow,
                               create: { manage(.child, [item], context: context.group) }, properties: { edit(item, properties: true) },
                               edit: { edit(item) }, selecting: !order.isEmpty)
     }
@@ -763,7 +795,7 @@ struct LibraryWorkspace: View {
 
     private func manage(_ action: LibraryChange.Action, _ items: [LibraryItem], context: KnowledgeCollection? = nil) {
         if action == .edit, let item = items.first {
-            location.document = item.id
+            location.follow(item)
             edit(item)
             return
         }

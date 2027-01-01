@@ -172,7 +172,8 @@ struct LibraryDetail: View {
                     Image(nsImage: bitmap).resizable().scaledToFit()
                         .frame(maxWidth: .infinity, maxHeight: .infinity).accessibilityLabel(item.name)
                 } else if let navigation, item.kind == .document, !choosing, let openPage {
-                    PageContent(source: item.text, fonts: fonts, tree: navigation.tree, open: openPage,
+                    PageContent(source: item.text, fonts: fonts, tree: navigation.tree, place: navigation.place,
+                                open: openPage,
                                 toggle: selecting ? nil : toggleTask)
                 } else {
                     ScrollView {

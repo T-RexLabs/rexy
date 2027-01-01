@@ -6,6 +6,7 @@ struct PageNavigation: View {
     let item: LibraryItem
     let page: PageProperties
     let base: KnowledgeCollection
+    let place: PagePlace
     let follow: (LibraryItem) -> Void
     let create: () -> Void
     let properties: () -> Void
@@ -17,7 +18,9 @@ struct PageNavigation: View {
     }
 
     var relations: some View {
-        PageRelations(tree: tree, page: page, metadata: true, follow: follow)
+        PageRelations(tree: tree, page: page, metadata: true, follow: follow,
+                      source: item.kind == .document ? item.text : nil,
+                      position: { place.offset }, jump: place.jump)
     }
 
     var body: some View {
@@ -99,12 +102,18 @@ struct PageRelations: View {
     let page: PageProperties
     let metadata: Bool
     let follow: (LibraryItem) -> Void
+    let source: String?
+    let position: () -> Int
+    let jump: (Int) -> Void
 
     var body: some View {
         let children = tree.subpages(page.id)
         let links = tree.links(page.id)
         let backlinks = tree.backlinks(page.id)
         HStack(spacing: 12) {
+            if let source {
+                PageSections(source: source, position: position, jump: jump)
+            }
             Button { graph = true } label: { Label("Graph", systemImage: "point.3.connected.trianglepath.dotted") }
                 .fixedSize()
                 .help("Explore this page’s connections")
@@ -197,20 +206,27 @@ struct PagePropertiesEditor: View {
                             }
                         }.labelsHidden().pickerStyle(.menu).buttonStyle(.borderless)
                             .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: 280, alignment: .leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .modifier(PropertyField())
                     }
                 }
                 GridRow {
                     Text("Tags").foregroundStyle(FlightDeck.muted)
                     TextField("Tags", text: $tags, prompt: Text("Separate tags with commas"))
+                        .accessibilityLabel("Tags")
+                        .modifier(PropertyField())
                 }
                 GridRow {
                     Text("Status").foregroundStyle(FlightDeck.muted)
                     TextField("Status", text: $page.status, prompt: Text("Draft, published…"))
+                        .accessibilityLabel("Status")
+                        .modifier(PropertyField())
                 }
                 GridRow {
                     Text("Description").foregroundStyle(FlightDeck.muted)
-                    TextField("Description", text: $page.description, axis: .vertical).lineLimit(1...3)
+                    TextField("Description", text: $page.description, prompt: Text("Brief summary"), axis: .vertical).lineLimit(1...3)
+                        .accessibilityLabel("Description")
+                        .modifier(PropertyField())
                 }
             }
             .textFieldStyle(.plain)
@@ -218,5 +234,15 @@ struct PagePropertiesEditor: View {
         .font(FlightDeck.TypeScale.interface)
         .padding(14)
         .background(FlightDeck.panel, in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+private struct PropertyField: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, FlightDeck.Spacing.small)
+            .padding(.vertical, FlightDeck.Spacing.compact)
+            .frame(minHeight: FlightDeck.Control.regular, alignment: .leading)
+            .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
     }
 }

@@ -39,6 +39,43 @@ struct PageEdit {
         return Self(range: range, text: mark + value + mark, selection: inner)
     }
 
+    /// Convert whole paragraphs without changing the line separators or fenced examples.
+    static func heading(_ source: String, _ range: NSRange, level: Int) -> Self? {
+        guard (0...6).contains(level), Range(range, in: source) != nil else { return nil }
+        let string = source as NSString
+        var lines = string.lineRange(for: range)
+        let raw = string.substring(with: lines)
+        if let newline = raw.last, newline.isNewline { lines.length -= String(newline).utf16.count }
+        guard let span = Range(lines, in: source) else { return nil }
+        var fence = PageFence()
+        for line in source[..<span.lowerBound].split(whereSeparator: \.isNewline) { _ = fence.consumes(line) }
+        let mark = level == 0 ? "" : String(repeating: "#", count: level) + " "
+        var result = ""
+        var caret = range.location
+        var cursor = span.lowerBound
+        repeat {
+            let line = source[cursor..<span.upperBound].prefix(while: { !$0.isNewline })
+            if fence.consumes(line) || (range.length > 0 && line.allSatisfy(\.isWhitespace)) {
+                result += line
+            } else {
+                let previous = line.prefixMatch(of: #/#{1,6} +/#)?.output.count ?? 0
+                result += mark + line.dropFirst(previous)
+                if range.length == 0 {
+                    caret = max(lines.location, range.location - previous) + mark.utf16.count
+                }
+            }
+            cursor = line.endIndex
+            if cursor < span.upperBound {
+                result.append(source[cursor])
+                cursor = source.index(after: cursor)
+            }
+        } while cursor < span.upperBound
+        guard result != source[span] else { return nil }
+        let selection = range.length == 0 ? NSRange(location: caret, length: 0)
+            : NSRange(location: lines.location, length: result.utf16.count)
+        return Self(range: lines, text: result, selection: selection)
+    }
+
     static func prefix(_ source: NSString, _ range: NSRange, with mark: String) -> Self {
         var lines = source.lineRange(for: range)
         let raw = source.substring(with: lines)

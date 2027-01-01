@@ -9,6 +9,50 @@ final class PageOutlineTests: XCTestCase {
         return item
     }
 
+    func testPageSectionsMatchReadingOffsetsAndIgnoreFencedExamples() {
+        let body = "Café 森\r\n# Guide ###\r\n~~~\r\n# Example\r\n~~~\r\n## Walk\n- [x] Done\n###### Walk\n####### Invalid"
+        let sections = PageSection.outline(body)
+        XCTAssertEqual(sections.map(\.title), ["Guide", "Walk", "Walk"])
+        XCTAssertEqual(sections.map(\.level), [1, 2, 6])
+        XCTAssertEqual(sections.map(\.number), [1, 2, 3])
+        XCTAssertEqual(sections.map(\.id), ["# Guide", "## Walk\n", "###### Walk"].map { (body as NSString).range(of: $0).location })
+        XCTAssertTrue(PageSection.outline("```\n## Ignore").isEmpty)
+    }
+
+    @MainActor
+    func testHistoryRemembersEachVisitAndDropsStaleForwardPages() {
+        let location = LibraryLocation()
+        let root = page("A"), next = page("B"), other = page("C")
+        let base = UUID()
+        location.open(.bases, base: base)
+        location.follow(root)
+        location.documentBase = base
+        location.place.jump(to: 48)
+        location.follow(next)
+        XCTAssertTrue(location.hasPreviousPage)
+        location.place.jump(to: 60)
+        location.follow(root)
+        XCTAssertEqual(location.place.offset, 0)
+        location.back()
+        XCTAssertEqual(location.document, next.id)
+        XCTAssertEqual(location.place.offset, 60)
+        location.back()
+        XCTAssertEqual(location.place.offset, 48)
+        location.forward()
+        XCTAssertEqual(location.document, next.id)
+        XCTAssertEqual(location.place.offset, 60)
+        location.follow(other)
+        XCTAssertFalse(location.canGoForward)
+        location.back()
+        location.leaveRemovedPages([other.id], from: base)
+        XCTAssertFalse(location.canGoForward)
+        location.leaveRemovedPages([next.id], from: base)
+        XCTAssertEqual(location.document, root.id)
+        XCTAssertFalse(location.canGoForward)
+        location.back()
+        XCTAssertNil(location.document)
+    }
+
     func testOutlineOrderAndRevealAreIndependentOfResultsAndChatSelection() throws {
         let atlas = page("Atlas")
         let west = page("West", parent: atlas.page?.id)
@@ -120,6 +164,8 @@ final class PageOutlineTests: XCTestCase {
         XCTAssertEqual(location.documentBase, base.id)
         location.follow(atlas)
         location.returnToResults()
+        XCTAssertFalse(location.hasPreviousPage)
+        XCTAssertFalse(location.canGoForward)
         XCTAssertNil(location.document)
         XCTAssertNil(location.documentBase)
         XCTAssertEqual(location.position.anchor, leaf.id)

@@ -546,3 +546,18 @@ Local traces recorded context.search, context.add and context.save. The four con
 With a parent page, the overflow menu used to align with the breadcrumb while Edit, Properties, Add subpage and Ask sat beside the title. The gap changed with the page hierarchy. The page and editor now share a toolbar. The page title determines how much room remains for secondary labels.
 
 In the signed offline app, a sample page with a parent and one child kept all actions on the title row at 970, 1,160 and 1,420 points. At 970 points a long title wrapped to two lines and the two secondary controls kept their icons. At 1,160 points both labels fit. Typing in the document, opening Preview and Properties, then returning to Edit preserved the insertion point. Done retained both edits. Ask offered the page alone or both pages. The overflow menu opened and cancelling Add subpage returned to the original page.
+
+## Editing and navigating knowledge pages (242–245)
+
+[Notion](https://www.notion.com/help/columns-headings-and-dividers) and [Obsidian](https://obsidian.md/help/plugins/outline) support navigation by heading. [Bear](https://bear.app/faq/how-to-use-the-info-panel-table-of-contents-and-backlinks-in-bear/) keeps a document’s outline and references close to the text. [Apple Notes](https://support.apple.com/guide/notes/format-notes-apd1955d3b21/mac) offers paragraph styles. In Rexy, Pages still describes the base. Sections describes the current page and sits beside its relationships. A local picker leaves the width of the document unchanged.
+
+The old heading command could prefix an existing heading again. Style replaces the level. The editor owns the selection and native undo. Sections uses the same source offsets as the reader and excludes fenced examples. Library history keeps a separate position for each visit and drops removed destinations. Position updates during scrolling do not publish changes to the catalogue. History is local to the current navigation path. External rewrites can shift offsets.
+
+The signed offline macOS app used disposable pages with a parent, child, link and two headings named Summit trail. The window widths were 970, 1,160 and 1,420 points.
+
+| Story | Observed result |
+| --- | --- |
+| 242 | Filtering by summit left entries 5 and 8. Down and Return opened entry 8 beside the parent link. Top of page returned to the start. |
+| 243 | Changing the second H2 to H3 preserved the first H2. Undo and Redo restored the expected markers. Tests also cover Body, Unicode, blank lines, CRLF and fenced examples. |
+| 244 | Following the link and returning twice restored the same heading and scroll position. Results restored the one matching Library row. From global Search, Search results restored the Artefacts scope, query and selected row. Closing Search returned to the filtered Library. |
+| 245 | Initially Edit selected the right line while the viewport stayed at the top. Revealing the line after layout made the heading visible. A native window test checks both the selection and visible rectangle. Preview preserved selected link-adjacent text. Done showed the updated status and the original section. |

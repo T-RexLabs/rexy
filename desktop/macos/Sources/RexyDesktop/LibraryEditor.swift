@@ -43,6 +43,7 @@ struct LibraryEditor: View {
     @State var draft: PageDraft
     @Binding var expanded: Bool
     @State var reading: Bool
+    let place: PagePlace
     let scope: LibraryScope?
     let shared: Bool
     let store: LibraryStore
@@ -59,7 +60,7 @@ struct LibraryEditor: View {
     @State private var unreadableDraft = false
     @State private var editorID = UUID()
     @State private var selectionAvailable = false
-    @State private var previewOffset: Int?
+    @State private var preserveSelection = false
     @State private var pending: Task<Void, Never>?
     @State private var checkpoint: Task<Void, Never>?
     @State private var checkpointed = false
@@ -79,6 +80,7 @@ struct LibraryEditor: View {
         }
         .onAppear { restoreDraft() }
         .onDisappear {
+            if !reading, let view = controls.view { place.offset = view.selectedRange().location }
             pending?.cancel()
             checkpoint?.cancel()
             if dirty && (checkpointed || recovering) {
@@ -91,7 +93,10 @@ struct LibraryEditor: View {
     private func editorActions(compact: Bool) -> some View {
         HStack(spacing: FlightDeck.Spacing.tight) {
             Button {
-                previewOffset = controls.view?.selectedRange().location
+                if !reading, let view = controls.view {
+                    preserveSelection = true
+                    place.offset = view.selectedRange().location
+                }
                 reading.toggle()
                 if reading {
                     if let view = controls.view, view.window?.firstResponder === view {
@@ -99,6 +104,8 @@ struct LibraryEditor: View {
                     }
                 } else if let view = controls.view {
                     view.window?.makeFirstResponder(view)
+                    if !preserveSelection { view.goTo(place.offset) }
+                    preserveSelection = false
                 }
             } label: {
                 PageTool(reading ? "Edit" : "Preview", reading ? "pencil" : "eye", compact: compact)
@@ -146,7 +153,10 @@ struct LibraryEditor: View {
                     }
                 }
                 if let scope, let page = item.page {
-                    PageRelations(tree: scope.tree, page: page, metadata: !expanded, follow: visit)
+                    PageRelations(tree: scope.tree, page: page, metadata: !expanded, follow: visit,
+                                  source: markdown ? draft.text : nil,
+                                  position: { reading ? place.offset : controls.view?.selectedRange().location ?? 0 },
+                                  jump: jump)
                 }
             }
             .buttonStyle(ControlStyle(size: .compact))
@@ -171,7 +181,8 @@ struct LibraryEditor: View {
             // position alive while inspecting the rendered Markdown.
             ZStack {
                 PageText(text: $draft.text, size: size, markdown: markdown, focus: !reading && !(item.name == "Untitled" && item.text.isEmpty),
-                         controls: controls, links: markdown && scope != nil, focusLink: focusLink)
+                         controls: controls, links: markdown && scope != nil, focusLink: focusLink,
+                         initialOffset: place.offset)
                     .id(editorID)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .onReceive(NotificationCenter.default.publisher(for: NSTextView.didChangeSelectionNotification)) { event in
@@ -190,7 +201,7 @@ struct LibraryEditor: View {
                 }
                 if reading, let scope, markdown, !draft.text.isEmpty {
                     PageContent(source: draft.text, fonts: .init(size: size), tree: scope.tree,
-                                position: previewOffset, open: { id in
+                                place: place, open: { id in
                         if let target = scope.tree.pages[id] { visit(target) }
                     }, toggle: { edit in
                         guard let view = controls.view, view.string == draft.text else { return }
@@ -340,6 +351,15 @@ struct LibraryEditor: View {
         } catch { model.error = error.localizedDescription }
     }
 
+    private func jump(_ offset: Int) {
+        place.jump(to: offset)
+        if let view = controls.view {
+            view.goTo(offset)
+            if reading { preserveSelection = true }
+            else { view.window?.makeFirstResponder(view) }
+        }
+    }
+
     private func visit(_ target: LibraryItem) {
         if save() { follow(target) }
     }
@@ -382,6 +402,7 @@ struct LibraryEditor: View {
     }
 
     private func save() -> Bool {
+        if !reading, let view = controls.view { place.offset = view.selectedRange().location }
         if unreadableDraft && dirty {
             failure = "Cannot replace an unreadable recovery file. Save your changes as a copy."
             return false

@@ -3,6 +3,23 @@ import XCTest
 @testable import RexyDesktop
 
 final class PageWritingTests: XCTestCase {
+    func testHeadingConversionKeepsUnicodeNewlinesFencesAndCaret() throws {
+        let body = "## Café 森\r\n\r\n~~~md\r\n# Sample\r\n~~~\r\nLast"
+        let caret = NSRange(location: 7, length: 0)
+        let h3 = try XCTUnwrap(PageEdit.heading(body, caret, level: 3))
+        XCTAssertEqual(h3.text, "### Café 森")
+        XCTAssertEqual(h3.selection.location, 8)
+        XCTAssertNil(PageEdit.heading(body, caret, level: 2))
+        XCTAssertNil(PageEdit.heading(body, (body as NSString).range(of: "Sample"), level: 1))
+        let all = NSRange(location: 0, length: body.utf16.count)
+        let formatted = try XCTUnwrap(PageEdit.heading(body, all, level: 1))
+        XCTAssertEqual(formatted.text, "# Café 森\r\n\r\n~~~md\r\n# Sample\r\n~~~\r\n# Last")
+        let plain = try XCTUnwrap(PageEdit.heading(formatted.text, formatted.selection, level: 0))
+        XCTAssertEqual(plain.text, "Café 森\r\n\r\n~~~md\r\n# Sample\r\n~~~\r\nLast")
+        XCTAssertEqual(PageEdit.heading("", NSRange(), level: 2)?.text, "## ")
+        XCTAssertNil(PageEdit.heading("~~~\n", NSRange(location: 4, length: 0), level: 2))
+    }
+
     func testSelectionFormattingPreservesSurroundingTextAndToggles() {
         let body: NSString = "First\nCafé and 森\nEnd"
         let selection = body.range(of: "Café and 森")
@@ -21,6 +38,28 @@ final class PageWritingTests: XCTestCase {
         XCTAssertEqual(body.replacingCharacters(in: list.range, with: list.text), "- First\n- Café and 森\nEnd")
         let heading = PageEdit.prefix(body, NSRange(location: 1, length: 0), with: "## ")
         XCTAssertEqual(heading.selection.location, 4)
+    }
+
+    @MainActor
+    func testLateSectionIsVisibleOnEnteringEdit() async throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 340),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        defer { window.orderOut(nil); window.contentView = nil }
+        let text = (1...80).map { "## Route \($0)\nDescription\n" }.joined()
+        let offset = (text as NSString).range(of: "## Route 60").location
+        let controls = PageWritingControls()
+        window.contentView = NSHostingView(rootView: PageText(text: .constant(text), size: 14, markdown: true,
+            focus: true, controls: controls, links: true, initialOffset: offset))
+        window.orderBack(nil)
+        window.layoutIfNeeded()
+        await Task.yield()
+        let view = try XCTUnwrap(controls.view)
+        let manager = try XCTUnwrap(view.layoutManager)
+        let glyph = manager.glyphIndexForCharacter(at: offset)
+        let line = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        XCTAssertEqual(view.selectedRange().location, offset)
+        XCTAssertTrue(view.visibleRect.contains(NSPoint(x: line.midX, y: line.midY)))
     }
 
     @MainActor

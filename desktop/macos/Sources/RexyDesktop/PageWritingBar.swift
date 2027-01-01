@@ -80,7 +80,19 @@ struct PageWritingBar: View {
                     }
                 }
             Divider().frame(height: 15)
-            command("Heading", "textformat.size.larger") { $0.prefix("## ") }
+            Menu {
+                Button("Body") { style(0) }
+                Divider()
+                ForEach(1...6, id: \.self) { level in
+                    Button("Heading \(level)") { style(level) }
+                }
+            } label: {
+                Label("Style", systemImage: "textformat")
+            }
+            .fixedSize()
+            .menuStyle(.borderlessButton)
+            .help("Paragraph style")
+            .accessibilityLabel("Paragraph style")
             command("Bold", "bold") { $0.wrap("**") }
             command("Italic", "italic") { $0.wrap("*") }
             command("Inline code", "chevron.left.forwardslash.chevron.right") { $0.wrap("`") }
@@ -106,6 +118,12 @@ struct PageWritingBar: View {
         }
         .font(FlightDeck.TypeScale.secondary)
         .foregroundStyle(FlightDeck.muted)
+    }
+
+    private func style(_ level: Int) {
+        guard let view = controls.view else { return }
+        if let edit = PageEdit.heading(view.string, view.selectedRange(), level: level) { view.apply(edit) }
+        else { view.window?.makeFirstResponder(view) }
     }
 
     private func command(_ title: String, _ symbol: String, apply: @escaping (PageTextView) -> Void) -> some View {

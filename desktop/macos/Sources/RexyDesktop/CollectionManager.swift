@@ -13,7 +13,12 @@ final class LibraryLocation: ObservableObject {
     @Published var passage: LibraryPassage?
     @Published var reveal = UUID()
     @Published var document: String? {
-        didSet { if document != oldValue { passage = nil } }
+        didSet {
+            if document != oldValue {
+                passage = nil
+                place = PagePlace()
+            }
+        }
     }
     @Published var documentBase: UUID?
     @Published var filters = LibraryFilters()
@@ -46,18 +51,44 @@ final class LibraryLocation: ObservableObject {
     }
 
     var searchReturn: (previous: LibraryLocation, wasOpen: Bool)?
-    private var trail = [(String, UUID?)]()
+    private struct Visit {
+        let id: String
+        let base: UUID?
+        let place: PagePlace
+    }
+    private(set) var place = PagePlace()
+    private var trail = [Visit]()
+    private var ahead = [Visit]()
+    var hasPreviousPage: Bool { !trail.isEmpty }
+    var canGoForward: Bool { document != nil && !ahead.isEmpty }
+    private var current: Visit? { document.map { Visit(id: $0, base: documentBase, place: place) } }
+
+    private func restore(_ visit: Visit?) {
+        document = visit?.id
+        documentBase = visit?.base
+        if let visit { place = visit.place }
+    }
+
+    func forward() {
+        guard let current, let next = ahead.popLast() else { return }
+        trail.append(current)
+        restore(next)
+    }
+
     private var history = [(LibraryPage, UUID?, LibraryFilters, LibraryPosition, Set<String>)]()
 
     init(connection: String = "") { self.connection = connection }
 
     func follow(_ item: LibraryItem) {
-        if let document, document != item.id { trail.append((document, documentBase)) }
+        guard document != item.id else { return }
+        ahead.removeAll()
+        if let current { trail.append(current) }
         document = item.id
     }
 
     func returnToResults() {
         trail = []
+        ahead = []
         document = nil
         documentBase = nil
     }
@@ -69,22 +100,25 @@ final class LibraryLocation: ObservableObject {
             guard let source, let group = context ?? base ?? filters.filter else { return true }
             return group == source
         }
-        trail.removeAll { removed($0.0, $0.1) }
-        if let document, removed(document, documentBase) { back() }
+        trail.removeAll { removed($0.id, $0.base) }
+        ahead.removeAll { removed($0.id, $0.base) }
+        if let document, removed(document, documentBase) {
+            restore(trail.popLast())
+            if self.document == nil { ahead.removeAll() }
+        }
     }
 
     // Going directly to Search must not publish a transient catalogue.
     var returnsToSearch: Bool {
         guard searchReturn != nil, let document else { return false }
-        return trail.allSatisfy { $0 == (document, documentBase) }
+        return trail.allSatisfy { $0.id == document && $0.base == documentBase }
     }
 
     func back() {
-        if let document {
-            while let last = trail.last, last == (document, documentBase) { trail.removeLast() }
-            let previous = trail.popLast()
-            self.document = previous?.0
-            documentBase = previous?.1
+        if let current {
+            while let last = trail.last, last.id == current.id, last.base == current.base { trail.removeLast() }
+            if trail.isEmpty { ahead.removeAll() } else { ahead.append(current) }
+            restore(trail.popLast())
         } else if let previous = history.popLast() {
             (page, base, filters, position, selection) = previous
             adding = false
