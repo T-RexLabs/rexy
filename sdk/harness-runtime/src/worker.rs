@@ -2358,6 +2358,24 @@ impl Run<'_, '_> {
         request: &Request,
         timeout: Duration,
     ) -> Result<model::Response, model::Error> {
+        let start = self.gateway.timings.start();
+        let result = self.invoke_provider(input, request, timeout);
+        self.gateway.timings.finish(
+            self.lease.session(),
+            input,
+            gateway::Operation::Model,
+            start,
+            result.is_err(),
+        );
+        result
+    }
+
+    fn invoke_provider(
+        &mut self,
+        input: i64,
+        request: &Request,
+        timeout: Duration,
+    ) -> Result<model::Response, model::Error> {
         let publish = self.gateway.reply_guard(request) == gateway::ReplyGuard::Publish
             && !self.hold_review_draft(request);
         let monitored = self.stream_ceiling_ms.is_some();

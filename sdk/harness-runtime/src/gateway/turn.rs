@@ -860,25 +860,33 @@ impl<'a> Gateway<'a> {
             })
             .collect();
 
+        let timings = &self.timings;
         thread::scope(|scope| {
             let (done, finished) = mpsc::channel();
-            let handles: Vec<_> =
-                jobs.iter()
-                    .map(|job| {
-                        let done = done.clone();
-                        job.as_ref().map(|job| {
-                            scope.spawn(move || {
-                                let outcome = job.reader.map_or(
-                                    Outcome::Failed("turn_tool_not_concurrent"),
-                                    |reader| reader.execute_read(&job.context, job.arguments),
-                                );
-                                // The receiver outlives every sender, so a failed send is moot.
-                                let _ = done.send(());
-                                outcome
-                            })
+            let handles: Vec<_> = jobs
+                .iter()
+                .map(|job| {
+                    let done = done.clone();
+                    job.as_ref().map(|job| {
+                        scope.spawn(move || {
+                            let outcome = job.reader.map_or(
+                                Outcome::Failed("turn_tool_not_concurrent"),
+                                |reader| {
+                                    timings.tool(
+                                        job.context.session,
+                                        job.context.input_sequence,
+                                        super::Operation::Read,
+                                        || reader.execute_read(&job.context, job.arguments),
+                                    )
+                                },
+                            );
+                            // The receiver outlives every sender, so a failed send is moot.
+                            let _ = done.send(());
+                            outcome
                         })
                     })
-                    .collect();
+                })
+                .collect();
             drop(done);
 
             let mut running = handles.iter().flatten().count();
@@ -959,7 +967,12 @@ impl<'a> Gateway<'a> {
             }
             Outcome::Failed("program_nested")
         } else {
-            tool.execute(&context, &call.arguments)
+            self.timings.tool(
+                lease.session(),
+                grant.input_sequence,
+                super::Operation::Tool,
+                || tool.execute(&context, &call.arguments),
+            )
         };
         record_outcome(outcome, |record| {
             store.record_turn_action_outcome(lease, call.id, record, clock())

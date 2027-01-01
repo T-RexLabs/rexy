@@ -60,7 +60,16 @@ impl Run<'_, '_> {
         let result = if reads.cancelled() {
             Outcome::Failed("program_cancelled")
         } else {
-            program.run(arguments, &mut reads)
+            let start = reads.run.gateway.timings.start();
+            let outcome = program.run(arguments, &mut reads);
+            reads.run.gateway.timings.finish(
+                reads.run.lease.session(),
+                turn.input_sequence,
+                crate::gateway::Operation::Program,
+                start,
+                !matches!(outcome, Outcome::Succeeded(_)),
+            );
+            outcome
         };
         if let Some(error) = reads.error {
             return Err(error);

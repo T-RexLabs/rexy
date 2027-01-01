@@ -9,7 +9,10 @@ mod discovery;
 mod escaped;
 mod history;
 mod task_draft;
+mod timing;
 mod turn;
+
+pub use timing::{Operation, Timing};
 
 pub use context_search::{SearchContext, SEARCH_CONTEXT};
 pub(crate) use discovery::program_catalog;
@@ -196,6 +199,7 @@ pub struct Gateway<'a> {
     host_status: Option<Box<HostStatus<'a>>>,
     inbox_handler: Option<Box<InboxHandler<'a>>>,
     turn_policy: Option<Box<turn::TurnPolicy<'a>>>,
+    pub(crate) timings: timing::Timings,
     session_filter: Option<Box<SessionToolFilter<'a>>>,
 }
 
@@ -204,6 +208,11 @@ impl<'a> Gateway<'a> {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Observe completed calls. The callback runs on worker and read threads and must return promptly.
+    pub fn set_timing_observer(&mut self, observer: impl Fn(&str, Timing) + Send + Sync + 'static) {
+        self.timings.0 = Some(std::sync::Arc::new(observer));
     }
 
     /// Check host state before streaming and before saving a terminal reply.

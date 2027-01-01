@@ -31,6 +31,7 @@ mod shares;
 mod startup;
 mod supervise;
 mod tasks;
+mod timings;
 mod window_control;
 mod workspace;
 mod workspace_changes;
@@ -347,6 +348,8 @@ fn serve_workspace(
         .map_or((false, false, "profile"), commands::Host::capabilities);
     let watch = broker::Watch::new(&config.supervision);
     let report_ready = config.supervision.startup_report;
+    let timings = (private_desktop && cfg!(debug_assertions)).then(timings::Samples::default);
+    let worker_timings = timings.clone();
     let worker_activity = watch.activity();
     let handle = thread::Builder::new()
         .name("rexy-worker".into())
@@ -361,6 +364,9 @@ fn serve_workspace(
                 config.commands,
             )
             .map_err(|error| error.to_string())?;
+            if let Some(samples) = worker_timings {
+                gateway.set_timing_observer(move |session, call| samples.record(session, call));
+            }
             gateway
                 .register_turn_tool(question::Ask)
                 .map_err(|error| error.to_string())?;
@@ -604,6 +610,7 @@ fn serve_workspace(
         handle.thread().clone(),
         drafts,
         app::WorkspaceContext {
+            timings,
             delegation: config.delegation,
             progress,
             memory,

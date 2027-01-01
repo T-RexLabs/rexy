@@ -603,6 +603,16 @@ pub enum Call {
         /// User's decision.
         text: String,
     },
+    /// Start or drain bounded timing samples on a private desktop connection.
+    #[serde(rename = "desktop.timings_v1")]
+    DesktopTimings {
+        /// Owned conversation attached to the local worker.
+        session: String,
+        /// Return completed calls through this input sequence. Zero starts observation.
+        through: i64,
+        /// Release the observation after returning the last samples.
+        finish: bool,
+    },
     /// Enable portable Library operations for one owner turn.
     #[serde(rename = "desktop.send_library_v1")]
     SendLibrary {

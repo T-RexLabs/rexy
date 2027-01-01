@@ -627,9 +627,17 @@ impl Run<'_, '_> {
         if let Some(observe) = &self.summary_observer {
             observe(self.lease.session(), true);
         }
+        let start = self.gateway.timings.start();
         let result = self
             .provider
             .complete_with_progress(&call, timeout, &mut |_| {});
+        self.gateway.timings.finish(
+            self.lease.session(),
+            latest,
+            crate::gateway::Operation::Summary,
+            start,
+            result.is_err(),
+        );
         if let Some(observe) = &self.summary_observer {
             observe(self.lease.session(), false);
         }

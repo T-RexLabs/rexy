@@ -93,6 +93,7 @@ pub(crate) struct Server {
 }
 
 pub(crate) struct WorkspaceContext {
+    pub(crate) timings: Option<crate::timings::Samples>,
     pub(crate) library: Option<crate::library::Bridge>,
     pub(crate) controls: Option<crate::window_control::Bridge>,
     pub(crate) delegation: crate::delegation::Policy,
@@ -418,6 +419,19 @@ impl Server {
                 }
                 self.worker.unpark();
                 Ok(json!({"added": true}))
+            }
+            Call::DesktopTimings {
+                session,
+                through,
+                finish,
+            } => {
+                let samples = self
+                    .workspace
+                    .timings
+                    .as_ref()
+                    .ok_or_else(|| rpc_error(-32601, "Desktop timing unavailable"))?;
+                self.require_owner(&session)?;
+                Ok(samples.take(&session, through, finish))
             }
             Call::SendLibrary {
                 session,

@@ -202,6 +202,7 @@ impl App {
             | Call::KnowledgeBrowse { .. }
             | Call::KnowledgeApply { .. }
             | Call::DesktopSaveNote { .. }
+            | Call::DesktopTimings { .. }
             | Call::SendLibrary { .. }
             | Call::Library { .. }
             | Call::SendControls { .. }
