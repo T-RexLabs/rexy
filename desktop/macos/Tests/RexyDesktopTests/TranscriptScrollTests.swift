@@ -40,6 +40,73 @@ final class TranscriptScrollTests: XCTestCase {
     }
 
     @MainActor
+    func testSelectionFollowsSettledRowsWithoutChangingGeometry() async throws {
+        _ = NSApplication.shared
+        final class State {
+            var preview: Bool?
+            var appearances = 0
+            var actionsVisible = false
+        }
+        struct Row: View {
+            @Environment(\.readerPreview) var preview
+            let state: State
+            var body: some View {
+                HStack {
+                    ReaderLabel(text: Text(verbatim: String(repeating: "Selectable text. ", count: 15)))
+                    TranscriptActions(width: 24, height: 20) {
+                        Image(systemName: "ellipsis").frame(width: 24, height: 20)
+                            .onAppear { state.actionsVisible = true }
+                            .onDisappear { state.actionsVisible = false }
+                    }
+                }
+                .onAppear { state.appearances += 1 }
+                .onChange(of: preview, initial: true) { state.preview = preview }
+            }
+        }
+        let first = State()
+        let middle = State()
+        let last = State()
+        let page = ScrollView {
+            VStack {
+                Row(state: first).modifier(TranscriptSelection(latest: false))
+                Color.clear.frame(height: 1_000)
+                Row(state: middle).modifier(TranscriptSelection(latest: false))
+                Color.clear.frame(height: 1_000)
+                Row(state: last).modifier(TranscriptSelection(latest: true))
+            }
+            .textSelection(.enabled)
+        }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 480),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: page)
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        try await wait { first.preview == false && middle.preview != nil }
+        let scroll = try XCTUnwrap(Self.transcript(host))
+        let document = try XCTUnwrap(scroll.documentView)
+        let height = document.frame.height
+        XCTAssertEqual(last.preview, false)
+        XCTAssertTrue(last.actionsVisible)
+        let voiceOver = NSWorkspace.shared.isVoiceOverEnabled
+        XCTAssertEqual(middle.preview, !voiceOver)
+        for offset in [CGFloat(960), 0] {
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: offset))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            try await wait {
+                first.preview == (offset > 0 && !voiceOver) && middle.preview == (offset == 0 && !voiceOver)
+            }
+            XCTAssertEqual(document.frame.height, height, accuracy: 1)
+            XCTAssertEqual(scroll.contentView.bounds.minY, offset, accuracy: 1)
+            XCTAssertEqual(first.actionsVisible, offset == 0 || voiceOver)
+            XCTAssertEqual(middle.actionsVisible, offset > 0 || voiceOver)
+            XCTAssertEqual(first.appearances, 1)
+            XCTAssertEqual(middle.appearances, 1)
+            XCTAssertEqual(last.preview, false)
+        }
+    }
+
+    @MainActor
     func testScrollRichHistory() async throws {
         let env = ProcessInfo.processInfo.environment
         guard env["REXY_SCROLL_BENCHMARK"] == "1", let server = env["REXY_TEST_SERVER"] else {
@@ -113,8 +180,9 @@ final class TranscriptScrollTests: XCTestCase {
             XCTAssertEqual(document.frame.height, initialHeight, accuracy: 1)
             XCTAssertLessThanOrEqual(maxDrift, 1, "The transcript moved away from the requested scroll position")
             samples.sort()
-            print(String(format: "SCROLL pass=%d steps=%d median=%.2f p95=%.2f max=%.2f over16=%d",
-                         pass, samples.count, samples[60], samples[113], samples[119], samples.filter { $0 > 16.67 }.count))
+            print(String(format: "SCROLL pass=%d steps=%d median=%.2f p95=%.2f max=%.2f over16=%d drift=%.2f",
+                         pass, samples.count, samples[60], samples[113], samples[119],
+                         samples.filter { $0 > 16.67 }.count, maxDrift))
         }
         var typing = [Double]()
         for character in "Repeat the comparison" {

@@ -419,6 +419,74 @@ They cannot establish a frame rate or rule out instrumentation overhead.
   owns the new measurements and reuses the foreground timer. No Rust
   resource lifetimes or verification thresholds changed.
 
+## Long conversation rendering and replay
+
+Story 75. On macOS 27.2, the 48-turn fixture with sections had 96 rows
+and 116,856 bytes of text. At `81a0fb9` the first 43 rows fell outside
+the combined byte budget. The lazy stack changed its height estimate
+during the first scroll. Reopening also prepared outgoing replies again
+after the cache was cleared.
+
+Keep at most 96 recent rows with separate 64 KiB limits for requests and
+other rows. Older history remains lazy. The conversation view reserves
+space for actions and delays native selection and menus until a row
+stays within 200 points of the viewport for 65 ms. The latest two rows
+and VoiceOver bypass that delay. The model still processes each replay
+page in order. It publishes the accumulated transcript when loading
+ends or the connection fails. Live replies still update as they arrive.
+
+Run the sectioned benchmark above and repeat without
+`REXY_SCROLL_SECTIONS` for tables and diagrams. These are native debug
+runs against the offline server. Times are milliseconds. The 468 by
+800 point conversation window measures three passes of 120 steps each.
+
+| 48 turns with sections | 81a0fb9 | Updated |
+| --- | ---: | ---: |
+| First display | 1,287 | 392 |
+| Step p95 by pass | 28.28 / 26.79 / 26.75 | 8.43 / 7.84 / 7.87 |
+| Steps over 16.67 ms | 108 | 1 |
+| Maximum position error in points | 37,701 | 0 |
+| Reopen to latest reply | 1,972 | 405 |
+| Resume with fresh server | 2,034 | 461 |
+
+The original one-point position and height checks failed before and
+passed afterwards. The draft median stayed near 4 ms but its slowest
+update rose from 7.4 to 22.1 ms.
+
+The 48-turn table and diagram run held position in all three passes.
+One step exceeded 16.67 ms. Reopen took 849 ms and resume took
+1,101 ms. The slowest draft update took 34.7 ms.
+
+A separate signed debug app used the full 1160 by 840 point window.
+A temporary driver switched from an empty chat twice and timed selection
+until all messages were present and the bottom was visible. Each visit
+included a 120-step round trip with an 8 ms wait between steps. Local
+Jaeger captured the replay and display callbacks plus driver timing.
+These are programmatic scrolls. A step measures application work and a
+callback gap measures display scheduling. Neither measures delivered FPS.
+
+| Full app with 48 turns | 81a0fb9 | Updated |
+| --- | ---: | ---: |
+| Time to latest on first and second visit | 607 / 537 | 483 / 470 |
+| Replay | 92 / 81 | 55 / 62 |
+| Step p95 | 36.5 / 37.1 | 17.3 / 16.8 |
+| Display callback gaps over 33 ms | 81 | 2 |
+| Maximum position error in points | 26,354.5 | 0 |
+| Longest main thread delay | 398 | 342 |
+
+At 64 turns the first version still jumped 4,279 points during a
+reverse scroll. A pending follow request could run while lazy history
+was still changing height. Cancel that request when the upward movement
+exceeds the height change and the eight-point bottom tolerance. In four
+more signed app passes the maximum error was 0.5 points. Step p95
+remained 23.6–24.5 ms, and the total height estimate still changed
+as older rows came into view. This is a separate diagnostic beyond the
+96-row window. The 48-turn fixture requires stable total height as well
+as stable position.
+
+The desktop owns the view and replay work. No Rust resource lifetimes,
+telemetry settings or acceptance thresholds changed.
+
 ## Data limits and release decision
 
 The exporter accepts fixed operation names and numeric counts. It adds generated trace and span IDs, timestamps, service name and app version. It excludes user, project and session IDs, message content, file paths, URLs from the workspace, credentials, screenshots and error text. A collector can still see connection metadata and when the app is in use. Choose a destination you trust.

@@ -99,6 +99,35 @@ final class ConversationExperienceTests: XCTestCase {
         XCTAssertEqual(Delivery.onReturn(generating: false, paused: true, pausing: false), .steer)
     }
 
+    func testRetainedHistoryBoundsRequestsAndRepliesIndependently() throws {
+        func rows(_ sizes: [Int]) throws -> [ConversationRow] {
+            let events = sizes.enumerated().map { index, size in
+                ["sequence": index + 1, "kind": index.isMultiple(of: 2) ? "user" : "assistant",
+                 "text": String(repeating: "a", count: size)] as [String: Any]
+            }
+            let data = try JSONSerialization.data(withJSONObject: events)
+            return ConversationRow.group(try JSONDecoder().decode([Event].self, from: data))
+        }
+
+        // A 48-turn transcript of moderate requests and answers exceeded
+        // the old combined byte limit and changed height on first scroll.
+        let history = try rows(Array(repeating: 1_300, count: 96))
+        XCTAssertEqual(TranscriptPosition.recentStart(in: history, limit: 96), 0)
+        XCTAssertEqual(TranscriptPosition.recentStart(in: history, limit: 32), 64)
+        XCTAssertEqual(TranscriptPosition.recentStart(in: try rows([1, 65_536]), limit: 96), 0)
+        XCTAssertEqual(TranscriptPosition.recentStart(in: try rows([1, 1, 65_536]), limit: 96), 1)
+        XCTAssertEqual(TranscriptPosition.recentStart(in: try rows([1, 65_537, 1]), limit: 96), 2)
+    }
+
+    func testReverseScrollCancelsPendingJumpDuringLazyReflow() {
+        let bottom = CGRect(x: 0, y: -64_141, width: 935, height: 64_778)
+        let earlier = CGRect(x: 0, y: -63_072, width: 935, height: 64_791)
+        XCTAssertTrue(TranscriptPosition.leftBottom(previous: bottom, frame: earlier))
+        XCTAssertFalse(TranscriptPosition.leftBottom(previous: earlier, frame: bottom))
+        XCTAssertFalse(TranscriptPosition.leftBottom(previous: bottom, frame: bottom.insetBy(dx: 0, dy: 80)))
+        XCTAssertFalse(TranscriptPosition.leftBottom(previous: nil, frame: earlier))
+    }
+
     func testHistoryReflowKeepsFollowingUnlessTheReaderScrolledUp() {
         let bottom = CGRect(x: 0, y: -300, width: 400, height: 900)
         let reflow = CGRect(x: 0, y: -120, width: 400, height: 1300)

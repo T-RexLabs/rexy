@@ -1,6 +1,6 @@
 import Foundation
 
-public struct Session: Decodable, Identifiable, Sendable {
+public struct Session: Decodable, Identifiable, Sendable, Equatable {
     public let session: String
     public let title: String?
     public let fallbackTitle: String?

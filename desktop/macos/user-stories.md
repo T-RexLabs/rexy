@@ -201,7 +201,7 @@ See the [portable format and query contract](knowledge-contract.md). Search and 
 | 100 | Know when a diagram could not be drawn. | Receive an incomplete or unsupported diagram. Read and copy the source. Keep using the rest of the answer without opening links or running code. |
 | 73 | Compare and inspect an answer. | Sort a comparison by cost and return to the original order. Check the titles of two pages from one site, inspect an illustration and switch a flowchart to its source. |
 | 74 | Understand the work behind a reply. | Compare a direct answer, research and a plan. Check the time, output tokens and speed next to Copy. |
-| 75 | Reread a long conversation without losing my place. | Sort a table, expand its sources, scroll back through earlier diagrams, then return and type a follow-up. |
+| 75 | Reread a long conversation without losing my place. | Sort a table, expand its sources, scroll back through earlier diagrams, reverse direction and copy an earlier section. Switch chats and reopen the same history at the latest reply. Type a follow-up. |
 | 113 | Keep writing while files load. | Drop an image, a short document, a long file and a damaged file together. Identify what is ready, fix only the damaged item, choose a section and inspect exactly what will be sent. |
 | 114 | Return to a shared excerpt. | After sending, change the original file. Find the sent text by name, inspect it beside chat and use it in another question. Check that another conversation receives it only when you attach and send it there. |
 | 115 | Know which items are still local. | Compare a project reference, a document excerpt and an image. Remove one, cancel a pending selection and check that no unselected content reaches the provider. |

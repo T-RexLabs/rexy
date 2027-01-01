@@ -207,6 +207,14 @@ struct AssistantText: View {
     }
 
     var body: some View {
+        // Session activation clears the cache before SwiftUI removes old
+        // rows. Do not parse outgoing replies into the next chat's cache.
+        if navigation == nil || !model.loadingTranscript || model.disconnected {
+            reply
+        }
+    }
+
+    @ViewBuilder private var reply: some View {
         let document = streaming
             ? ReplyDocument(text: text, fonts: fonts, project: nil, streaming: true)
             : model.replyCache.document(text, fonts: fonts, project: model.hasProject ? model.root : nil)
@@ -276,10 +284,14 @@ extension EnvironmentValues {
 
 struct ReaderLabel: View {
     @Environment(\.readerPreview) private var preview
-    let value: AttributedString
+    let text: Text
 
     var body: some View {
-        if preview { Text(value) } else { Text(value).textSelection(.enabled) }
+        if preview {
+            text.textSelection(.disabled)
+        } else {
+            text.textSelection(.enabled)
+        }
     }
 }
 
@@ -414,15 +426,17 @@ struct ReplyBlocks: View, Equatable {
                 paragraph(value).accessibilityAddTraits(.isHeader)
                 if !library, sequence > 0, let index = document.headings.firstIndex(where: { $0.id == i }) {
                     Spacer(minLength: 0)
-                    Menu {
-                        Button("Copy section") { model.reuseSection(sequence, index: index, copy: true) }
-                        Button("Add section to message") { model.reuseSection(sequence, index: index, copy: false) }
-                        Button("Save section to Library…") { model.saveReply(sequence, kind: .section, part: index) }
-                    } label: {
-                        Image(systemName: "ellipsis").frame(width: 24, height: 20).contentShape(Rectangle())
+                    TranscriptActions(width: 24, height: 20, deferred: navigation != nil) {
+                        Menu {
+                            Button("Copy section") { model.reuseSection(sequence, index: index, copy: true) }
+                            Button("Add section to message") { model.reuseSection(sequence, index: index, copy: false) }
+                            Button("Save section to Library…") { model.saveReply(sequence, kind: .section, part: index) }
+                        } label: {
+                            Image(systemName: "ellipsis").frame(width: 24, height: 20).contentShape(Rectangle())
+                        }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().tint(FlightDeck.muted)
+                        .accessibilityLabel("Section actions for \(document.headings[index].label)").help("Section actions")
                     }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().tint(FlightDeck.muted)
-                    .accessibilityLabel("Section actions for \(document.headings[index].label)").help("Section actions")
                 }
             }
                 .overlay(alignment: .leading) {
@@ -535,8 +549,8 @@ struct ReplyBlocks: View, Equatable {
                     model.follow(url)
                     return .handled
                 })
-        } else if reader != nil {
-            ReaderLabel(value: rendered)
+        } else if reader != nil || navigation != nil {
+            ReaderLabel(text: Text(rendered))
         } else {
             Text(rendered)
         }

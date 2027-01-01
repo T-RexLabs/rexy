@@ -176,7 +176,7 @@ final class ReadingPerformanceTests: XCTestCase {
             @Environment(\.readerPreview) var preview
             let state: Selection
             var body: some View {
-                ReaderLabel(value: AttributedString("Selectable text"))
+                ReaderLabel(text: Text(verbatim: "Selectable text"))
                     .frame(height: 60)
                     .onAppear { state.appearances += 1 }
                     .onChange(of: preview, initial: true) { state.preview = preview }

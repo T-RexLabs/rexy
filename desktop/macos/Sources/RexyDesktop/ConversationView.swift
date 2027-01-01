@@ -2,7 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import RexyClient
 
-// The macOS 14 direction check needs the previous offset. Scrolling inside
+// Direction checks need the previous offset. Scrolling inside
 // the transcript must not invalidate every message for each new offset.
 private final class TranscriptGeometry {
     var last: CGRect?
@@ -190,11 +190,12 @@ struct ConversationView: View {
 
     private func messages(viewport: CGSize) -> some View {
         ScrollViewReader { reader in
+            let rows = model.transcript.rows
+            let recent = TranscriptPosition.recentStart(in: rows, limit: TranscriptPosition.rowLimit)
+            let hasLazyHistory = recent > 0 || !model.previous.isEmpty
             ScrollView {
                 VStack(alignment: .leading, spacing: FlightDeck.Spacing.transcript) {
-                    let rows = model.transcript.rows
-                    let recent = TranscriptPosition.recentStart(in: rows, limit: TranscriptPosition.rowLimit)
-                    if recent > 0 || !model.previous.isEmpty {
+                    if hasLazyHistory {
                         LazyVStack(alignment: .leading, spacing: FlightDeck.Spacing.transcript) {
                             PreviousConversation(fonts: fonts)
                             messages(rows, in: 0..<recent)
@@ -220,22 +221,43 @@ struct ConversationView: View {
                     proxy.frame(in: .scrollView)
                 } action: { frame in
                     let nearBottom = frame.maxY <= viewport.height + 8
+                    let previous = geometry.last
+                    geometry.last = frame
+                    // A native scroll can precede the phase notification. Cancel
+                    // a pending jump if the offset moved up by more than the
+                    // entire change in the lazy height estimate.
+                    if hasLazyHistory, following, atBottom, !nearBottom,
+                       TranscriptPosition.leftBottom(previous: previous, frame: frame) {
+                        following = false
+                    }
+                    // Older lazy history can revise its estimated height while
+                    // the reader is far from the live edge. Do not use that
+                    // reflow as a request to jump back to the latest reply.
+                    if following && (atBottom || nearBottom || contentHeight == nil) && contentHeight != frame.height {
+                        contentHeight = frame.height
+                    }
                     if atBottom != nearBottom { atBottom = nearBottom }
-                    if following && contentHeight != frame.height { contentHeight = frame.height }
                     let next: Bool
                     if #available(macOS 15, *) {
                         guard reading else { return }
                         next = nearBottom
                     } else {
-                        next = TranscriptPosition.followsLatest(following, previous: geometry.last,
+                        next = TranscriptPosition.followsLatest(following, previous: previous,
                                                                 frame: frame, viewport: viewport.height)
-                        if let previous = geometry.last, previous.size == frame.size, previous.minY != frame.minY,
+                        if let previous, previous.size == frame.size, previous.minY != frame.minY,
                            NSApp.currentEvent?.type == .scrollWheel, model.messageLocation != nil {
                             model.messageLocation = nil
                         }
-                        geometry.last = frame
                     }
                     if next != following { following = next }
+                }
+            }
+            .transaction { transaction in
+                // Lazy history revises its height estimates as it enters view.
+                // Keep the requested offset. The explicit scroll targets below
+                // already handle following, session changes and section jumps.
+                if #available(macOS 15, *), hasLazyHistory {
+                    transaction.scrollContentOffsetAdjustmentBehavior = .disabled
                 }
             }
             .trackReading($reading)
@@ -359,6 +381,7 @@ struct ConversationView: View {
                     RequestUndoButton(request: request.sequence)
                 }
             }
+            .modifier(TranscriptSelection(latest: index >= rows.count - 2))
             .id(row.id)
         }
     }
@@ -447,16 +470,22 @@ struct ConversationView: View {
     }
 
     private func replyActions(_ event: Event, latest: Bool, metrics: String) -> some View {
-        HStack(spacing: FlightDeck.Spacing.row) {
-            Button { copyText(event) } label: { Image(systemName: "square.on.square") }
-                .disabled(event.text?.isEmpty != false)
-                .buttonStyle(ControlStyle())
-                .accessibilityLabel("Copy response")
-                .help("Copy response. Right-click for Copy Context.")
-            if event.text?.isEmpty == false {
-                Button { model.saveReply(event.sequence) } label: { Image(systemName: "bookmark") }
-                    .iconControl("Save reply to Library")
-                ReadingButton(sequence: event.sequence)
+        let side = FlightDeck.Control.regular
+        let width = event.text?.isEmpty == false ? side * 3 + FlightDeck.Spacing.row * 2 : side
+        return HStack(spacing: FlightDeck.Spacing.row) {
+            TranscriptActions(width: width, height: side) {
+                HStack(spacing: FlightDeck.Spacing.row) {
+                    Button { copyText(event) } label: { Image(systemName: "square.on.square") }
+                        .disabled(event.text?.isEmpty != false)
+                        .buttonStyle(ControlStyle())
+                        .accessibilityLabel("Copy response")
+                        .help("Copy response. Right-click for Copy Context.")
+                    if event.text?.isEmpty == false {
+                        Button { model.saveReply(event.sequence) } label: { Image(systemName: "bookmark") }
+                            .iconControl("Save reply to Library")
+                        ReadingButton(sequence: event.sequence)
+                    }
+                }
             }
             if !metrics.isEmpty { replyMeasurements(metrics) }
             if latest, let request = model.latestDiscussion {
@@ -769,18 +798,82 @@ extension View {
     }
 }
 
+// Reserve the same space before the native menu or buttons mount. This
+// keeps line wrapping and the metrics fallback stable at narrow widths.
+struct TranscriptActions<Content: View>: View {
+    @Environment(\.readerPreview) private var preview
+    let width: CGFloat
+    let height: CGFloat
+    var deferred = true
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        if deferred && preview {
+            Color.clear.frame(width: width, height: height).allowsHitTesting(false)
+                .accessibilityHidden(true)
+        } else {
+            content()
+        }
+    }
+}
+
+// AppKit creates native selection views even for text thousands of points
+// outside the viewport. Keep the same text and layout throughout the scroll.
+// Defer selection and fixed-size actions only. Links, media and interactive
+// blocks keep their identities and state.
+struct TranscriptSelection: ViewModifier {
+    let latest: Bool
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @State private var near = false
+    @State private var selectable = false
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.readerPreview, !latest && !selectable && !voiceOver)
+            .onGeometryChange(for: Bool.self) { proxy in
+                guard !latest, !voiceOver else { return false }
+                let frame = proxy.frame(in: .scrollView)
+                let height = proxy.bounds(of: .scrollView)?.height ?? 0
+                return frame.maxY >= -200 && frame.minY <= height + 200
+            } action: { near = $0 }
+            .task(id: near) {
+                guard near else {
+                    selectable = false
+                    return
+                }
+                // Skip native editors for rows that only flash by in a fling.
+                try? await Task.sleep(for: .milliseconds(65))
+                if !Task.isCancelled { selectable = true }
+            }
+    }
+}
+
 enum TranscriptPosition {
     // Keep a stable boundary while scrolling. Promoting rows from LazyVStack
     // during the first scroll repeatedly invalidates the document height and
     // moves the reader. Bound the interactive tail by row count and source size.
     static let rowLimit = 96
     static func recentStart(in rows: [ConversationRow], limit: Int) -> Int {
-        var bytes = 0
+        // A long request should not displace otherwise affordable replies.
+        // Keep both budgets bounded, even for one-sided or interrupted chats.
+        var requestBytes = 0
+        var responseBytes = 0
         for index in rows.indices.suffix(limit).reversed() {
-            bytes += rows[index].first.text?.utf8.count ?? 0
-            if bytes > 65_536 { return index + 1 }
+            let event = rows[index].first
+            let bytes = event.text?.utf8.count ?? 0
+            if event.kind == "user" {
+                requestBytes += bytes
+            } else {
+                responseBytes += bytes
+            }
+            if requestBytes > 65_536 || responseBytes > 65_536 { return index + 1 }
         }
         return max(0, rows.count - limit)
+    }
+
+    static func leftBottom(previous: CGRect?, frame: CGRect) -> Bool {
+        guard let previous, previous.width == frame.width else { return false }
+        return frame.minY - previous.minY > abs(frame.height - previous.height) + 8
     }
 
     static func followsLatest(_ following: Bool, previous: CGRect?, frame: CGRect, viewport: CGFloat) -> Bool {
@@ -930,7 +1023,7 @@ struct UserMessage: View {
                     }
                 }
             } else {
-                Text(verbatim: text)
+                ReaderLabel(text: Text(verbatim: text))
             }
             if let sequence, first != nil || image {
                 Button { model.openChatFiles(first?.id ?? "image-\(sequence)-1") } label: {

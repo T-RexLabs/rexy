@@ -26,7 +26,14 @@ final class DesktopModel: ObservableObject {
     @Published var sessions: [Session] = [] { didSet { recordHistory() } }
     @Published private(set) var sessionID: String?
     let replyCache = ReplyCache()
-    @Published private(set) var transcript = Transcript()
+    // During initial replay the pane displays a progress indicator. Buffer
+    // events in order without invalidating the whole window for each page.
+    // Finishing replay or disconnecting publishes the accumulated history.
+    private(set) var transcript = Transcript() {
+        willSet {
+            if !loadingTranscript { objectWillChange.send() }
+        }
+    }
     @Published private(set) var loadingTranscript = true
     @Published var connecting = false
     @Published var organizing = false
@@ -1391,7 +1398,9 @@ final class DesktopModel: ObservableObject {
                         let refresh = DesktopTelemetry.begin(.chatRefresh)
                         let refreshed = try? await server.sessions()
                         refresh?.finish(failed: refreshed == nil, rows: refreshed?.count)
-                        if !Task.isCancelled, let refreshed { self?.sessions = refreshed }
+                        if !Task.isCancelled, let refreshed, self?.sessions != refreshed {
+                            self?.sessions = refreshed
+                        }
                         if !Task.isCancelled, self?.offline == false {
                             let usage = try? await server.latestContext(id)
                             if !Task.isCancelled {
