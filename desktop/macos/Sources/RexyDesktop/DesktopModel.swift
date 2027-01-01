@@ -117,7 +117,7 @@ final class DesktopModel: ObservableObject {
     var openingServer: Workspace?
     private var queueVersion = UUID()
     @Published private(set) var paused = false
-    @Published private(set) var progress: String?
+    @Published private(set) var progress: RequestProgress?
     @Published private(set) var stopping = false
     @Published private(set) var steering = false
     private var generatingReply = false
@@ -1231,7 +1231,7 @@ final class DesktopModel: ObservableObject {
         sessionID = id
         refreshKnowledge()
         if let chat = activeChat {
-            if work[chat] == .running { progress = "Checking progress" }
+            if work[chat] == .running { progress = RequestProgress("Checking progress") }
             takeOver(chat)
         }
         inputTokens = nil
@@ -1285,7 +1285,6 @@ final class DesktopModel: ObservableObject {
                     if !page.more {
                         self?.generatingReply = page.generatingReply
                         if self?.paused != (page.paused == true) { self?.paused = page.paused == true }
-                        if self?.progress != page.progress { self?.progress = page.progress }
                     }
                     if self?.transcript.cursor != page.through || self?.transcript.draft != page.draft {
                         self?.transcript.receive(page)
@@ -1305,8 +1304,9 @@ final class DesktopModel: ObservableObject {
                         self?.recordHistory()
                     }
                     if let self {
-                        if !page.more, page.activity?.work == nil, self.transcript.providerFailure != nil {
-                            self.progress = nil
+                        if !page.more {
+                            let current = RequestProgress(page: page, transcript: self.transcript)
+                            if self.progress != current { self.progress = current }
                         }
                         if !page.more, self.stopping && self.progress == nil { self.stopping = false }
                         let previous = self.review.items
@@ -1522,7 +1522,7 @@ final class DesktopModel: ObservableObject {
                 }
                 if let failure { transcript.didRetry(failure.sequence) }
                 paused = false
-                progress = "Waiting to resume"
+                progress = RequestProgress("Waiting to resume")
                 composerRequest = UUID()
             } catch { self.error = error.localizedDescription }
         }
@@ -1561,7 +1561,7 @@ final class DesktopModel: ObservableObject {
                 guard window.control === request else { return }
                 try await workspace.requestControls(prompt, roles: items.map(\.role), in: sessionID)
                 guard window.control === request else { request.cancel(); return }
-                progress = progress ?? "Waiting for Rexy"
+                progress = progress ?? RequestProgress("Waiting for Rexy")
             } catch {
                 guard window.control === request else { return }
                 window.resume()
@@ -1786,7 +1786,7 @@ final class DesktopModel: ObservableObject {
                     saveCitations(citations, message: prompt.id, chat: destination)
                     savePages(pages, message: prompt.id, chat: destination)
                 }
-                if !redirect { progress = progress ?? "Waiting to start" }
+                if !redirect { progress = progress ?? RequestProgress("Waiting to start") }
                 tabs.rememberImages(submitted, message: prompt.id)
                 tabs.rememberPreview(prompt.id, annotations: submitted, revising: original)
                 if proposal != nil {
@@ -1822,7 +1822,7 @@ final class DesktopModel: ObservableObject {
                         return
                     }
                     paused = false
-                    progress = "Waiting to resume"
+                    progress = RequestProgress("Waiting to resume")
                 }
                 sessions = try await workspace.sessions()
             } catch {

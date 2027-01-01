@@ -454,3 +454,32 @@ message and composer while the workspace controls kept their size.
 With Chat files visible, typing a filter, clearing it and typing again left
 the draft unchanged. Clicking the trailing space of the two-action summary
 opened its details. Left closed them and Right opened them again.
+
+## Conversation activity and recovery (218–221)
+
+The composer shows what is happening now. The transcript keeps the actions
+that explain each answer. A tool can prepare an edit successfully while the
+user still has a decision to make. Use the edit ID to read its current state
+from Changes. Keep pending approvals visible in a group with mixed decisions.
+Show the target of an active tool only when the dispatch ID and tool name
+both match. Use the server's turn start time and update only the clock each
+second. The timer stops when there is no active turn.
+
+The native checks used a temporary AppKit driver, separate test profiles and
+generated project files. Both ChatGPT and the OpenAI API ran the following
+cases in the Mac app.
+
+| Case | Observed result |
+| --- | --- |
+| Read an earlier answer during a reply | Previously the status disappeared on the first text and scrolled out of view with the transcript. The current step stayed above the composer. The earlier answer stayed in place through completion. |
+| Follow the same passage during streaming | In the first revision, local OTEL recorded 11 anchor restores for ChatGPT and 5 for the API. After separating the live edge from a selected passage, a repeat recorded 1 each. These counts describe the two runs, not a latency benchmark. |
+| Inspect work | A click on the activity row exposed the read target and outcome. Local OTEL recorded one expansion per click. Both replies contained the generated file value. |
+| Change direction | Steering returned the requested file value. A subsequent proposal showed Needs approval. Rejecting it left the file unchanged. After reopening, the activity and Changes both showed Rejected. |
+| Recover | Pause, switch chats and return preserved both the queue and the unsent draft. Cancelling the queued item and resuming kept the draft. Closing the test server connection and reconnecting restored the history without resubmission. |
+
+A separate offline replay at 970 × 632 covered sign-in failure and successful,
+failed, skipped and unconfirmed actions in one group. The first compact row
+cut off the failure label, and a one-line error used the entire details area.
+The corrected row showed Failed and Draft in full. Expanding Details showed
+the single line below its control. Automated tests cover multiple proposals,
+edit states, dispatches across pages and mixed research outcomes.

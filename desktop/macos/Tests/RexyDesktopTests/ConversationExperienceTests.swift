@@ -123,6 +123,104 @@ final class ConversationExperienceTests: XCTestCase {
         XCTAssertNil(ReviewModel.sample(UnifiedDiff("--- a\n+++ b")))
     }
 
+    func testTurnActivityUsesTheExactPendingDispatchAcrossPolls() throws {
+        var transcript = Transcript()
+        let dispatched = try page("""
+        {"events":[],"through":1,"more":false,"activity":{"tool_calls":[
+          {"id":"a","name":"workspace.read","label":"Read first.txt"},
+          {"id":"b","name":"workspace.read","label":"Read second.txt"}]}}
+        """)
+        transcript.receive(dispatched)
+        let active = try page("""
+        {"events":[],"through":1,"more":false,"draft":"stale","activity":{
+          "work_started_at_ms":12500,"work":{"step":"tool","name":"workspace.read","id":"b"}}}
+        """)
+        let current = try XCTUnwrap(RequestProgress(page: active, transcript: transcript))
+        XCTAssertEqual(current.title, "Reading a file")
+        XCTAssertEqual(current.target, "Read second.txt")
+        XCTAssertEqual(current.started, Date(timeIntervalSince1970: 12.5))
+        XCTAssertFalse(active.generatingReply)
+        let other = try page("""
+        {"events":[],"through":1,"more":false,"activity":{"work":{"step":"tool","name":"workspace.search","id":"b"}}}
+        """)
+        XCTAssertNil(RequestProgress(page: other, transcript: transcript)?.target)
+        transcript.receive(try page("""
+        {"events":[{"kind":"tool","sequence":2,"name":"workspace.read"}],"through":2,"more":false,
+         "activity":{"records":[{"sequence":2,"kind":"tool","name":"workspace.read","call_id":"b","outcome":"succeeded"}]}}
+        """))
+        XCTAssertNil(RequestProgress(page: active, transcript: transcript)?.target)
+        XCTAssertEqual(transcript.rows.first?.first.toolLabel, "Read second.txt")
+    }
+
+    func testActivityNeverInventsAStartAndStopsForRecovery() throws {
+        var transcript = Transcript()
+        let waiting = try page("""
+        {"events":[],"through":0,"more":false,"activity":{"work":{"step":"waiting_for_model"}}}
+        """)
+        let step = try XCTUnwrap(RequestProgress(page: waiting, transcript: transcript))
+        XCTAssertNil(step.started)
+        XCTAssertEqual(step.label(provider: "ChatGPT"), "Waiting for ChatGPT")
+        let verifying = try page("""
+        {"events":[],"through":0,"more":false,"activity":{"task_stage":"verifying","work":{"step":"preparing"}}}
+        """)
+        XCTAssertEqual(verifying.progress, "Verifying results")
+        let failed = try page("""
+        {"events":[{"sequence":1,"kind":"suspended","reason":"provider_unavailable"}],
+         "through":1,"more":false,"conversation":{"waiting":1}}
+        """)
+        transcript.receive(failed)
+        XCTAssertNil(RequestProgress(page: failed, transcript: transcript))
+        let paused = try page("""
+        {"events":[],"through":1,"more":false,"paused":true,"activity":{"work":{"step":"writing_reply"}}}
+        """)
+        XCTAssertNil(RequestProgress(page: paused, transcript: transcript))
+    }
+
+    @MainActor
+    func testSuccessfulToolUsesTheCurrentEditDecisionAndDoesNotClaimApplication() throws {
+        var transcript = Transcript()
+        transcript.receive(try page("""
+        {"through":2,"more":false,"events":[{"sequence":2,"kind":"tool","name":"workspace.edit",
+        "outcome":"succeeded"}],"activity":{
+        "tool_calls":[{"id":"a","name":"workspace.edit","label":"Propose edit to site.css"}],
+        "records":[{"sequence":2,"kind":"tool","name":"workspace.edit","call_id":"a","edit_id":7,"summary":"Needs approval"}]}}
+        """))
+        let events = transcript.messages
+        XCTAssertNil(events.first?.editDiffId)
+        XCTAssertEqual(events.first?.activityEditId, 7)
+        XCTAssertEqual(ActivityRow.summary(events, edits: []), "Change #7")
+        for state in [EditState.pending, .applying, .applied, .rejected, .stale, .interrupted] {
+            let edit = EditSummary(id: 7, path: "site.css", digest: "saved", state: state, detail: nil)
+            XCTAssertEqual(ActivityRow.summary(events, edits: [edit]), "Change #7 · \(state.label)")
+        }
+    }
+
+    @MainActor
+    func testMultipleChangesNeverUseTheLastDecisionForTheWholeGroup() throws {
+        let events = try page("""
+        {"through":2,"more":false,"events":[
+          {"sequence":1,"kind":"tool","name":"workspace.edit","outcome":"succeeded","edit_diff_id":7},
+          {"sequence":2,"kind":"tool","name":"workspace.edit","outcome":"succeeded","edit_diff_id":8}]}
+        """).events
+        let rejected = EditSummary(id: 8, path: "b.txt", digest: "b", state: .rejected, detail: nil)
+        let pending = EditSummary(id: 7, path: "a.txt", digest: "a", state: .pending, detail: nil)
+        let applied = EditSummary(id: 7, path: "a.txt", digest: "a", state: .applied, detail: nil)
+        XCTAssertEqual(ActivityRow.summary(events, edits: [pending, rejected]), "2 actions · 1 awaiting approval")
+        XCTAssertEqual(ActivityRow.summary(events, edits: [applied, rejected]), "2 actions · 2 changes")
+    }
+
+    @MainActor
+    func testMixedResearchGroupsKeepOutcomesVisible() throws {
+        let web = try page("""
+        {"through":3,"more":false,"events":[
+          {"sequence":1,"kind":"tool","name":"web.search","outcome":"succeeded"},
+          {"sequence":2,"kind":"tool","name":"web.fetch","outcome":"succeeded"},
+          {"sequence":3,"kind":"tool","name":"web.fetch","outcome":"unknown"}]}
+        """)
+        XCTAssertEqual(ActivityRow.summary(Array(web.events.prefix(2))), "1 web search · 1 page read")
+        XCTAssertEqual(ActivityRow.summary(web.events), "3 actions · 1 unconfirmed")
+    }
+
     func testLiveProgressDoesNotRequireReplyTextAndPauseOverridesStaleWork() throws {
         let waiting = try page("""
         {"events":[],"through":1,"more":false,"activity":{"work":{"step":"waiting_for_model"}}}

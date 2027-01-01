@@ -217,6 +217,10 @@ See the [portable format and query contract](knowledge-contract.md). Search and 
 | ID | I want to… | Task |
 | --- | --- | --- |
 | 40 | Understand ongoing work. | While Rexy is busy, find out what has happened and whether anything needs your attention. |
+| 218 | Follow a reply without losing my place. | Read an older answer while Rexy works. Identify the current step, its target when known and elapsed time. Watch the reply start and finish without jumping to it. |
+| 219 | Inspect the work behind an answer. | Ask Rexy to check several files and research a topic. Scan the result, expand the activity and check the targets and outcomes in order. Distinguish a failed or skipped check from a successful one. |
+| 220 | Tell a proposal from an edit. | Inspect the actions that prepared a change. Check whether it needs approval, was applied or was rejected. Reopen the conversation and check again. |
+| 221 | Return to work that needs me. | Pause with a draft and follow-up waiting. Switch conversations, return, then resume or correct the request. Compare a connection loss with a provider failure. See what needs attention and what will be sent before acting. |
 | 25 | Read earlier messages undisturbed. | Reread an earlier answer while another arrives. Catch up when ready. |
 | 87 | Find my place in a long answer. | Skim the steps in a guide. Jump from the end to the implementation, then find how to run it. Read and copy the full answer without opening every step. |
 | 204 | Jump back to a live reply. | Scroll up or jump to a previous message with and without a workspace. Use the centered arrow above the composer. Check the latest message is visible and following resumes. |

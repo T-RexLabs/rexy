@@ -222,7 +222,7 @@ extension DesktopModel {
         default: leaveSearch()
         }
         if showingLibrary && !showingSearch {
-            let chatCommands: Set<DesktopCommand> = [.pause, .resume, .retry, .compose, .plan, .goal, .attach, .reviewContext]
+            let chatCommands: Set<DesktopCommand> = [.pause, .resume, .retry, .reconnect, .compose, .plan, .goal, .attach, .reviewContext]
             let inDiscussion = libraryDiscussion != nil && chatCommands.contains(command)
             if inDiscussion && libraryDiscussion?.hidden == true { showDiscussion() }
             if libraryEditing && command != .sidebar && !inDiscussion { return }

@@ -602,25 +602,29 @@ struct ProjectSidebar: View {
                     if pinned { Image(systemName: "pin.fill").font(FlightDeck.TypeScale.caption) }
                     if let state, !compact, state != .review || pending == 0 {
                         Text(state.rawValue).font(FlightDeck.TypeScale.caption).fixedSize()
-                            .foregroundStyle(state == .finished ? FlightDeck.muted : FlightDeck.accent)
+                            .foregroundStyle(state.tint)
                     } else if !compact {
                         TimelineView(.periodic(from: .now, by: 60)) { context in
                             Text(row.age(at: context.date)).font(FlightDeck.TypeScale.caption).foregroundStyle(FlightDeck.muted)
                         }.fixedSize()
                     }
                 }
-                if compact, let state, state != .review || pending == 0 {
-                    Text(state.rawValue).font(FlightDeck.TypeScale.caption)
-                        .foregroundStyle(state == .finished ? FlightDeck.muted : FlightDeck.accent)
-                }
-                if unsent || pending > 0 {
+                let compactState = compact && (state != .review || pending == 0) ? state : nil
+                if compactState != nil || unsent || pending > 0 {
                     HStack(spacing: FlightDeck.Spacing.small) {
-                        if unsent {
-                            Text(attachmentCount == 0 ? "Draft" : "Draft · \(attachmentCount) attached")
+                        if let compactState {
+                            Text(compactState == .failed ? "Failed" : compactState.rawValue)
+                                .foregroundStyle(compactState.tint)
+                            if unsent || pending > 0 { Text("·").foregroundStyle(FlightDeck.muted) }
                         }
-                        if pending > 0 { Text("\(pending) pending") }
+                        if unsent {
+                            Text(attachmentCount == 0 || compact ? "Draft" : "Draft · \(attachmentCount) attached")
+                                .foregroundStyle(FlightDeck.muted)
+                        }
+                        if pending > 0 { Text("\(pending) pending").layoutPriority(1) }
                     }
                     .font(FlightDeck.TypeScale.caption).foregroundStyle(FlightDeck.accent)
+                    .lineLimit(1)
                 }
             }
         }
@@ -635,5 +639,16 @@ struct ProjectSidebar: View {
 
     private func toggle(_ id: String, in key: WritableKeyPath<ProjectHistory, Set<String>>, url: URL) {
         model.projects[url.path]?[keyPath: key].formSymmetricDifference([id])
+    }
+}
+
+private extension ChatWork {
+    var tint: Color {
+        switch self {
+        case .failed, .disconnected: FlightDeck.warning
+        case .running: FlightDeck.working
+        case .finished, .paused: FlightDeck.muted
+        case .review: FlightDeck.accent
+        }
     }
 }

@@ -24,6 +24,8 @@ public struct Event: Decodable, Identifiable, Sendable {
     public let messageId: String?
     public let imageCount: Int?
     public let editDiffId: Int64?
+    /// Activity can identify a proposal before it has an applied diff.
+    public private(set) var activityEditId: Int64?
     public struct Generation: Decodable, Sendable {
         public let outputTokens: UInt32
         public let durationMs: UInt32?
@@ -42,6 +44,7 @@ public struct Event: Decodable, Identifiable, Sendable {
     fileprivate mutating func describe(_ record: EventPage.Activity.Record, call: EventPage.Activity.Call?) {
         outcome = record.outcome ?? outcome
         toolSummary = record.summary
+        activityEditId = record.editId
         if call?.name == name { toolLabel = call?.label }
     }
 
@@ -89,6 +92,7 @@ public struct EventPage: Decodable, Sendable {
     public struct Activity: Decodable, Sendable {
         public struct Work: Decodable, Sendable {
             public let step: String?
+            public let id: String?
             public let name: String?
         }
         struct Call: Decodable, Sendable {
@@ -102,11 +106,14 @@ public struct EventPage: Decodable, Sendable {
             let name: String?
             let outcome: String?
             let callId: String?
+            let editId: Int64?
             let summary: String?
         }
         let toolCalls: [Call]?
         let records: [Record]?
         public let work: Work?
+        public let workStartedAtMs: Int64?
+        public let taskStage: String?
         public let summarizing: Bool?
     }
     public let activity: Activity?
@@ -131,6 +138,13 @@ public struct Transcript: Sendable {
     private var replaying = false
 
     public var providerFailure: Event? { replaying ? nil : stopped }
+
+    /// Only show the server's display label for the exact dispatch still in flight.
+    public func activeToolLabel(for work: EventPage.Activity.Work) -> String? {
+        guard work.step == "tool", let id = work.id, let call = calls[id],
+              call.name == work.name, let label = call.label, !label.isEmpty else { return nil }
+        return label
+    }
 
     public mutating func didRetry(_ sequence: Int64) {
         // A new failure can arrive before the previous resume receipt.

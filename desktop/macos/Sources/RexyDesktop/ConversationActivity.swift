@@ -22,11 +22,13 @@ extension EventPage {
     var progress: String? {
         guard !more, paused != true else { return nil }
         if activity?.summarizing == true { return "Summarizing conversation" }
-        if draft != nil { return "Writing reply" }
+        if draft != nil && activity?.work?.step != "tool" { return "Writing reply" }
         guard let work = activity?.work else {
             return (conversation?.waiting ?? 0) > 0 ? "Waiting to start" : nil
         }
         switch work.step {
+        case "preparing" where activity?.taskStage == "reviewing": return "Reviewing task checks"
+        case "preparing" where activity?.taskStage == "verifying": return "Verifying results"
         case "waiting_for_model": return "Waiting for a response"
         case "writing_reply": return "Writing reply"
         case "tool":
@@ -34,7 +36,12 @@ extension EventPage {
             case "desktop.window_steps": return "Reviewing App Window steps"
             case "desktop.set_checkbox": return "Checking the selected checkbox"
             case "tools.execute": return "Analyzing in Code Mode"
-            case "library.query": return "Checking Library pages"
+            case "library.query", "library.read": return "Checking Library pages"
+            case "knowledge.read", "knowledge.open", "knowledge.outline": return "Reading project notes"
+            case "knowledge.search", "knowledge.find": return "Searching project notes"
+            case "session.search_context": return "Searching conversation history"
+            case "workspace.git": return "Checking Git"
+            case "workspace.command", "workspace.command_result": return "Checking a command"
             case "web.search": return "Searching the web"
             case "web.fetch": return "Reading a web page"
             case "workspace.read": return "Reading a file"
@@ -80,11 +87,11 @@ extension Event {
 
     var isWindowAction: Bool { name == "desktop.set_checkbox" || name == "desktop.window_steps" }
 
+    var changeID: Int64? { activityEditId ?? editDiffId }
+
     var operationTitle: String {
         if name == "workspace.list", toolLabel == "List ." { return "List project files" }
-        if editDiffId != nil, let label = toolLabel, label.hasPrefix("Propose edit to ") {
-            return "Edited " + label.dropFirst("Propose edit to ".count)
-        }
+        if let changeID { return "Change #\(changeID)" }
         if name == "tools.execute", !superseded { return "Code Mode" }
         if let toolLabel, !toolLabel.isEmpty { return toolLabel }
         switch name {
@@ -116,6 +123,8 @@ extension Event {
 
 struct ActivityRow: View {
     let events: [Event]
+    let review: ReviewModel
+    @State private var expanded = false
 
     static func summary(_ events: [Event]) -> String {
         if events.count == 1, events[0].isWindowAction { return events[0].operationTitle }
@@ -167,13 +176,49 @@ struct ActivityRow: View {
                 return reads.count == 1 ? "Code Mode · 1 web lookup" : "Code Mode · \(reads.count) web lookups"
             }
         }
-        if events.count == 1 { return events[0].operationTitle }
+        if events.count == 1 {
+            let event = events[0]
+            if event.name == "web.fetch", let label = event.toolLabel, label.hasPrefix("Read web page "),
+               let host = URL(string: String(label.dropFirst("Read web page ".count)))?.host {
+                return "Read " + host
+            }
+            return event.operationTitle
+        }
         if events.allSatisfy({ $0.name == "workspace.read" }) {
             let targets = Set(events.compactMap(\.toolLabel))
             if targets.count == events.count { return "Read \(targets.count) files" }
             return "\(events.count) file reads"
         }
+        if events.allSatisfy({ $0.name == "web.search" || $0.name == "web.fetch" }) {
+            let searches = events.filter { $0.name == "web.search" }.count
+            let pages = events.count - searches
+            return [searches == 0 ? nil : searches == 1 ? "1 web search" : "\(searches) web searches",
+                    pages == 0 ? nil : pages == 1 ? "1 page read" : "\(pages) pages read"]
+                .compactMap { $0 }.joined(separator: " · ")
+        }
+        if events.allSatisfy({ ["workspace.read", "workspace.search", "workspace.list"].contains($0.name) }) {
+            return "Explored the project · \(events.count) actions"
+        }
         return "\(events.count) actions"
+    }
+
+    // Only the current ledger can say whether a proposed change took effect.
+    static func summary(_ events: [Event], edits: [EditSummary]) -> String {
+        let base = summary(events)
+        let ids = Set(events.compactMap(\.changeID))
+        guard !ids.isEmpty else { return base }
+        if ids.count > 1 {
+            let changes = edits.filter { ids.contains($0.id) }
+            let pending = changes.filter { $0.state == .pending }.count
+            if pending > 0 { return base + " · \(pending) awaiting approval" }
+            if changes.count == ids.count, let state = changes.first?.state, changes.allSatisfy({ $0.state == state }) {
+                return base + " · \(state.label)"
+            }
+            return base + " · \(ids.count) changes"
+        }
+        guard let edit = edits.first(where: { ids.contains($0.id) }) else { return base }
+        let status = "Change #\(edit.id) · \(edit.state.label)"
+        return events.count == 1 && events.first?.outcome == "succeeded" ? status : base + " · " + status
     }
 
     var body: some View {
@@ -186,147 +231,57 @@ struct ActivityRow: View {
     }
 
     private var details: some View {
-        DisclosureGroup {
-            VStack(alignment: .leading, spacing: FlightDeck.Spacing.small) {
+        let warning = events.contains { $0.outcome != "succeeded" && !$0.superseded }
+        let title = Self.summary(events, edits: review.items)
+        return DisclosureGroup(isExpanded: $expanded) {
+            VStack(alignment: .leading, spacing: FlightDeck.Spacing.row) {
                 ForEach(events) { event in
-                    let success = event.outcome == "succeeded"
-                    let warning = !success && !event.superseded
-                    HStack(alignment: .firstTextBaseline, spacing: FlightDeck.Spacing.small) {
-                        Image(systemName: warning ? "exclamationmark.triangle" : success ? "checkmark" : "arrow.turn.down.right")
-                            .foregroundStyle(warning ? FlightDeck.warning : FlightDeck.muted)
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: event.operationTitle)
-                            if warning {
-                                Text(event.outcome == "failed" ? "Failed" : "Outcome unconfirmed")
-                                    .foregroundStyle(FlightDeck.warning)
-                            }
-                            if let summary = event.toolSummary { Text(verbatim: summary) }
-                        }
-                    }
-                    .accessibilityElement(children: .combine)
+                    let edit = event.changeID.flatMap { id in review.items.first { $0.id == id } }
+                    ActivityDetail(event: event, edit: edit)
                 }
             }
+            .padding(.leading, FlightDeck.Spacing.transcript)
             .padding(.vertical, FlightDeck.Spacing.compact)
             .frame(maxWidth: .infinity, alignment: .leading)
         } label: {
-            Label(Self.summary(events), systemImage: "checklist").lineLimit(2)
+            Label(title, systemImage: warning ? "exclamationmark.triangle" : "checklist")
+                .foregroundStyle(warning ? FlightDeck.warning : FlightDeck.muted)
+                .lineLimit(2).help(title)
         }
         .disclosureGroupStyle(SectionDisclosureStyle())
         .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
+        .onChange(of: expanded) { if expanded { DesktopTelemetry.interaction(.activity) } }
     }
 }
 
-/// Expanded Changes has no composer. Keep recovery available even when the
-/// diff arrives before the provider finishes, or the reader opens Summary.
-struct RequestControls: View {
-    @EnvironmentObject private var model: DesktopModel
+private struct ActivityDetail: View {
+    let event: Event
+    let edit: EditSummary?
 
     var body: some View {
-        if model.disconnected || model.paused || model.generating || model.providerFailure != nil {
-            HStack(spacing: FlightDeck.Spacing.row) {
-                if model.steering {
-                    Text("Steering…")
-                } else if model.disconnected {
-                    Text("Disconnected")
-                    Button("Reconnect") { model.runCommand(.reconnect) }
-                } else if let failure = model.providerFailure {
-                    Text(failure.interruption)
-                    if !failure.needsProviderSignIn {
-                        Button("Retry") { model.runCommand(.retry) }
-                    }
-                } else if model.paused {
-                    Label("Paused", systemImage: "pause.circle")
-                    Button("Resume") { model.runCommand(.resume) }
-                        .help("Resume without sending the draft")
-                } else if model.stopping {
-                    Text("Pausing…")
-                } else if let progress = model.progress {
-                    Text(progress)
-                    Button("Pause") { model.runCommand(.pause) }
-                        .accessibilityLabel("Pause request")
+        let warning = event.outcome != "succeeded" && !event.superseded
+        HStack(alignment: .firstTextBaseline, spacing: FlightDeck.Spacing.small) {
+            Image(systemName: warning ? "exclamationmark.triangle" :
+                    event.superseded ? "arrow.turn.down.right" : edit == nil ? "checkmark" : "arrow.triangle.branch")
+                .foregroundStyle(warning ? FlightDeck.warning : FlightDeck.muted)
+                .frame(width: 14)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: FlightDeck.Spacing.tight) {
+                Text(verbatim: edit?.path ?? event.operationTitle)
+                    .foregroundStyle(FlightDeck.text)
+                if warning {
+                    Text(event.outcome == "failed" ? "Failed" : "Outcome unconfirmed")
+                        .foregroundStyle(FlightDeck.warning)
                 }
-                Button("Show chat") { model.revealConversation() }
-            }
-            .disabled(model.busy)
-            .lineLimit(1)
-            .font(FlightDeck.TypeScale.secondary)
-            .foregroundStyle(FlightDeck.muted)
-        }
-    }
-}
-
-struct RequestRecovery: View {
-    @EnvironmentObject private var model: DesktopModel
-
-    var body: some View {
-        if model.steering && !model.disconnected {
-            Label("Steering…", systemImage: "arrow.turn.down.right")
-                .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
-        } else if model.paused || model.providerFailure != nil || model.disconnected {
-            VStack(alignment: .leading, spacing: FlightDeck.Spacing.small) {
-                if let recovery = model.historyRecovery {
-                    HStack {
-                        Label(Provider.label(recovery.slot) + " unavailable", systemImage: "bolt.slash")
-                            .font(FlightDeck.TypeScale.label)
-                        Spacer()
-                        Button("Reconnect…") { model.reconnect() }
-                    }
-                    Text("Reconnect or choose another provider to send. Your draft stays on this Mac.")
-                        .foregroundStyle(FlightDeck.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                    DisclosureGroup("Connection details") {
-                        Text(recovery.reason).textSelection(.enabled).foregroundStyle(FlightDeck.muted)
-                    }.disclosureGroupStyle(SectionDisclosureStyle())
-                } else if let issue = model.connectionIssue {
-                    HStack {
-                        Text("Disconnected").help(issue).accessibilityHint(issue)
-                        Spacer()
-                        Button("Reconnect") { model.runCommand(.reconnect) }
-                    }
-                } else if let failure = model.providerFailure {
-                    HStack(alignment: .firstTextBaseline) {
-                        if let detail = failure.detail, !detail.isEmpty {
-                            DisclosureGroup(failure.interruption) {
-                                Text(verbatim: detail).foregroundStyle(FlightDeck.muted)
-                                    .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                        } else { Text(failure.interruption) }
-                        Spacer()
-                        Button("Retry") { model.runCommand(.retry) }
-                            .help("Retry the previous request without sending the draft")
-                    }
-                    if failure.needsProviderSignIn {
-                        Button(model.activeConnection == nil ? "Reload Configuration" : "Connect Provider…") {
-                            model.repairProvider()
-                        }
-                    }
-                } else {
-                    HStack {
-                        Label("Paused", systemImage: "pause.circle").foregroundStyle(FlightDeck.text)
-                        Spacer()
-                        Button("Resume") { model.runCommand(.resume) }
-                            .help("Resume the paused request without sending the draft")
-                    }
-                }
-                if let request = model.transcript.messages.last(where: { $0.kind == "user" }),
-                   let applied = model.review.linkedEdits(for: request.sequence).first(where: { $0.state == .applied }) {
-                    Button("View applied changes") { model.showEdits(applied) }
-                }
-                if model.paused && model.draft.isEmpty && model.annotations.isEmpty {
-                    Text("Resume or type a correction to steer this request.").foregroundStyle(FlightDeck.muted)
-                } else if model.historyRecovery == nil && (!model.draft.isEmpty || !model.annotations.isEmpty) {
-                    Text(model.paused ? "Resume keeps your draft. Steer sends it and resumes." : "Your draft stays unsent.").foregroundStyle(FlightDeck.muted)
+                if let edit {
+                    Text("Change #\(edit.id) · \(edit.state.label)")
+                } else if let summary = event.toolSummary, !summary.isEmpty {
+                    Text(verbatim: summary)
                 }
             }
-            .font(FlightDeck.TypeScale.interface)
-            .foregroundStyle(FlightDeck.warning)
-            .disabled(model.busy)
-            .padding(FlightDeck.Spacing.row)
-            .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
-            .padding(.horizontal, FlightDeck.Spacing.panel)
-            .frame(maxWidth: 820)
+            .fixedSize(horizontal: false, vertical: true)
         }
+        .accessibilityElement(children: .combine)
     }
 }
 

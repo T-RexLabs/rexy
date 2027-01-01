@@ -25,10 +25,12 @@ struct WaitingMessages: View {
     private var messages: some View {
         VStack(spacing: 5) {
             ForEach(model.waiting) { item in
-                HStack(spacing: 8) {
+                HStack(spacing: FlightDeck.Spacing.small) {
                     Text(item.deferred == true ? "After this reply" : model.paused ? "On resume" : "Sending")
-                        .foregroundStyle(FlightDeck.accent)
+                        .foregroundStyle(FlightDeck.muted)
+                        .lineLimit(1).fixedSize()
                     Text(verbatim: item.text).lineLimit(1).help(item.text)
+                        .foregroundStyle(FlightDeck.text)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if item.deferred == true {
                         Button { editing = item } label: { Image(systemName: "pencil") }

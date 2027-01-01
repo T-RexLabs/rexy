@@ -4,6 +4,7 @@ import Observation
 /// Deliberately closed vocabulary. User text, paths, errors and identifiers
 /// have no representation in the desktop performance signal.
 enum DesktopOperation: String, Sendable {
+    case activity = "chat.activity_expand"
     case message = "chat.message"
     case admission = "harness.admission"
     case model = "harness.model"

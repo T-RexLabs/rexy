@@ -89,7 +89,7 @@ struct ConversationView: View {
         } else {
             transcript
         }
-        RequestRecovery()
+        RequestActivity()
         if !model.disconnected && model.review.pending > 0 && model.visibleEditID == nil {
             Button { model.showEdits() } label: {
                 HStack {
@@ -201,37 +201,10 @@ struct ConversationView: View {
                         }
                     }
                     messages(rows, in: recent..<rows.count)
-                    if let progress = model.progress {
+                    if model.generating, let draft = model.transcript.draft, !draft.isEmpty {
                         VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
                             if rows.last?.first.kind != "tool" { RexyWordmark() }
-                            if let draft = model.transcript.draft, !draft.isEmpty {
-                                AssistantText(text: draft, fonts: fonts, streaming: true)
-                            }
-                            if model.stopping || model.transcript.draft?.isEmpty != false || model.tabs.appWindow.control != nil {
-                                HStack(spacing: FlightDeck.Spacing.small) {
-                                    if let request = model.tabs.appWindow.control, let plan = request.proposal {
-                                        if !request.running {
-                                            Label("Review in App Window", systemImage: "macwindow")
-                                        } else {
-                                            Text(request.status)
-                                            if plan.steps.count > 1 {
-                                                if request.paused {
-                                                    Button("Resume") { model.tabs.appWindow.approveControls() }
-                                                        .disabled(request.inFlight)
-                                                } else {
-                                                    Button("Pause") { model.tabs.appWindow.pauseControl() }
-                                                }
-                                            }
-                                        }
-                                        Button("Stop") { model.tabs.appWindow.resume() }
-                                    } else {
-                                        ProgressView().controlSize(.small).accessibilityHidden(true)
-                                        Text(model.stopping ? "Pausing…" : model.tabs.appWindow.control?.status ?? progress)
-                                    }
-                                }
-                                .foregroundStyle(FlightDeck.muted)
-                                .font(FlightDeck.TypeScale.secondary)
-                            }
+                            AssistantText(text: draft, fonts: fonts, streaming: true)
                         }
                     }
                     Color.clear.frame(height: 1).id("end")
@@ -300,14 +273,11 @@ struct ConversationView: View {
                 reading = false
                 following = true
             }
-            .task(id: ScrollTarget(viewport: viewport, contentHeight: following && model.messageLocation == nil ? contentHeight : nil,
-                                   location: model.messageLocation,
-                                   last: model.transcript.messages.last?.sequence,
-                                   draft: model.transcript.draft?.utf8.count,
-                                   progress: model.progress, reviewing: model.review.pending > 0)) {
+            .task(id: scrollTarget(in: viewport)) {
                 await Task.yield()
                 guard !Task.isCancelled else { return }
                 if let target = model.messageLocation, target.session == model.sessionID {
+                    guard !model.loadingTranscript else { return }
                     let span = DesktopTelemetry.begin(.restore)
                     defer { span?.end([.cancelled: Task.isCancelled ? 1 : 0]) }
                     following = false
@@ -332,6 +302,20 @@ struct ConversationView: View {
         }
     }
 
+    private func scrollTarget(in viewport: CGSize) -> ScrollTarget {
+        // Only the live edge depends on each chunk of the reply. A passage
+        // stays at the top even as the status line changes the viewport height.
+        if let location = model.messageLocation, location.session == model.sessionID {
+            guard !model.loadingTranscript else { return .reading }
+            let height = location.target == .message ? viewport.height : nil
+            return .anchor(location, width: viewport.width, height: height)
+        }
+        guard following else { return .reading }
+        return .latest(viewport, contentHeight: contentHeight, last: model.transcript.messages.last?.sequence,
+                       draft: model.transcript.draft?.utf8.count, progress: model.progress?.title,
+                       reviewing: model.review.pending > 0)
+    }
+
     private func messages(_ rows: [ConversationRow], in range: Range<Int>) -> some View {
         ForEach(range.map { (index: $0, row: rows[$0]) }, id: \.row.id) { index, row in
             VStack(alignment: .leading, spacing: FlightDeck.Spacing.transcript) {
@@ -343,7 +327,8 @@ struct ConversationView: View {
                     } else if !row.operations.isEmpty {
                         VStack(alignment: .leading, spacing: TranscriptProse.spacing) {
                             RexyWordmark()
-                            ActivityRow(events: row.operations)
+                            ActivityRow(events: row.operations, review: model.review)
+                                .id(model.activeChat)
                             // A steered turn can span two messages. Use the actual tool
                             // result without inventing ownership for request-level undo.
                             ForEach(row.operations) { operation in
@@ -785,14 +770,10 @@ enum TranscriptPosition {
     }
 }
 
-private struct ScrollTarget: Equatable {
-    let viewport: CGSize
-    let contentHeight: CGFloat?
-    let location: DesktopModel.MessageLocation?
-    let last: Int64?
-    let draft: Int?
-    let progress: String?
-    let reviewing: Bool
+private enum ScrollTarget: Equatable {
+    case reading
+    case anchor(DesktopModel.MessageLocation, width: CGFloat, height: CGFloat?)
+    case latest(CGSize, contentHeight: CGFloat?, last: Int64?, draft: Int?, progress: String?, reviewing: Bool)
 }
 
 private struct ChatStart: View {
