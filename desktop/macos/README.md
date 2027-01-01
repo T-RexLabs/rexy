@@ -40,6 +40,8 @@ Each program can read from one source family. Project files require a project. P
 
 ### Reuse work in another conversation
 
+Use **Search** (⌘ K) and select **Artefacts** to find saved or linked items on the current connection. Filter by project, type, origin and date. Paste a `rexy-item#` reference to jump to Artefacts. Return opens the item in Library. Back restores Search. Right-click a result and choose **Open source** to visit an available original conversation.
+
 Open **Library** from the sidebar or command palette. Search across the current connection and filter by project, type, knowledge base and saved status. Open an item to read it in the main window. Back restores the previous search and scroll position. Select a conversation to return to chat. Saved items appear first while Rexy checks visible conversations for linked items.
 
 Choose **Add → Import files** to keep local copies of images or text extracted from text files, PDFs and modern Office documents. Select several files at once. Rexy identifies files it could not import. Extract ZIP entries separately before importing. In Project notes, **Save a copy** keeps the selected passage in Library. Subsequent changes to a copy leave the source file unchanged.

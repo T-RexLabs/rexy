@@ -129,6 +129,37 @@ The repeat trace covered three model attempts, a read and a proposal tool.
 The new root excludes the time to collect diagnostic samples after receipt.
 A missing-file check marked the read as failed and the final reply as successful.
 
+### Search artefacts
+
+Compare `search.artefacts.saved` and `search.artefacts.linked` separately.
+The latter includes all eligible chat reads. `search.artefacts.filter` covers
+one in-memory query, including the return to the main actor. Check cancellation
+when changing scopes. Conversation-only open must emit none of these spans.
+
+On the same 27-chat fixture, compare five fresh native launches per build
+and three repeat visits per launch. The baseline was `b23b8cc`. Timings
+below are medians in milliseconds with local tracing enabled. The keyboard
+probe checked the AppKit field editor. The first callback does not measure paint.
+
+| Conversation Search | Cold before | Cold after | Repeat before | Repeat after |
+| --- | ---: | ---: | ---: | ---: |
+| First main queue callback | 55.8 | 54.8 | 51.3 | 38.4 |
+| Keyboard focus | 94.5 | 94.0 | 65.3 | 65.0 |
+| First preview | 106.7 | 105.8 | 101.5 | 89.5 |
+| Close | 37.7 | 34.3 | 46.0 | 46.6 |
+
+All 40 visits restored the draft selection. No artefact scan ran during
+conversation search. A separate single-chat run measured 7.0 ms for saved
+items and 7.4 ms for linked discovery.
+
+With 31 to 34 chats, four runs loaded 18 saved items in 23–26 ms. Each
+visit scanned links once in 183–219 ms. Four query changes per visit reused
+the results. All 28 completed filters took less than 6 ms. These measurements
+do not establish a bound for larger histories. Three runs recorded a 43–53 ms
+main-thread delay at the scope switch before discovery began. Two recorded
+46–49 ms at the transition into Library. Check these transitions separately
+from the background read times.
+
 ## Data limits and release decision
 
 The exporter accepts fixed operation names and numeric counts. It adds generated trace and span IDs, timestamps, service name and app version. It excludes user, project and session IDs, message content, file paths, URLs from the workspace, credentials, screenshots and error text. A collector can still see connection metadata and when the app is in use. Choose a destination you trust.

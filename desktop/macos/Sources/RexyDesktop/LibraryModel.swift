@@ -27,6 +27,28 @@ extension DesktopModel {
         return try await source.items(previous: prior, binary: serverURL(), sessions: sessionsDirectory())
     }
 
+    // Reuse Library eligibility and extraction. A change of query never restarts discovery.
+    func discoverLinks(_ sources: [LibraryOrigin], publish: ([LibraryItem]) -> Void) async
+        -> (items: [LibraryItem], incomplete: Bool) {
+        var items = [LibraryItem]()
+        var incomplete = false
+        var published = 0
+        var next = ContinuousClock.now
+        for source in sources {
+            if Task.isCancelled { break }
+            do {
+                items += try await libraryItems(source)
+                if Task.isCancelled { break }
+                if items.count > published, ContinuousClock.now >= next {
+                    publish(items)
+                    published = items.count
+                    next = .now + .milliseconds(200)
+                }
+            } catch { incomplete = true }
+        }
+        return (items, incomplete)
+    }
+
     func storedImage(_ chat: SidebarChat, sequence: Int64, index: Int) async throws -> String {
         let images = try await StoredMessages.images(binary: serverURL(), sessions: sessionsDirectory(),
                                                      project: chat.url, connection: chat.connection,

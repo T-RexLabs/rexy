@@ -232,7 +232,13 @@ struct LibraryWorkspace: View {
             if adding && loaded && !discovered && !discovering { discovering = true }
         }
         .onChange(of: location.document) { _, value in
-            if value == nil { editing = nil }
+            if value == nil {
+                editing = nil
+                if location.searchReturn != nil, !model.showingSearch {
+                    location.searchReturn = nil
+                    revision = UUID()
+                }
+            }
         }
         .onChange(of: location.page) { old, page in
             checkingSources = false
@@ -280,6 +286,11 @@ struct LibraryWorkspace: View {
                 Button {
                     editing = nil
                     location.back()
+                    if location.document == nil, let origin = location.searchReturn {
+                        model.libraryLocation = origin.previous
+                        model.showingLibrary = origin.wasOpen
+                        model.showSearch()
+                    }
                 } label: { Image(systemName: "chevron.left") }.iconControl("Back")
             }
             if let workspace {
@@ -768,7 +779,14 @@ struct LibraryWorkspace: View {
             incomplete = entries.incomplete
             let sources = model.libraryOrigins()
             origins = Dictionary(sources.map { ($0.chat.reference, $0.chat) }, uniquingKeysWith: { first, _ in first })
-            if (location.page == .all || location.adding) && !discovering { discovering = true }
+            if location.searchReturn != nil, let id = location.document {
+                // A saved hit needs no history scan. Resolve a link only in its eligible chat.
+                if !index.items.contains(where: { $0.id == id }) {
+                    discovering = true
+                }
+            } else if (location.page == .all || location.adding) && !discovering {
+                discovering = true
+            }
             if let chat = model.activeChat, !model.enabledCollections(in: chat).isEmpty || !model.connectedNotes(in: chat).isEmpty {
                 model.refreshKnowledge()
             }
@@ -776,28 +794,24 @@ struct LibraryWorkspace: View {
     }
 
     private func discoverLinked() async {
-        var items = [LibraryItem]()
-        var published = 0
-        var next = ContinuousClock.now
-        for source in model.libraryOrigins() {
-            if Task.isCancelled { return }
-            do {
-                items += try await model.libraryItems(source)
-                guard !Task.isCancelled else { return }
-                if !discovered, items.count > published, ContinuousClock.now >= next {
-                    linked = items
-                    index = LibraryCatalog(saved: index.saved, linked: items, groups: groups)
-                    published = items.count
-                    next = .now + .milliseconds(200)
-                }
-            } catch { incomplete = true }
+        var sources = model.libraryOrigins()
+        if location.searchReturn != nil, let id = location.document {
+            sources = sources.filter { id.hasPrefix($0.chat.reference + "/") }
+        }
+        let result = await model.discoverLinks(sources) { batch in
+            if !discovered {
+                linked = batch
+                index = LibraryCatalog(saved: index.saved, linked: batch, groups: groups)
+            }
         }
         guard !Task.isCancelled else { return }
-        if discovered || items.count != published {
+        if result.incomplete { incomplete = true }
+        let items = result.items
+        if discovered || items.count != linked.count {
             linked = items
             index = LibraryCatalog(saved: index.saved, linked: items, groups: groups)
         }
-        discovered = true
+        discovered = location.searchReturn == nil
         discovering = false
     }
 }

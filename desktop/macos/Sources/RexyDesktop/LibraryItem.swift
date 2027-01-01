@@ -89,7 +89,7 @@ struct LibraryItem: Identifiable, Codable, Sendable {
     }
 }
 
-struct LibraryOrigin {
+struct LibraryOrigin: Sendable {
     let chat: SidebarChat
     let project: String
     let title: String

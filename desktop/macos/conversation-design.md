@@ -395,45 +395,30 @@ Control-P and the arrow keys moved the selection. The palette shortcut initially
 failed with the field focused. Binding the registered shortcut to the page
 header action opened it from that field.
 
-### Artefacts in Search (proposal)
+### Artefacts in Search
 
-A user remembers the heading of a saved explanation or the name of a document,
-but cannot remember the conversation. They need to open that item and then
-return to the same results. Today Search can find a conversation by its text.
-Only Library can resolve an item reference to the saved copy.
+Stories 210–211 cover finding an item without remembering its conversation.
+Conversations stays the default. Switching scope keeps the phrase. Each
+scope retains its filters and selection. Pasting an exact `rexy-item#` locator
+selects Artefacts and clears filters. Return opens the item in Library.
+Back restores Search. Use Open source for the original message when available.
+Attaching an item to a new message remains a separate action.
 
-Add a **Conversations / Artefacts** scope next to the query. Keep Conversations
-as the default. Preserve the phrase and keep each scope's filters and selection
-separate. An exact `rexy-item#` reference can select Artefacts directly.
-Show the item title, kind, a short matching passage, origin and date. Return
-opens the item in Library. Offer **Open source** when the original message is
-available. Back restores Search. Opening an item grants no access to the model.
-Attaching it to a message stays a separate action.
+Search reads the connection's saved copies off the main thread. The same
+discovery path as Library checks eligible visible chats for shared document
+excerpts, image references and assistant Mermaid diagrams. Saved copies win
+by item ID. Images match by metadata. Project membership requires a matching
+chat reference and folder. Independent notes and copies with missing sources
+remain available in All projects. Changing a query filters the current snapshot.
+Changing connection, membership or local revision replaces it. No persistent
+index is created.
 
-1. **Saved items first.** Reuse the current connection's `LibraryStore` and
-   `LibraryItem.matches`. Load once off the main thread on entering Artefacts.
-   Search notes, imported documents, saved replies, sections, code and diagrams.
-   Match images by their metadata. Defer media loading until preview. Use type,
-   origin and date filters. Resolve project scope by chat reference and folder
-   identity. Two folders can have the same display name. Keep independent and
-   orphaned copies visible in All projects.
-2. **Linked items next.** Share the cancellable discovery work in
-   `LibraryWorkspace.discoverLinked`. Use the same eligible origins as Library.
-   This adds shared document excerpts, image references and Mermaid diagrams.
-   Merge in batches with `LibraryCatalog` so a saved copy wins over a linked
-   result with the same ID. Show partial results if a source is unavailable.
-   Cancel stale work on navigation or connection changes. Refresh on edits,
-   deletion, moves or changes to source visibility. Keep recovery drafts private.
+An early check took 224 ms to scan 27 chats even though none contained linked
+items. Discovery therefore runs only in Artefacts. Opening a saved hit avoids
+a second linked scan. A linked preview reads only its eligible conversation.
 
-In one isolated native check, reading 18 saved entries took 14 ms. Scanning 27
-chats for linked items took 224 ms and returned zero items. Those are local
-elapsed times, separate from the [Search traces](performance.md#cold-search-opens).
-Running discovery on every open or keystroke would add work even for someone
-looking only for a chat. Start with an in-memory catalogue for the visit.
-Measure cold open, first hit, cancellation and memory use with large documents
-before adding a persistent index.
-
-Verify an edited copy against its original, a deleted source with a surviving
-copy, two projects with the same name and a connection switch during discovery.
-Conversation-only visits must perform zero Library reads for Search. Trace
-durations and counts only. Do not export titles, references or search text.
+The native check used the same word in a note and a shared document. Both
+appeared in Search at 1400 × 840 and 970 × 660. Filtering to Linked left the
+document. Return opened its Library preview. Back restored the selection and
+phrase. An exact item reference then opened the saved note. Tests cover two
+folders with the same name, saved versus linked identity and a missing source.

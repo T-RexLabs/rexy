@@ -19,6 +19,9 @@ final class SearchLocation {
         }
     }
 
+    var artefacts = false
+    var artefactFilters = ArtefactFilters()
+    var selectedItem: String?
     var query = ""
     var filters = ConversationFilters()
     var order = Order.recent
@@ -61,7 +64,11 @@ final class SearchLocation {
     func focus(project: URL?, available: [URL]) {
         // Project history is keyed by path. A folder URL from a picker can
         // have a different base URL or trailing slash than its sidebar entry.
+        if let selected = artefactFilters.project, !available.contains(where: { $0.path == selected.path }) {
+            artefactFilters.project = nil
+        }
         if let project {
+            artefacts = false
             let folder = Workspace.projectRoot(project)
             filters.project = available.first { $0.path == project.path || $0.path == folder.path } ?? folder
         } else if let last = filters.project, !available.contains(where: { $0.path == last.path }) {

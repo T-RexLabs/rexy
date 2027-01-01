@@ -24,6 +24,7 @@ final class LibraryLocation: ObservableObject {
 
     // Scroll updates do not change the result set or any other workspace controls.
     var position = LibraryPosition()
+    var searchReturn: (previous: LibraryLocation, wasOpen: Bool)?
     private var trail = [(String, UUID?)]()
     private var history = [(LibraryPage, UUID?, LibraryFilters, LibraryPosition, Set<String>)]()
 
@@ -88,6 +89,7 @@ final class LibraryLocation: ObservableObject {
     }
 
     func open(_ page: LibraryPage, base: UUID? = nil) {
+        searchReturn = nil
         history = []
         reset(page, base: base)
     }

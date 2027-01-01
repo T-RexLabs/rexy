@@ -22,13 +22,42 @@ struct ConversationSearch: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            header
+            Hairline()
+            if location.artefacts {
+                ArtefactSearch(location: location)
+                    .id(model.connectionKey)
+            } else {
+                conversations
+            }
+        }
+        .background(FlightDeck.background)
+        .foregroundStyle(FlightDeck.text)
+        .buttonStyle(.plain)
+        .onChange(of: location.query) {
+            location.selection = nil
+            location.selectedItem = nil
+            if location.query.hasPrefix("rexy-item#") {
+                location.artefacts = true
+                location.artefactFilters = ArtefactFilters()
+            }
+            if location.query.hasPrefix(">") {
+                let text = String(location.query.dropFirst()).trimmingCharacters(in: .whitespaces)
+                location.query = ""
+                model.presentSearch(.commandQuery(text))
+            }
+        }
+        .onChange(of: location.filters) { location.selection = nil }
+        .onChange(of: location.order) { location.selection = nil }
+    }
+
+    private var conversations: some View {
         let scope = self.scope
         let results = rows(scope)
         let loading = scope.searchesMessages && (scanned != scope || searching)
         let unavailable = scanned == scope && incomplete
-        VStack(spacing: 0) {
-            header
-            Hairline()
+        return VStack(spacing: 0) {
             VStack(spacing: FlightDeck.Spacing.row) {
                 SearchInput(location: location, navigate: navigate)
                 filterBar
@@ -57,20 +86,23 @@ struct ConversationSearch: View {
                 resultList(results, term: scope.term, loading: loading)
             }
         }
-        .background(FlightDeck.background)
-        .foregroundStyle(FlightDeck.text)
-        .buttonStyle(.plain)
-        .onChange(of: location.query) {
-            location.selection = nil
-            if location.query.hasPrefix(">") {
-                let text = String(location.query.dropFirst()).trimmingCharacters(in: .whitespaces)
-                location.query = ""
-                model.presentSearch(.commandQuery(text))
-            }
-        }
-        .onChange(of: location.filters) { location.selection = nil }
-        .onChange(of: location.order) { location.selection = nil }
         .task(id: scope) { await search(scope) }
+    }
+
+    private func scopeButton(_ title: String, artefacts: Bool) -> some View {
+        let active = location.artefacts == artefacts
+        return Button {
+            location.artefacts = artefacts
+        } label: {
+            Text(verbatim: title).font(FlightDeck.TypeScale.secondary)
+                .foregroundStyle(active ? FlightDeck.text : FlightDeck.muted)
+                .padding(.horizontal, FlightDeck.Spacing.row)
+                .frame(height: 26)
+                .background(active ? FlightDeck.active : Color.clear,
+                            in: RoundedRectangle(cornerRadius: FlightDeck.Radius.compact))
+        }
+        .buttonStyle(ControlStyle(size: .compact))
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private var header: some View {
@@ -79,6 +111,12 @@ struct ConversationSearch: View {
                 PanelButton(icon: "sidebar.left", title: "Show sidebar", action: model.toggleSidebar)
             }
             Text("Search").font(FlightDeck.TypeScale.title)
+            HStack(spacing: FlightDeck.Spacing.tight) {
+                scopeButton("Conversations", artefacts: false)
+                scopeButton("Artefacts", artefacts: true)
+            }
+            .padding(FlightDeck.Spacing.tight)
+            .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
             Spacer()
             let palette = DesktopCommand.palette.info(model)
             Button { model.runCommand(.palette) } label: {
@@ -182,7 +220,10 @@ struct ConversationSearch: View {
         .accessibilityAddTraits(value.wrappedValue ? .isSelected : [])
     }
 
-    private func filterMenu<Value: Equatable>(_ name: String, icon: String, value: Binding<Value>,
+}
+
+extension View {
+    func filterMenu<Value: Equatable>(_ name: String, icon: String, value: Binding<Value>,
                                                options: [Value], title: (Value) -> String) -> some View {
         let current = title(value.wrappedValue)
         return filterLabel(current, icon: icon, active: value.wrappedValue != options.first)
@@ -195,7 +236,7 @@ struct ConversationSearch: View {
             }
     }
 
-    private func filterLabel(_ title: String, icon: String, active: Bool, menu: Bool = true) -> some View {
+    fileprivate func filterLabel(_ title: String, icon: String, active: Bool, menu: Bool = true) -> some View {
         HStack(spacing: FlightDeck.Spacing.compact) {
             Image(systemName: icon).accessibilityHidden(true)
             Text(verbatim: title).lineLimit(1).truncationMode(.middle)
@@ -210,6 +251,9 @@ struct ConversationSearch: View {
                     in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
     }
 
+}
+
+extension ConversationSearch {
     private func projectName(_ url: URL) -> String {
         model.isChats(url) ? "No project" : model.projectLabel(url)
     }
@@ -266,13 +310,14 @@ struct ConversationSearch: View {
 }
 
 // Focus changes update the field border without rebuilding the result set.
-private struct SearchInput: View {
+struct SearchInput: View {
     @Bindable var location: SearchLocation
     let navigate: (KeyEquivalent) -> Void
     @FocusState private var focused: Bool
 
     var body: some View {
-        SearchField(prompt: "Search conversations, messages and drafts", icon: "magnifyingglass",
+        SearchField(prompt: location.artefacts ? "Search artefacts by name, content or reference" : "Search conversations, messages and drafts",
+                    icon: "magnifyingglass",
                     query: $location.query, focused: $focused, navigate: navigate, showsClose: false)
             .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
             .overlay(RoundedRectangle(cornerRadius: FlightDeck.Radius.row)
@@ -290,7 +335,7 @@ private struct SearchInput: View {
 }
 
 // Measure each group once, keeping the same native menus when wrapping.
-private struct SearchFilterLayout: Layout {
+struct SearchFilterLayout: Layout {
     private let gap = FlightDeck.Spacing.small
 
     func makeCache(subviews: Subviews) -> [CGSize] {
@@ -387,7 +432,10 @@ private struct SearchResultRow: View {
         }
     }
 
-    private func highlighted(_ text: String, term: String) -> Text {
+}
+
+extension View {
+    func highlighted(_ text: String, term: String) -> Text {
         guard !term.isEmpty else { return Text(verbatim: text) }
         var value = AttributedString(text)
         if let range = value.range(of: term, options: [.caseInsensitive, .diacriticInsensitive]) {
@@ -397,7 +445,7 @@ private struct SearchResultRow: View {
     }
 }
 
-private extension View {
+extension View {
     func keyboardAction(_ action: @escaping () -> Void) -> some View {
         focusable(interactions: .edit)
             .onKeyPress(keys: [.space, .return]) { _ in
