@@ -146,9 +146,12 @@ struct WorkspaceWindow: View {
             // Keep the already visible transcript at its split width while expanding a reader.
             // Never mount an invisible chat on launch or for a different tab.
             let browsing = model.showingSearch || model.showingLibrary
-            let keepTranscript = !browsing && model.layout == .workspace && splitReader == model.tabs.active.id
+            let keepReader = model.layout == .workspace && splitReader == model.tabs.active.id
+            // Search temporarily replaces the full body. Keep a mounted chat at
+            // its old width so returning does not reconstruct the transcript.
+            let keepTranscript = !model.showingLibrary && (keepReader || (model.showingSearch && model.layout != .workspace))
             let columns = WorkspaceColumns(width: proxy.size.width, showsSidebar: showsSidebar || (keepTranscript && model.sidebarVisible),
-                                           split: !browsing && (model.layout == .split || keepTranscript), sidebarWidth: sidebarWidth,
+                                           split: !model.showingLibrary && (model.layout == .split || keepReader), sidebarWidth: sidebarWidth,
                                            chatWidth: chatWidth)
             HStack(spacing: 0) {
                 if showsSidebar {
@@ -157,18 +160,24 @@ struct WorkspaceWindow: View {
                                      preference: $sidebarWidth)
                 }
                 if model.showingSearch {
-                    ConversationSearch(location: model.conversationSearch, headerHeight: headerHeight,
-                                       inset: showsSidebar ? 0 : windowInset) { result in
-                        archive = model.projects[result.id.url.path]?.archived.contains(result.id.id) == true
-                        model.openSearchResult(result)
-                        sidebarReveal = UUID()
+                    // The page consumes the remainder of the window. Its rows
+                    // and filters do not participate in split width negotiation.
+                    GeometryReader { area in
+                        ConversationSearch(location: model.conversationSearch, headerHeight: headerHeight,
+                                           inset: showsSidebar ? 0 : windowInset) { result in
+                            archive = model.projects[result.id.url.path]?.archived.contains(result.id.id) == true
+                            model.openSearchResult(result)
+                            sidebarReveal = UUID()
+                        }
+                        .onChange(of: archive, initial: true) { model.conversationSearch.followSidebar(archive: archive) }
+                        .frame(width: area.size.width, height: area.size.height)
                     }
-                    .onChange(of: archive, initial: true) { model.conversationSearch.followSidebar(archive: archive) }
                 } else if model.showingLibrary {
                     LibraryWorkspace(location: model.libraryLocation, headerHeight: headerHeight,
                                      inset: showsSidebar ? 0 : windowInset)
                         .id(model.connectionKey)
-                } else if model.layout != .workspace || keepTranscript {
+                }
+                if !model.showingLibrary && (model.layout != .workspace || keepTranscript) {
                     ConversationView(headerHeight: headerHeight, headerInset: showsSidebar ? 0 : windowInset,
                                      retained: keepTranscript)
                         .frame(width: columns.chat)
@@ -184,7 +193,7 @@ struct WorkspaceWindow: View {
                             }
                         }
                         .onDisappear { splitReader = nil }
-                    if model.layout == .split {
+                    if !browsing && model.layout == .split {
                         WorkspaceDivider(name: "Conversation width", width: columns.chat, range: columns.chatRange,
                                          preference: $chatWidth)
                     }

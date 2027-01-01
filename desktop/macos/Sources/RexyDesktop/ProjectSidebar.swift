@@ -191,14 +191,14 @@ struct ProjectSidebar: View {
     private struct Destination: Equatable {
         let chat: SidebarChat?
         let request: UUID
-        let browsing: Bool
+        let library: Bool
     }
 
     var body: some View {
         let urls = model.sortedProjects
         let chats = model.chatsURL
         let folders = urls.filter { $0.path != chats?.path }
-        let destination = Destination(chat: model.activeChat, request: reveal, browsing: model.showingLibrary || model.showingSearch)
+        let destination = Destination(chat: model.activeChat, request: reveal, library: model.showingLibrary)
         VStack(spacing: FlightDeck.Spacing.tight) {
             if let anchor = selection.anchor, let item = model.projects[anchor.url.path],
                selection.applies(to: anchor.url, connection: item.connectionKey) {
@@ -241,7 +241,9 @@ struct ProjectSidebar: View {
                     }
                 }
                 .task(id: destination) {
-                    guard !destination.browsing, let chat = destination.chat else { return }
+                    // Escape from Search does not navigate. Only a chosen
+                    // result changes the reveal request, even for the same chat.
+                    guard !destination.library, !model.showingSearch, let chat = destination.chat else { return }
                     selection = SidebarSelection()
                     guard let item = model.projects[chat.url.path], item.connectionKey == chat.connection else { return }
                     archive = item.archived.contains(chat.id)
@@ -253,7 +255,9 @@ struct ProjectSidebar: View {
                 }
             }
         }
-        .onChange(of: destination.browsing) { selection = SidebarSelection() }
+        .onChange(of: model.showingLibrary || model.showingSearch) {
+            if selection.anchor != nil { selection = SidebarSelection() }
+        }
         .task(id: pendingScope) { await refreshCounts(pendingScope) }
         .onChange(of: model.activeChat) { selection = SidebarSelection() }
         .onChange(of: archive) { selection = SidebarSelection() }

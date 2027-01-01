@@ -26,6 +26,30 @@ final class SearchLocation {
     var focusRequest = UUID()
 
     private var lastArchive: Bool?
+    @ObservationIgnored private var fieldSpan: DesktopSpan?
+    @ObservationIgnored private var previewSpan: DesktopSpan?
+
+    func beginOpening() {
+        fieldSpan = DesktopTelemetry.begin(.searchField)
+        previewSpan = DesktopTelemetry.begin(.firstPreview)
+    }
+
+    func fieldFocused() {
+        fieldSpan?.end()
+        fieldSpan = nil
+    }
+
+    func previewLoaded() {
+        previewSpan?.end()
+        previewSpan = nil
+    }
+
+    func finishVisit() {
+        fieldSpan?.end([.cancelled: 1])
+        previewSpan?.end([.cancelled: 1])
+        fieldSpan = nil
+        previewSpan = nil
+    }
 
     func followSidebar(archive: Bool) {
         if archive != lastArchive {
@@ -65,7 +89,8 @@ final class SearchPreviews {
     private var waiting: [CheckedContinuation<Void, Never>] = []
 
     func load(_ result: ConversationResult, model: DesktopModel) async throws -> String? {
-        try await Task.sleep(for: .milliseconds(150))
+        // Avoid starting reads for transient rows during quick navigation.
+        try await Task.sleep(for: .milliseconds(45))
         if reading { await withCheckedContinuation { waiting.append($0) } }
         reading = true
         defer {

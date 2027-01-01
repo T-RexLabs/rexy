@@ -124,8 +124,8 @@ struct SearchField: View {
                 }
                 .focused(focused)
                 .task {
-                    // Let the outgoing field resign before requesting focus in the new mode.
-                    await Task.yield()
+                    // Only a transient picker hands off from another search field.
+                    if showsClose { await Task.yield() }
                     if !Task.isCancelled { focused.wrappedValue = true }
                 }
                 .onKeyPress(keys: ListNavigation.keys) { key in

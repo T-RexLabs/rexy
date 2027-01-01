@@ -72,6 +72,27 @@ Use an isolated project for measurements. Repeat without capturing screenshots o
 
 The interaction spans for search open and close, workspace open, tab and reader close, project removal, jump to latest, chart appearance and terminal exit end on the next main queue callback. They measure scheduling delay. They cannot establish frame rate or when pixels arrived on screen. Compare them with nearby `ui.main_thread_delay` spans. A PDF page timing includes background rendering. The `reply.load_media` span measures image decoding or checking whether a movie can play. Office previews use Quick Look and report file resolution only.
 
+### Cold Search opens
+
+Open a chat with a draft selected, then press Command-K. Repeat three times with Escape between visits. Run the same sequence after each fresh app launch. Keep the active chat, history, window size and build type fixed. A cold visit here means the first Search in a process with the chat already open. It does not imply a cold disk cache.
+
+- `search.field_focus` ends when SwiftUI reports focus on the field. AppKit can assign the field editor later.
+- `search.first_preview` ends on the first successful local sample delivered to a row. It includes the delay before loading. A draft or a message match can already show an excerpt without a preview read.
+- Exclude spans marked `cancelled` when comparing successful visits. Leaving without a sample also cancels the preview span. Compare empty queries separately from searches that scan messages.
+
+The table shows medians in milliseconds from local Jaeger traces for two native debug builds. Each build used five fresh processes, 27 offline conversations and a two-message chat. The test driver sent native key events and timed the first responder separately. It checked the field editor and draft selection on return. The preview measurement uses the end of the first `search.preview` read relative to `search.open` in both builds.
+
+| Interval | Cold before | Cold after | Repeat before | Repeat after |
+| --- | ---: | ---: | ---: | ---: |
+| Search open to next main queue callback | 84.7 | 56.4 | 60.9 | 45.7 |
+| Key event to AppKit field editor | 118.4 | 96.1 | 81.5 | 63.8 |
+| Search open to first completed preview read | 247.9 | 107.3 | 223.7 | 97.4 |
+| Close to next main queue callback | 43.5 | 29.1 | 62.3 | 47.4 |
+
+Cold candidate passes fell from four to two. The first pass took less than a millisecond in this fixture. Moving the history scan alone would have missed the window layout and focus costs. Search now keeps the chat mounted, limits observation to affected views, measures one set of filter controls and waits 45 ms before reading visible samples. Message matching keeps its separate 180 ms delay. These timings do not measure display refresh or provider latency.
+
+A separate launch added 1,000 synthetic conversations in ten projects to 28 local conversations. Search obtained the AppKit field editor in 97.7 ms. Candidate passes took 3.2 to 4.2 ms. This checks navigation with a large sidebar. The synthetic rows had no message history, so it does not measure a full-text scan of 1,028 transcripts.
+
 ## Data limits and release decision
 
 The exporter accepts fixed operation names and numeric counts. It adds generated trace and span IDs, timestamps, service name and app version. It excludes user, project and session IDs, message content, file paths, URLs from the workspace, credentials, screenshots and error text. A collector can still see connection metadata and when the app is in use. Choose a destination you trust.

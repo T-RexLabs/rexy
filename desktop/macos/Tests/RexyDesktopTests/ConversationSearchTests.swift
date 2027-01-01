@@ -1,8 +1,28 @@
+import Combine
 import RexyClient
 import XCTest
 @testable import RexyDesktop
 
 final class ConversationSearchTests: XCTestCase {
+    @MainActor
+    func testOpeningAndClosingSearchDoesNotInvalidateUnrelatedViews() throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = DesktopModel(historyDefaults: defaults)
+        defer { model.tabs.shutDown() }
+        let observer = model.objectWillChange.sink {
+            XCTFail("Search navigation should only invalidate views that read its presentation state")
+        }
+        defer { observer.cancel() }
+        model.showSearch()
+        XCTAssertTrue(model.showingSearch)
+        model.conversationSearch.query = "sapphire"
+        model.leaveSearch()
+        XCTAssertFalse(model.showingSearch)
+    }
+
     @MainActor
     func testSearchIsAWindowDestinationAndPickersRemainIndependent() throws {
         _ = NSApplication.shared

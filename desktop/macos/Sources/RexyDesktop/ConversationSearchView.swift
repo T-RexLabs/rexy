@@ -3,7 +3,6 @@ import SwiftUI
 
 struct ConversationSearch: View {
     @EnvironmentObject private var model: DesktopModel
-    @FocusState private var focused: Bool
     @Bindable var location: SearchLocation
     let headerHeight: CGFloat
     let inset: CGFloat
@@ -31,11 +30,7 @@ struct ConversationSearch: View {
             header
             Hairline()
             VStack(spacing: FlightDeck.Spacing.row) {
-                SearchField(prompt: "Search conversations, messages and drafts", icon: "magnifyingglass",
-                            query: $location.query, focused: $focused, navigate: navigate, showsClose: false)
-                    .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
-                    .overlay(RoundedRectangle(cornerRadius: FlightDeck.Radius.row)
-                        .strokeBorder(focused ? FlightDeck.accent.opacity(0.65) : FlightDeck.rule))
+                SearchInput(location: location, navigate: navigate)
                 filterBar
                 HStack(spacing: FlightDeck.Spacing.small) {
                     Text(results.count == 1 ? "1 conversation" : "\(results.count) conversations")
@@ -73,14 +68,8 @@ struct ConversationSearch: View {
                 model.presentSearch(.commandQuery(text))
             }
         }
-        .onChange(of: location.filters) { location.selection = nil; focused = true }
-        .onChange(of: location.order) { location.selection = nil; focused = true }
-        .onChange(of: location.focusRequest) {
-            if focused, let editor = NSApp.keyWindow?.firstResponder as? NSTextView, !editor.hasMarkedText() {
-                editor.selectAll(nil)
-            }
-            focused = true
-        }
+        .onChange(of: location.filters) { location.selection = nil }
+        .onChange(of: location.order) { location.selection = nil }
         .task(id: scope) { await search(scope) }
     }
 
@@ -129,7 +118,7 @@ struct ConversationSearch: View {
                 .frame(maxWidth: .infinity)
             }
             .measureScrolling(.searchScroll)
-            .onChange(of: selected?.id, initial: true) {
+            .onChange(of: selected?.id, initial: location.selection != nil) {
                 if let selected { reader.scrollTo(selected.id) }
             }
         }
@@ -153,17 +142,10 @@ struct ConversationSearch: View {
     }
 
     private var filterBar: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: FlightDeck.Spacing.small) {
-                criteria
-                states
-            }.fixedSize(horizontal: true, vertical: false)
-            VStack(alignment: .leading, spacing: FlightDeck.Spacing.small) {
-                HStack(spacing: FlightDeck.Spacing.small) { criteria }
-                HStack(spacing: FlightDeck.Spacing.small) { states }
-            }
+        SearchFilterLayout {
+            HStack(spacing: FlightDeck.Spacing.small) { criteria }
+            HStack(spacing: FlightDeck.Spacing.small) { states }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .font(FlightDeck.TypeScale.secondary)
     }
 
@@ -249,8 +231,9 @@ struct ConversationSearch: View {
 
     private func search(_ scope: ConversationSearchScope) async {
         guard !Task.isCancelled else { return }
+        guard scope.searchesMessages || scanned != nil else { return }
         messages = [:]
-        scanned = scope
+        scanned = scope.searchesMessages ? scope : nil
         incomplete = false
         searching = scope.searchesMessages
         guard searching else { return }
@@ -279,6 +262,54 @@ struct ConversationSearch: View {
         guard !Task.isCancelled else { return }
         if hits.count != messages.count { messages = hits }
         searching = false
+    }
+}
+
+// Focus changes update the field border without rebuilding the result set.
+private struct SearchInput: View {
+    @Bindable var location: SearchLocation
+    let navigate: (KeyEquivalent) -> Void
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        SearchField(prompt: "Search conversations, messages and drafts", icon: "magnifyingglass",
+                    query: $location.query, focused: $focused, navigate: navigate, showsClose: false)
+            .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
+            .overlay(RoundedRectangle(cornerRadius: FlightDeck.Radius.row)
+                .strokeBorder(focused ? FlightDeck.accent.opacity(0.65) : FlightDeck.rule))
+            .onChange(of: focused) { if focused { location.fieldFocused() } }
+            .onChange(of: location.filters) { focused = true }
+            .onChange(of: location.order) { focused = true }
+            .onChange(of: location.focusRequest) {
+                if focused, let editor = NSApp.keyWindow?.firstResponder as? NSTextView, !editor.hasMarkedText() {
+                    editor.selectAll(nil)
+                }
+                focused = true
+            }
+    }
+}
+
+// Measure each group once, keeping the same native menus when wrapping.
+private struct SearchFilterLayout: Layout {
+    private let gap = FlightDeck.Spacing.small
+
+    func makeCache(subviews: Subviews) -> [CGSize] {
+        subviews.map { $0.sizeThatFits(.unspecified) }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout [CGSize]) -> CGSize {
+        let width = cache[0].width + gap + cache[1].width
+        let available = proposal.width ?? width
+        let height = width > available ? cache[0].height + gap + cache[1].height : max(cache[0].height, cache[1].height)
+        return CGSize(width: available, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout [CGSize]) {
+        let wrap = cache[0].width + gap + cache[1].width > bounds.width
+        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(cache[0]))
+        let next = wrap ? CGPoint(x: bounds.minX, y: bounds.minY + cache[0].height + gap)
+                        : CGPoint(x: bounds.minX + cache[0].width + gap, y: bounds.minY)
+        subviews[1].place(at: next, proposal: ProposedViewSize(cache[1]))
     }
 }
 
@@ -349,13 +380,17 @@ private struct SearchResultRow: View {
         .task(id: loading || result.match != nil || result.draftPreview != nil) {
             guard !loading, snippet == nil else { return }
             let text = try? await previews.load(result, model: model)
-            if !Task.isCancelled { preview = text }
+            if !Task.isCancelled, let text {
+                preview = text
+                model.conversationSearch.previewLoaded()
+            }
         }
     }
 
     private func highlighted(_ text: String, term: String) -> Text {
+        guard !term.isEmpty else { return Text(verbatim: text) }
         var value = AttributedString(text)
-        if !term.isEmpty, let range = value.range(of: term, options: [.caseInsensitive, .diacriticInsensitive]) {
+        if let range = value.range(of: term, options: [.caseInsensitive, .diacriticInsensitive]) {
             value[range].foregroundColor = FlightDeck.accent
         }
         return Text(value)

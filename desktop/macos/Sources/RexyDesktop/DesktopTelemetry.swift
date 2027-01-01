@@ -21,6 +21,8 @@ enum DesktopOperation: String, Sendable {
     case projectRemove = "project.remove"
     case search = "chat.search"
     case searchCandidates = "chat.search_candidates"
+    case searchField = "search.field_focus"
+    case firstPreview = "search.first_preview"
     case searchScroll = "search.scroll"
     case searchPreview = "search.preview"
     case searchOpen = "search.open"

@@ -13,6 +13,7 @@ private final class ComposerInput {
 @Observable
 private final class WorkspacePresentation {
     var mode = LayoutMode.chat
+    var showingSearch = false
     var target: DesktopModel.MessageLocation?
     var picker: WorkspacePicker?
     var composerRequest = UUID()
@@ -220,14 +221,15 @@ final class DesktopModel: ObservableObject {
         return saved.range
     }
     let conversationSearch = SearchLocation()
-    @Published private(set) var showingSearch = false
+    var showingSearch: Bool { presentation.showingSearch }
 
     func showSearch(project: URL? = nil) {
         guard !libraryEditing else { return }
         if !showingSearch {
             if !showingLibrary && layout != .workspace { rememberComposerSelection() }
             DesktopTelemetry.interaction(.searchOpen)
-            showingSearch = true
+            conversationSearch.beginOpening()
+            presentation.showingSearch = true
         }
         conversationSearch.focus(project: project, available: sortedProjects)
     }
@@ -235,7 +237,8 @@ final class DesktopModel: ObservableObject {
     func leaveSearch() {
         guard showingSearch else { return }
         DesktopTelemetry.interaction(.searchClose)
-        showingSearch = false
+        conversationSearch.finishVisit()
+        presentation.showingSearch = false
     }
 
     var searchFocus: SearchFocus?

@@ -60,7 +60,7 @@ enum DesktopCommand: String, CaseIterable, Identifiable {
     func info(_ model: DesktopModel) -> Info {
         let ready = !model.busy
         let chat = ready && model.sessionID != nil && !model.editingWebNote
-        let project = ready && model.hasProject
+        var project: Bool { ready && model.hasProject }
         let work = ready && model.sessionID != nil && !model.disconnected && !model.stopping
         let page = model.commandBrowser
         let loaded = page?.pageLoaded == true && page?.loading == false
