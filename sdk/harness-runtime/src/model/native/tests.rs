@@ -998,6 +998,8 @@ fn desktop_capabilities_follow_the_chat_and_project_permissions() {
         )]);
         let text = prompt::system(prompt::BASE, &project);
         assert!(text.contains(expected));
+        assert!(text.contains("unchanged_reads"));
+        assert!(!text.contains("skill.load") && !text.contains("tool_search"));
         assert!(text.contains("Avoid emoji") && text.contains("flowchart TD"));
         assert!(!text.contains("Plan mode:") && !text.contains("Work mode"));
         assert!(!text.contains("No project"));

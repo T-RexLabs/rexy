@@ -282,6 +282,9 @@ impl Run<'_, '_> {
     /// still agree. Compaction, provider changes and changed retrieved memory
     /// deliberately establish a new prefix.
     pub(super) fn append_saved_context(&self, request: &mut Request) -> Result<(), Error> {
+        if prepare_project_context(request) {
+            return Ok(());
+        }
         if !request
             .response_cache
             .is_some_and(ResponseCache::retains_native_history)
@@ -549,6 +552,22 @@ fn transient(message: &Message) -> bool {
             | "tool_progress"
             | "tool_history"
     )
+}
+
+// Keep the current desktop file checks after the question they apply to.
+// Replaying old host snapshots can associate a check with the wrong turn.
+fn prepare_project_context(request: &mut Request) -> bool {
+    let Some(state) = crate::model::work_state(request) else {
+        return false;
+    };
+    if state["host"]["desktop"] != "project" {
+        return false;
+    }
+    request
+        .messages
+        .sort_by_key(|item| item.kind == super::work::WORK_STATE);
+    super::compaction::reference_repeated_reads(&mut request.messages);
+    true
 }
 
 fn append_context(saved: &Request, current: &mut Request) {
@@ -1048,6 +1067,50 @@ mod tests {
         let mut next = request(vec![user, result, latest]);
         append_context(&current, &mut next);
         assert_eq!(next, current);
+    }
+
+    #[test]
+    fn desktop_checks_follow_the_question_and_keep_the_latest_complete_copy() {
+        let state = note(
+            0,
+            "work_state",
+            r#"{"host":{"desktop":"project","workspace_changes":{"partial":true}}}"#,
+        );
+        let mut messages = vec![state.clone()];
+        for sequence in [2, 4, 6, 8, 10, 12] {
+            let name = if sequence == 12 {
+                "workspace.search"
+            } else {
+                "workspace.read"
+            };
+            let mut intent = note(
+                sequence - 1,
+                "tool_intent",
+                &format!(r#"{{"name":"{name}"}}"#),
+            );
+            intent.action_id = Some(sequence.to_string());
+            let mut read = note(
+                sequence,
+                "tool_result",
+                &format!(r#"{{"text":"{}"}}"#, "content".repeat(90)),
+            );
+            read.action_id.clone_from(&intent.action_id);
+            read.action_state = Some(if sequence == 8 { "failed" } else { "succeeded" }.into());
+            read.truncated = sequence == 6;
+            if sequence == 10 {
+                read.text.push('!');
+            }
+            messages.extend([intent, read]);
+        }
+        messages.push(note(13, "message", "Now?"));
+        let mut input = request(messages);
+        let original = input.messages[1..].to_vec();
+        assert!(super::prepare_project_context(&mut input));
+        assert_eq!(input.messages.last(), Some(&state));
+        assert_eq!(&input.messages[2..original.len()], &original[2..]);
+        assert!(input.messages[1].text.contains("#4"));
+        assert_eq!(input.messages[1].sequence, 2);
+        assert!(input.messages[1].text.len() < original[1].text.len());
     }
 
     #[test]

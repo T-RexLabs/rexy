@@ -2,7 +2,7 @@ use crate::workspace::{Error, Workspace};
 use harness_store::Store;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     time::{Duration, Instant},
 };
 
@@ -17,6 +17,8 @@ pub(crate) struct WorkspaceChanges {
     checked: usize,
     partial: bool,
     paths: Vec<PathChange>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unchanged_reads: Vec<i64>,
 }
 
 #[derive(Serialize)]
@@ -48,6 +50,7 @@ pub(crate) fn observe(
     workspace: &Workspace,
     store: &Store,
     session: &str,
+    include_matches: bool,
 ) -> Option<WorkspaceChanges> {
     let started = Instant::now();
     let stop = || started.elapsed() >= CHECK_BUDGET;
@@ -63,26 +66,50 @@ pub(crate) fn observe(
     }
 
     report.partial = reads.len() > MAX_READS as usize;
-    let mut seen = HashSet::new();
+    // A paged read can produce many results for one file. Compare each page
+    // with the same live revision without opening the file again.
+    let mut seen = HashMap::<String, Option<String>>::new();
     for read in reads.into_iter().take(MAX_READS as usize) {
         let Ok(arguments) = serde_json::from_slice::<ReadArguments>(&read.arguments) else {
             report.partial = true;
             continue;
         };
         // A version check must not replace the last read of the actual contents.
-        if arguments.format.as_deref() == Some("revision") || !seen.insert(arguments.path.clone()) {
+        if arguments.format.as_deref() == Some("revision") {
             continue;
         }
-        if report.checked == MAX_FILES || stop() {
+        if stop() {
             report.partial = true;
             break;
         }
-        let Ok(output) = serde_json::from_slice::<ReadOutput>(&read.output) else {
+        let output = || serde_json::from_slice::<ReadOutput>(&read.output);
+        if let Some(verified) = seen.get(&arguments.path) {
+            if include_matches
+                && verified
+                    .as_ref()
+                    .is_some_and(|revision| output().is_ok_and(|page| page.revision == *revision))
+            {
+                report.unchanged_reads.push(read.sequence);
+            }
+            continue;
+        }
+        if seen.len() == MAX_FILES {
+            report.partial = true;
+            break;
+        }
+        let verified = seen.entry(arguments.path.clone()).or_default();
+        let Ok(output) = output() else {
             report.partial = true;
             continue;
         };
         let state = match workspace.file_digest_until(&arguments.path, &stop) {
-            Ok(revision) if revision == output.revision => None,
+            Ok(revision) if revision == output.revision => {
+                if include_matches {
+                    *verified = Some(revision);
+                    report.unchanged_reads.push(read.sequence);
+                }
+                None
+            }
             Ok(_) => Some(Change::Modified),
             Err(Error::Interrupted) => {
                 report.partial = true;

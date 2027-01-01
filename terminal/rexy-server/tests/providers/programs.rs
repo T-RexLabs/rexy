@@ -141,6 +141,13 @@ fn desktop_follows_references_and_counts_paged_lines_in_one_program() -> Result<
             assert!(outputs[0]["reads"]
                 .as_array()
                 .is_some_and(|reads| reads.len() > 4));
+            let state = work_state(&model_projection(&body)?)?;
+            let verified = state["host"]["workspace_changes"]["unchanged_reads"]
+                .as_array()
+                .ok_or("missing verified reads")?;
+            let reads = outputs[0]["reads"].as_array().ok_or("missing reads")?;
+            assert_eq!(verified.len(), reads.len());
+            assert!(reads.iter().all(|sequence| verified.contains(sequence)));
             for raw in ["never-inline-this", "row-1357", "alpha"] {
                 assert!(!body.to_string().contains(raw));
             }
@@ -770,6 +777,16 @@ fn desktop_previous_checks_all_files_before_returning_a_selection() -> Result<()
                         json!(1363)
                     }
                 );
+                let state = work_state(&model_projection(&body)?)?;
+                let verified = state["host"]["workspace_changes"]["unchanged_reads"]
+                    .as_array()
+                    .ok_or("missing verified reads")?;
+                let original = outputs[0]["reads"].as_array().ok_or("missing reads")?;
+                // Only beta is still current after changing a line in many.
+                // Revision-only lookups never certify their own output.
+                assert_eq!(verified.len(), if changed { 1 } else { original.len() });
+                assert_eq!(verified.first(), original.last());
+                assert!(verified.iter().all(|seq| original.contains(seq)));
                 assert_eq!(last["reused"].is_i64(), !changed);
                 assert_eq!(last["reads"].as_array().map(Vec::len), Some(2));
                 Ok(next)

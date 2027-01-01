@@ -474,7 +474,7 @@ fn serve_workspace(
                     }
                     if !chat_only {
                         if let Some(changes) =
-                            workspace_changes::observe(&workspace, store, session)
+                            workspace_changes::observe(&workspace, store, session, true)
                         {
                             status["workspace_changes"] = serde_json::json!(changes);
                         }
@@ -510,7 +510,8 @@ fn serve_workspace(
                     status["command"]["available"] = false.into();
                     status["command"]["reason"] = "Commands require Work mode.".into();
                 }
-                if let Some(changes) = workspace_changes::observe(&workspace, store, session) {
+                if let Some(changes) = workspace_changes::observe(&workspace, store, session, false)
+                {
                     status["workspace_changes"] = serde_json::json!(changes);
                 }
                 status

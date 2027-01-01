@@ -157,6 +157,39 @@ fn tool_names(messages: &[Message]) -> HashMap<&str, String> {
         .collect()
 }
 
+/// Keep the latest full copy for citation and deadline recovery. Identical
+/// historical results stay identical even after a later edit. Only the host's
+/// separate revision check can say whether they still describe the file.
+pub(super) fn reference_repeated_reads(messages: &mut [Message]) {
+    let names = tool_names(messages);
+    let mut latest = HashMap::new();
+    let mut replacements = Vec::new();
+    for (index, message) in messages.iter().enumerate().rev() {
+        if message.kind != "tool_result"
+            || message.action_state.as_deref() != Some("succeeded")
+            || message.truncated
+            || !message.text.starts_with('{')
+        {
+            continue;
+        }
+        let name = message.action_id.as_deref().and_then(|id| names.get(id));
+        if name.is_none_or(|name| name != "workspace.read") {
+            continue;
+        }
+        if let Some(sequence) = latest.get(message.text.as_str()) {
+            let reference = format!("[Identical file read to tool_result #{sequence}]");
+            if reference.len() < message.text.len() {
+                replacements.push((index, reference));
+            }
+        } else {
+            latest.insert(message.text.as_str(), message.sequence);
+        }
+    }
+    for (index, reference) in replacements {
+        messages[index].text = reference;
+    }
+}
+
 #[derive(Deserialize)]
 struct SavedPage {
     sequence: i64,

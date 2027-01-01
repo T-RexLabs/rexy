@@ -195,6 +195,41 @@ generation reduced observed delivery to 168 ms. ChatGPT delivery went from
 main-thread work can add to the interval. Paused and idle chats keep the
 500 ms interval.
 
+### Repeated project questions
+
+Use a new read-only desktop conversation for each run. In `limits.py` set
+`DEFAULT_LIMIT = 12` and `MAX_LIMIT = 80`. In `pages.py`, import the default
+and return `total // limit` from `page_count(total, limit=DEFAULT_LIMIT)`.
+Ask Rexy to inspect both files and explain the error for 25 items. Then ask
+for the actual and expected counts for 49 items and finally the current
+limits. The answers should be 2 instead of 3, 4 instead of 5, and 12 and 80.
+
+These are sums of three `chat.message` spans per run in local Jaeger.
+Each provider used `gpt-6.3-astra` in the native debug app. Tool counts include
+nested Code Mode calls. Input includes cached tokens. This is one comparison
+per provider. Network latency and model choices can vary.
+
+| Provider | Build | Model calls | Tool calls | Input tokens | Elapsed |
+| --- | --- | ---: | ---: | ---: | ---: |
+| ChatGPT | 7d3c4e6 | 5 | 6 | 24,482 | 15.30 s |
+| ChatGPT | Verified reads | 4 | 2 | 17,426 | 10.14 s |
+| OpenAI API | 7d3c4e6 | 6 | 7 | 29,671 | 11.98 s |
+| OpenAI API | Verified reads | 4 | 3 | 16,850 | 6.11 s |
+
+Both providers repeated the two-file lookup on the second question at
+baseline. With revision checks, each follow-up took one model call and no
+tools. The server checks up to 64 recent reads across at most 12 files
+within a 100 ms budget. Only matching read IDs qualify for reuse. A Code
+Mode answer requires a match for every underlying file read.
+
+Also request an explicit reread, then change the limits to 17 and 93 while
+preserving file size and modification time. Both providers honored the
+explicit request and read the changed file again. An initial implementation
+expanded old duplicate reads after the edit. Keeping one full copy of each
+distinct result reduced `context_tool_bytes` from 1,007 to 850 for ChatGPT
+and 899 to 742 for the API on reopening. Both returned 17 and 93 without
+another tool call. This compaction affects the model input only.
+
 ### Search artefacts
 
 Time scope button presses with `search.switch_artefacts` and

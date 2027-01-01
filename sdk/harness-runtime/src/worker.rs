@@ -2155,10 +2155,15 @@ impl Run<'_, '_> {
         }
         // A pre-upgrade request can still contain a superseded step and
         // mandatory phase instructions. Reproject only the derived state.
-        let refresh = model::work_state(request).is_none_or(|state| {
+        let previous = model::work_state(request);
+        let mut refresh = previous.as_ref().is_none_or(|state| {
             state["continuation"]["action"].is_string() || state["planning_required"] == true
         });
-        if refresh {
+        // A paused or requeued request may outlive a file revision check.
+        let recheck = previous.as_ref().is_some_and(|state| {
+            state["host"]["desktop"] == "project" && state["host"]["workspace_changes"].is_object()
+        });
+        if refresh || recheck {
             let state = self.work_state(request, turn.source_through)?;
             if let Some(saved) = request
                 .messages
@@ -2166,6 +2171,7 @@ impl Run<'_, '_> {
                 .rev()
                 .find(|m| m.kind == work::WORK_STATE)
             {
+                refresh |= *saved != state.message;
                 *saved = state.message;
             } else {
                 request.messages.insert(0, state.message);
