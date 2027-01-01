@@ -67,49 +67,68 @@ struct LibraryDetail: View {
     @AppStorage("desktop.bodySize") private var size = FlightDeck.TypeScale.Conversation.defaultSize
     private var fonts: FlightDeck.TypeScale.Conversation { .init(size: size) }
 
+    private var itemMenu: some View {
+        Menu {
+            if let manage, !choosing {
+                ForEach(LibraryChange.Action.choices(for: item, inBase: inBase), id: \.self) { action in
+                    if action == .delete { Divider() }
+                    Button(action.rawValue + "…", role: action == .delete ? .destructive : nil) { manage(action) }
+                }
+                Divider()
+            }
+            if let page = item.page {
+                Button("Show in Finder") {
+                    if let store = try? model.libraryStore() {
+                        NSWorkspace.shared.activateFileViewerSelecting([store.pages.appendingPathComponent(page.filename)])
+                    }
+                }
+                if let link = item.pageLink { Button("Copy Markdown link") { copy(link) } }
+            }
+            Button("Copy reference") { copy(item.locator) }
+            if item.kind != .image { Button("Copy text") { copy(item.text) } }
+            Button("Export…") { export() }.disabled(file == nil && (item.page == nil || item.kind == .image))
+            if item.saved != nil && manage == nil {
+                Divider()
+                Button(item.isNote ? "Delete note…" : "Delete saved copy…", role: .destructive) { deleting = true }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .frame(width: FlightDeck.Control.regular, height: FlightDeck.Control.regular)
+        }
+        .fixedSize()
+        .accessibilityLabel("Library item actions")
+        .help("More actions")
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top) {
-                if let navigation { navigation }
-                else {
-                    Label(item.name, systemImage: item.kind.symbol)
-                        .font(FlightDeck.TypeScale.title).lineLimit(2).truncationMode(.middle)
-                    Spacer()
-                    if let edit, !choosing, item.saved != nil && item.kind != .image {
-                        Button("Edit", action: edit).buttonStyle(ControlStyle()).disabled(selecting)
+            VStack(alignment: .leading, spacing: FlightDeck.Spacing.tight) {
+                if let navigation { navigation.path }
+                HStack(spacing: FlightDeck.Spacing.row) {
+                    if navigation != nil {
+                        Text(verbatim: item.name).font(FlightDeck.TypeScale.title)
+                            .lineLimit(2).help(item.name)
+                    } else {
+                        Label(item.name, systemImage: item.kind.symbol)
+                            .font(FlightDeck.TypeScale.title).lineLimit(2).truncationMode(.middle)
+                    }
+                    Spacer(minLength: 0)
+                    PageToolbar {
+                        if let navigation {
+                            navigation
+                        } else if let edit, !choosing, item.saved != nil && item.kind != .image {
+                            Button(action: edit) { PageTool("Edit", "pencil", active: true) }
+                                .disabled(selecting)
+                        }
+                        if item.saved == nil && !choosing {
+                            Button { saving = true } label: { Image(systemName: "bookmark") }
+                                .iconControl("Save a copy to Library").disabled(file == nil)
+                        }
+                        itemMenu
                     }
                 }
-                if item.saved == nil && !choosing {
-                    Button { saving = true } label: { Image(systemName: "bookmark") }
-                        .iconControl("Save a copy to Library").disabled(file == nil)
-                }
-                Menu {
-                    if let manage, !choosing {
-                        ForEach(LibraryChange.Action.choices(for: item, inBase: inBase), id: \.self) { action in
-                            if action == .delete { Divider() }
-                            Button(action.rawValue + "…", role: action == .delete ? .destructive : nil) { manage(action) }
-                        }
-                        Divider()
-                    }
-                    if let page = item.page {
-                        Button("Show in Finder") {
-                            if let store = try? model.libraryStore() {
-                                NSWorkspace.shared.activateFileViewerSelecting([store.pages.appendingPathComponent(page.filename)])
-                            }
-                        }
-                        if let link = item.pageLink { Button("Copy Markdown link") { copy(link) } }
-                    }
-                    Button("Copy reference") { copy(item.locator) }
-                    if item.kind != .image { Button("Copy text") { copy(item.text) } }
-                    Button("Export…") { export() }.disabled(file == nil && (item.page == nil || item.kind == .image))
-                    if item.saved != nil && manage == nil {
-                        Divider()
-                        Button(item.isNote ? "Delete note…" : "Delete saved copy…", role: .destructive) { deleting = true }
-                    }
-                } label: { Image(systemName: "ellipsis") }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                    .accessibilityLabel("Library item actions")
-            }
+                if let navigation { navigation.relations }
+            }.buttonStyle(ControlStyle(size: .compact))
             if navigation == nil || !item.isNote || item.page?.description.isEmpty == false || copied {
                 HStack {
                     if navigation != nil && item.isNote {

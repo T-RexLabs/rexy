@@ -540,3 +540,9 @@ Previously, a terminal selection or a browser note could go into the current dra
 A separate signed test build ran the native client with disposable projects, synthetic selections and the local server. The driver saved the two copies, switched conversations, and added a project file and a passage from a registered Markdown collection. Each run rejected a changed note with zero partial additions. After reselection, ChatGPT (gpt-6.3-astra) and OpenAI API (gpt-5.4-mini) each returned the four expected codes in order, including a different random file code per run. These checks used prepared selections and the app's send path. They did not exercise a live shell or website.
 
 Local traces recorded context.search, context.add and context.save. The four context.add spans across both final provider runs took 0.67–15.54 ms, including the two rejected attempts. These spans measure validation and draft insertion. They exclude provider time and screen drawing.
+
+## Knowledge base page controls
+
+With a parent page, the overflow menu used to align with the breadcrumb while Edit, Properties, Add subpage and Ask sat beside the title. The gap changed with the page hierarchy. The page and editor now share a toolbar. The page title determines how much room remains for secondary labels.
+
+In the signed offline app, a sample page with a parent and one child kept all actions on the title row at 970, 1,160 and 1,420 points. At 970 points a long title wrapped to two lines and the two secondary controls kept their icons. At 1,160 points both labels fit. Typing in the document, opening Preview and Properties, then returning to Edit preserved the insertion point. Done retained both edits. Ask offered the page alone or both pages. The overflow menu opened and cancelling Add subpage returned to the original page.

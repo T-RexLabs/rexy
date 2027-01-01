@@ -88,6 +88,30 @@ struct LibraryEditor: View {
         }
     }
 
+    private func editorActions(compact: Bool) -> some View {
+        HStack(spacing: FlightDeck.Spacing.tight) {
+            Button {
+                previewOffset = controls.view?.selectedRange().location
+                reading.toggle()
+                if reading {
+                    if let view = controls.view, view.window?.firstResponder === view {
+                        view.window?.makeFirstResponder(nil)
+                    }
+                } else if let view = controls.view {
+                    view.window?.makeFirstResponder(view)
+                }
+            } label: {
+                PageTool(reading ? "Edit" : "Preview", reading ? "pencil" : "eye", compact: compact)
+            }
+            .help(reading ? "Edit page" : "Preview page")
+            Button { expanded.toggle() } label: {
+                PageTool("Properties", "slider.horizontal.3", compact: compact, active: expanded)
+            }
+            .help(expanded ? "Hide properties" : "Show properties")
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+        }.fixedSize()
+    }
+
     private var editor: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
@@ -99,34 +123,27 @@ struct LibraryEditor: View {
                         .textFieldStyle(.plain).font(FlightDeck.TypeScale.title)
                         .accessibilityLabel("Page title")
                     Spacer(minLength: 0)
-                    Button(dirty || recovering ? "Save" : "Saved") { _ = save() }
+                    PageToolbar {
+                        Button { _ = save() } label: {
+                            Text(dirty || recovering ? "Save" : "Saved")
+                                .frame(minWidth: 38)
+                                .padding(.horizontal, FlightDeck.Spacing.small)
+                        }
                         .keyboardShortcut("s", modifiers: .command)
                         .disabled(!dirty && !recovering)
                         .help("Save and continue editing")
                         .fixedSize()
-                    Button {
-                        previewOffset = controls.view?.selectedRange().location
-                        reading.toggle()
-                        if reading {
-                            if let view = controls.view, view.window?.firstResponder === view {
-                                view.window?.makeFirstResponder(nil)
-                            }
-                        } else if let view = controls.view {
-                            view.window?.makeFirstResponder(view)
+                        Divider().frame(height: 16)
+                        ViewThatFits(in: .horizontal) {
+                            editorActions(compact: false)
+                            editorActions(compact: true)
                         }
-                    } label: {
-                        Label(reading ? "Edit" : "Preview", systemImage: reading ? "pencil" : "eye")
-                            .frame(minWidth: 76)
+                        Button {
+                            if save() { done() }
+                        } label: {
+                            PageTool("Done", "checkmark", active: true)
+                        }
                     }
-                    .fixedSize()
-                    Button { expanded.toggle() } label: {
-                        Label("Properties", systemImage: expanded ? "chevron.down" : "chevron.right")
-                            .foregroundStyle(expanded ? FlightDeck.accent : FlightDeck.text)
-                    }
-                    .fixedSize()
-                    Button("Done") {
-                        if save() { done() }
-                    }.foregroundStyle(FlightDeck.accent).fixedSize()
                 }
                 if let scope, let page = item.page {
                     PageRelations(tree: scope.tree, page: page, metadata: !expanded, follow: visit)

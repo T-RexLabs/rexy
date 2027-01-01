@@ -12,33 +12,55 @@ struct PageNavigation: View {
     let edit: () -> Void
     let selecting: Bool
 
+    var path: some View {
+        PagePath(tree: tree, page: page, follow: follow)
+    }
+
+    var relations: some View {
+        PageRelations(tree: tree, page: page, metadata: true, follow: follow)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            PagePath(tree: tree, page: page, follow: follow)
-            HStack(spacing: 10) {
-                Text(verbatim: item.name).font(FlightDeck.TypeScale.title).lineLimit(2).help(item.name)
-                Spacer()
-                if item.kind != .image {
-                    Button("Edit", action: edit).disabled(selecting)
-                        .foregroundStyle(FlightDeck.accent)
-                    Button("Properties", action: properties).disabled(selecting)
-                    Button("Add subpage", action: create)
-                    askMenu
-                }
+        if item.kind != .image {
+            Button(action: edit) { PageTool("Edit", "pencil", active: true) }
+                .disabled(selecting)
+            ViewThatFits(in: .horizontal) {
+                secondaryActions(compact: false)
+                secondaryActions(compact: true)
             }
-            PageRelations(tree: tree, page: page, metadata: true, follow: follow)
-        }.buttonStyle(ControlStyle(size: .compact))
+            Divider().frame(height: 16)
+            askMenu
+        }
+    }
+
+    private func secondaryActions(compact: Bool) -> some View {
+        HStack(spacing: FlightDeck.Spacing.tight) {
+            Button(action: properties) {
+                PageTool("Properties", "slider.horizontal.3", compact: compact)
+            }
+            .help("Page properties")
+            .disabled(selecting)
+            Button(action: create) {
+                PageTool("Add subpage", "doc.badge.plus", compact: compact)
+            }
+            .help("Add subpage")
+        }.fixedSize()
     }
 
     private var askMenu: some View {
         let single = tree.sources(page.id, descendants: false)
         let branch = tree.sources(page.id, descendants: true)
-        return Menu("Ask") {
+        return Menu {
             Button("This page") { model.askKnowledgeBase(base, sources: single, page: item.name) }.disabled(single.isEmpty)
             if branch != single {
                 Button("Page and subpages (\(branch.count))") { model.askKnowledgeBase(base, sources: branch, page: item.name) }
             }
-        }.fixedSize().disabled(model.activeChat == nil || model.busy || model.localDraft || model.disconnected || branch.isEmpty)
+        } label: {
+            PageTool("Ask", "bubble.left", menu: true)
+        }
+        .accessibilityLabel("Ask")
+        .help("Ask Rexy about this page or its subpages")
+        .fixedSize().disabled(model.activeChat == nil || model.busy || model.localDraft || model.disconnected || branch.isEmpty)
     }
 }
 
