@@ -63,6 +63,9 @@ enum Helper {
             try Task.checkCancellation()
             guard process.terminationStatus == 0 else {
                 if arguments.first == "login" || arguments.first == "renew" {
+                    if detail.contains("Could not open the system browser") {
+                        throw ClientError("Rexy couldn’t open your browser. Check your default browser and try again.")
+                    }
                     if detail.contains("different account") {
                         throw ClientError("Sign in with the same ChatGPT account. The saved account has not changed.")
                     }

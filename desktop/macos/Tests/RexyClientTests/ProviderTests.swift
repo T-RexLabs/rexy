@@ -126,6 +126,27 @@ final class ProviderTests: XCTestCase {
         }
     }
 
+    func testBrowserLaunchFailureIsDistinctFromTimeoutAndDecline() async throws {
+        let binary = dir.appendingPathComponent("login-helper")
+        let chat = try ProviderProfile(provider: .chatgpt, config: dir)
+        for (detail, remedy) in [
+            ("Could not open the system browser.", "default browser"),
+            ("ChatGPT sign-in callback expired.", "new tab"),
+            ("ChatGPT sign-in was declined.", "unchanged")
+        ] {
+            let stub = "#!/bin/sh\necho '\(detail) secret-fixture' >&2\nexit 1\n"
+            try stub.write(to: binary, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+            do {
+                try await chat.login(binary: binary)
+                XCTFail("Login should fail")
+            } catch {
+                XCTAssertTrue(error.localizedDescription.contains(remedy))
+                XCTAssertFalse(error.localizedDescription.contains("secret-fixture"))
+            }
+        }
+    }
+
     func testCancellingLoginStopsTheProcess() async throws {
         let binary = dir.appendingPathComponent("cancel-login")
         let marker = dir.appendingPathComponent("running")

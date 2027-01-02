@@ -183,6 +183,10 @@ final class DesktopBackupTests: XCTestCase {
         XCTAssertThrowsError(try ProviderKeys.checkRestore(build: Data([2]), saved: defaults.data(forKey: key)))
         XCTAssertEqual(defaults.data(forKey: key), build)
         try DesktopAccount.requireSame("one", as: "one")
+        try DesktopAccount.requireSame("one", as: nil, firstSignIn: true)
+        XCTAssertThrowsError(try DesktopAccount.requireSame("one", as: nil))
+        XCTAssertThrowsError(try DesktopAccount.requireSame(nil, as: nil, firstSignIn: true))
+        XCTAssertThrowsError(try DesktopAccount.requireSame("two", as: "one", firstSignIn: true))
         XCTAssertThrowsError(try DesktopAccount.requireSame(nil, as: nil))
         XCTAssertThrowsError(try DesktopAccount.requireSame("two", as: "one"))
     }

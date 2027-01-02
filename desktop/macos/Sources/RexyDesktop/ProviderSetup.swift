@@ -2,8 +2,8 @@ import RexyClient
 import SwiftUI
 
 enum DesktopAccount {
-    static func requireSame(_ observed: String?, as expected: String?) throws {
-        guard let observed, !observed.isEmpty, observed == expected else {
+    static func requireSame(_ observed: String?, as expected: String?, firstSignIn: Bool = false) throws {
+        guard let observed, !observed.isEmpty, observed == expected || (firstSignIn && expected == nil) else {
             throw ClientError("The ChatGPT sign-in changed or expired. Confirm your account before continuing.")
         }
     }
@@ -16,6 +16,9 @@ struct ProviderSetup: View {
     @State private var provider = Provider.chatgpt
     @State private var key = ""
     @State private var account: String?
+    @State private var checkingAccount = true
+    @State private var accountUnavailable = false
+    @State private var accountCheck = 0
     @State private var signOut = false
     @State private var name = ""
     @State private var names: [String] = []
@@ -66,13 +69,21 @@ struct ProviderSetup: View {
                 advanced = !name.isEmpty
                 reset()
             }
-            .task(id: provider) { await updateIdentity() }
             if let target = model.reviewTarget {
                 Text("Connect to \(target.source) to review the pending changes in chat \(target.session.prefix(8)).")
             }
             VStack(alignment: .leading, spacing: FlightDeck.Spacing.row) {
                 if provider == .chatgpt {
-                    if let account {
+                    if checkingAccount {
+                        ProgressView("Checking ChatGPT sign-in…").controlSize(.small)
+                    } else if accountUnavailable {
+                        Text("Rexy couldn’t read the account vault. Check access and try again.")
+                            .foregroundStyle(FlightDeck.warning)
+                        Button("Check again") {
+                            checkingAccount = true
+                            accountCheck += 1
+                        }
+                    } else if let account {
                         HStack {
                             Label(account, systemImage: "person.crop.circle.badge.checkmark").lineLimit(1)
                             Spacer()
@@ -90,8 +101,10 @@ struct ProviderSetup: View {
                         }
                     } else {
                         Button("Sign in with ChatGPT") { discover(.browser) }
-                        Text("Continue in your browser with your ChatGPT account.")
-                            .foregroundStyle(FlightDeck.muted)
+                        if operation == nil {
+                            Text("Continue in your browser with your ChatGPT account.")
+                                .foregroundStyle(FlightDeck.muted)
+                        }
                     }
                 } else {
                     if saved {
@@ -159,6 +172,7 @@ struct ProviderSetup: View {
                 }
             }
             .disabled(operation != nil)
+            .task(id: accountCheck) { await updateIdentity() }
             .padding(FlightDeck.Spacing.panel).frame(maxWidth: .infinity, alignment: .leading)
             .background(FlightDeck.field, in: RoundedRectangle(cornerRadius: FlightDeck.Radius.row))
             if operation != nil {
@@ -244,12 +258,21 @@ struct ProviderSetup: View {
     private var preference: String { "desktop.model." + connection }
 
     private func updateIdentity() async {
-        #if !REXY_SCREENSHOTS
         guard provider == .chatgpt else { return }
-        guard let profile = try? ProviderProfile(provider: .chatgpt, config: DesktopModel.support()) else { return }
-        let result = try? await profile.account(binary: model.serverURL())
-        if !Task.isCancelled { account = result }
+        #if !REXY_SCREENSHOTS
+        do {
+            let profile = try ProviderProfile(provider: .chatgpt, config: DesktopModel.support())
+            let result = try await profile.account(binary: model.serverURL())
+            guard !Task.isCancelled else { return }
+            account = result
+            accountUnavailable = false
+        } catch {
+            guard !Task.isCancelled else { return }
+            account = nil
+            accountUnavailable = true
+        }
         #endif
+        checkingAccount = false
     }
 
     private func invalidate() {
@@ -264,6 +287,8 @@ struct ProviderSetup: View {
 
     private func reset() {
         invalidate()
+        checkingAccount = true
+        accountCheck += 1
         key = ""
         saved = provider != .chatgpt && model.historyDefaults.string(forKey: preference) != nil
         useSaved = saved
@@ -311,7 +336,7 @@ struct ProviderSetup: View {
         let progress = switch method {
         case .existing: "Checking available models…"
         case .renew: "Renewing ChatGPT access…"
-        case .browser: "Finish signing in in your browser…"
+        case .browser: "You have three minutes to sign in through your browser."
         }
         perform(progress) {
             let binary = try model.serverURL()
@@ -319,7 +344,7 @@ struct ProviderSetup: View {
             var secret = key
             let slot = try ProviderProfile.connectionName(choice, name: name)
             if useSaved {
-                status = "Waiting for Keychain access…"
+                status = "Waiting for Keychain. Choose Allow for one-time access."
                 secret = try await ProviderKeys.read(slot, interactive: true, defaults: model.historyDefaults)
             }
             let config = try DesktopModel.support().appendingPathComponent("Providers/" + slot)
@@ -327,16 +352,14 @@ struct ProviderSetup: View {
             try Task.checkCancellation()
             if method == .browser {
                 try await profile.login(binary: binary)
-                try Task.checkCancellation()
-                await updateIdentity()
             }
             try Task.checkCancellation()
-            let identity = account
             if choice == .chatgpt {
+                let expected = account
                 let current = try await profile.account(binary: binary)
                 try Task.checkCancellation()
                 account = current
-                try DesktopAccount.requireSame(current, as: identity)
+                try DesktopAccount.requireSame(current, as: expected, firstSignIn: method == .browser)
                 if method == .renew {
                     // A provider can invalidate the previous refresh token
                     // before the helper finishes saving its replacement.
@@ -353,7 +376,7 @@ struct ProviderSetup: View {
             let previous = model.historyDefaults.string(forKey: preference)
             selected = list.first { $0.id == previous }?.id ?? list.first?.id ?? ""
             models = list
-            verifiedAccount = choice == .chatgpt ? identity : nil
+            verifiedAccount = choice == .chatgpt ? account : nil
             verified = profile
         }
     }
