@@ -4,6 +4,8 @@ This development build puts a real Rexy conversation beside a resizable workspac
 
 Use the [desktop user stories](user-stories.md) to evaluate a build from first launch through review and recovery.
 
+See [installation, upgrades and release packaging](release.md) for the downloadable app and the release checks.
+
 ## Run locally
 
 Use macOS 14 or newer, Xcode 16.2 or newer, Rustup and Python 3. For terminal tabs and native Mermaid rendering use Swift 6.2 or newer (Xcode 26 or newer). Earlier compilers retain basic flowchart previews and omit Terminal. Run from the repository root on the desktop branch.
@@ -13,7 +15,7 @@ desktop/macos/build.sh
 open build/Rexy.app
 ~~~
 
-The script builds the Swift app, Rexy server, task checker, sandboxed Lua runner and local Tree-sitter helper, generates a Dock icon from the chat avatar and signs the bundle locally. To run the Swift package in Xcode, open `desktop/macos/Package.swift`. Set `REXY_DESKTOP_SERVER` and `REXY_DESKTOP_HIGHLIGHT` to the absolute paths of the matching helpers in `build/Rexy.app/Contents/Helpers`.
+The script builds the Swift app, Rexy server, task checker, sandboxed Lua runner and local Tree-sitter helper, generates a Dock icon from the chat avatar and signs the bundle locally. To run the Swift package in Xcode, open `desktop/macos/Package.swift`. Set `REXY_DESKTOP_SERVER` and `REXY_DESKTOP_HIGHLIGHT` to the absolute paths of the matching helpers in `build/Rexy.app/Contents/Helpers`. Only the unbundled executable uses these overrides. An installed app always uses its bundled helpers.
 
 The default ad hoc signature changes when you rebuild the executable. If the new build cannot access a saved key, Rexy opens the saved messages locally. Choose **Reconnect** and **Test connection** to request access to the key. Cancel to continue reading or drafting. If macOS lists Rexy as enabled but Rexy Settings still reports no Accessibility access, remove the old entry in the system permission pane and add the current `build/Rexy.app`. To use an installed signing identity across builds, run `REXY_DESKTOP_SIGN_IDENTITY="Apple Development: Your Name (TEAMID)" desktop/macos/build.sh`.
 

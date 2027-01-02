@@ -107,12 +107,18 @@ final class DesktopTelemetryTests: XCTestCase {
             }
             let answer = try XCTUnwrap(page.events.last { $0.kind == "assistant" })
             let calls = await server.timings(session, through: answer.sequence, finish: true)
+            if ProcessInfo.processInfo.environment["REXY_TEST_PACKAGED_SERVER"] == "1" {
+                // Compact Rust builds disable the private debug timing recorder.
+                XCTAssertTrue(calls.isEmpty)
+                await server.close()
+                return
+            }
             let executions = calls.filter { ["model", "read", "tool"].contains($0.operation) }
             XCTAssertEqual(executions.map(\.operation), ["model", "read", "model", "tool", "model"])
             for phase in ["inbox", "catalog", "context", "policy", "persist", "route"] {
                 XCTAssertTrue(calls.contains { $0.operation == phase }, phase)
             }
-            let read = try XCTUnwrap(executions[1].counts)
+            let read = try XCTUnwrap(executions.dropFirst().first?.counts)
             XCTAssertEqual(read["tool_kind"], 1)
             XCTAssertNotNil(read["dispatch_us"])
             XCTAssertGreaterThan(read["argument_bytes"] ?? 0, 0)
@@ -120,7 +126,7 @@ final class DesktopTelemetryTests: XCTestCase {
             XCTAssertEqual(read["result_bytes"], read["saved_bytes"])
             XCTAssertEqual(executions.first?.counts?["tools_requested"], 1)
             XCTAssertEqual(executions.first?.counts?["provider_kind"], 1)
-            XCTAssertGreaterThan(executions[2].counts?["context_tool_bytes"] ?? 0, 0)
+            XCTAssertGreaterThan(executions.dropFirst(2).first?.counts?["context_tool_bytes"] ?? 0, 0)
             XCTAssertTrue(calls.allSatisfy { $0.duration > 0 && $0.end > $0.duration && !$0.failed })
             let replay = await server.timings(session, through: answer.sequence, finish: true)
             XCTAssertTrue(replay.isEmpty)

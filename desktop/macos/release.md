@@ -1,0 +1,93 @@
+# Install or upgrade Rexy Desktop
+
+Use macOS 14 or later and the ZIP for your Mac. Choose `arm64` for Apple silicon or
+`x86_64` for Intel if that download is available. The app includes its own server,
+task checker, Lua runner and syntax highlighter. You do not need a developer toolchain
+to chat. Project tasks can require their own tools.
+
+1. Download the distribution ZIP and its matching `SHA256SUMS` from the same
+   trusted release. Keep them together in an empty folder. In Terminal, go to that
+   folder and run `shasum -a 256 -c SHA256SUMS`. Stop if the check fails.
+2. Expand the ZIP. For an update, check **Settings → Advanced** in the old copy.
+   Finish active work, quit Rexy with Command-Q and back up your data before
+   installing a higher build number. Keep the old ZIP.
+3. Move the entire `Rexy.app` to Applications. Choose **Replace** for an upgrade.
+   Open it in Finder. If macOS blocks the app, check the download and publisher.
+   Keep the system security settings enabled.
+4. Compare the version and build in **Settings → Advanced** with the release.
+   For a new installation, select **Connect to send**. After an update, check the
+   active project, history, file access and provider before sending another prompt.
+
+## Recovery
+
+Use **Settings → Advanced → Show Desktop Data in Finder** to locate
+`~/Library/Application Support/RexyDesktop`. Back up this folder and your macOS
+preferences together with Rexy closed. Include project folders and any external
+knowledge files separately. The preferences domain is `com.t-rexlabs.rexy.desktop`.
+Protect backups as private data. A copy of the app does not contain your Keychain
+credentials.
+
+If a helper is missing, quit and replace the entire app from a verified archive.
+Keep the data directory intact. If history is missing after moving to another Mac,
+restore the matching data and preferences before continuing. Choose **Reconnect**
+and **Test connection** only when you want to restore provider access. A local
+ad hoc build can require access again after each rebuild.
+
+For a rollback, preserve the current data first. Use the old app with its matching
+pre-upgrade backup. A previous version may be unable to read a newer database.
+Do not overwrite newer work with a backup. Installation and updates are manual.
+
+## Build and qualify a local candidate
+
+Use a native Mac with Xcode, Swift 6.2 or newer, the pinned Rust toolchain and
+Python 3. Run from the repository root. Set the version and increment the build in
+`desktop/macos/Info.plist` before building. Use a higher build even for a patch.
+Keep the app identifier and signing team stable.
+
+~~~sh
+python3 -B desktop/macos/test_package.py
+python3 desktop/macos/package.py candidate --previous /path/to/previous/Rexy.app
+~~~
+
+For a local build with no predecessor, omit `--previous`. Each build creates
+`build/desktop/Rexy-<version>-<build>-macos-<arch>-local/`. Move an existing output
+folder before rebuilding. The folder contains the ZIP, a verified extraction,
+`SHA256SUMS` and a build record in `BUILD.json`. Local candidates use ad hoc signing
+and never submit the app to Apple. Keep them off public release pages.
+
+Use [checks 265–268](walkthrough-checks.md) on a disposable account. To test opening
+existing data, set `REXY_PREVIOUS_TEST_SERVER` to the absolute path of the older
+app’s `Contents/Helpers/rexy-server`. Set `REXY_TEST_SERVER` and `REXY_TEST_HIGHLIGHT`
+to the extracted app’s matching helper paths. Run the tests with
+`REXY_TEST_PACKAGED_SERVER=1 swift test --package-path desktop/macos`. The offline
+round trip writes a session with the older server and reopens it with the new one.
+The packaged server omits debug timings. CI also runs the debug timing checks
+separately. CI uses the same revision’s debug build as the source of test data.
+Retain real predecessor coverage for each release.
+
+## Prepare a distribution
+
+Use a clean checkout and the trusted previous application. For the first public
+release use the last internal build. Install a Developer ID Application identity
+and configure a notarytool profile in Keychain using
+[Apple’s notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow).
+Only the following distribution command sends the signed app to Apple.
+
+~~~sh
+export REXY_DESKTOP_SIGN_IDENTITY="Developer ID Application: Example Company (TEAMID)"
+export REXY_DESKTOP_NOTARY_PROFILE="rexy-distribution"
+python3 desktop/macos/package.py distribution --previous /path/to/previous/Rexy.app
+~~~
+
+The packager signs the helpers first, then the app, with hardened runtime and
+secure timestamps. It checks the architecture, minimum OS, dependencies, resources
+and signatures. It waits for acceptance, staples the ticket to the app and makes
+a new ZIP. It checks the extracted download with stapler and Gatekeeper before
+writing the digest. A failure stops the distribution. No command publishes a release.
+
+Compare the build record with the intended Git revision. Test the actual downloaded
+archive on clean supported Macs, including the oldest supported system and each
+advertised architecture. Verify first launch from Finder, an offline launch with
+the stapled ticket, updates from the previous signed version, Keychain access,
+both live connections and recovery. Publish only the tested distribution ZIP
+and its matching verification files.
