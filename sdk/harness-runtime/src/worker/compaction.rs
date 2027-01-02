@@ -163,6 +163,7 @@ struct CompletedExchange {
     end: usize,
     large_bytes: usize,
     cache_hit: bool,
+    zero_writes_without_hit: bool,
 }
 
 /// Count only complete replies. Commentary and intermediate tool calls belong
@@ -204,6 +205,9 @@ fn completed_exchanges(messages: &[Message]) -> Vec<CompletedExchange> {
                 end: index,
                 large_bytes,
                 cache_hit: usage.cached_input_tokens > usage.input_tokens / 2,
+                zero_writes_without_hit: usage.input_tokens > 0
+                    && usage.cache_write_tokens == Some(0)
+                    && usage.cached_input_tokens == 0,
             });
             large_bytes = 0;
         }
@@ -229,10 +233,13 @@ fn archived_prefix(messages: &[Message]) -> usize {
         bytes += eligible.large_bytes;
 
         // Finish a batch once two quiet replies follow the last large read.
-        // On a cache miss, shorten the first group at the normal boundary.
+        // Before the first batch, keep the prefix intact unless both quiet
+        // replies report zero writes and neither shows a hit. Missing write
+        // counts and cold writes do not establish that pattern.
         let settled =
             eligible.large_bytes > 0 && recent.large_bytes == 0 && exchange.large_bytes == 0;
-        if pending < GROUP && (cutoff == 0 || !settled) {
+        let inactive = recent.zero_writes_without_hit && exchange.zero_writes_without_hit;
+        if pending < GROUP && !(settled && (cutoff > 0 || inactive)) {
             continue;
         }
         // A final large read becomes eligible one turn later. When most of

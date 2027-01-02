@@ -566,9 +566,25 @@ fn prepare_desktop_context(request: &mut Request) -> bool {
     ) {
         return false;
     }
+    // Keep the entire prior input eligible for implicit cache reuse.
+    // A trailing host note moves that boundary on every follow-up. Put only
+    // static desktop capabilities first. New fields, checks and continuations
+    // stay with the latest question, and we never replay an old snapshot.
+    let static_host = request.response_cache == Some(ResponseCache::AppendOnly)
+        && request.selection.is_chatgpt_plan()
+        && state.as_object().is_some_and(|fields| {
+            fields
+                .keys()
+                .all(|key| matches!(key.as_str(), "host" | "goal_proposals_available"))
+        })
+        && state["host"].as_object().is_some_and(|fields| {
+            fields
+                .keys()
+                .all(|key| matches!(key.as_str(), "desktop" | "workspace_mode"))
+        });
     request
         .messages
-        .sort_by_key(|item| item.kind == super::work::WORK_STATE);
+        .sort_by_key(|item| (item.kind == super::work::WORK_STATE) != static_host);
     super::compaction::project_desktop_results(
         &mut request.messages,
         state["continuation"].is_object(),
@@ -1204,15 +1220,40 @@ mod tests {
     }
 
     fn follow_up(history: &mut Request, cached: u32) {
+        follow_up_with_writes(history, cached, None);
+    }
+
+    fn follow_up_with_writes(history: &mut Request, cached: u32, writes: Option<u32>) {
         let reply = serde_json::json!({
             "content": {"finish":"reply", "text":"Done"},
-            "usage": {"input_tokens":10000, "output_tokens":10, "cached_input_tokens":cached}
+            "usage": {"input_tokens":10000, "output_tokens":10, "cached_input_tokens":cached, "cache_write_tokens":writes}
         });
         let sequence = history.messages.last().map_or(1, |m| m.sequence + 1);
         history.messages.extend([
             note(sequence, "message", "Tell me more"),
             note(sequence + 1, "model_output", &reply.to_string()),
         ]);
+    }
+
+    #[test]
+    fn two_quiet_replies_without_cache_writes_release_a_standalone_result() {
+        let mut history = desktop_history(1);
+        let original = history.messages[3].clone();
+        follow_up_with_writes(&mut history, 0, Some(0));
+        for (reads, writes) in [(0, None), (0, Some(1)), (1, Some(0))] {
+            let mut active = history.clone();
+            follow_up_with_writes(&mut active, reads, writes);
+            super::prepare_desktop_context(&mut active);
+            assert!(active.messages.contains(&original));
+        }
+        follow_up_with_writes(&mut history, 0, Some(0));
+        let mut compact = history.clone();
+        super::prepare_desktop_context(&mut compact);
+        assert!(compact.messages[2].text.contains("omitted"));
+        assert_eq!(compact.messages[2].sequence, original.sequence);
+        history.messages.push(note(9, "message", "Read #3 again"));
+        super::prepare_desktop_context(&mut history);
+        assert!(history.messages.contains(&original));
     }
 
     #[test]
@@ -1315,6 +1356,41 @@ mod tests {
         let original = input.messages[1..].to_vec();
         super::prepare_desktop_context(&mut input);
         assert_eq!(&input.messages[..original.len()], &original);
+    }
+
+    #[test]
+    fn chatgpt_desktop_preserves_the_previous_input_across_follow_ups() {
+        let state = note(
+            0,
+            "work_state",
+            r#"{"host":{"desktop":"no_project","workspace_mode":"read_only"},"goal_proposals_available":false}"#,
+        );
+        let mut input = request(vec![state.clone(), note(1, "message", "First")]);
+        input.selection.provider = "chatgpt-responses-v2:fixture".into();
+        let mut next = input.clone();
+        next.messages.extend([
+            note(2, "model_output", "Answer"),
+            note(3, "message", "And then?"),
+        ]);
+        assert!(super::prepare_desktop_context(&mut input));
+        assert!(super::prepare_desktop_context(&mut next));
+        assert!(next.messages.starts_with(&input.messages));
+        assert_eq!(next.messages.len(), 4);
+
+        for text in [
+            r#"{"host":{"desktop":"project","workspace_changes":{"partial":true}}}"#,
+            r#"{"host":{"desktop":"project"},"continuation":{"step":2}}"#,
+        ] {
+            let current = note(0, "work_state", text);
+            let mut changed = next.clone();
+            changed.messages[0] = current.clone();
+            super::prepare_desktop_context(&mut changed);
+            assert_eq!(changed.messages.last(), Some(&current));
+            assert!(!changed.messages.contains(&state));
+        }
+        next.response_cache = Some(ResponseCache::ExplicitAppendOnly);
+        super::prepare_desktop_context(&mut next);
+        assert_eq!(next.messages.last(), Some(&state));
     }
 
     #[test]

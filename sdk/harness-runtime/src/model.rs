@@ -38,6 +38,10 @@ pub struct Selection {
 }
 
 impl Selection {
+    pub(crate) fn is_chatgpt_plan(&self) -> bool {
+        self.provider.split(':').next() == Some(responses::PLAN_PROVIDER)
+    }
+
     /// Whether this native adapter can encode images with a user message.
     /// Custom gateways still determine which of their models accept vision input.
     #[must_use]

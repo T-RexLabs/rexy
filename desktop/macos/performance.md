@@ -369,6 +369,42 @@ These are input measurements. API turn 7 took 7.59 s in the first run,
 including 7.44 s in the model span, and 1.28 s in the repeat. The runs
 do not establish a latency or billing improvement.
 
+### ChatGPT zero cache reports
+
+In a fresh read-only desktop project chat with `gpt-6.3-astra`, request
+one direct `web.fetch` of `https://www.rfc-editor.org/rfc/rfc8259.txt`
+with `max_characters=8000`. Ask for the RFC number and year. In four
+separate follow-ups without tools, request the number, year, sum, then
+both numbers. Sum the six Jaeger `harness.model` spans for these five
+turns. The initial fetch uses two model calls.
+
+With the request order from `265629a`, none of the five subsequent ChatGPT
+requests preserved the full preceding input and output. A synthetic host
+note moved on every request. Putting static desktop capabilities first
+preserved all five prefixes with unchanged settings. Both runs still gave
+six explicit zero read counts and zero writes. Separate probes returned
+HTTP 400 for both `prompt_cache_breakpoint` and `prompt_cache_options`
+on this signed-in model. A WebSocket trial failed to complete. The shipped
+plan path keeps HTTP without either control. These observations do not
+establish how the service caches internally.
+
+When two completed replies after a large result have no large results,
+both report zero cache writes and neither shows a hit, Rexy can shorten
+that result before the first full batch. Missing write counts retain the
+normal schedule. Current checks and continuation state stay at the end.
+
+| Live desktop run | Input tokens | Cached tokens | Uncached tokens |
+| --- | ---: | ---: | ---: |
+| ChatGPT, original or reordered alone | 35,356 | 0 | 35,356 |
+| ChatGPT, reordered and shortened | 30,972 | 0 | 30,972 |
+| OpenAI API, before and after the cutoff change | 35,356 | 28,708 | 6,648 |
+
+On turns 4 and 5, ChatGPT tool history fell from 8,297 to 662 bytes per
+call. The expected prefix change on turn 4 was followed by a full match
+on turn 5. On a separate sixth turn, citing the URL restored all 8,297
+bytes. Both providers identified RFC 7159 without another fetch. These
+runs measure input reduction and reported reuse, not billing or latency.
+
 ### Search artefacts
 
 Time scope button presses with `search.switch_artefacts` and
