@@ -17,6 +17,8 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | 271 | Undo an upgrade safely. | Restore a compatible snapshot without losing newer work. Refuse an incomplete copy or a backup from a newer build. Keep unrelated files and credentials in place. |
 | 272 | Resume interrupted recovery. | Stop Rexy partway through a restore. Reopen it and finish recovery before any conversation or helper can start. |
 | 273 | Keep control of my account. | Return after a rebuild or a sign-in change. Read saved messages without authorizing a different connection. Test, cancel and reconnect without changing the draft or sending anything. |
+| 274 | Renew ChatGPT without losing my place. | Renew the current account without signing out. If the grant no longer works, open a fresh browser sign-in. Keep the saved provider, draft and chat unchanged until I choose to reconnect. |
+| 275 | Control access to a saved key after an update. | Open history without a surprise Keychain prompt. Identify which connection needs access. Decline, retry or use a different key. Test it before saving. Keep access decisions separate for each connection. |
 
 ## Start and choose the scope
 

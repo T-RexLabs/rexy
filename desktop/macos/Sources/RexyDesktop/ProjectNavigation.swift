@@ -241,7 +241,7 @@ extension DesktopModel {
         if provider != .chatgpt, historyDefaults.string(forKey: "desktop.model." + slot) == nil {
             throw ClientError("No API key is saved for this connection. Load or enter a key to reconnect.")
         }
-        let key = provider == .chatgpt ? "" : try await ProviderKeys.read(slot, interactive: false)
+        let key = provider == .chatgpt ? "" : try await ProviderKeys.read(slot, interactive: false, defaults: historyDefaults)
         let config = try Self.support().appendingPathComponent("Providers/" + slot)
         let profile = try ProviderProfile(provider: provider, config: config, apiKey: key, name: name)
         if provider == .chatgpt {

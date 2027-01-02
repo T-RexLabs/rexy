@@ -76,8 +76,16 @@ provider connection or running workspace.
 Back up projects and external documents separately. Recovery keeps existing
 provider configuration, Keychain access and account settings on the Mac.
 It does not restore credentials, sign in, resume terminal jobs or send drafts.
-After a local rebuild, confirm the account or test the saved key and save the
-connection. Cancelling leaves automatic key access disabled for the new build.
+For ChatGPT, **Renew access** refreshes the existing grant shared with the
+terminal. **Sign in again** starts browser authorization for the same account.
+Cancelling provider setup does not undo a completed OAuth exchange.
+
+For API keys, a local rebuild has a different signature. Open **Reconnect**
+and choose **Test connection** to request Keychain access. After one-time
+access, leave **Reconnect on launch** off. Enable it only if you chose
+**Always Allow** in macOS. To replace a key, turn off **Use saved key**,
+enter or load it again, test and save. Rexy creates a new Keychain item
+for that build before removing the old one. None of these actions sends a draft.
 
 If a helper is missing, quit and run `brew reinstall t-rexlabs/tap/rexy-desktop` for a
 Homebrew installation. For a ZIP installation, replace the entire app from a

@@ -1,103 +1,5 @@
-import LocalAuthentication
 import RexyClient
-import Security
 import SwiftUI
-
-/// The harness owns browser credentials. Only desktop API keys belong in this Keychain service.
-enum ProviderKeys {
-    private static func query(_ provider: String) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: "com.t-rexlabs.rexy.desktop.providers",
-         kSecAttrAccount as String: provider]
-    }
-
-    // A rebuilt ad hoc app has a new Keychain identity. The legacy login
-    // Keychain may prompt even when LAContext disallows interaction.
-    private static let developmentBuild: Data? = {
-        var code: SecCode?
-        var executable: SecStaticCode?
-        var info: CFDictionary?
-        guard SecCodeCopySelf([], &code) == errSecSuccess, let code,
-              SecCodeCopyStaticCode(code, [], &executable) == errSecSuccess, let executable,
-              SecCodeCopySigningInformation(executable, [], &info) == errSecSuccess,
-              let values = info as? [String: Any],
-              let flags = values[kSecCodeInfoFlags as String] as? UInt32,
-              SecCodeSignatureFlags(rawValue: flags).contains(.adhoc) else { return nil }
-        return values[kSecCodeInfoUnique as String] as? Data
-    }()
-
-    static func checkRestore(build: Data?, saved: Data?) throws {
-        if let build, saved != build {
-            throw ClientError("This build needs access to the saved key. Choose Test connection to continue.")
-        }
-    }
-
-    private static func buildKey(_ slot: String) -> String { "desktop.keyBuild." + slot }
-
-    static func read(_ provider: String, interactive: Bool) async throws -> String {
-        let context = LAContext()
-        if !interactive {
-            try checkRestore(build: developmentBuild, saved: UserDefaults.standard.data(forKey: buildKey(provider)))
-            context.interactionNotAllowed = true
-        }
-        return try await withTaskCancellationHandler {
-            try Task.checkCancellation()
-            let key = try await Task.detached {
-                try lookup(provider, context: context)
-            }.value
-            try Task.checkCancellation()
-            return key
-        } onCancel: {
-            context.invalidate()
-        }
-    }
-
-    private static func lookup(_ provider: String, context: LAContext) throws -> String {
-        var request = query(provider)
-        request[kSecUseAuthenticationContext as String] = context
-        request[kSecReturnData as String] = true
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(request as CFDictionary, &item)
-        if status == errSecInteractionNotAllowed || status == errSecAuthFailed {
-            throw ClientError("Choose Test connection to allow access to the saved key in Keychain.")
-        }
-        if status == errSecItemNotFound {
-            throw ClientError("The saved key is missing. Load or enter a key to reconnect.")
-        }
-        if status == errSecUserCanceled { throw ClientError("Keychain access cancelled. Your saved connection is unchanged.") }
-        guard status == errSecSuccess, let data = item as? Data,
-              let value = String(data: data, encoding: .utf8) else {
-            throw ClientError("Couldn’t read this key. Unlock Keychain or enter a new API key.")
-        }
-        // Testing a key must not grant automatic access to this build on relaunch.
-        return value
-    }
-
-    static func save(_ value: String, for provider: String) throws {
-        let request = query(provider)
-        let attributes: [String: Any] = [
-            kSecValueData as String: Data(value.utf8),
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        ]
-        var status = SecItemUpdate(request as CFDictionary, attributes as CFDictionary)
-        if status == errSecItemNotFound {
-            status = SecItemAdd(request.merging(attributes) { _, value in value } as CFDictionary, nil)
-        }
-        guard status == errSecSuccess else { throw ClientError("Unlock Keychain and try saving the key again.") }
-    }
-
-    static func confirm(_ slot: String, defaults: UserDefaults, build: Data? = developmentBuild) {
-        defaults.set(build, forKey: buildKey(slot))
-    }
-
-    static func remove(_ provider: String) throws {
-        let result = SecItemDelete(query(provider) as CFDictionary)
-        guard result == errSecSuccess || result == errSecItemNotFound else {
-            throw ClientError("Couldn’t remove the key. Unlock Keychain and try again.")
-        }
-        UserDefaults.standard.removeObject(forKey: buildKey(provider))
-    }
-}
 
 enum DesktopAccount {
     static func requireSame(_ observed: String?, as expected: String?) throws {
@@ -129,9 +31,11 @@ struct ProviderSetup: View {
     @State private var forgetting = false
     @State private var saved = false
     @State private var useSaved = false
+    @State private var rememberAccess = false
     @State private var advanced = false
     @State private var verified: ProviderProfile?
     @State private var verifiedAccount: String?
+    @State private var renewed = false
 
     private var primaryAction: String {
         if managing { return "Save Connection" }
@@ -174,14 +78,18 @@ struct ProviderSetup: View {
                             Spacer()
                             Button("Sign out…") { signOut = true }
                         }
-                        if models.isEmpty {
-                            HStack {
-                                Button("Use existing sign-in") { discover(login: false) }
-                                if issue != nil { Button("Sign in again…") { discover(login: true) } }
+                        HStack {
+                            if models.isEmpty {
+                                Button("Use existing sign-in") { discover() }
                             }
+                            if !renewed {
+                                Button("Renew access") { discover(.renew) }
+                                    .help("Refresh the sign-in shared by Desktop and the terminal without signing out.")
+                            }
+                            Button("Sign in again…") { discover(.browser) }
                         }
                     } else {
-                        Button("Sign in with ChatGPT") { discover(login: true) }
+                        Button("Sign in with ChatGPT") { discover(.browser) }
                         Text("Continue in your browser with your ChatGPT account.")
                             .foregroundStyle(FlightDeck.muted)
                     }
@@ -199,7 +107,7 @@ struct ProviderSetup: View {
                             invalidate()
                             key = $0
                         }))
-                        .onSubmit { discover(login: false) }
+                        .onSubmit { discover() }
                     }
                     DisclosureGroup(name.isEmpty ? "Connection options" : "Connection · " + name, isExpanded: $advanced) {
                         VStack(alignment: .leading, spacing: FlightDeck.Spacing.small) {
@@ -222,14 +130,26 @@ struct ProviderSetup: View {
                         }.padding(.top, FlightDeck.Spacing.compact)
                     }
                     .disclosureGroupStyle(SectionDisclosureStyle())
-                    Text(useSaved ? "Testing reads your key from Keychain. Only \(primaryAction) enables automatic access for this build." :
-                         "API usage is billed separately. Rexy saves your key in Keychain when you continue.")
-                        .foregroundStyle(FlightDeck.muted)
-                    Button(models.isEmpty ? "Test connection" : "Refresh models") { discover(login: false) }
+                    if useSaved {
+                        if !ProviderKeys.canRestore(connection, defaults: model.historyDefaults) {
+                            if verified == nil {
+                                Text("Test connection asks Keychain for access. To replace the key, turn off Use saved key.")
+                                    .foregroundStyle(FlightDeck.muted)
+                            } else {
+                                Toggle("Reconnect on launch", isOn: $rememberAccess)
+                                Text("Enable only if you chose Always Allow in Keychain.")
+                                    .foregroundStyle(FlightDeck.muted)
+                            }
+                        }
+                    } else {
+                        Text("API usage is billed separately. Rexy saves your key in Keychain when you continue.")
+                            .foregroundStyle(FlightDeck.muted)
+                    }
+                    Button(models.isEmpty ? "Test connection" : "Refresh models") { discover() }
                         .disabled(!useSaved && key.isEmpty)
                 }
                 if !models.isEmpty {
-                    Label("Connected · \(models.count) models", systemImage: "checkmark.circle")
+                    Label((renewed ? "Access renewed" : "Connected") + " · \(models.count) models", systemImage: "checkmark.circle")
                         .foregroundStyle(FlightDeck.success)
                     Picker("Default model", selection: $selected) {
                         ForEach(models) { entry in
@@ -302,7 +222,8 @@ struct ProviderSetup: View {
             Button("Forget Key", role: .destructive) {
                 perform("Removing key…", saving: true) {
                     let slot = connection
-                    try await Task.detached { try ProviderKeys.remove(slot) }.value
+                    let defaults = model.historyDefaults
+                    try await Task.detached { try ProviderKeys.remove(slot, defaults: defaults) }.value
                     names.removeAll { $0 == name.lowercased() }
                     model.historyDefaults.set(names, forKey: namesKey)
                     model.historyDefaults.removeObject(forKey: preference)
@@ -335,6 +256,8 @@ struct ProviderSetup: View {
         issue = nil
         verified = nil
         verifiedAccount = nil
+        renewed = false
+        rememberAccess = false
         models = []
         selected = ""
     }
@@ -380,22 +303,29 @@ struct ProviderSetup: View {
         }
     }
 
-    private func discover(login: Bool) {
+    private enum Discovery { case existing, renew, browser }
+
+    private func discover(_ method: Discovery = .existing) {
         guard operation == nil else { return }
         invalidate()
-        perform(login ? "Finish signing in in your browser…" : "Checking available models…") {
+        let progress = switch method {
+        case .existing: "Checking available models…"
+        case .renew: "Renewing ChatGPT access…"
+        case .browser: "Finish signing in in your browser…"
+        }
+        perform(progress) {
             let binary = try model.serverURL()
             let choice = provider
             var secret = key
             let slot = try ProviderProfile.connectionName(choice, name: name)
             if useSaved {
                 status = "Waiting for Keychain access…"
-                secret = try await ProviderKeys.read(slot, interactive: true)
+                secret = try await ProviderKeys.read(slot, interactive: true, defaults: model.historyDefaults)
             }
             let config = try DesktopModel.support().appendingPathComponent("Providers/" + slot)
             let profile = try ProviderProfile(provider: choice, config: config, apiKey: secret, name: name)
             try Task.checkCancellation()
-            if login {
+            if method == .browser {
                 try await profile.login(binary: binary)
                 try Task.checkCancellation()
                 await updateIdentity()
@@ -407,6 +337,15 @@ struct ProviderSetup: View {
                 try Task.checkCancellation()
                 account = current
                 try DesktopAccount.requireSame(current, as: identity)
+                if method == .renew {
+                    // A provider can invalidate the previous refresh token
+                    // before the helper finishes saving its replacement.
+                    saving = true
+                    defer { saving = false }
+                    try await profile.renew(binary: binary)
+                    try Task.checkCancellation()
+                    renewed = true
+                }
             }
             status = "Checking available models…"
             let list = try await profile.models(binary: binary)
@@ -436,7 +375,8 @@ struct ProviderSetup: View {
             if provider != .chatgpt && !useSaved {
                 let value = key.trimmingCharacters(in: .whitespacesAndNewlines)
                 let slot = verified.connection
-                try await Task.detached { try ProviderKeys.save(value, for: slot) }.value
+                let defaults = model.historyDefaults
+                try await Task.detached { try ProviderKeys.save(value, for: slot, defaults: defaults) }.value
                 if !name.isEmpty && !names.contains(name.lowercased()) {
                     names.append(name.lowercased())
                     model.historyDefaults.set(names, forKey: namesKey)
@@ -447,7 +387,7 @@ struct ProviderSetup: View {
             }
             if provider == .chatgpt {
                 model.historyDefaults.set(verifiedAccount, forKey: "desktop.account." + verified.connection)
-            } else {
+            } else if !useSaved || rememberAccess {
                 ProviderKeys.confirm(verified.connection, defaults: model.historyDefaults)
             }
             UserDefaults.standard.set(provider.rawValue, forKey: "lastProvider")

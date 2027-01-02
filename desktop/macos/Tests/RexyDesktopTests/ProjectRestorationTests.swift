@@ -10,10 +10,48 @@ final class ProjectRestorationTests: XCTestCase {
 
     func testRebuiltDevelopmentAppRequiresExplicitConnectionTest() throws {
         let original = Data([1])
-        try ProviderKeys.checkRestore(build: nil, saved: nil)
+        XCTAssertThrowsError(try ProviderKeys.checkRestore(build: nil, saved: nil))
+        XCTAssertThrowsError(try ProviderKeys.checkRestore(build: Data(), saved: Data()))
         try ProviderKeys.checkRestore(build: original, saved: original)
         XCTAssertThrowsError(try ProviderKeys.checkRestore(build: original, saved: nil))
         XCTAssertThrowsError(try ProviderKeys.checkRestore(build: Data([2]), saved: original))
+    }
+
+    func testReplacingAKeyChangesTheItemAndRetiresOnlyThePreviousGeneration() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let slot = "openai-test"
+        let marker = "desktop.keyBuild." + slot
+        defaults.set("model", forKey: "desktop.model." + slot)
+        defaults.set(Data([1]), forKey: marker)
+        var keys: Set<String> = [slot, "openai"]
+        try ProviderKeys.replace(slot, defaults: defaults, add: { account in
+            XCTAssertNotEqual(account, slot)
+            XCTAssertTrue(keys.insert(account).inserted)
+        }, delete: { account in
+            XCTAssertEqual(keys.count, 3)
+            XCTAssertEqual(account, slot)
+            XCTAssertNotEqual(try ProviderKeys.item(slot, defaults: defaults), slot)
+            keys.remove(account)
+        })
+        let current = try ProviderKeys.item(slot, defaults: defaults)
+        XCTAssertEqual(keys, [current, "openai"])
+        XCTAssertNil(defaults.data(forKey: marker))
+
+        defaults.set(Data([2]), forKey: marker)
+        XCTAssertThrowsError(try ProviderKeys.replace(slot, defaults: defaults, add: { _ in
+            throw CancellationError()
+        }, delete: { _ in XCTFail("Must preserve the current item on failure") }))
+        XCTAssertThrowsError(try ProviderKeys.replace(slot, defaults: defaults, add: { keys.insert($0) }, delete: {
+            if $0 == current { throw CancellationError() }
+            keys.remove($0)
+        }))
+        XCTAssertEqual(try ProviderKeys.item(slot, defaults: defaults), current)
+        XCTAssertEqual(defaults.data(forKey: marker), Data([2]))
+        XCTAssertEqual(keys, [current, "openai"])
+        defaults.set("bad", forKey: "desktop.keyItem." + slot)
+        XCTAssertThrowsError(try ProviderKeys.item(slot, defaults: defaults))
     }
 
     override func setUpWithError() throws {
