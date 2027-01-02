@@ -157,16 +157,23 @@ fn tool_names(messages: &[Message]) -> HashMap<&str, String> {
         .collect()
 }
 
-/// Leave two completed exchanges and all ongoing work intact. Advance in
-/// groups so a new reply does not invalidate the provider prefix each time.
-fn archived_prefix(messages: &[Message]) -> usize {
-    const KEEP: usize = 2;
-    const GROUP: usize = 3;
+const LARGE_READ: usize = 2 * 1024;
 
+struct CompletedExchange {
+    end: usize,
+    large_bytes: usize,
+    cache_hit: bool,
+}
+
+/// Count only complete replies. Commentary and intermediate tool calls belong
+/// to the same exchange, including when a single reply uses several tools.
+fn completed_exchanges(messages: &[Message]) -> Vec<CompletedExchange> {
     #[derive(Deserialize)]
     struct Output<'a> {
         #[serde(borrow)]
         content: Finish<'a>,
+        #[serde(default)]
+        usage: crate::model::Usage,
     }
     #[derive(Deserialize)]
     struct Finish<'a> {
@@ -174,21 +181,75 @@ fn archived_prefix(messages: &[Message]) -> usize {
     }
 
     let mut replies = Vec::new();
+    let mut large_bytes = 0;
     for (index, message) in messages.iter().enumerate() {
-        if message.kind == "model_output"
-            && !message.truncated
-            && serde_json::from_str::<Output>(&message.text)
-                .is_ok_and(|output| output.content.finish == "reply")
+        if message.truncated {
+            continue;
+        }
+        if message.kind == "tool_result"
+            && message.action_state.as_deref() == Some("succeeded")
+            && message.text.len() >= LARGE_READ
         {
-            replies.push(index);
+            large_bytes += message.text.len();
+        }
+        if message.kind != "model_output" {
+            continue;
+        }
+        let Ok(output) = serde_json::from_str::<Output>(&message.text) else {
+            continue;
+        };
+        if output.content.finish == "reply" {
+            let usage = output.usage;
+            replies.push(CompletedExchange {
+                end: index,
+                large_bytes,
+                cache_hit: usage.cached_input_tokens > usage.input_tokens / 2,
+            });
+            large_bytes = 0;
         }
     }
-    let count = replies.len().saturating_sub(KEEP) / GROUP * GROUP;
-    if count == 0 {
-        0
-    } else {
-        replies[count - 1]
+    replies
+}
+
+/// Keep the latest two completed exchanges and ongoing work intact. Rebuild
+/// each decision from its original two followers so later replies cannot
+/// move the cutoff backwards or restore an already shortened result.
+fn archived_prefix(messages: &[Message]) -> usize {
+    const GROUP: usize = 3;
+    const MAX_DEFERRED_BYTES: usize = 24 * 1024;
+
+    let replies = completed_exchanges(messages);
+    let mut cutoff = 0;
+    let mut pending = 0;
+    let mut bytes = 0;
+    for (i, exchange) in replies.iter().enumerate().skip(2) {
+        let eligible = &replies[i - 2];
+        let recent = &replies[i - 1];
+        pending += 1;
+        bytes += eligible.large_bytes;
+
+        // Finish a batch once two quiet replies follow the last large read.
+        // On a cache miss, shorten the first group at the normal boundary.
+        let settled =
+            eligible.large_bytes > 0 && recent.large_bytes == 0 && exchange.large_bytes == 0;
+        if pending < GROUP && (cutoff == 0 || !settled) {
+            continue;
+        }
+        // A final large read becomes eligible one turn later. When most of
+        // the input was cached, combine the two rewrites for modest batches.
+        if pending == GROUP
+            && exchange.cache_hit
+            && recent.large_bytes > 0
+            && exchange.large_bytes == 0
+            && bytes <= MAX_DEFERRED_BYTES
+        {
+            continue;
+        }
+        cutoff = eligible.end;
+        pending = 0;
+        bytes = 0;
     }
+    cutoff
 }
 
 /// A request that names a file or cites its result retains the original
@@ -220,7 +281,6 @@ fn archived_read(text: &str, question: &str) -> Option<String> {
 /// Shorten only the desktop model input. The durable ledger and normal
 /// checkpoints keep their original observations for later questions.
 pub(super) fn project_desktop_results(messages: &mut [Message], protect_sources: bool) {
-    const LARGE_READ: usize = 2 * 1024;
     let cutoff = if !protect_sources
         && messages
             .iter()

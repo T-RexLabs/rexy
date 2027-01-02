@@ -234,8 +234,8 @@ another tool call. This compaction affects the model input only.
 
 The desktop project harness shortens older, complete `workspace.read` text
 results of at least 2 KiB in the model input. It keeps the latest two
-completed replies and ongoing work intact. It advances the cutoff in groups
-of three replies to avoid rewriting the cached prefix every turn. It skips
+completed replies and ongoing work intact. It normally advances the cutoff
+in groups of three replies, with the cache adjustment described below. It skips
 this step during roadmap continuation. Failed, partial and paginated results
 do not qualify. The normal context window and checkpoint limits still apply.
 
@@ -273,7 +273,7 @@ the current file revision.
 
 ### Web results, Code Mode and repeated tool definitions
 
-The desktop harness applies the same 2 KiB threshold and three-reply
+The desktop harness applies the same 2 KiB threshold and batching
 schedule to older web and Code Mode results in project and standalone
 chats. Search keeps all hit titles and URLs. Fetch keeps the title, URL,
 opening excerpt and source truncation flag. Code Mode keeps the result
@@ -319,6 +319,45 @@ Each nine-turn run used 13 model calls. Total input fell from 103,942
 from 10,184 to 14,348 tokens. The API reused only 3,785 tokens on turns
 6 and 9 when the prefix changed. These single runs include different CSV
 outputs and cache states. They do not establish lower cost or latency.
+
+### Prompt cache reuse after a sequence of large results
+
+On `a276e2b`, four consecutive large results followed by short questions
+changed the start of the API prompt twice. Turn 6 shortened the first three
+results. Turn 9 shortened the fourth. Only 3,785 input tokens came from
+the cache on each of those two turns.
+
+The desktop harness now checks the reported cache use for the reply at
+the batch boundary. If the preceding exchange had a large result and this
+one did not, the next reply will make that result eligible. The harness
+waits one more completed reply to shorten the group only when the provider
+served more than half the input from cache and the group would defer at
+most 24 KiB of large results. With low or missing cache use, it keeps the
+first cutoff. It then shortens the last large result as soon as two
+completed exchanges without large results follow it. Replaying a chat
+uses the usage recorded at each decision, so later misses cannot undo it.
+
+Repeat the nine-turn web and Code Mode check above in a fresh read-only
+project chat with `gpt-6.3-astra`. Sum `input_tokens` and `cached_tokens`
+over the 13 `harness.model` spans per run. Subtract the second sum from
+the first for uncached input. Divide the second by the first for reuse.
+Do not also add the parent message totals.
+
+| Live provider | Total input, before → after | Uncached input, before → after | Cache reuse |
+| --- | ---: | ---: | ---: |
+| ChatGPT | 93,774 → 91,699 | 93,774 → 91,699 | 0% → 0% |
+| OpenAI API | 93,774 → 95,954 | 14,348 → 12,187 | 84.7% → 87.3% |
+
+Both new API runs gave the same counts. Uncached input on turns 6–9
+fell from 3,584 to 1,423 tokens. Rexy sent the API 2,180 more input tokens
+overall because turn 6 kept the cached history. ChatGPT reported zero
+cache reads and writes. It shortened the fourth result on turn 7, two
+turns earlier. Both providers retained the RFC number, year, line count
+and exact Lua entries. Each follow-up used one model call and no tools.
+
+These are input measurements. API turn 7 took 7.59 s in the first run,
+including 7.44 s in the model span, and 1.28 s in the repeat. The runs
+do not establish a latency or billing improvement.
 
 ### Search artefacts
 

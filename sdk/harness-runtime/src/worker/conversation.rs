@@ -1203,6 +1203,60 @@ mod tests {
         assert_eq!(before, terminal);
     }
 
+    fn follow_up(history: &mut Request, cached: u32) {
+        let reply = serde_json::json!({
+            "content": {"finish":"reply", "text":"Done"},
+            "usage": {"input_tokens":10000, "output_tokens":10, "cached_input_tokens":cached}
+        });
+        let sequence = history.messages.last().map_or(1, |m| m.sequence + 1);
+        history.messages.extend([
+            note(sequence, "message", "Tell me more"),
+            note(sequence + 1, "model_output", &reply.to_string()),
+        ]);
+    }
+
+    #[test]
+    fn desktop_batches_a_cached_run_of_reads_without_reopening_the_prefix() {
+        let mut history = desktop_history(4);
+        follow_up(&mut history, 9800);
+        let mut cached = history.clone();
+        super::prepare_desktop_context(&mut cached);
+        assert_eq!(&cached.messages[..18], &history.messages[1..]);
+
+        // Replay the original observations with further replies and cache
+        // misses. A past decision must not depend on the latest cache hit.
+        for _ in 6..=12 {
+            follow_up(&mut history, 0);
+            let mut next = history.clone();
+            super::prepare_desktop_context(&mut next);
+            for index in [2, 6, 10, 14] {
+                assert!(next.messages[index].text.contains("omitted"));
+            }
+        }
+    }
+
+    #[test]
+    fn desktop_limits_deferral_and_shortens_uncached_results_promptly() {
+        for cached in [0, 5000, 9800] {
+            let mut history = desktop_history(4);
+            if cached == 9800 {
+                history.messages[3].text = history.messages[3]
+                    .text
+                    .replace("source", &"source".repeat(6));
+            }
+            follow_up(&mut history, cached);
+            let mut first = history.clone();
+            super::prepare_desktop_context(&mut first);
+            assert!(first.messages[2].text.contains("omitted"));
+            assert_eq!(first.messages[14], history.messages[15]);
+
+            follow_up(&mut history, cached);
+            super::prepare_desktop_context(&mut history);
+            assert_eq!(&history.messages[..14], &first.messages[..14]);
+            assert!(history.messages[14].text.contains("omitted"));
+        }
+    }
+
     #[test]
     fn desktop_long_reads_keep_recent_turns_and_restore_named_evidence() {
         let mut input = desktop_history(32);
