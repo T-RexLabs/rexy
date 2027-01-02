@@ -999,6 +999,7 @@ fn desktop_capabilities_follow_the_chat_and_project_permissions() {
         let text = prompt::system(prompt::BASE, &project);
         assert!(text.contains(expected));
         assert!(text.contains("unchanged_reads"));
+        assert!(!text.contains("Code Mode"));
         assert!(!text.contains("skill.load") && !text.contains("tool_search"));
         assert!(text.contains("Avoid emoji") && text.contains("flowchart TD"));
         assert!(!text.contains("Plan mode:") && !text.contains("Work mode"));
@@ -1013,6 +1014,7 @@ fn desktop_tool_descriptions_keep_the_same_routes_and_argument_contracts() {
         &json!({"host":{"workspace_mode":"plan","desktop":"project"}}),
     )]);
     project.turn_tools.push(turn_tool("tools.execute"));
+    assert!(prompt::system(prompt::BASE, &project).contains("## Code Mode"));
     let mut terminal = project.clone();
     terminal.messages = vec![state(&json!({"host":{"workspace_mode":"plan"}}))];
     let full = Catalog::of(&terminal);
