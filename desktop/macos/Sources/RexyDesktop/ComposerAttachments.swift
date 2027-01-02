@@ -120,35 +120,17 @@ struct ComposerAttachments: View {
         let action = saved && pin.selection?.unit == .css ? "Reselect on page" : pin.contextType
         let label = "\(number) · " + (saved ? "Saved · " : "") + title
 
+        let note = pin.note.isEmpty ? "" : "\n" + pin.note
+        let hint = "\(action) · \(title)\(note)"
         return HStack(spacing: 0) {
             Button {
                 if pin.isDocumentCard { model.openChatFiles(pin.id.uuidString) }
                 else { model.reveal(pin) }
             } label: {
-                HStack(spacing: 5) {
-                    if model.annotations.count > 1 {
-                        Text("\(number)").monospacedDigit().fixedSize().foregroundStyle(FlightDeck.accent)
-                    }
-                    if pin.isDocumentCard {
-                        DocumentCard(pin: pin, title: title)
-                    } else {
-                        Image(systemName: saved ? "clock" : pin.contextIcon)
-                    }
-                    if !pin.isDocumentCard, let replacement = pin.selection?.replacementText {
-                        Text(verbatim: pin.selection?.localLabel ?? pin.targetTitle)
-                        Image(systemName: "arrow.right").font(FlightDeck.TypeScale.caption)
-                        Text(verbatim: replacement).foregroundStyle(FlightDeck.working)
-                    } else if !pin.isDocumentCard {
-                        Text(verbatim: title).truncationMode(pin.file == nil ? .tail : .middle)
-                    }
-                }
-                .foregroundStyle(FlightDeck.text)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
-                .contentShape(Rectangle())
+                attachmentLabel(pin, title: title, number: number, saved: saved)
             }
             .accessibilityLabel("\(action) · \(label)")
-            .help(action + " · " + title + (pin.note.isEmpty ? "" : "\n" + pin.note))
+            .help(hint)
 
             Button { model.editNote(pin) } label: { Image(systemName: "pencil") }
                 .buttonStyle(ControlStyle())
@@ -164,6 +146,30 @@ struct ComposerAttachments: View {
             .strokeBorder(FlightDeck.accent.opacity(0.4)).allowsHitTesting(false))
         .onHover { model.review.highlightedNote = $0 ? pin.id : nil }
         .onDisappear { if model.review.highlightedNote == pin.id { model.review.highlightedNote = nil } }
+    }
+
+    private func attachmentLabel(_ pin: Annotation, title: String, number: Int, saved: Bool) -> some View {
+        HStack(spacing: 5) {
+            if model.annotations.count > 1 {
+                Text("\(number)").monospacedDigit().fixedSize().foregroundStyle(FlightDeck.accent)
+            }
+            if pin.isDocumentCard {
+                DocumentCard(pin: pin, title: title)
+            } else {
+                Image(systemName: saved ? "clock" : pin.contextIcon)
+                if let replacement = pin.selection?.replacementText {
+                    Text(verbatim: pin.selection?.localLabel ?? pin.targetTitle)
+                    Image(systemName: "arrow.right").font(FlightDeck.TypeScale.caption)
+                    Text(verbatim: replacement).foregroundStyle(FlightDeck.working)
+                } else {
+                    Text(verbatim: title).truncationMode(pin.file == nil ? .tail : .middle)
+                }
+            }
+        }
+        .foregroundStyle(FlightDeck.text)
+        .lineLimit(1)
+        .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+        .contentShape(Rectangle())
     }
 }
 
