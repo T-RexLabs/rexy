@@ -141,7 +141,7 @@ struct WorkspaceWindow: View {
     @State private var focusAfterTerminalReview = false
     @State private var searchDestination: SearchSheet.Destination?
 
-    var body: some View {
+    private var workspace: some View {
         GeometryReader { proxy in
             let showsSidebar = model.showsSidebar
             // Keep the already visible transcript at its split width while expanding a reader.
@@ -268,6 +268,10 @@ struct WorkspaceWindow: View {
         .onChange(of: model.searchMode) { previous, current in
             if previous != nil && current == nil { finishSearch() }
         }
+    }
+
+    private var trackedWorkspace: some View {
+        workspace
         .task(id: model.review.competingIDs.map { "\(model.sessionID ?? "")#\($0)" }) {
             guard let session = model.sessionID, let server = model.workspace else { return }
             await model.review.describeAlternatives(session: session, on: server)
@@ -289,6 +293,10 @@ struct WorkspaceWindow: View {
         }
         .onChange(of: model.tabs.items.map(\.id) + [model.tabs.active.id]) { model.saveTabs() }
         .onChange(of: model.layout) { model.saveTabs() }
+    }
+
+    private var libraryPresentation: some View {
+        trackedWorkspace
         .sheet(item: $model.factView, onDismiss: finishLibrary) { tab in
             if let server = model.workspace, let chat = model.activeChat {
                 MemoryView(server: server, chat: chat, tab: tab).environmentObject(model)
@@ -310,6 +318,10 @@ struct WorkspaceWindow: View {
         .task(id: model.fileImport?.id) {
             if let request = model.fileImport { await model.importFiles(request) }
         }
+    }
+
+    var body: some View {
+        libraryPresentation
         .sheet(isPresented: $model.editingGoal) {
             ChatGoalEditor(goal: model.options.goal).environmentObject(model)
         }
