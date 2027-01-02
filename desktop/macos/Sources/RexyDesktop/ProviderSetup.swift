@@ -34,28 +34,42 @@ enum ProviderKeys {
 
     private static func buildKey(_ slot: String) -> String { "desktop.keyBuild." + slot }
 
-    static func read(_ provider: String, interactive: Bool) throws -> String {
-        var request = query(provider)
+    static func read(_ provider: String, interactive: Bool) async throws -> String {
+        let context = LAContext()
         if !interactive {
             try checkRestore(build: developmentBuild, saved: UserDefaults.standard.data(forKey: buildKey(provider)))
-            let context = LAContext()
             context.interactionNotAllowed = true
-            request[kSecUseAuthenticationContext as String] = context
         }
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            let key = try await Task.detached {
+                try lookup(provider, context: context)
+            }.value
+            try Task.checkCancellation()
+            return key
+        } onCancel: {
+            context.invalidate()
+        }
+    }
+
+    private static func lookup(_ provider: String, context: LAContext) throws -> String {
+        var request = query(provider)
+        request[kSecUseAuthenticationContext as String] = context
         request[kSecReturnData as String] = true
         var item: CFTypeRef?
         let status = SecItemCopyMatching(request as CFDictionary, &item)
-        if !interactive && (status == errSecInteractionNotAllowed || status == errSecAuthFailed) {
+        if status == errSecInteractionNotAllowed || status == errSecAuthFailed {
             throw ClientError("Choose Test connection to allow access to the saved key in Keychain.")
         }
         if status == errSecItemNotFound {
             throw ClientError("The saved key is missing. Load or enter a key to reconnect.")
         }
+        if status == errSecUserCanceled { throw ClientError("Keychain access cancelled. Your saved connection is unchanged.") }
         guard status == errSecSuccess, let data = item as? Data,
               let value = String(data: data, encoding: .utf8) else {
             throw ClientError("Couldn’t read this key. Unlock Keychain or enter a new API key.")
         }
-        if interactive { UserDefaults.standard.set(developmentBuild, forKey: buildKey(provider)) }
+        // Testing a key must not grant automatic access to this build on relaunch.
         return value
     }
 
@@ -70,7 +84,10 @@ enum ProviderKeys {
             status = SecItemAdd(request.merging(attributes) { _, value in value } as CFDictionary, nil)
         }
         guard status == errSecSuccess else { throw ClientError("Unlock Keychain and try saving the key again.") }
-        UserDefaults.standard.set(developmentBuild, forKey: buildKey(provider))
+    }
+
+    static func confirm(_ slot: String, defaults: UserDefaults, build: Data? = developmentBuild) {
+        defaults.set(build, forKey: buildKey(slot))
     }
 
     static func remove(_ provider: String) throws {
@@ -79,6 +96,14 @@ enum ProviderKeys {
             throw ClientError("Couldn’t remove the key. Unlock Keychain and try again.")
         }
         UserDefaults.standard.removeObject(forKey: buildKey(provider))
+    }
+}
+
+enum DesktopAccount {
+    static func requireSame(_ observed: String?, as expected: String?) throws {
+        guard let observed, !observed.isEmpty, observed == expected else {
+            throw ClientError("The ChatGPT sign-in changed or expired. Confirm your account before continuing.")
+        }
     }
 }
 
@@ -106,6 +131,7 @@ struct ProviderSetup: View {
     @State private var useSaved = false
     @State private var advanced = false
     @State private var verified: ProviderProfile?
+    @State private var verifiedAccount: String?
 
     private var primaryAction: String {
         if managing { return "Save Connection" }
@@ -131,7 +157,7 @@ struct ProviderSetup: View {
                 useAsDefault = model.historyDefaults.string(forKey: "desktop.defaultConnection") == nil
             }
             .onChange(of: provider, initial: true) {
-                names = UserDefaults.standard.stringArray(forKey: namesKey) ?? []
+                names = model.historyDefaults.stringArray(forKey: namesKey) ?? []
                 name = model.connectionName(for: provider)
                 advanced = !name.isEmpty
                 reset()
@@ -181,7 +207,7 @@ struct ProviderSetup: View {
                                 TextField("Connection name (optional)", text: $name)
                                     .onChange(of: name) {
                                         invalidate()
-                                        saved = UserDefaults.standard.string(forKey: preference) != nil
+                                        saved = model.historyDefaults.string(forKey: preference) != nil
                                         useSaved = saved
                                         if saved { key = "" }
                                     }
@@ -196,7 +222,8 @@ struct ProviderSetup: View {
                         }.padding(.top, FlightDeck.Spacing.compact)
                     }
                     .disclosureGroupStyle(SectionDisclosureStyle())
-                    Text("API usage is billed separately. Rexy saves your key in Keychain when you continue.")
+                    Text(useSaved ? "Testing reads your key from Keychain. Only \(primaryAction) enables automatic access for this build." :
+                         "API usage is billed separately. Rexy saves your key in Keychain when you continue.")
                         .foregroundStyle(FlightDeck.muted)
                     Button(models.isEmpty ? "Test connection" : "Refresh models") { discover(login: false) }
                         .disabled(!useSaved && key.isEmpty)
@@ -235,7 +262,13 @@ struct ProviderSetup: View {
                 .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
             HStack {
                 Button(operation == nil ? "Cancel" : "Stop") {
-                    if let operation { operation.cancel() } else { dismiss() }
+                    if let operation {
+                        // A legacy Keychain prompt can outlive cancellation.
+                        // Release the sheet now and ignore any late result.
+                        operation.cancel()
+                        self.operation = nil
+                        invalidate()
+                    } else { dismiss() }
                 }
                 .keyboardShortcut(.cancelAction).disabled(saving)
                 Spacer()
@@ -271,8 +304,8 @@ struct ProviderSetup: View {
                     let slot = connection
                     try await Task.detached { try ProviderKeys.remove(slot) }.value
                     names.removeAll { $0 == name.lowercased() }
-                    UserDefaults.standard.set(names, forKey: namesKey)
-                    UserDefaults.standard.removeObject(forKey: preference)
+                    model.historyDefaults.set(names, forKey: namesKey)
+                    model.historyDefaults.removeObject(forKey: preference)
                     forgetDefault(slot)
                     reset()
                 }
@@ -301,6 +334,7 @@ struct ProviderSetup: View {
     private func invalidate() {
         issue = nil
         verified = nil
+        verifiedAccount = nil
         models = []
         selected = ""
     }
@@ -308,7 +342,7 @@ struct ProviderSetup: View {
     private func reset() {
         invalidate()
         key = ""
-        saved = provider != .chatgpt && UserDefaults.standard.string(forKey: preference) != nil
+        saved = provider != .chatgpt && model.historyDefaults.string(forKey: preference) != nil
         useSaved = saved
     }
 
@@ -319,8 +353,13 @@ struct ProviderSetup: View {
         issue = nil
         status = message
         operation = Task { @MainActor in
-            defer { self.saving = false; operation = nil }
-            do { try await action() }
+            defer {
+                if !Task.isCancelled { self.saving = false; operation = nil }
+            }
+            do {
+                try Task.checkCancellation()
+                try await action()
+            }
             catch { if !Task.isCancelled { issue = error.localizedDescription } }
         }
     }
@@ -349,45 +388,70 @@ struct ProviderSetup: View {
             let choice = provider
             var secret = key
             let slot = try ProviderProfile.connectionName(choice, name: name)
-            if useSaved { secret = try await Task.detached { try ProviderKeys.read(slot, interactive: true) }.value }
+            if useSaved {
+                status = "Waiting for Keychain access…"
+                secret = try await ProviderKeys.read(slot, interactive: true)
+            }
             let config = try DesktopModel.support().appendingPathComponent("Providers/" + slot)
             let profile = try ProviderProfile(provider: choice, config: config, apiKey: secret, name: name)
             try Task.checkCancellation()
             if login {
                 try await profile.login(binary: binary)
+                try Task.checkCancellation()
                 await updateIdentity()
+            }
+            try Task.checkCancellation()
+            let identity = account
+            if choice == .chatgpt {
+                let current = try await profile.account(binary: binary)
+                try Task.checkCancellation()
+                account = current
+                try DesktopAccount.requireSame(current, as: identity)
             }
             status = "Checking available models…"
             let list = try await profile.models(binary: binary)
             try Task.checkCancellation()
-            let previous = UserDefaults.standard.string(forKey: preference)
+            let previous = model.historyDefaults.string(forKey: preference)
             selected = list.first { $0.id == previous }?.id ?? list.first?.id ?? ""
             models = list
+            verifiedAccount = choice == .chatgpt ? identity : nil
             verified = profile
         }
     }
 
     private func save() {
-        guard let verified, models.contains(where: { $0.id == selected }) else { return }
+        guard let verified, verified.connection == connection, models.contains(where: { $0.id == selected }) else { return }
         perform("Saving provider…", saving: true) {
-            try await verified.configure(binary: model.serverURL(), model: selected)
+            let binary = try model.serverURL()
+            if verified.provider == .chatgpt {
+                let current = try await verified.account(binary: binary)
+                do { try DesktopAccount.requireSame(current, as: verifiedAccount) }
+                catch {
+                    account = current
+                    invalidate()
+                    throw error
+                }
+            }
+            try await verified.configure(binary: binary, model: selected)
             if provider != .chatgpt && !useSaved {
                 let value = key.trimmingCharacters(in: .whitespacesAndNewlines)
                 let slot = verified.connection
                 try await Task.detached { try ProviderKeys.save(value, for: slot) }.value
                 if !name.isEmpty && !names.contains(name.lowercased()) {
                     names.append(name.lowercased())
-                    UserDefaults.standard.set(names, forKey: namesKey)
+                    model.historyDefaults.set(names, forKey: namesKey)
                 }
             }
             if useAsDefault && model.reviewTarget == nil {
                 model.historyDefaults.set(verified.connection, forKey: "desktop.defaultConnection")
             }
             if provider == .chatgpt {
-                model.historyDefaults.set(account, forKey: "desktop.account." + verified.connection)
+                model.historyDefaults.set(verifiedAccount, forKey: "desktop.account." + verified.connection)
+            } else {
+                ProviderKeys.confirm(verified.connection, defaults: model.historyDefaults)
             }
             UserDefaults.standard.set(provider.rawValue, forKey: "lastProvider")
-            UserDefaults.standard.set(selected, forKey: preference)
+            model.historyDefaults.set(selected, forKey: preference)
             if !managing {
                 model.pendingProfile = DesktopModel.Setup(profile: verified, selected: selected, models: models)
             }

@@ -16,7 +16,7 @@ struct DesktopSettings: View {
     @AppStorage("desktop.showNumbers") private var numbers = true
     @AppStorage("desktop.wrap") private var wrap = true
     private let sections = ["General", "Appearance", "Providers", "Models", "Workspace", "Browser",
-                            "Annotations", "Permissions", "Keyboard Shortcuts", "Advanced"]
+                            "Annotations", "Permissions", "Keyboard Shortcuts", "Backups", "Advanced"]
 
     var body: some View {
         HStack(spacing: 0) {
@@ -178,6 +178,22 @@ struct DesktopSettings: View {
                 }
             Button("Open Accessibility Settings") { Self.openPrivacy("Privacy_Accessibility") }
             Button("Open Screen Recording Settings") { Self.openPrivacy("Privacy_ScreenCapture") }
+        case "Backups":
+            guidance("Recovery runs before any chat opens. Back up or restore conversations, local Library content, moved chats and drafts together.")
+            guidance("Quit Rexy, then reopen it to enter Recovery. You can also hold Option while launching Rexy.")
+            Button("Quit for Recovery…") {
+                let alert = NSAlert()
+                alert.messageText = "Open Recovery on the next launch?"
+                alert.informativeText = "Rexy will quit now. Reopen Rexy to create, check or restore a backup."
+                alert.addButton(withTitle: "Quit Rexy")
+                alert.addButton(withTitle: "Cancel")
+                if alert.runModal() == .alertFirstButtonReturn {
+                    UserDefaults.standard.set(true, forKey: "desktop.openRecovery")
+                    NSApp.terminate(nil)
+                    UserDefaults.standard.removeObject(forKey: "desktop.openRecovery")
+                }
+            }.disabled(model.busy || model.generating || !model.monitors.isEmpty)
+            guidance("Backups are private and unencrypted. Keep a separate copy of your project files and external documents. Provider credentials stay on this Mac.")
         case "Keyboard Shortcuts":
             shortcuts
         default:

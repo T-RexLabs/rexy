@@ -46,12 +46,14 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-@main
 struct RexyDesktopApp: App {
     @NSApplicationDelegateAdaptor(DesktopDelegate.self) private var delegate
-    @StateObject private var model = DesktopModel()
+    @StateObject private var model: DesktopModel
 
     init() {
+        let index = DesktopEntry.launchIndex
+        DesktopEntry.launchIndex = nil
+        _model = StateObject(wrappedValue: DesktopModel(launchIndex: index))
         // A server crash must surface as a failed write, not kill the GUI via SIGPIPE.
         signal(SIGPIPE, SIG_IGN)
         #if DEBUG

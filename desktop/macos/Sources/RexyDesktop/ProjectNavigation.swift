@@ -241,14 +241,15 @@ extension DesktopModel {
         if provider != .chatgpt, historyDefaults.string(forKey: "desktop.model." + slot) == nil {
             throw ClientError("No API key is saved for this connection. Load or enter a key to reconnect.")
         }
-        let key = provider == .chatgpt ? "" : try await Task.detached { try ProviderKeys.read(slot, interactive: false) }.value
+        let key = provider == .chatgpt ? "" : try await ProviderKeys.read(slot, interactive: false)
         let config = try Self.support().appendingPathComponent("Providers/" + slot)
         let profile = try ProviderProfile(provider: provider, config: config, apiKey: key, name: name)
         if provider == .chatgpt {
-            guard let account = try await profile.account(binary: serverURL()),
-                  account == historyDefaults.string(forKey: "desktop.account." + slot) else {
-                throw ClientError("Confirm the ChatGPT account before reopening this chat.")
+            let expected = historyDefaults.string(forKey: "desktop.account." + slot)
+            guard expected != "Default account" else {
+                throw ClientError("Confirm the ChatGPT account. The saved sign-in has no account identifier.")
             }
+            try DesktopAccount.requireSame(try await profile.account(binary: serverURL()), as: expected)
         }
         let models = try await profile.models(binary: serverURL())
         return Setup(profile: profile, selected: "", models: models)

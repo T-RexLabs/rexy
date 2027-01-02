@@ -51,12 +51,33 @@ to chat. Project tasks can require their own tools.
 
 ## Recovery
 
-Use **Settings → Advanced → Show Desktop Data in Finder** to locate
-`~/Library/Application Support/RexyDesktop`. Back up this folder and your macOS
-preferences together with Rexy closed. Include project folders and any external
-knowledge files separately. The preferences domain is `com.t-rexlabs.rexy.desktop`.
-Protect backups as private data. A copy of the app does not contain your Keychain
-credentials.
+Before an upgrade, finish running tasks. Choose **Settings → Backups → Quit for
+Recovery** and reopen Rexy. You can also hold Option while launching Rexy or
+pass `--recovery` to the app executable. Quit other copies first, including
+older builds that do not lock the data folder. Recovery opens without a chat,
+provider connection or running workspace.
+
+1. Choose **Back Up Now**. Use **Verify** to check file hashes and SQLite databases.
+2. Choose **Reveal** and copy the entire selected folder to a private, encrypted
+   disk. Backups are unencrypted. They can contain sensitive chat and file content.
+   Keep the folder name. A local copy alone cannot protect against disk loss.
+3. For recovery on the same Mac and user account, use **Show in Finder**. If the
+   copy is on another disk, put its folder back in
+   `~/Library/Application Support/RexyDesktop/Backups` and click **Refresh**.
+   Use only your own trusted backups. Checksums detect damage but cannot prove origin.
+4. Verify the copy and confirm **Restore**. Rexy saves the current data under
+   **Before restore** before replacing it. This copy can contain the damage you
+   are trying to repair. Verify it before using it. If interrupted, reopen Rexy
+   to finish the restore. If it cannot finish, select another verified copy.
+5. Quit and reopen Rexy. Check your chats, drafts and local Library before sending.
+   Use **Reveal** to manage old copies in Finder. Backups retain content even
+   after you delete it in the app.
+
+Back up projects and external documents separately. Recovery keeps existing
+provider configuration, Keychain access and account settings on the Mac.
+It does not restore credentials, sign in, resume terminal jobs or send drafts.
+After a local rebuild, confirm the account or test the saved key and save the
+connection. Cancelling leaves automatic key access disabled for the new build.
 
 If a helper is missing, quit and run `brew reinstall t-rexlabs/tap/rexy-desktop` for a
 Homebrew installation. For a ZIP installation, replace the entire app from a
@@ -66,10 +87,11 @@ restore the matching data and preferences before continuing. Choose **Reconnect*
 and **Test connection** only when you want to restore provider access. A local
 ad hoc build can require access again after each rebuild.
 
-For a rollback, preserve the current data first. Use the old app with its matching
-pre-upgrade backup. A previous version may be unable to read a newer database.
-Do not overwrite newer work with a backup. For a Homebrew installation, use
-Homebrew to replace the app.
+For rollback, preserve the current data first. Use a recovery-capable build
+with its matching pre-upgrade backup. Rexy checks the last recorded build
+before opening the workspace and refuses newer snapshots. Versions that
+predate Recovery have no such guard. Never point them at upgraded data.
+For a Homebrew installation, use Homebrew to replace the app.
 
 ## Build and qualify a local candidate
 

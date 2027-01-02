@@ -13,6 +13,10 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | 267 | Recover from a broken installation. | Try an incomplete copy. Identify how to restore the app without removing personal data or changing the project. |
 | 268 | Know which connection survived the update. | Return to a saved conversation on each provider. If access needs attention, read the history before reconnecting. Send a follow-up only when ready. |
 | 269 | Install Desktop alongside the terminal client. | Use Homebrew to install, upgrade and remove Desktop. Keep my terminal commands, chats and Library intact. |
+| 270 | Save my work before upgrading. | Back up chats, moved conversations, drafts, tabs and local Library content together. Find the copy and check it before relying on it. |
+| 271 | Undo an upgrade safely. | Restore a compatible snapshot without losing newer work. Refuse an incomplete copy or a backup from a newer build. Keep unrelated files and credentials in place. |
+| 272 | Resume interrupted recovery. | Stop Rexy partway through a restore. Reopen it and finish recovery before any conversation or helper can start. |
+| 273 | Keep control of my account. | Return after a rebuild or a sign-in change. Read saved messages without authorizing a different connection. Test, cancel and reconnect without changing the draft or sending anything. |
 
 ## Start and choose the scope
 

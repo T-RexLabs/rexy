@@ -344,12 +344,12 @@ final class DesktopModel: ObservableObject {
     private let sessionsOverride: URL?
     let historyDefaults: UserDefaults
 
-    init(server: URL? = nil, sessionsDirectory: URL? = nil, historyDefaults: UserDefaults = .standard) {
+    init(server: URL? = nil, sessionsDirectory: URL? = nil, historyDefaults: UserDefaults = .standard,
+         launchIndex: [String: ProjectHistory]? = nil) {
         serverOverride = server
         sessionsOverride = sessionsDirectory
         self.historyDefaults = historyDefaults
-        if let data = historyDefaults.data(forKey: Self.historyKey),
-           let stored = try? JSONDecoder().decode([String: ProjectHistory].self, from: data) {
+        if let stored = launchIndex ?? (try? DesktopBackup.projectIndex(historyDefaults.object(forKey: Self.historyKey))) {
             let order = historyDefaults.stringArray(forKey: Self.orderKey) ?? []
             projects = stored
             recent = Self.restoreOrder(order, projects: stored)
