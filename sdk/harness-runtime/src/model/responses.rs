@@ -735,7 +735,7 @@ struct TokenUsage {
 #[derive(Default, Deserialize)]
 struct InputDetails {
     #[serde(default)]
-    cached_tokens: u32,
+    cached_tokens: Option<u32>,
     #[serde(default)]
     cache_write_tokens: Option<u32>,
 }
@@ -906,6 +906,8 @@ fn measured_stream(
                         u64::try_from(last.duration_since(started).as_millis()).ok();
                 }
                 Event::Completed { response } => {
+                    trace.cache_read_reported =
+                        response.usage.input_tokens_details.cached_tokens.is_some();
                     trace.reasoning_tokens = response
                         .usage
                         .output_tokens_details
@@ -1137,7 +1139,11 @@ impl Completed {
             usage: Usage {
                 input_tokens: self.usage.input_tokens,
                 output_tokens: self.usage.output_tokens,
-                cached_input_tokens: self.usage.input_tokens_details.cached_tokens,
+                cached_input_tokens: self
+                    .usage
+                    .input_tokens_details
+                    .cached_tokens
+                    .unwrap_or_default(),
                 cache_write_tokens: self.usage.input_tokens_details.cache_write_tokens,
             },
         })

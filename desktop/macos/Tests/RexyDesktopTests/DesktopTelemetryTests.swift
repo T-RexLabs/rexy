@@ -185,7 +185,9 @@ final class DesktopTelemetryTests: XCTestCase {
         defer { DesktopTelemetry.stop() }
         let root = try XCTUnwrap(DesktopTelemetry.begin(.message))
         let decoder = JSONDecoder()
-        for (operation, counts) in [("model", ["input_tokens": 30, "retry_index": 1, "private_path": 7]),
+        for (operation, counts) in [("model", ["input_tokens": 30, "retry_index": 1, "private_path": 7,
+                                               "cache_read_reports": 1, "cached_tokens": 0, "input_items": 5,
+                                               "previous_items": 4, "matching_items": 3, "same_configuration": 1]),
                                     ("read", ["nested": 1, "result_bytes": 100]),
                                     ("program", ["result_bytes": 5]), ("secret", ["result_bytes": 8])] {
             let raw = try JSONSerialization.data(withJSONObject: [
@@ -199,6 +201,13 @@ final class DesktopTelemetryTests: XCTestCase {
         let totals = try XCTUnwrap(records.last?.counts)
         XCTAssertEqual(records.count, 4)
         XCTAssertEqual(totals[.inputTokens], 30)
+        XCTAssertEqual(totals[.cachedTokens], 0)
+        XCTAssertEqual(totals[.cacheReadReports], 1)
+        XCTAssertEqual(records.first?.counts[.inputItems], 5)
+        XCTAssertEqual(records.first?.counts[.previousItems], 4)
+        XCTAssertEqual(records.first?.counts[.matchingItems], 3)
+        XCTAssertEqual(records.first?.counts[.sameConfiguration], 1)
+        XCTAssertNil(totals[.matchingItems])
         XCTAssertEqual(totals[.retries], 1)
         XCTAssertEqual(totals[.toolCalls], 2)
         XCTAssertEqual(totals[.nestedCalls], 1)

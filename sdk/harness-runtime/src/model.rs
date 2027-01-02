@@ -457,6 +457,9 @@ pub struct CacheTrace {
     /// First nonempty text or tool argument delta, for transient diagnostics only.
     #[serde(skip)]
     pub first_delta_ms: Option<u64>,
+    /// Whether this live response included an explicit cache read count.
+    #[serde(skip)]
+    pub cache_read_reported: bool,
     /// Provider-reported subset of output tokens. Never persisted.
     #[serde(skip)]
     pub reasoning_tokens: Option<u64>,

@@ -183,7 +183,7 @@ struct MessageTotals {
             add(.modelCalls, 1)
             if fields[.retryIndex, default: 0] > 0 { add(.retries, 1) }
             for key in [DesktopCount.inputTokens, .outputTokens, .cachedTokens, .reasoningTokens,
-                        .cacheWriteTokens, .toolsRequested, .wireBytes] {
+                        .cacheWriteTokens, .cacheReadReports, .toolsRequested, .wireBytes] {
                 add(key, fields[key])
             }
         case .read, .tool, .program:

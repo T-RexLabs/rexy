@@ -140,7 +140,23 @@ impl Timing {
         };
         self.counts.insert("tools_requested", requested as u64);
         if let Some(trace) = &response.cache_trace {
+            // Older usage records default missing counts to zero. A live
+            // Responses span must distinguish an omission from a cache miss.
+            self.counts
+                .insert("cache_read_reports", u64::from(trace.cache_read_reported));
+            if !trace.cache_read_reported {
+                self.counts.remove("cached_tokens");
+            }
             self.counts.insert("wire_bytes", trace.wire_bytes as u64);
+            self.counts.insert("input_items", trace.input_items as u64);
+            if trace.previous_items > 0 {
+                self.counts
+                    .insert("previous_items", trace.previous_items as u64);
+                self.counts
+                    .insert("matching_items", trace.matching_items as u64);
+                self.counts
+                    .insert("same_configuration", u64::from(trace.same_configuration));
+            }
             for (key, value) in [
                 ("first_event_ms", trace.first_event_ms),
                 ("first_delta_ms", trace.first_delta_ms),

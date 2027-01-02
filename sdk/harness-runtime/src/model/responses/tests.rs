@@ -942,10 +942,14 @@ fn responses_fixture(api_key: bool) -> TestResult {
         } else {
             assert!(body.get("max_output_tokens").is_none());
         }
+        let mut usage = json!({"input_tokens":4, "output_tokens":2, "output_tokens_details":{"reasoning_tokens":1}});
+        if api_key {
+            usage["input_tokens_details"] = json!({"cached_tokens":0});
+        }
         let event = completed(
             &json!([{"type": "function_call", "call_id": "call_1", "name": "workspace_read",
                 "arguments": "{\"path\":\"README.md\"}"}]),
-            &json!({"input_tokens":4, "output_tokens":2, "output_tokens_details":{"reasoning_tokens":1}}),
+            &usage,
         );
         let body = format!("data: {event}\n\n");
         write!(
@@ -973,6 +977,13 @@ fn responses_fixture(api_key: bool) -> TestResult {
     assert!(trace.first_event_ms.is_some());
     assert_eq!(trace.first_delta_ms, None);
     assert_eq!(trace.reasoning_tokens, Some(1));
+    assert_eq!(trace.cache_read_reported, api_key);
+    assert!(!serde_json::to_string(trace)?.contains("cache_read_reported"));
+    let mut sample =
+        crate::gateway::Timing::new(1, crate::gateway::Operation::Model, Instant::now(), false);
+    sample.model(&asked, Some(&result), 1000);
+    assert_eq!(sample.counts["cache_read_reports"], u64::from(api_key));
+    assert_eq!(sample.counts.get("cached_tokens"), api_key.then_some(&0));
     assert!(!serde_json::to_string(trace)?.contains("reasoning_tokens"));
     assert_eq!(
         result.content,

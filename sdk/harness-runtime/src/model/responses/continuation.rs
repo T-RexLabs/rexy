@@ -62,6 +62,7 @@ impl Snapshot {
             first_event_ms: None,
             first_delta_ms: None,
             reasoning_tokens: None,
+            cache_read_reported: false,
             stream_events: 0,
             input_items: input.len(),
             wire_bytes: body.to_string().len(),

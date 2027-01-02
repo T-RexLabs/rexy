@@ -155,6 +155,16 @@ Jaeger prefixes the following numeric attributes with `rexy.`.
   `tokens_per_second` uses output tokens and the whole attempt duration.
   Compare `input_tokens` against `context_window` per request. Cached input
   and reasoning output are subsets of the corresponding token counts.
+- On live Responses attempts, `cache_read_reports=1` means the provider
+  supplied a count, including an explicit zero. A missing count gives
+  `cache_read_reports=0` and no `cached_tokens` attribute. The message
+  totals sum reported counts. Check coverage before computing a hit rate.
+- `input_items` counts the reconstructed request items. When there is a
+  previous response on this connection with the same cache key, compare
+  `matching_items` with `previous_items` (prior input plus native output).
+  `same_configuration=1` means the other request fields match. These
+  comparisons measure local continuity. Only provider usage establishes a
+  reported hit. OTEL receives no item contents, digests or cache keys.
 
 `provider_kind` values are 1 offline, 2 ChatGPT, 3 OpenAI Responses and 4
 Anthropic. `model_family` uses 1 for Claude and 4, 5 or 6 for GPT major versions.
