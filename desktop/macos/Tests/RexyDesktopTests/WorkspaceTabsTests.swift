@@ -1899,9 +1899,12 @@ extension WorkspaceTabsTests {
         XCTAssertTrue(changed.changed.isEmpty)
 
         model.send(proposal: proposal)
-        try await waitFor { !model.sending && model.review.pending == 1 }
+        // A pending edit can arrive before generation finishes. Match the
+        // provider picker's readiness check before changing connections.
+        try await waitFor { model.canSwitchProvider && model.review.pending == 1 }
         let setup = try await namedSetup(model.serverURL(), root: project.deletingLastPathComponent())
         model.openProject(project, offline: false, setup: setup)
+        XCTAssertTrue(model.connecting, model.error ?? "Provider switch did not start")
         try await waitFor { !model.connecting && model.pendingInWorktree != nil }
         XCTAssertEqual(model.activeConnection, "openai-team")
         XCTAssertEqual(model.review.pending, 0)
