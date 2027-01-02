@@ -1,3 +1,5 @@
+mod deletion;
+pub(crate) use deletion::delete_conversation;
 pub(crate) mod git;
 mod improvement;
 
@@ -50,6 +52,157 @@ struct Source {
     database: PathBuf,
 }
 
+/// Restrict the desktop reader to the same owner, modes and visible replies as
+/// the chat UI. The caller supplies one indexed session, never a search term.
+pub(crate) fn desktop_messages(
+    project: &Path,
+    state: &Path,
+    session: &str,
+    after: i64,
+    offline: bool,
+    library: bool,
+    images_at: Option<i64>,
+) -> Result<Value, Failure> {
+    use harness_runtime::model::{Content, Response};
+    let root = project.canonicalize()?;
+    let history = History {
+        root: root.clone(),
+        state: state.into(),
+        mode: if offline { "offline" } else { "workspace" },
+    };
+    let source = history
+        .sources(Some(&workspace_identity(&root)))?
+        .into_iter()
+        .find(|source| source.root == root)
+        .ok_or("Unknown project")?;
+    let db = Connection::open_with_flags(&source.database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.busy_timeout(Duration::from_millis(250))?;
+    let access: String = db.query_row(
+        "SELECT p.value FROM sessions s JOIN session_preferences p ON p.session_id = s.id
+         WHERE s.id = ?1 AND s.owner = ?2 AND p.name = 'rexy.workspace_mode'
+           AND p.value IN ('plan','review','edit_files')",
+        params![session, crate::app::ACTOR],
+        |row| row.get(0),
+    )?;
+    // Fetch pixels only for an explicitly selected message in the validated session.
+    if let Some(sequence) = images_at {
+        let bytes: Vec<u8> = db.query_row(
+            "SELECT p.bytes FROM events e
+             JOIN message_images i ON i.inbox_ordinal = e.inbox_ordinal
+             JOIN payloads p ON p.digest = i.payload_digest
+             WHERE e.session_id = ?1 AND e.sequence = ?2 AND e.kind = 'message'",
+            params![session, sequence],
+            |row| row.get(0),
+        )?;
+        let images: Vec<String> = serde_json::from_slice(&bytes)?;
+        crate::app::validate_images(&images).map_err(|_| "Invalid saved images")?;
+        return Ok(json!(images));
+    }
+    let mut statement = db.prepare(
+        "SELECT e.sequence, e.kind, p.bytes,
+            CASE WHEN ?3 AND e.kind = 'message' THEN
+            (SELECT json_array_length(CAST(img.bytes AS TEXT)) FROM message_images i
+             JOIN payloads img ON img.digest = i.payload_digest WHERE i.inbox_ordinal = e.inbox_ordinal) END
+         FROM events e
+         JOIN payloads p ON p.digest = e.payload_digest
+         WHERE e.session_id = ?1 AND e.sequence > ?2 AND e.kind IN ('message','model_output')
+           AND NOT EXISTS (SELECT 1 FROM model_turns t WHERE t.session_id = e.session_id
+                           AND t.output_sequence = e.sequence AND t.suppressed = 1)
+         ORDER BY e.sequence",
+    )?;
+    let mut rows = statement.query(params![session, after, library])?;
+    let mut events = Vec::new();
+    let mut through = after;
+    let mut more = false;
+    let mut bytes = 0;
+    while let Some(row) = rows.next()? {
+        if events.len() >= 128 || bytes >= 512 * 1024 {
+            more = true;
+            break;
+        }
+        through = row.get(0)?;
+        let payload: Vec<u8> = row.get(2)?;
+        let (kind, text) = if row.get::<_, String>(1)? == "message" {
+            ("user", String::from_utf8(payload)?)
+        } else {
+            match serde_json::from_slice::<Response>(&payload)?.content {
+                Content::Reply { text } | Content::Waiting { text, .. } => ("assistant", text),
+                _ => continue,
+            }
+        };
+        bytes += text.len();
+        let image_count: Option<i64> = row.get(3)?;
+        if library && image_count.is_none() {
+            let marker = if kind == "user" {
+                "Attached file: "
+            } else {
+                "```"
+            };
+            if !text.contains(marker) {
+                continue;
+            }
+        }
+        let mut event = json!({"sequence":through,"kind":kind,"text":text});
+        if let Some(count) = image_count {
+            event["imageCount"] = json!(count);
+        }
+        events.push(event);
+    }
+    let pending = !library
+        && crate::edits::pending_sessions(&source.database)?
+            .iter()
+            .any(|id| id == session);
+    Ok(json!({"mode":access,"through":through,"more":more,"events":events,"pending":pending}))
+}
+
+/// Return only routing information to the local desktop. Never load a provider,
+/// follow a provider directory link or expose titles, prompts or edit contents.
+pub(crate) fn desktop_pending(worktree: &Path, sessions: &Path) -> Result<Value, Failure> {
+    let root = worktree.canonicalize()?;
+    let mut states = Vec::new();
+    if sessions.join("history/workspaces.sqlite3").try_exists()? {
+        states.push(sessions.to_owned());
+    }
+    for entry in std::fs::read_dir(sessions)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir()
+            && entry
+                .path()
+                .join("history/workspaces.sqlite3")
+                .try_exists()?
+        {
+            states.push(entry.path());
+        }
+    }
+
+    if states.is_empty() {
+        return Err("Missing desktop history catalog".into());
+    }
+    states.sort();
+    let mut routes = Vec::new();
+    for state in states {
+        let connection = state.strip_prefix(sessions)?.file_name();
+        for mode in ["offline", "workspace"] {
+            let history = History {
+                root: root.clone(),
+                state: state.clone(),
+                mode,
+            };
+            for source in history.sources(None)? {
+                for session in crate::edits::pending_sessions(&source.database)? {
+                    routes.push(json!({
+                        "project": source.root.to_str().ok_or("Invalid project path")?,
+                        "connection": connection.map(|name| name.to_str().ok_or("Invalid provider name")).transpose()?,
+                        "offline": mode == "offline",
+                        "session": session,
+                    }));
+                }
+            }
+        }
+    }
+    Ok(Value::Array(routes))
+}
+
 impl History {
     pub(crate) fn register(root: &Path, database: &Path, offline: bool) -> Result<Self, Failure> {
         let mode = if offline { "offline" } else { "workspace" };
@@ -81,7 +234,11 @@ impl History {
     }
 
     fn sources(&self, id: Option<&str>) -> Result<Vec<Source>, Failure> {
-        let connection = self.catalog()?;
+        let connection = Connection::open_with_flags(
+            self.state.join("history/workspaces.sqlite3"),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        connection.busy_timeout(Duration::from_millis(250))?;
         let mut query = connection.prepare(
             "SELECT id, root FROM workspaces WHERE mode = ?1 AND (?2 IS NULL OR id = ?2) ORDER BY id"
         )?;
@@ -568,6 +725,55 @@ impl ConcurrentRead for ReadHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_reader_requires_the_registered_owner_mode_and_connection() -> Result<(), Failure> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let database = root.join(format!("offline-{}.sqlite3", workspace_identity(&root)));
+        History::register(&root, &database, true)?;
+        let mut store = Store::open(&database)?;
+        let actor = crate::app::ACTOR;
+        store.open_session("chat", actor)?;
+        store.open_session("other", "someone")?;
+        store.set_session_preference("other", "someone", "rexy.workspace_mode", "plan")?;
+        let read = |id, offline| desktop_messages(&root, &root, id, 0, offline, false, None);
+        assert!(read("chat", true).is_err());
+        assert!(read("other", true).is_err());
+        store.set_session_preference("chat", actor, "rexy.workspace_mode", "plan")?;
+        assert!(read("chat", false).is_err());
+        assert_eq!(read("chat", true)?["events"], json!([]));
+        let images = vec!["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=".to_owned()];
+        store.enqueue_owned_with_images(
+            &Message {
+                session: "chat",
+                actor,
+                id: "image",
+                payload: b"[Image #1]",
+            },
+            1,
+            false,
+            &images,
+        )?;
+        store.activate("chat", 1)?;
+        let lease = store.claim_next(1, 100)?.ok_or("missing lease")?;
+        store.import_inbox(&lease, 2)?;
+        let (sequence, _) = store
+            .latest_user_message("chat")?
+            .ok_or("missing message")?;
+        assert!(read("chat", true)?["events"][0].get("imageCount").is_none());
+        let page = desktop_messages(&root, &root, "chat", 0, true, true, None)?;
+        assert_eq!(page["events"][0]["imageCount"], 1);
+        assert!(!page.to_string().contains("base64"));
+        let pixels = |id, seq| desktop_messages(&root, &root, id, 0, true, false, Some(seq));
+        assert_eq!(pixels("chat", sequence)?, json!(images));
+        assert!(pixels("other", sequence).is_err());
+        assert!(pixels("chat", sequence + 1).is_err());
+        assert!(!root
+            .join(format!("workspace-{}.sqlite3", workspace_identity(&root)))
+            .exists());
+        Ok(())
+    }
 
     #[test]
     fn history_tool_accepts_source_kinds_and_explains_unknown_filters() -> Result<(), Failure> {

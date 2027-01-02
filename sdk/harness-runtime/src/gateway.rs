@@ -9,7 +9,10 @@ mod discovery;
 mod escaped;
 mod history;
 mod task_draft;
+mod timing;
 mod turn;
+
+pub use timing::{Operation, Timing};
 
 pub use context_search::{SearchContext, SEARCH_CONTEXT};
 pub(crate) use discovery::program_catalog;
@@ -184,6 +187,7 @@ pub enum ReplyGuard {
     Superseded,
 }
 
+type SessionToolFilter<'a> = dyn Fn(&Store, &str, &str) -> bool + 'a;
 type ReplyPolicy<'a> = dyn Fn(&crate::model::Request) -> ReplyGuard + 'a;
 
 /// Coordinates registered tool adapters and their durable dispatch records.
@@ -195,6 +199,8 @@ pub struct Gateway<'a> {
     host_status: Option<Box<HostStatus<'a>>>,
     inbox_handler: Option<Box<InboxHandler<'a>>>,
     turn_policy: Option<Box<turn::TurnPolicy<'a>>>,
+    pub(crate) timings: timing::Timings,
+    session_filter: Option<Box<SessionToolFilter<'a>>>,
 }
 
 impl<'a> Gateway<'a> {
@@ -202,6 +208,16 @@ impl<'a> Gateway<'a> {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Observe completed calls. The callback runs on worker and read threads and must return promptly.
+    pub fn set_timing_observer(&mut self, observer: impl Fn(&str, Timing) + Send + Sync + 'static) {
+        self.timings.0 = Some(std::sync::Arc::new(observer));
+    }
+
+    /// Stop observing calls on subsequent worker activations.
+    pub fn clear_timing_observer(&mut self) {
+        self.timings = timing::Timings::default();
     }
 
     /// Check host state before streaming and before saving a terminal reply.
@@ -236,6 +252,18 @@ impl<'a> Gateway<'a> {
         self.host_status
             .as_ref()
             .map(|status| status(store, session))
+    }
+
+    /// Restrict which pinned turn tools a session can see and dispatch.
+    /// The filter can only remove authority. Existing adapter checks and hooks still apply.
+    pub fn set_session_tool_filter(&mut self, filter: impl Fn(&Store, &str, &str) -> bool + 'a) {
+        self.session_filter = Some(Box::new(filter));
+    }
+
+    pub(crate) fn tool_allowed(&self, store: &Store, session: &str, name: &str) -> bool {
+        self.session_filter
+            .as_ref()
+            .is_none_or(|filter| filter(store, session, name))
     }
 
     /// Process newly imported events under the session lease before the next turn.
@@ -312,6 +340,7 @@ impl<'a> Gateway<'a> {
         if matches.next().is_some() {
             return Err(Error::Denied);
         }
+        let timings = self.timings.clone();
         let tool = self.find_tool(capability).ok_or(Error::Unavailable)?;
         let input = serde_json::to_vec(&call.arguments)?;
         if input.len() > MAX_PAYLOAD_BYTES {
@@ -346,8 +375,19 @@ impl<'a> Gateway<'a> {
             request_payload: &request_payload,
             store,
         };
-        let outcome = tool.execute(&context, &call.arguments);
-        let saved = record_outcome(outcome, |record| {
+        let (outcome, mut sample) = timings.execute(0, Operation::Tool, || {
+            tool.execute(&context, &call.arguments)
+        });
+        if let Some(sample) = &mut sample {
+            sample.input = store
+                .latest_model_turn(lease.session())
+                .ok()
+                .flatten()
+                .map_or(0, |turn| turn.input_sequence);
+            sample.tool(call.name, input.len(), false);
+        }
+        let saved = record_sized_outcome(outcome, |record, bytes| {
+            timings.result(lease.session(), sample, bytes, record);
             store.record_action_outcome(lease, call.id, record, clock())
         })?;
         store.finish_cancellations(lease, clock())?;
@@ -424,6 +464,13 @@ pub(crate) fn record_outcome<T>(
     outcome: Outcome,
     persist: impl FnOnce(ActionOutcome<'_>) -> Result<T, harness_store::Error>,
 ) -> Result<T, Error> {
+    record_sized_outcome(outcome, |record, _| persist(record))
+}
+
+pub(crate) fn record_sized_outcome<T>(
+    outcome: Outcome,
+    persist: impl FnOnce(ActionOutcome<'_>, usize) -> Result<T, harness_store::Error>,
+) -> Result<T, Error> {
     let bytes;
     let recorded = match outcome {
         Outcome::Succeeded(output) => {
@@ -443,5 +490,5 @@ pub(crate) fn record_outcome<T>(
             ActionOutcome::Unknown(&bytes)
         }
     };
-    Ok(persist(recorded)?)
+    Ok(persist(recorded, bytes.len())?)
 }

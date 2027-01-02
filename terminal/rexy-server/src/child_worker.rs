@@ -73,7 +73,12 @@ impl Role {
         })
     }
 
-    fn run(&mut self, store: &mut Store, stopping: &dyn Fn() -> bool) -> Result<Outcome, Error> {
+    fn run(
+        &mut self,
+        store: &mut Store,
+        stopping: &dyn Fn() -> bool,
+        timings: Option<&crate::timings::Samples>,
+    ) -> Result<Outcome, Error> {
         let mut implementation;
         let finalizer: &mut dyn Finalizer = match &self.policy {
             Policy::Implementation(policy) => {
@@ -82,6 +87,9 @@ impl Role {
             }
             _ => &mut ChildReplyFinalizer,
         };
+        // A fresh link per claim keeps a reused worker from attributing a later
+        // assignment to its previous parent. Idle polls allocate no link.
+        let link = std::cell::OnceCell::<crate::timings::ChildLink>::new();
         let outcome = self.worker.run_next_configured_gateway(
             store,
             |store, session| {
@@ -95,6 +103,9 @@ impl Role {
                 if !allowed {
                     return Err(Error::SessionPolicyUnavailable);
                 }
+                if let Some(link) = link.get() {
+                    link.bind(store, session);
+                }
                 Ok(self.provider.as_mut())
             },
             &mut self.gateway,
@@ -105,8 +116,18 @@ impl Role {
                 on_draft: None,
             },
             ContextOptions::default(),
-            |_, _| Ok(()),
+            |_, gateway| {
+                if let Some(samples) = timings.filter(|samples| samples.active()) {
+                    link.get_or_init(|| samples.observe_child(gateway));
+                } else {
+                    gateway.clear_timing_observer();
+                }
+                Ok(())
+            },
         );
+        if let Some(link) = link.get() {
+            link.finish(!matches!(outcome, Ok(Outcome::Finished)));
+        }
         if !matches!(outcome, Ok(Outcome::Idle)) {
             if let Policy::Implementation(policy) = &self.policy {
                 policy.release_finished(store);
@@ -134,8 +155,8 @@ fn run_ready<T>(
 
 impl ChildWorker {
     pub(crate) fn start(
-        worker: Worker,
-        explorer: Worker,
+        (worker, explorer): (Worker, Worker),
+        timings: Option<crate::timings::Samples>,
         mut store: Store,
         enabled: Arc<AtomicBool>,
         providers: crate::config::SubAgentProviders,
@@ -172,7 +193,9 @@ impl ChildWorker {
                         thread::park_timeout(Duration::from_millis(125));
                         continue;
                     }
-                    match run_ready(&mut roles, |role| role.run(&mut store, &stopping)) {
+                    match run_ready(&mut roles, |role| {
+                        role.run(&mut store, &stopping, timings.as_ref())
+                    }) {
                         Ok(Outcome::Idle) => thread::park_timeout(Duration::from_millis(125)),
                         Ok(_) => {}
                         Err(error) => {

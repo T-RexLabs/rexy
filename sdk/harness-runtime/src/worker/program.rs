@@ -1,6 +1,8 @@
 //! A program runs inside one model proposal. Its reads have individual action
 //! records, but only the parent's result belongs in the provider conversation.
 
+mod previous;
+
 use super::{refusal_code, turn_call, Error, Run, Screen};
 use crate::{
     gateway::{self, Dispatch, Outcome, ProgramAccess, ProgramHost, ProgramLimits, ToolProgram},
@@ -22,6 +24,7 @@ struct Reads<'a, 'run, 'tool> {
     failure: Option<Outcome>,
     details: Value,
     pending: Vec<Continuation>,
+    checked_previous: bool,
     error: Option<Error>,
 }
 
@@ -33,6 +36,7 @@ impl Run<'_, '_> {
         turn: &ModelTurn,
         arguments: &Value,
         program: &dyn ToolProgram,
+        argument_bytes: usize,
     ) -> Result<bool, Error> {
         let limits = program.limits().bounded();
         let deadline = self
@@ -51,13 +55,25 @@ impl Run<'_, '_> {
             failure: None,
             details: json!({}),
             pending: Vec::new(),
+            checked_previous: false,
             error: None,
         };
+        let start = reads.run.gateway.timings.start();
         let result = if reads.cancelled() {
             Outcome::Failed("program_cancelled")
         } else {
             program.run(arguments, &mut reads)
         };
+        let sample = start.map(|start| {
+            let mut sample = gateway::Timing::new(
+                turn.input_sequence,
+                gateway::Operation::Program,
+                start,
+                true,
+            );
+            sample.tool("program", argument_bytes, false);
+            sample
+        });
         if let Some(error) = reads.error {
             return Err(error);
         }
@@ -71,12 +87,15 @@ impl Run<'_, '_> {
                     .collect(),
             );
         }
+        let mut original_size = None;
         let outcome = match reads.failure.unwrap_or(result) {
             Outcome::Succeeded(value) => {
                 let mut output = details.clone();
                 output["result"] = value;
                 output["reads"] = json!(reads.sequences);
-                if serde_json::to_vec(&output)?.len() > gateway::MAX_PAYLOAD_BYTES {
+                let size = serde_json::to_vec(&output)?.len();
+                if size > gateway::MAX_PAYLOAD_BYTES {
+                    original_size = Some(size);
                     Outcome::Failed("program_output_limit")
                 } else {
                     Outcome::Succeeded(output)
@@ -95,15 +114,22 @@ impl Run<'_, '_> {
             if !reads.sequences.is_empty() {
                 details["reads"] = json!(reads.sequences);
             }
-            self.store.record_turn_action_outcome(
-                &self.lease,
-                parent,
-                ActionOutcome::Failed(&serde_json::to_vec(&details)?),
-                (self.clock)(),
-            )?;
+            let bytes = serde_json::to_vec(&details)?;
+            let record = ActionOutcome::Failed(&bytes);
+            self.gateway.timings.result(
+                self.lease.session(),
+                sample,
+                original_size.unwrap_or(bytes.len()),
+                record,
+            );
+            self.store
+                .record_turn_action_outcome(&self.lease, parent, record, (self.clock)())?;
             return Ok(false);
         }
-        let action = gateway::record_outcome(outcome, |record| {
+        let action = gateway::record_sized_outcome(outcome, |record, bytes| {
+            self.gateway
+                .timings
+                .result(self.lease.session(), sample, bytes, record);
             self.store
                 .record_turn_action_outcome(&self.lease, parent, record, (self.clock)())
         })?;
@@ -114,6 +140,8 @@ impl Run<'_, '_> {
 /// Only static advice crosses the program boundary. Never echo interpreter errors.
 fn recovery_hint(code: &str) -> Option<&'static str> {
     Some(match code {
+        "program_invalid_row" => "Check format, unique nonempty column names, quoting and field count. Do not report a partial total.",
+        "program_use_paged_read" => "Use rexy.each_line or rexy.rows to scan all pages.",
         "program_invalid_escape" => r"Use Lua long strings for regex escapes, e.g. [=[a\.b]=], or use a direct search.",
         "program_lua_syntax" => "Check delimiters and quotes. Split the Lua body into lines or use a direct tool.",
         "lua_script_failed" => "Check missing fields and types. workspace.search and workspace.list return .items. Use a direct call to inspect the shape.",
@@ -168,6 +196,21 @@ impl ProgramHost for Reads<'_, '_, '_> {
         Ok(value)
     }
 
+    fn previous(&mut self) -> Result<Value, &'static str> {
+        if self.checked_previous
+            || self.failure.is_some()
+            || self.error.is_some()
+            || self.cancelled()
+        {
+            return Ok(Value::Null);
+        }
+        self.checked_previous = true;
+        self.checked_result().map_err(|error| {
+            self.error = Some(error);
+            "program_stopped"
+        })
+    }
+
     fn failure_line(&mut self, line: u32) {
         self.details["line"] = json!(line);
     }
@@ -211,7 +254,8 @@ impl Reads<'_, '_, '_> {
         if matches!(
             exposure,
             gateway::Exposure::Hidden | gateway::Exposure::Discovery
-        ) || !adapter.available_for(store, session)
+        ) || !self.run.gateway.tool_allowed(store, session, &tool.name)
+            || !adapter.available_for(store, session)
             || (tool.deferred
                 && !(tool.program_deferred
                     && exposure == gateway::Exposure::Extension
@@ -313,7 +357,7 @@ impl Reads<'_, '_, '_> {
             );
             match result {
                 Ok(Dispatch::Recorded(action)) => vec![Ok(action)],
-                Ok(Dispatch::Program(_)) => return Err(Error::Protocol),
+                Ok(Dispatch::Program(..)) => return Err(Error::Protocol),
                 Err(error) => vec![Err(error)],
             }
         };

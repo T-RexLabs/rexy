@@ -698,6 +698,11 @@ fn imported_child_can_resume_a_sibling_wait_only_for_the_original_request() -> T
         ..request(session, "owner", session)
     };
     let first = store.submit_turn_child(&parent, turn, &brief("first"), 4)?;
+    assert_eq!(
+        store.delegating_message("first")?,
+        Some(("parent".into(), source))
+    );
+    assert_eq!(store.delegating_message("parent")?, None);
     let second = store.submit_turn_child(&parent, turn, &brief("second"), 4)?;
     store.record_model_response(&parent, turn, b"{}", false, 5)?;
     store.finish_model_turn(&parent, turn, true, 5)?;

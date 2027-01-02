@@ -90,6 +90,13 @@ impl TurnTool for Adapter {
     }
 
     fn description(&self) -> &'static str {
+        if std::env::var_os("REXY_DESKTOP").is_some_and(|value| value == "1") {
+            return match self.kind {
+                Kind::List => "List up to 500 children. Use pattern for recursive matches. Narrow if truncated.",
+                Kind::Read => "Read numbered UTF-8 lines (1 MiB file, 24 KiB/page). Prefer whole files. Continue with next.first, next.offset (byte within line) and revision, including for clipped lines. items returns line objects.",
+                Kind::Search => "Search UTF-8 lines recursively. Set query or queries. Rust regex supports (?i). Returns items (path,line,text), up to 100 matches/24 KiB. Skips generated and ignored paths by default. Pass next as after with unchanged options. Pages are live. Narrow truncated results without next. Incomplete results cannot establish absence.",
+            };
+        }
         match self.kind {
             Kind::List => "List files and subdirectories, up to 500 items per call. Set pattern to find paths recursively, for example **/*.rs. If truncated, list narrower directories or use a more specific pattern.",
             Kind::Read => {
@@ -240,7 +247,7 @@ impl Kind {
                     "first":{"type":"integer","minimum":1,"default":1},
                     "count":{"type":"integer","minimum":1,"maximum":workspace::MAX_READ_LINES,"default":workspace::MAX_READ_LINES},
                     "offset":{"type":"integer","minimum":0,"default":0},
-                    "format":{"type":"string","enum":["items","text"],"default":"text"},
+                    "format":{"type":"string","enum":["items","text","revision"],"default":"text"},
                     "revision":{"type":"string","description":"Revision returned by the previous page."}
                 },
                 "required":["path"],"additionalProperties":false,
@@ -495,6 +502,7 @@ struct Read {
 #[serde(rename_all = "snake_case")]
 enum ReadFormat {
     Items,
+    Revision,
     #[default]
     Text,
 }
@@ -545,6 +553,7 @@ fn fit_read(mut page: ReadPage, path: &str, format: ReadFormat) -> Result<Value,
     let framing = match format {
         ReadFormat::Items => path.len() + 30,
         ReadFormat::Text => 5,
+        ReadFormat::Revision => return read_value(&page, path, format),
     };
     let mut lower_bound = page
         .items
@@ -582,6 +591,8 @@ fn read_value(page: &ReadPage, path: &str, format: ReadFormat) -> Result<Value, 
     match format {
         ReadFormat::Items => serde_json::to_value(page).map_err(|_| workspace::Error::Unavailable),
         ReadFormat::Text => Ok(text_read(page, path)),
+        // A freshness check is not evidence that the file contents were reviewed.
+        ReadFormat::Revision => Ok(json!({"checked_revision": page.revision})),
     }
 }
 

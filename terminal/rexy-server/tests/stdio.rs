@@ -20,6 +20,26 @@ mod support;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+#[test]
+fn desktop_reports_occupied_history_without_displacing_the_owner() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut owner = Server::start(root.path(), 0)?;
+    for chat in ["0", "1"] {
+        let duplicate = Server::start_configured(root.path(), "project", 0, &[], |command| {
+            command.env("REXY_DESKTOP", "1").env("REXY_CHAT_ONLY", chat);
+        });
+        let error = duplicate.err().ok_or("duplicate took the lock")?;
+        let subject = if chat == "1" {
+            "standalone chats"
+        } else {
+            "project"
+        };
+        assert!(error.to_string().contains(subject), "{error}");
+    }
+    owner.open("still-in-use")?;
+    Ok(())
+}
+
 struct Server {
     child: Child,
     input: ChildStdin,
@@ -824,6 +844,28 @@ fn history_reports_current_work_and_replays_memory_activity() -> Result<()> {
         ActivityItem::MemoryContext { count: 1 }
     ));
     assert!(!serde_json::to_string(&memory)?.contains("Aurora"));
+    Ok(())
+}
+
+#[test]
+fn standalone_chat_refuses_workspace_reads_even_with_a_real_file() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start_configured(root.path(), "chat", 0, &[], |command| {
+        command.env("REXY_CHAT_ONLY", "1");
+    })?;
+    server.open("main")?;
+    std::fs::write(root.path().join("chat/sample.txt"), "private fixture")?;
+    server.send("main", "read", ":read sample.txt")?;
+    server.until("main", 0, |_, events| ended(events))?;
+    let page = server.history("main", 0)?;
+    assert!(!page
+        .events
+        .iter()
+        .any(|event| matches!(event.item, EventItem::Tool { .. })));
+    assert!(page.events.iter().any(|event| matches!(
+        &event.item,
+        EventItem::Assistant { text } if text == "Workspace tools are unavailable."
+    )));
     Ok(())
 }
 
@@ -5170,6 +5212,44 @@ echo "$EXAMPLE_TOKEN" >&2
 }
 
 #[test]
+fn project_edit_history_pages_past_poll_limit_and_isolates_sessions() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start(root.path(), 0)?;
+    server.open("edits")?;
+    for index in 0..33 {
+        let input = format!(
+            ":edit {}",
+            json!({"path":format!("page{index}.txt"),"content":"Example"})
+        );
+        let edit = propose_edit(&mut server, &format!("edit-{index}"), &input)?;
+        apply_edit(&mut server, &edit, false)?;
+    }
+    assert_eq!(server.history("edits", 0)?.edits.len(), 32);
+    let first = server.call(&Call::EditHistory {
+        session: "edits".into(),
+        before: None,
+    })?;
+    assert_eq!(first["entries"].as_array().map(Vec::len), Some(32));
+    let before = first["before"].as_i64().ok_or("missing history cursor")?;
+    let second = server.call(&Call::EditHistory {
+        session: "edits".into(),
+        before: Some(before),
+    })?;
+    assert_eq!(second["entries"].as_array().map(Vec::len), Some(1));
+    assert_eq!(second["entries"][0]["edit"]["path"], "page0.txt");
+    assert_eq!(second["entries"][0]["edit"]["state"], "rejected");
+    assert!(second["entries"][0]["source"].is_number());
+    assert!(second["before"].is_null());
+    server.open("other")?;
+    let other = server.call(&Call::EditHistory {
+        session: "other".into(),
+        before: None,
+    })?;
+    assert_eq!(other["entries"], json!([]));
+    Ok(())
+}
+
+#[test]
 fn edit_review_survives_restart_and_never_replaces_a_changed_file() -> Result<()> {
     use rexy_protocol::EditState;
     let root = tempfile::tempdir()?;
@@ -6256,5 +6336,714 @@ fn a_finding_arriving_during_a_model_call_reaches_the_next_tool_followup() -> Re
         .records
         .iter()
         .any(|record| record.kind == "related_finding"));
+    Ok(())
+}
+
+#[test]
+fn desktop_file_access_cannot_upgrade_a_standalone_or_paused_turn() -> Result<()> {
+    use rexy_protocol::WorkspaceMode;
+    let switch = |mode| Call::SessionMode {
+        session: "test".into(),
+        mode,
+    };
+    for standalone in [true, false] {
+        let root = tempfile::tempdir()?;
+        let mut server = Server::start_configured(root.path(), "project", 500, &[], |command| {
+            command.env("REXY_DESKTOP", "1");
+            if standalone {
+                command.env("REXY_CHAT_ONLY", "1");
+            }
+        })?;
+        server.open("test")?;
+        server.call(&switch(WorkspaceMode::Plan))?;
+        if !standalone {
+            server.send("test", "first", "First")?;
+            server.until("test", 0, |_, events| {
+                events
+                    .iter()
+                    .any(|event| matches!(event.item, EventItem::Started))
+            })?;
+            assert!(server.call(&switch(WorkspaceMode::EditFiles)).is_err());
+            server.call(&Call::Interrupt {
+                session: "test".into(),
+            })?;
+            server.until("test", 0, |page, events| page.paused && ended(events))?;
+            server.send("test", "queued", "Second")?;
+        }
+        for mode in [
+            WorkspaceMode::EditFiles,
+            WorkspaceMode::Review,
+            WorkspaceMode::Work,
+        ] {
+            assert!(server.call(&switch(mode)).is_err());
+        }
+        assert_eq!(server.history("test", 0)?.mode, Some(WorkspaceMode::Plan));
+    }
+    Ok(())
+}
+
+#[test]
+fn desktop_file_access_limits_writes_and_keeps_old_proposals_pending() -> Result<()> {
+    use rexy_protocol::{EditState, WorkspaceMode};
+    use sha2::{Digest, Sha256};
+    let root = tempfile::tempdir()?;
+    let start = || {
+        Server::start_configured(root.path(), "project", 0, &[], |command| {
+            command.env("REXY_DESKTOP", "1");
+        })
+    };
+    let mut server = start()?;
+    let project = root.path().join("project");
+    let file = project.join("title.txt");
+    let switch = |mode| Call::SessionMode {
+        session: "desktop".into(),
+        mode,
+    };
+    server.open("desktop")?;
+    server.call(&switch(WorkspaceMode::Plan))?;
+    server.call(&switch(WorkspaceMode::Review))?;
+    server.send(
+        "desktop",
+        "preview",
+        r#":edit {"path":"old.txt","content":"pending","preview":false}"#,
+    )?;
+    let mut cursor = server.until("desktop", 0, |_, events| ended(events))?.0;
+    let pending = server.history("desktop", cursor)?.edits[0].clone();
+    server.call(&switch(WorkspaceMode::EditFiles))?;
+    assert!(server.call(&switch(WorkspaceMode::Work)).is_err());
+    let revision = format!("{:x}", Sha256::digest("One"));
+    for (index, request) in [
+        r#":exec {"argv":["touch","bypass"]}"#,
+        r#":edit {"path":".rexy/private","content":"new","preview":false}"#,
+        r#":edit {"path":"title.txt","content":"One","preview":false}"#,
+        r#":edit {"path":"title.txt","content":"bad","preview":false}"#,
+        &format!(":replace {}", json!({"path":"title.txt","revision":revision,"expected_text":"One","replacement":"Two","preview":false})),
+    ].iter().enumerate() {
+        server.send("desktop", &format!("message-{index}"), request)?;
+        cursor = server.until("desktop", cursor, |_, events| ended(events))?.0;
+    }
+    assert_eq!(fs::read_to_string(&file)?, "Two");
+    assert!(!project.join(".rexy/private").exists());
+    assert!(!project.join("bypass").exists());
+    assert!(!project.join("old.txt").exists());
+    drop(server);
+    let mut server = start()?;
+    server.open("desktop")?;
+    let history = server.history("desktop", cursor)?;
+    assert_eq!(history.mode, Some(WorkspaceMode::EditFiles));
+    assert!(history.commands.is_empty());
+    assert_eq!(history.edits.len(), 3);
+    assert!(history
+        .edits
+        .iter()
+        .any(|e| e.id == pending.id && e.state == EditState::Pending));
+    let deletion = json!({"path":"title.txt","revision":format!("{:x}",Sha256::digest("Two")),"content":null,"preview":false});
+    server.send("desktop", "delete", &format!(":edit {deletion}"))?;
+    cursor = server
+        .until("desktop", cursor, |_, events| ended(events))?
+        .0;
+    assert_eq!(fs::read_to_string(&file)?, "Two");
+    assert_eq!(
+        server
+            .history("desktop", cursor)?
+            .edits
+            .iter()
+            .filter(|e| e.state == EditState::Pending)
+            .count(),
+        2
+    );
+    server.call(&switch(WorkspaceMode::Plan))?;
+    assert!(server
+        .call(&Call::EditDecide {
+            session: "desktop".into(),
+            id: pending.id,
+            digest: pending.digest,
+            approve: true
+        })
+        .is_err());
+    server.send(
+        "desktop",
+        "read",
+        r#":edit {"path":"blocked.txt","content":"no","preview":false}"#,
+    )?;
+    server.until("desktop", cursor, |_, events| ended(events))?;
+    assert!(!project.join("blocked.txt").exists());
+    server.call(&switch(WorkspaceMode::Review))?;
+    Ok(())
+}
+
+#[test]
+fn review_stages_even_direct_writes_and_binds_decisions_across_restart() -> Result<()> {
+    use rexy_protocol::{EditState, WorkspaceMode};
+    use sha2::{Digest, Sha256};
+
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start(root.path(), 0)?;
+    let project = root.path().join("project");
+    let file = project.join("page.css");
+    let original = "h1 { margin: 0; }\n";
+    fs::write(&file, original)?;
+    let switch = |mode| Call::SessionMode {
+        session: "review".into(),
+        mode,
+    };
+    server.open("review")?;
+    assert!(server.call(&switch(WorkspaceMode::Review)).is_err());
+    server.call(&switch(WorkspaceMode::Plan))?;
+    server.call(&switch(WorkspaceMode::Review))?;
+    let mut cursor = 0;
+    for (index, request) in [
+        r#":exec {"argv":["touch","bypass"]}"#,
+        r#":edit {"path":".rexy/private","content":"new","preview":true}"#,
+        r#":edit {"path":"page.css","content":"changed","preview":true}"#,
+        r#":edit {"path":"new.css","content":"created","preview":false}"#,
+    ]
+    .iter()
+    .enumerate()
+    {
+        server.send("review", &format!("review-{index}"), request)?;
+        cursor = server.until("review", cursor, |_, events| ended(events))?.0;
+    }
+    let history = server.history("review", cursor)?;
+    assert_eq!(history.edits.len(), 1);
+    let creation = &history.edits[0];
+    assert_eq!(creation.state, EditState::Pending);
+    assert!(history.commands.is_empty());
+    assert!(!project.join("bypass").exists());
+    assert!(!project.join("new.css").exists());
+    assert_eq!(fs::read_to_string(&file)?, original);
+    let decision = |digest: &str, approve| Call::EditDecide {
+        session: "review".into(),
+        id: creation.id,
+        digest: digest.into(),
+        approve,
+    };
+    assert!(server.call(&decision("wrong", true)).is_err());
+    assert!(!project.join("new.css").exists());
+    server.call(&decision(&creation.digest, false))?;
+    assert!(server.call(&decision(&creation.digest, true)).is_err());
+    assert!(!project.join("new.css").exists());
+
+    let replace = format!(
+        ":replace {}",
+        json!({
+            "path": "page.css", "revision":format!("{:x}", Sha256::digest(original.as_bytes())),
+            "expected_text":"margin: 0", "replacement":"margin: 8px", "preview":false
+        })
+    );
+    server.send("review", "replace", &replace)?;
+    cursor = server.until("review", cursor, |_, events| ended(events))?.0;
+    drop(server);
+    let mut server = Server::start(root.path(), 0)?;
+    server.open("review")?;
+    let history = server.history("review", cursor)?;
+    assert_eq!(history.mode, Some(WorkspaceMode::Review));
+    assert!(server.call(&switch(WorkspaceMode::Work)).is_err());
+    assert!(server.call(&switch(WorkspaceMode::Plan)).is_err());
+    assert_eq!(fs::read_to_string(&file)?, original);
+    let edit = &history.edits[0];
+    assert_eq!(edit.state, EditState::Pending);
+    let diff = server.call(&Call::EditDiff {
+        session: "review".into(),
+        id: edit.id,
+    })?;
+    assert!(diff
+        .as_str()
+        .is_some_and(|text| text.contains("+h1 { margin: 8px; }")));
+    let accept = Call::EditDecide {
+        session: "review".into(),
+        id: edit.id,
+        digest: edit.digest.clone(),
+        approve: true,
+    };
+    server.call(&accept)?;
+    server.call(&accept)?;
+    assert_eq!(fs::read_to_string(&file)?, "h1 { margin: 8px; }\n");
+    assert_eq!(
+        server.history("review", cursor)?.edits[0].state,
+        EditState::Applied
+    );
+    Ok(())
+}
+
+#[test]
+fn review_base_check_is_read_only_and_bound_to_the_pending_diff() -> Result<()> {
+    use rexy_protocol::{EditState, WorkspaceMode};
+
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start(root.path(), 0)?;
+    let file = root.path().join("project/page.css");
+    let original = "h1 { margin: 0; }\n";
+    fs::write(&file, original)?;
+    server.open("review")?;
+    for mode in [WorkspaceMode::Plan, WorkspaceMode::Review] {
+        server.call(&Call::SessionMode {
+            session: "review".into(),
+            mode,
+        })?;
+    }
+    server.send(
+        "review",
+        "move",
+        r#":review-css {"path":"page.css","selector":"h1","x":0,"y":-20}
+
+Move up"#,
+    )?;
+    let cursor = server.until("review", 0, |_, events| ended(events))?.0;
+    let history = server.history("review", cursor)?;
+    let edit = history.edits.first().ok_or("Missing proposal")?;
+    let check = |digest: &str| Call::EditCheckBase {
+        session: "review".into(),
+        id: edit.id,
+        digest: digest.into(),
+    };
+    assert!(server.call(&check("wrong")).is_err());
+    let inspect = check(&edit.digest);
+    assert_eq!(server.call(&inspect)?, "current");
+    fs::write(&file, "h1 { margin: 4px; }\n")?;
+    assert_eq!(server.call(&inspect)?, "filesChanged");
+    assert_eq!(
+        server.history("review", cursor)?.edits[0].state,
+        EditState::Pending
+    );
+    assert_eq!(fs::read_to_string(&file)?, "h1 { margin: 4px; }\n");
+    fs::write(&file, original)?;
+    assert_eq!(server.call(&inspect)?, "current");
+    server.call(&Call::EditDecide {
+        session: "review".into(),
+        id: edit.id,
+        digest: edit.digest.clone(),
+        approve: false,
+    })?;
+    assert!(server.call(&inspect).is_err());
+    Ok(())
+}
+
+fn desktop_pending(worktree: &Path, sessions: &Path) -> Result<Value> {
+    let output = Command::new(env!("CARGO_BIN_EXE_rexy-server"))
+        .args(["desktop-pending", "--worktree"])
+        .arg(worktree)
+        .arg("--sessions")
+        .arg(sessions)
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+#[test]
+fn review_rejects_an_identical_file_on_another_branch_after_restart() -> Result<()> {
+    use rexy_protocol::{EditState, WorkspaceMode};
+
+    let root = tempfile::tempdir()?;
+    let project = root.path().join("project");
+    fs::create_dir(&project)?;
+    let git = |args: &[&str]| -> Result<()> {
+        let status = Command::new("git")
+            .current_dir(&project)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(args)
+            .status()?;
+        assert!(status.success());
+        Ok(())
+    };
+    git(&["init", "-q", "-b", "main"])?;
+    fs::write(project.join("page.css"), "button {}\n")?;
+    git(&["add", "page.css"])?;
+    git(&["commit", "-qm", "fixture"])?;
+    git(&["branch", "alternate"])?;
+
+    let mut server = Server::start(root.path(), 0)?;
+    server.open("review")?;
+    for mode in [WorkspaceMode::Plan, WorkspaceMode::Review] {
+        server.call(&Call::SessionMode {
+            session: "review".into(),
+            mode,
+        })?;
+    }
+    server.send(
+        "review",
+        "move",
+        r#":review-css {"path":"page.css","selector":"button","x":0,"y":-28}
+
+Move up"#,
+    )?;
+    let cursor = server.until("review", 0, |_, events| ended(events))?.0;
+    let history = server.history("review", cursor)?;
+    let edit = history.edits.first().ok_or("Missing proposal")?;
+    assert_eq!(edit.state, EditState::Pending);
+    server.open("another-chat")?;
+    let state = root.path().join("state");
+    let mut routes = json!([{
+        "project": project.canonicalize()?, "connection": null, "offline": true, "session": "review"
+    }]);
+    assert_eq!(desktop_pending(&project, &state)?, routes);
+    let sibling = root.path().join("other-project");
+    fs::create_dir(&sibling)?;
+    assert_eq!(desktop_pending(&sibling, &state)?, json!([]));
+    drop(server);
+    assert_eq!(desktop_pending(&project, &state)?, routes);
+    // A named provider stores its history one directory below Sessions.
+    routes[0]["connection"] = json!("state");
+    assert_eq!(desktop_pending(&project, root.path())?, routes);
+
+    git(&["switch", "-q", "alternate"])?;
+    let mut server = Server::start(root.path(), 0)?;
+    server.open("review")?;
+    let inspect = Call::EditCheckBase {
+        session: "review".into(),
+        id: edit.id,
+        digest: edit.digest.clone(),
+    };
+    assert_eq!(server.call(&inspect)?, "checkoutChanged");
+    assert_eq!(
+        server.history("review", cursor)?.edits[0].state,
+        EditState::Pending
+    );
+    let approval = Call::EditDecide {
+        session: "review".into(),
+        id: edit.id,
+        digest: edit.digest.clone(),
+        approve: true,
+    };
+    server.call(&approval)?;
+    server.call(&approval)?;
+    assert_eq!(fs::read_to_string(project.join("page.css"))?, "button {}\n");
+    let history = server.history("review", cursor)?;
+    assert_eq!(history.edits[0].state, EditState::Stale);
+    assert_eq!(desktop_pending(&project, &state)?, json!([]));
+    assert!(history.edits[0]
+        .detail
+        .as_deref()
+        .is_some_and(|text| text.contains("Git")));
+    Ok(())
+}
+
+#[test]
+fn desktop_undo_and_combined_changes_preserve_other_work() -> Result<()> {
+    use rexy_protocol::{UndoTarget, WorkspaceMode};
+    use sha2::{Digest, Sha256};
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start_configured(root.path(), "project", 0, &[], |command| {
+        command.env("REXY_DESKTOP", "1");
+    })?;
+    let file = root.path().join("project/test.txt");
+    let original = "one\nkeep\nthree\n";
+    fs::write(&file, original)?;
+    let switch = |mode| Call::SessionMode {
+        session: "test".into(),
+        mode,
+    };
+    let changes = Call::EditChanges {
+        session: "test".into(),
+    };
+    let undo = |target, nonce: u64| Call::EditUndo {
+        session: "test".into(),
+        target,
+        request: format!("{nonce:032x}"),
+    };
+    server.open("test")?;
+    server.call(&switch(WorkspaceMode::Plan))?;
+    server.call(&switch(WorkspaceMode::EditFiles))?;
+    let mut cursor = 0;
+    for (n, content) in ["ONE\nkeep\nthree\n", "ONE\nkeep\nTHREE", "ONE\nkeep\nLAST"]
+        .iter()
+        .enumerate()
+    {
+        let revision = format!("{:x}", Sha256::digest(fs::read(&file)?));
+        let input =
+            json!({"path":"test.txt","content":content,"revision":revision,"preview":false});
+        server.send("test", &format!("edit-{n}"), &format!(":edit {input}"))?;
+        cursor = server.until("test", cursor, |_, events| ended(events))?.0;
+    }
+    let history = server.history("test", cursor)?;
+    let last = &history.edits[0];
+    let reverse = undo(
+        UndoTarget::Edit {
+            id: last.id,
+            digest: last.digest.clone(),
+        },
+        1,
+    );
+    server.call(&switch(WorkspaceMode::Plan))?;
+    assert!(server.call(&reverse).is_err());
+    server.call(&switch(WorkspaceMode::EditFiles))?;
+    let receipt = server.call(&reverse)?;
+    assert_eq!(server.call(&reverse)?, receipt);
+    assert_eq!(
+        server.history("test", cursor)?.edits[0].undo_of,
+        Some(last.id)
+    );
+    assert_eq!(fs::read_to_string(&file)?, "ONE\nkeep\nTHREE");
+    let net = server.call(&changes)?;
+    assert_eq!(net[0]["blocks"].as_array().map(Vec::len), Some(2), "{net}");
+    let target = |row: &Value, section| UndoTarget::File {
+        path: "test.txt".into(),
+        digest: row["digest"].as_str().unwrap_or_default().into(),
+        section,
+    };
+    let revert = undo(target(&net[0], Some(0)), 2);
+    fs::write(&file, "changed elsewhere")?;
+    assert!(server.call(&revert).is_err());
+    assert_eq!(fs::read_to_string(&file)?, "changed elsewhere");
+    assert!(server.call(&changes)?[0]["blocked"].is_string());
+    fs::write(&file, "ONE\nkeep\nTHREE")?;
+    server.call(&revert)?;
+    assert_eq!(fs::read_to_string(&file)?, "one\nkeep\nTHREE");
+    assert!(server.call(&undo(target(&net[0], Some(1)), 3)).is_err());
+    let latest = server.call(&changes)?;
+    server.call(&switch(WorkspaceMode::Review))?;
+    let pending = server.call(&undo(target(&latest[0], None), 4))?;
+    assert_eq!(fs::read_to_string(&file)?, "one\nkeep\nTHREE");
+    let summary = server.history("test", cursor)?.edits[0].clone();
+    assert_eq!(pending["id"], summary.id);
+    server.call(&Call::EditDecide {
+        session: "test".into(),
+        id: summary.id,
+        digest: summary.digest,
+        approve: true,
+    })?;
+    assert_eq!(fs::read_to_string(&file)?, original);
+    assert_eq!(server.call(&changes)?, json!([]));
+    Ok(())
+}
+
+#[test]
+fn desktop_reverting_a_new_file_still_requires_review() -> Result<()> {
+    use rexy_protocol::{EditState, UndoTarget, WorkspaceMode};
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start_configured(root.path(), "project", 0, &[], |command| {
+        command.env("REXY_DESKTOP", "1");
+    })?;
+    server.open("test")?;
+    for mode in [WorkspaceMode::Plan, WorkspaceMode::EditFiles] {
+        server.call(&Call::SessionMode {
+            session: "test".into(),
+            mode,
+        })?;
+    }
+    server.send(
+        "test",
+        "create",
+        r#":edit {"path":"new.txt","content":"new","preview":false}"#,
+    )?;
+    let cursor = server.until("test", 0, |_, events| ended(events))?.0;
+    let original = server.history("test", cursor)?.edits[0].clone();
+    assert_eq!(original.state, EditState::Applied);
+    server.call(&Call::EditUndo {
+        session: "test".into(),
+        target: UndoTarget::Edit {
+            id: original.id,
+            digest: original.digest,
+        },
+        request: "0123456789abcdef0123456789abcdef".into(),
+    })?;
+    let pending = server.history("test", cursor)?.edits[0].clone();
+    assert_eq!(pending.state, EditState::Pending);
+    assert_eq!(pending.undo_of, Some(original.id));
+    assert_eq!(
+        fs::read_to_string(root.path().join("project/new.txt"))?,
+        "new"
+    );
+    Ok(())
+}
+
+#[test]
+fn desktop_delete_removes_decisions_without_reverting_files() -> Result<()> {
+    use rexy_protocol::WorkspaceMode;
+
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let mut server = Server::start_configured(root, "project", 0, &[], |command| {
+        command.env("REXY_DESKTOP", "1");
+    })?;
+    let project = root.join("project").canonicalize()?;
+    server.open("kept")?;
+    server.open("discard")?;
+    server.call(&Call::SessionMode {
+        session: "discard".into(),
+        mode: WorkspaceMode::Plan,
+    })?;
+    let mut cursor = 0;
+    for (mode, file) in [
+        (WorkspaceMode::EditFiles, "saved"),
+        (WorkspaceMode::Review, "pending"),
+    ] {
+        server.call(&Call::SessionMode {
+            session: "discard".into(),
+            mode,
+        })?;
+        let edit = json!({"path":file,"content":"retained on disk","preview":false});
+        server.send("discard", file, &format!(":edit {edit}"))?;
+        cursor = server
+            .until("discard", cursor, |_, events| ended(events))?
+            .0;
+    }
+    assert_eq!(server.history("discard", cursor)?.edits.len(), 2);
+    let delete = |sessions: &[&str]| -> Result<bool> {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_rexy-server"))
+            .args(["desktop-delete", "--offline", "--state"])
+            .arg(root.join("state"))
+            .stdin(Stdio::piped())
+            .spawn()?;
+        let visits: Vec<_> = sessions
+            .iter()
+            .map(|session| json!({"project":project,"session":session}))
+            .collect();
+        serde_json::to_writer(child.stdin.take().ok_or("stdin")?, &visits)?;
+        Ok(child.wait()?.success())
+    };
+    // Offline projects lack the per-session guidance pins used by live providers.
+    let database = fs::read_dir(root.join("state"))?
+        .filter_map(std::result::Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "sqlite3"))
+        .ok_or("missing session database")?;
+    let pins = database.with_extension("improvements.sqlite3");
+    let index = rusqlite::Connection::open(&pins)?;
+    index.execute_batch(
+        "CREATE TABLE session_revisions(session TEXT PRIMARY KEY, digest TEXT NOT NULL);
+         INSERT INTO session_revisions VALUES ('discard','shared'), ('kept','shared');",
+    )?;
+    let pinned = |id: &str| {
+        index.query_row(
+            "SELECT EXISTS(SELECT 1 FROM session_revisions WHERE session=?1)",
+            [id],
+            |row| row.get::<_, bool>(0),
+        )
+    };
+    assert!(!delete(&["discard", "missing"])?);
+    assert!(pinned("discard")?);
+    assert_eq!(server.history("discard", cursor)?.edits.len(), 2);
+    assert!(delete(&["discard"])?);
+    assert!(!pinned("discard")?);
+    assert!(pinned("kept")?);
+    drop(index);
+    fs::remove_file(pins)?;
+    assert!(server.history("discard", 0).is_err());
+    server.history("kept", 0)?;
+    assert_eq!(
+        fs::read_to_string(project.join("saved"))?,
+        "retained on disk"
+    );
+    assert!(!project.join("pending").exists());
+    drop(server);
+    let mut restarted = Server::start(root, 0)?;
+    assert!(restarted.history("discard", 0).is_err());
+    restarted.open("discard")?;
+    let empty = restarted.history("discard", 0)?;
+    assert!(empty.events.is_empty());
+    assert!(empty.edits.is_empty());
+    Ok(())
+}
+
+fn fact_call(action: Value) -> Result<Call> {
+    Ok(Call::DesktopFacts {
+        session: "main".into(),
+        action: Box::new(serde_json::from_value(action)?),
+    })
+}
+
+#[test]
+fn desktop_facts_preserve_request_history_and_reject_stale_changes() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut server = Server::start_configured(root.path(), "chat", 0, &[], |cmd| {
+        cmd.env("REXY_DESKTOP", "1").env("REXY_CHAT_ONLY", "1");
+    })?;
+    let list = fact_call(json!({"kind":"list","query":"","offset":0}))?;
+    assert!(server.call(&list).is_err());
+    server.open("main")?;
+    let add = fact_call(json!({"kind":"add","key":"orchard","text":"Orchard is Maple"}))?;
+    server.call(&add)?;
+    assert!(server.call(&add).is_err());
+    let before = server.call(&list)?["items"][0].clone();
+    let preview = fact_call(json!({"kind":"preview","text":"Orchard?"}))?;
+    assert_eq!(server.call(&preview)?["items"], json!([before]));
+    let change = fact_call(json!({"kind":"edit","previous":before,"text":"Orchard is Cedar"}))?;
+    server.call(&change)?;
+    assert!(server.call(&change).is_err());
+    assert!(server
+        .call(&fact_call(json!({"kind":"forget","previous":before}))?)
+        .is_err());
+    let revised = server.call(&preview)?["items"][0].clone();
+    assert_eq!(revised["revision"], 2);
+    assert_eq!(revised["text"], "Orchard is Cedar");
+    let snapshot = fact_call(json!({"kind":"last"}))?;
+    assert!(server.call(&snapshot)?["request"].is_null());
+    server.send("main", "question", "Orchard?")?;
+    server.until("main", 0, |_, events| ended(events))?;
+    assert_eq!(server.call(&snapshot)?["items"], json!([revised]));
+
+    let mut other = Server::start_configured(root.path(), "project", 0, &[], |cmd| {
+        cmd.env("REXY_DESKTOP", "1");
+    })?;
+    other.open("main")?;
+    assert_eq!(other.call(&list)?["items"], json!([]));
+    server.call(&Call::MemoryShare {
+        key: "orchard".into(),
+        workspace: root.path().join("project").to_string_lossy().into_owned(),
+        enabled: true,
+    })?;
+    assert_eq!(other.call(&list)?["items"], json!([revised]));
+    let forget = fact_call(json!({"kind":"forget","previous":revised}))?;
+    assert!(other.call(&forget).is_err());
+    server.call(&forget)?;
+    assert_eq!(other.call(&list)?["items"], json!([]));
+    assert_eq!(server.call(&preview)?["items"], json!([]));
+    assert_eq!(server.call(&snapshot)?["items"], json!([revised]));
+    server.call(&add)?;
+    assert!(server.call(&forget).is_err());
+    Ok(())
+}
+
+#[test]
+fn desktop_facts_respect_policy_and_paging() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let config = root.path().join("settings.lua");
+    fs::write(&config, "return {memory = {retrieve = 0, capture = true}}")?;
+    let mut server = Server::start_configured(
+        root.path(),
+        "project",
+        0,
+        &["--config", config.to_str().ok_or("path")?],
+        |cmd| {
+            cmd.env("REXY_DESKTOP", "1");
+        },
+    )?;
+    server.open("main")?;
+    for index in 0..33 {
+        server.call(&fact_call(
+            json!({"kind":"add","key":format!("fact-{index}"),"text":format!("Orchard {index}")}),
+        )?)?;
+    }
+    let list = fact_call(json!({"kind":"list","query":"","offset":0}))?;
+    let first = server.call(&list)?;
+    assert_eq!(first["more"], true);
+    assert_eq!(first["capture"], true);
+    let next = server.call(&fact_call(json!({"kind":"list","query":"","offset":32}))?)?;
+    assert_eq!(next["items"].as_array().ok_or("items")?.len(), 1);
+    let preview = server.call(&fact_call(
+        json!({"kind":"preview","text":"Remember: Orchard"}),
+    )?)?;
+    assert_eq!(preview["items"], json!([]));
+    assert_eq!(server.call(&list)?, first);
+    drop(server);
+    let mut terminal = Server::start(root.path(), 0)?;
+    terminal.open("main")?;
+    assert!(terminal.call(&list).is_err());
     Ok(())
 }

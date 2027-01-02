@@ -974,3 +974,58 @@ fn focus_can_change_without_repeating_the_objective_or_task_status() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn desktop_capabilities_follow_the_chat_and_project_permissions() {
+    let mut chat = request(vec![state(
+        &json!({"host":{"workspace_mode":"plan","desktop":"no_project"}}),
+    )]);
+    chat.turn_tools.clear();
+    assert!(Catalog::of(&chat).definitions().is_empty());
+    let instructions = prompt::system(prompt::BASE, &chat);
+    assert!(instructions.contains("Avoid emoji") && instructions.contains("Comparison:"));
+    assert!(instructions.contains("No project") && instructions.contains("+ → Files"));
+    assert!(!instructions.contains("request_user_input") && !instructions.contains("update_plan"));
+    assert!(!instructions.contains("Work mode") && !instructions.contains("Plan mode:"));
+
+    for (mode, expected) in [
+        ("plan", "Read only"),
+        ("review", "Ask before editing"),
+        ("edit_files", "Edit files"),
+    ] {
+        let project = request(vec![state(
+            &json!({"host":{"workspace_mode":mode,"desktop":"project"}}),
+        )]);
+        let text = prompt::system(prompt::BASE, &project);
+        assert!(text.contains(expected));
+        assert!(text.contains("unchanged_reads"));
+        assert!(!text.contains("Code Mode"));
+        assert!(!text.contains("skill.load") && !text.contains("tool_search"));
+        assert!(text.contains("Avoid emoji") && text.contains("flowchart TD"));
+        assert!(!text.contains("Plan mode:") && !text.contains("Work mode"));
+        assert!(!text.contains("No project"));
+        assert!(tool_names(&Catalog::of(&project)).contains(&"workspace_read"));
+    }
+}
+
+#[test]
+fn desktop_tool_descriptions_keep_the_same_routes_and_argument_contracts() {
+    let mut project = request(vec![state(
+        &json!({"host":{"workspace_mode":"plan","desktop":"project"}}),
+    )]);
+    project.turn_tools.push(turn_tool("tools.execute"));
+    assert!(prompt::system(prompt::BASE, &project).contains("## Code Mode"));
+    let mut terminal = project.clone();
+    terminal.messages = vec![state(&json!({"host":{"workspace_mode":"plan"}}))];
+    let full = Catalog::of(&terminal);
+    let concise = Catalog::of(&project);
+    assert_eq!(tool_names(&full), tool_names(&concise));
+    for (before, after) in full.definitions().iter().zip(concise.definitions()) {
+        assert_eq!(before.parameters, after.parameters);
+        if after.name == "update_plan" {
+            assert!(after.description.len() < before.description.len() / 2);
+        }
+    }
+    let text = prompt::system(prompt::BASE, &project);
+    assert!(text.contains("explicit safe Lua") && text.contains("rexy.rows"));
+}

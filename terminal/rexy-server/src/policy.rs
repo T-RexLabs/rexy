@@ -78,6 +78,22 @@ impl fmt::Display for Problem {
     }
 }
 
+// A provider response can arrive after the operator has corrected the task.
+// Check both sides of inbox import before dispatch, including parallel reads.
+// A deferred follow-up is excluded until the current request has settled.
+fn check_direction(context: &TurnContext<'_>) -> Option<&'static str> {
+    let store = context.store();
+    let latest = store.latest_user_message(context.session);
+    let pending = store.user_message_pending(context.session);
+    let (Ok(latest), Ok(pending)) = (latest, pending) else {
+        return Some("direction_check_unavailable");
+    };
+    if pending || latest.is_some_and(|(sequence, _)| sequence > context.input_sequence) {
+        return Some("superseded_by_new_instruction");
+    }
+    None
+}
+
 impl Hooks {
     /// Adds the hooks defined by one configuration file.
     pub(crate) fn add(&mut self, path: &Path, source: String) {
@@ -107,6 +123,7 @@ impl Hooks {
     pub(crate) fn install(
         self,
         gateway: &mut Gateway<'_>,
+        desktop: bool,
         mut delegation: crate::delegation::Gate,
     ) -> io::Result<()> {
         let runner = (!self.scripts.is_empty())
@@ -116,6 +133,13 @@ impl Hooks {
             runner
                 .as_ref()
                 .and_then(|runner| self.refusal(runner, context, tool, arguments))
+                .or_else(|| {
+                    if desktop {
+                        check_direction(context)
+                    } else {
+                        None
+                    }
+                })
                 .or_else(|| delegation.refusal(context, tool, arguments))
         });
         Ok(())

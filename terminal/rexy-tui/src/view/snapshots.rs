@@ -152,6 +152,8 @@ fn edit_review_dialog() -> io::Result<()> {
     let mut app = App::new(None, Ui::default());
     app.phase = Phase::Ready;
     app.edits.update(vec![rexy_protocol::EditSummary {
+        undo_of: None,
+        undo_edits: Vec::new(),
         id: 5,
         path: "sample.txt".into(),
         digest: "a".repeat(64),

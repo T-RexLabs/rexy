@@ -575,3 +575,66 @@ An automatically applied patch changes the workspace under the parent’s edit p
 A parent can request two independent results in the same response. Schema 47 treated the second goal as a conflicting replay. Schema 48 keeps one wait per model input and child goal. The store still checks the owner message, parent attempt and child attempt. Each additional call uses the first wait’s deadline. Replaying a call cannot change its target attempt or extend the wait.
 
 The worker imports available results before it checks the outstanding waits. It releases its lease and schedules the next wake in one transaction. If any requested result arrived after inbox import, the worker wakes immediately to collect it. The model resumes when all requested results have been imported, the deadline expires or a new owner message interrupts the wait. This uses the existing tool arguments and does not change the number of agents allowed to start.
+
+## Desktop edit review
+
+Desktop uses a private session directory and bundled server. A new project starts in Plan (Read only). An explicit file access choice sets the default for new chats in that folder, bound to its directory identity. Each existing chat retains its server permission across restarts. Standalone chats cannot request file access. Moving a conversation starts a new session without inheriting edit authority.
+
+The desktop operator can switch an idle project chat between Plan, Review (Ask before editing) and EditFiles (Edit files). The store checks for leased, paused, queued and unfinished work in the transaction that changes the preference. The terminal Review restriction remains in force. Command execution, publication and implementation require Work. The gateway restricts desktop project access in both edit modes to workspace list, read, search and three edit tools at selection and dispatch.
+
+Review stages every edit. EditFiles permits immediate writes through the same ledger, protected paths, checkout and revision checks when preview is false. A preview or any file deletion keeps the whole patch pending. Switching access or replaying an action never authorizes an existing proposal. Plan permits inspection and rejection only.
+
+Only the owning operator can decide a staged edit through edit.decide. The client binds the decision to the displayed session, edit ID and digest. The server serializes decisions with its existing edit lock, checks the original content, and records the result for replay. A stale base or interrupted apply is shown separately from success. An accepted decision is never treated as a verification verdict. No verification contracts, actor identities, tool pins or evidence rules change.
+
+Desktop compares the stored before and after images of applied edits in resolution order. A gap in a file’s history or a different checkout prevents a combined reversal. The client sends the selected edit or file, its digest and an optional block index. The server reconstructs the inverse from the ledger, checks the current files and checkout under the edit lock, and records the inverse as another edit. The original decision remains immutable. An inverse that deletes a file requires approval. The terminal’s reviewed reverse-edit workflow is unchanged.
+
+Several conversations can share one Git worktree. Before a branch switch, Desktop uses the bundled server’s read-only `desktop-pending` command to check the local histories for that worktree across providers. The command returns the project path, offline flag, connection name and conversation ID for each conversation with pending edits or an apply in progress. This lets the operator open the correct review even when the sidebar shows a different provider. Titles, messages and edit contents stay in the owning history. Desktop blocks the switch if the check fails. A change of provider uses the existing setup and draft confirmation steps. Opening a proposal does not authorize it.
+
+Two branches can have identical file contents. The edit ledger therefore stores the observed repository, worktree, branch and commit with each Review proposal in one transaction. This record is separate from the Git history recorded at apply time. On approval, the server compares the current checkout with the proposal under the edit lock. If they differ, the server marks the proposal stale and leaves the files intact. Older proposals without a recorded checkout need a new review in a Git project. Projects outside Git retain the file revision checks.
+
+
+## Desktop conversation scope
+
+A user can start with or without a project and can change that choice. A standalone conversation uses a private directory for server identity. The desktop sets `REXY_CHAT_ONLY=1` on that server. Its gateway allows only the configured built-in public web tools in Plan at discovery and dispatch. Project servers remove the flag. Changing the visible folder alone cannot grant file access to a running session.
+
+Moving a chat opens a new session with the same connection in the destination. Desktop saves earlier user and assistant text locally, with a bounded excerpt visible before the next ordinary send. The source ledger retains tool calls, file revisions, edit IDs and decisions. Older proposals can only be reviewed against the original project and connection. The source remains available if opening the destination fails. The source session retains its permission and verification contract.
+
+## Deleting desktop conversations
+
+Only an explicit local deletion can remove an entire idle conversation. The desktop asks for confirmation, then supplies its project and earlier visits on the same connection to a dedicated helper. The helper checks the registered workspace, owner and desktop mode. It stages each visit with its edit ledger before committing. A refusal during staging rolls back all visits. Separate project databases cannot guarantee atomic recovery from a crash between commits.
+
+Schema 49 keeps ordinary history operations append-only. A single deletion statement consumes its input and releases records used only by the selected conversation. Shared payloads and snapshot chunks remain. A goal, a fork, running work or unresolved tool execution prevents deletion. Approval and verification rules for goals stay unchanged. Deletion grants no model capability and never edits project files.
+
+## Read-only programs in Desktop
+
+Allow Code Mode in desktop chats with or without a project. The installed runner must pass its confinement check. The desktop tool filter still applies to every child action. Separate project, public web and Library reads into distinct program sources. The public web adapters opt in for desktop only. A program can query an active Library grant sequentially. The bridge checks the owner message, selected pages and current access again. Keep writes, commands and window control outside Lua. The provider receives the selected output and read references. Store each underlying result for the activity history.
+
+## Public web research in Desktop
+
+A question about current information can start in any chat. The desktop server permits the existing `web.search` and `web.fetch` capabilities independently of project file access. Registration still requires an online connection and respects the configured web settings. The public reader enforces its existing URL, redirect and response limits. Standalone chats do not gain access to workspace tools, commands, other extensions or browser cookies. Terminal modes are unchanged.
+
+Only a user action can start the desktop image helper. It uses the public reader with HTTPS, same-origin redirects and a 2 MiB limit. It does not expose a new model tool or send the image to the model.
+
+## Read registered notes from a desktop project
+
+The local desktop session database is separate from the terminal database. A user can still consult the same registered Markdown notes through `knowledge.browse` on a private desktop project connection. The server requires an owner session in Plan, Review or Edit Files mode and rejects delegated sessions. The only operations are discovery, listing, literal search, outline and read. The server checks its configured roots and reopens the default terminal registration for this workspace on each request. It reuses the knowledge reader’s path, directory identity and revision checks. Neither the session database nor a project-supplied path can grant a registration. There is no new model tool, write permission or trust in project configuration. Attaching a passage creates an ordinary draft copy after a final revision check.
+
+## Review writes to registered Markdown notes
+
+A user can turn a reply into a durable project decision without giving the model write access to the knowledge system. Desktop now offers a separate owner action, `knowledge.apply`, on a private project connection. The browse interface remains read-only. Discovery returns an opaque directory identity for writable collections when the session permits review or file edits. An idle, non-delegated owner must have one of those modes at apply time. The server reopens the registration, checks the writable flag and compares the reviewed directory identity to the opened directory used for the patch.
+
+Only explicit creation and replacement are supported. The desktop reviews the complete text being written, including a selected Markdown range when applicable. The existing Rust writer validates the path, preimage, size and revision. A stale selection needs a new review. An uncertain save must be inspected before retrying. This adds a local protocol method without changing existing model tools, terminal Work mode, storage schemas or verification contracts.
+
+## Keep desktop facts in the existing scoped memory store
+
+The private desktop server resolves the authenticated actor, workspace and memory policy. Personal facts belong to the standalone chats workspace for the current connection. Project facts belong to the current project on that connection. A grant from another workspace allows reading only. Desktop creates no new grants. The model receives reference data and has no new write tool.
+
+A fact edit or removal compares the complete reviewed row inside the same immediate SQLite transaction as the write. This catches a stale revision and a key recreated with different content or provenance. Forgetting removes the owned row and its grants. Saved model inputs remain historical records. A draft preview uses the worker's matching loop with capture disabled. The last-request view reads the recorded input because the context budget can trim matches before dispatch.
+
+## Manual desktop note saves
+
+The desktop editor uses a separate owner action for a manual save. Chat mode controls agent writes. A direct save also works in a Plan chat within a desktop project. It checks the current registration, writable directory identity, owner, idle session and expected revision. It gives the model no new tool. The existing reviewed write still requires Review or Edit Files.
+
+### Portable Library authority
+
+Desktop owns portable files and applies the same page query to Library and model calls. The private server binds each tool to the sending owner message and routes requests over the existing connection. It receives no filesystem handle. Each message starts with excerpt access alone. Page search and mutation require separate, explicit choices. Never infer these grants from project file access or the terminal knowledge directory registration.

@@ -344,6 +344,24 @@ impl Store {
         read_parent_link(&self.connection, goal_id)
     }
 
+    /// Resolve a delegated session to the parent message that owns its assignment.
+    /// Legacy goals without an owner source have no message association.
+    ///
+    /// # Errors
+    /// Returns an error if the database cannot read the relationship.
+    pub fn delegating_message(&self, session: &str) -> Result<Option<(String, i64)>, Error> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT r.session_id, g.owner_source FROM child_sessions c
+             JOIN goals g ON g.id=c.parent_goal JOIN requests r ON r.id=g.request_id
+             WHERE c.session_id=?1 AND g.owner_source IS NOT NULL",
+                [session],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
     /// Checks whether a session is reserved for delegated execution, even after settlement.
     ///
     /// # Errors

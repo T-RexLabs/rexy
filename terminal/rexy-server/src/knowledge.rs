@@ -86,6 +86,111 @@ pub(crate) fn register(
     Ok(())
 }
 
+/// Owner-initiated reads only. Never dispatch a write or change the model tool list.
+pub(crate) fn browse(
+    workspace: &Arc<Workspace>,
+    knowledge: &Knowledge,
+    registration: &std::path::Path,
+    operation: &str,
+    arguments: &Value,
+    include_destinations: bool,
+) -> Result<Value, &'static str> {
+    let operation = match operation {
+        "discover" | "destinations" => Operation::Discover,
+        "list" => Operation::List,
+        "find" => Operation::Search,
+        "outline" => Operation::Outline,
+        "read" => Operation::Read,
+        _ => return Err(INVALID),
+    };
+    let reader = Tool {
+        workspace: workspace.clone(),
+        knowledge: Arc::new(knowledge.desktop_view(registration)),
+        documents: Arc::new(Documents::default()),
+        operation,
+    };
+    reader.validate(arguments)?;
+    let start = std::time::Instant::now();
+    let stop = || start.elapsed().as_secs() >= 5;
+    let mut result = reader.read_operation(arguments, &stop)?;
+    if operation == Operation::Discover {
+        let mut items = Vec::new();
+        for item in result["items"].as_array().ok_or(INVALID)? {
+            let name = item["name"].as_str().ok_or(INVALID)?;
+            let mut entry = json!({"name": name});
+            if include_destinations && item["writable"] == true {
+                if let Ok(identity) = reader
+                    .collection(name, &stop)
+                    .and_then(|c| c.identity(name))
+                {
+                    entry["directory"] = json!(identity);
+                }
+            }
+            items.push(entry);
+        }
+        result = json!({"items":items});
+    }
+    Ok(result)
+}
+
+/// Use the same guarded patch path as the terminal. No model or program dispatch.
+pub(crate) fn apply_note(
+    workspace: &Workspace,
+    knowledge: &Knowledge,
+    registration: &std::path::Path,
+    request: &str,
+    change: rexy_protocol::NoteChange,
+) -> Result<Value, &'static str> {
+    let rexy_protocol::NoteChange {
+        directory,
+        name,
+        path,
+        revision,
+        selector,
+        content,
+    } = change;
+    validate_target(&name, &path, revision.as_deref())?;
+    if content.trim().is_empty() || !workspace::valid_text(&content) {
+        return Err(INVALID);
+    }
+    let replacement = if let Some(selector) = selector {
+        validate_selector(&selector)?;
+        if revision.is_none() {
+            return Err(INVALID);
+        }
+        WriteContent::Selected {
+            selector,
+            operation: change::EditOperation::Replace,
+            content: Some(content),
+        }
+    } else {
+        WriteContent::Whole(content)
+    };
+    let view = knowledge.desktop_view(registration);
+    let root = view
+        .get(&name)
+        .filter(|root| root.writable)
+        .ok_or("knowledge_read_only")?;
+    let documents = Documents::default();
+    let start = std::time::Instant::now();
+    let stop = || start.elapsed().as_secs() >= 5;
+    let collection = Collection::open(root, workspace, &documents, &stop)?;
+    if collection.identity(&name)? != directory {
+        return Err("knowledge_directory_changed");
+    }
+    match collection.write(
+        &name,
+        path,
+        replacement,
+        revision.as_deref(),
+        request,
+        &stop,
+    ) {
+        Outcome::Succeeded(value) => Ok(value),
+        Outcome::Failed(code) | Outcome::Unknown(code) => Err(code),
+    }
+}
+
 struct Retired(&'static str);
 
 impl TurnTool for Retired {

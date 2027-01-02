@@ -21,10 +21,94 @@ pub(crate) struct Edit {
     pub(super) action: String,
 }
 
-const SUMMARY: &str = "id, path, digest, state, detail";
+const SUMMARY: &str = "id, path, digest, state, detail, action";
 
 pub(crate) fn path(database: &Path) -> PathBuf {
     database.with_extension("sqlite3-edits")
+}
+
+pub(crate) fn pending_sessions(database: &Path) -> Result<Vec<String>, crate::Failure> {
+    let path = path(database);
+    if !path.try_exists()? {
+        return Ok(Vec::new());
+    }
+    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    connection.busy_timeout(Duration::from_millis(250))?;
+    let mut statement = connection.prepare(
+        "SELECT DISTINCT session FROM edits WHERE state IN ('pending', 'applying') ORDER BY session",
+    )?;
+    let sessions = statement.query_map([], |row| row.get(0))?;
+    Ok(sessions.collect::<rusqlite::Result<_>>()?)
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct History {
+    entries: Vec<HistoryEntry>,
+    before: Option<i64>,
+}
+
+#[derive(serde::Serialize)]
+struct HistoryEntry {
+    edit: EditSummary,
+    source: Option<i64>,
+}
+
+// Keep the visibility rules of list(), including unattributed operator reversals.
+// Only the owner's recorded model turn can identify the originating request.
+pub(super) fn history(
+    database: &Path,
+    session: &str,
+    before: Option<i64>,
+) -> rusqlite::Result<History> {
+    const PAGE: u16 = 32;
+    let connection = read_ledger(database)?;
+    let mut statement = connection.prepare(
+        "SELECT e.id, e.path, e.digest, e.state, e.detail, e.action,
+            (SELECT m.sequence FROM actions a
+             JOIN model_turns t ON t.session_id = a.session_id AND t.input_sequence = a.turn_input_sequence
+             JOIN sessions s ON s.id = a.session_id AND s.owner = a.actor
+             JOIN events m ON m.session_id = s.id AND m.sequence = t.owner_source
+                 AND m.kind = 'message' AND m.actor = s.owner
+             WHERE a.id = e.action AND a.session_id = e.session
+                 AND a.operator_command IS NULL AND a.program_parent IS NULL)
+         FROM ledger.edits e
+         WHERE e.session = ?1 AND e.id < ?2 AND instr(e.action, ?3) != 1
+           AND (instr(e.action, ?4) != 1 OR e.state = 'applied')
+         ORDER BY e.id DESC LIMIT ?5",
+    )?;
+    let rows = statement.query_map(
+        params![
+            session,
+            before.unwrap_or(i64::MAX),
+            super::PROPOSAL_ACTION,
+            super::AUTO_PROPOSAL_ACTION,
+            PAGE + 1
+        ],
+        |row| {
+            Ok(HistoryEntry {
+                edit: summary(row)?,
+                source: row.get(6)?,
+            })
+        },
+    )?;
+    let mut entries = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    let before = if entries.len() > usize::from(PAGE) {
+        entries.truncate(usize::from(PAGE));
+        entries.last().map(|row| row.edit.id)
+    } else {
+        None
+    };
+    Ok(History { entries, before })
+}
+
+fn read_ledger(database: &Path) -> rusqlite::Result<Connection> {
+    let connection = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    connection.busy_timeout(Duration::from_secs(2))?;
+    connection.execute(
+        "ATTACH DATABASE ?1 AS ledger",
+        [path(database).to_string_lossy().as_ref()],
+    )?;
+    Ok(connection)
 }
 
 pub(super) fn task_list(
@@ -35,14 +119,9 @@ pub(super) fn task_list(
 ) -> rusqlite::Result<TaskEdits> {
     const PAGE: u16 = 32;
 
-    let connection = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    connection.busy_timeout(Duration::from_secs(2))?;
-    connection.execute(
-        "ATTACH DATABASE ?1 AS ledger",
-        [path(database).to_string_lossy().as_ref()],
-    )?;
+    let connection = read_ledger(database)?;
     let mut statement = connection.prepare(
-        "SELECT e.id, e.path, e.digest, e.state, e.detail
+        "SELECT e.id, e.path, e.digest, e.state, e.detail, e.action
          FROM ledger.edits e
          JOIN actions a ON a.id = e.action AND a.session_id = e.session
          JOIN model_turns t ON t.session_id = a.session_id AND t.input_sequence = a.turn_input_sequence
@@ -97,7 +176,7 @@ impl Ledger {
         session: &str,
         patch: &Patch,
     ) -> rusqlite::Result<Option<i64>> {
-        self.record(action, session, &patch.path, patch)
+        self.record(action, session, &patch.path, patch, None)
     }
 
     pub(super) fn request_plan(
@@ -106,7 +185,27 @@ impl Ledger {
         session: &str,
         plan: &Plan,
     ) -> rusqlite::Result<Option<i64>> {
-        self.record(action, session, &plan.label(), plan)
+        self.record(action, session, &plan.label(), plan, None)
+    }
+
+    pub(super) fn request_review(
+        &self,
+        action: &str,
+        session: &str,
+        plan: &Plan,
+        base: &serde_json::Value,
+    ) -> rusqlite::Result<Option<i64>> {
+        self.record(action, session, &plan.label(), plan, Some(base))
+    }
+
+    pub(super) fn review_base(&self, id: i64) -> rusqlite::Result<Option<String>> {
+        self.connection
+            .query_row(
+                "SELECT metadata FROM edit_review_base WHERE edit = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()
     }
 
     fn record(
@@ -115,10 +214,15 @@ impl Ledger {
         session: &str,
         label: &str,
         plan: &impl serde::Serialize,
+        base: Option<&serde_json::Value>,
     ) -> rusqlite::Result<Option<i64>> {
         let bytes = serde_json::to_string(plan)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))?;
         let digest = format!("{:x}", Sha256::digest(bytes.as_bytes()));
+        // A replay must never replace the base of an earlier proposal.
+        let transaction = base
+            .map(|_| self.connection.unchecked_transaction())
+            .transpose()?;
         let id = self.connection.query_row(
             "INSERT INTO edits(action, session, path, patch, digest, state, created_at)
              SELECT ?1, ?2, ?3, ?4, ?5, 'pending', ?6
@@ -127,10 +231,18 @@ impl Ledger {
             params![action, session, label, bytes, digest, crate::now_ms()],
             |row| row.get(0),
         ).optional()?;
-        if id.is_some() {
-            Ok(id)
-        } else {
-            self.find_action(action)
+        if let (Some(id), Some(base)) = (id, base) {
+            self.connection.execute(
+                "INSERT INTO edit_review_base(edit, metadata) VALUES (?1, ?2)",
+                params![id, base.to_string()],
+            )?;
+        }
+        if let Some(transaction) = transaction {
+            transaction.commit()?;
+        }
+        match id {
+            Some(_) => Ok(id),
+            None => self.find_action(action),
         }
     }
 
@@ -166,6 +278,43 @@ impl Ledger {
                 row.get(0)
             })
             .optional()
+    }
+
+    // Approval order can differ from proposal order. Stream the full history,
+    // including edits older than the 32 entries in a transcript update.
+    pub(super) fn applied(
+        &self,
+        session: &str,
+        mut visit: impl FnMut(Plan, Option<String>) -> Result<(), crate::Failure>,
+    ) -> Result<(), crate::Failure> {
+        let mut query = self.connection.prepare(
+            "SELECT e.id,e.digest,e.patch,e.state,e.action,b.metadata
+             FROM edits e LEFT JOIN edit_review_base b ON b.edit = e.id
+             WHERE e.session = ?1 AND e.state = 'applied' AND instr(e.action, ?2) != 1
+             ORDER BY e.resolved_at,e.id",
+        )?;
+        let mut rows = query.query(params![session, super::PROPOSAL_ACTION])?;
+        while let Some(row) = rows.next()? {
+            visit(decode(row)?.plan, row.get(5)?)?;
+        }
+        Ok(())
+    }
+
+    // Compare the entire request with the latest applications. Proposals
+    // approved out of order must be reversed in application order.
+    pub(super) fn latest_applications(
+        &self,
+        session: &str,
+        count: u16,
+    ) -> rusqlite::Result<Vec<i64>> {
+        let mut query = self.connection.prepare(
+            "SELECT id FROM edits WHERE session = ?1 AND state = 'applied' AND instr(action, ?2) != 1
+             ORDER BY resolved_at DESC, id DESC LIMIT ?3",
+        )?;
+        let rows = query.query_map(params![session, super::PROPOSAL_ACTION, count], |row| {
+            row.get(0)
+        })?;
+        rows.collect()
     }
 
     pub(super) fn list(&self, session: &str) -> rusqlite::Result<Vec<EditSummary>> {
@@ -207,6 +356,21 @@ impl Ledger {
             !edit.action.starts_with(super::PROPOSAL_ACTION)
                 && !edit.action.starts_with(super::AUTO_PROPOSAL_ACTION)
         }))
+    }
+
+    pub(super) fn stale_review(
+        &self,
+        session: &str,
+        id: i64,
+        digest: &str,
+    ) -> rusqlite::Result<bool> {
+        let changed = self.connection.execute(
+            "UPDATE edits SET state = 'stale', decision = 1, decided_at = ?4, resolved_at = ?4,
+                 detail = 'The Git checkout no longer matches this proposal. Request a new diff.'
+             WHERE session = ?1 AND id = ?2 AND digest = ?3 AND state = 'pending'",
+            params![session, id, digest, crate::now_ms()],
+        )?;
+        Ok(changed == 1)
     }
 
     pub(super) fn decide(
@@ -276,6 +440,24 @@ fn summary(row: &Row<'_>) -> rusqlite::Result<EditSummary> {
         digest: row.get(2)?,
         state,
         detail: row.get(4)?,
+        undo_edits: row
+            .get_ref(5)?
+            .as_str()?
+            .strip_prefix("desktop-undo-request-")
+            .and_then(|rest| rest.split_once('-'))
+            .and_then(|(ids, _)| {
+                ids.split('.')
+                    .map(str::parse)
+                    .collect::<Result<Vec<_>, _>>()
+                    .ok()
+            })
+            .unwrap_or_default(),
+        undo_of: row
+            .get_ref(5)?
+            .as_str()?
+            .strip_prefix("desktop-undo-edit-")
+            .and_then(|rest| rest.split_once('-'))
+            .and_then(|(id, _)| id.parse().ok()),
     })
 }
 

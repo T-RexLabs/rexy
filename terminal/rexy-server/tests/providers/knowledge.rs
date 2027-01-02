@@ -1083,3 +1083,242 @@ fn code_mode_navigates_aliases_but_cannot_write_in_work() -> Result<(), Failure>
     );
     exchange.finish(&mut call)
 }
+
+#[test]
+fn desktop_notes_are_explicit_scoped_and_revision_checked() -> Result<(), Failure> {
+    let fixture = Fixture::new()?;
+    let root = fixture.root.path().canonicalize()?;
+    let project = root.join("checkout");
+    let other = root.join("other");
+    let personal = root.join("notes");
+    fs::create_dir_all(project.join("knowledge"))?;
+    fs::create_dir(&other)?;
+    fs::create_dir(&personal)?;
+    let note = personal.join("snapshot.md");
+    fs::write(&note, format!("{NOTE}\n## Other\nPrivate detail.\n"))?;
+    fixture.configure(&format!(
+        ", knowledge = {{ personal = {{ writable = true, path = {:?}, workspaces = {{ {:?} }} }} }}",
+        personal.to_str().ok_or("invalid path")?, project.to_str().ok_or("invalid path")?
+    ))?;
+    for (path, desktop, standalone) in [
+        (&other, true, false),
+        (&project, false, false),
+        (&project, true, true),
+        (&project, true, false),
+    ] {
+        let (_server, mut call) = connect_configured(&root, path, &fixture.config, false, |cmd| {
+            cmd.env("REXY_DESKTOP", if desktop { "1" } else { "0" })
+                .env("REXY_CHAT_ONLY", if standalone { "1" } else { "0" });
+        })?;
+        call("initialize", json!({"version": VERSION}))?;
+        call("session.open", json!({"session":"shared"}))?;
+        if !standalone {
+            call("session.mode", json!({"session":"shared","mode":"plan"}))?;
+        }
+        assert!(call(
+            "knowledge.browse",
+            json!({"session":"unknown","operation":"discover","arguments":{}})
+        )
+        .is_err());
+        let mut browse = |operation: &str, arguments: Value| {
+            call(
+                "knowledge.browse",
+                json!({"session":"shared","operation":operation,"arguments":arguments}),
+            )
+        };
+        let discovered = browse("discover", json!({}));
+        if !desktop || standalone {
+            assert!(discovered.is_err());
+            continue;
+        }
+        let target = json!({"name":"personal","path":"snapshot.md"});
+        if path == &other {
+            assert_eq!(discovered?, json!({"items":[]}));
+            assert!(browse("read", target).is_err());
+            continue;
+        }
+        assert_eq!(discovered?, json!({"items":[{"name":"personal"}]}));
+        for operation in ["init", "save", "edit", "knowledge.save"] {
+            assert!(browse(operation, json!({})).is_err());
+        }
+        assert!(browse("read", json!({"name":"personal","path":"../other.md"})).is_err());
+        let list = browse("list", json!({"name":"personal","include_metadata":true}))?;
+        assert_eq!(list["items"][0]["path"], "snapshot.md");
+        let hits = browse("find", json!({"name":"personal","query":"violet"}))?;
+        let outline = browse("outline", target.clone())?;
+        assert_eq!(outline["revision"], hits["items"][0]["revision"]);
+        let selection = json!({"name":"personal","path":"snapshot.md",
+            "revision":outline["revision"],"selector":outline["items"][0]["selector"]});
+        let excerpt = browse("read", selection.clone())?;
+        let content = excerpt["content"].as_str().ok_or("missing note")?;
+        assert!(content.contains("violet") && !content.contains("Private detail"));
+        fs::write(&note, "## Replacement\nNew contents")?;
+        assert!(browse("read", selection).is_err());
+        assert_eq!(
+            browse("read", target)?["content"],
+            "## Replacement\nNew contents"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn desktop_notes_respect_the_original_terminal_registration() -> Result<(), Failure> {
+    let fixture = Fixture::new()?;
+    let root = fixture.root.path().canonicalize()?;
+    let project = root.join("sample");
+    fs::create_dir(&project)?;
+    {
+        let (_server, mut call) = fixture.open(&project, false, "work")?;
+        call("knowledge.init", json!({"session":"shared"}))?;
+    }
+    // The test server uses --state-dir state. Give the default terminal state only
+    // the original registration. No terminal session database is needed by Desktop.
+    let account = root
+        .join("account-state")
+        .join(if cfg!(windows) { "Rexy" } else { "rexy" });
+    fs::create_dir_all(&account)?;
+    let registration = fs::read_dir(root.join("state"))?
+        .filter_map(Result::ok)
+        .find(|f| f.file_name().to_string_lossy().starts_with("knowledge-"))
+        .ok_or("missing registration")?;
+    let saved = account.join(registration.file_name());
+    fs::rename(registration.path(), &saved)?;
+    let file = project.join("knowledge/note.md");
+    fs::write(&file, NOTE)?;
+    let (_server, mut call) = connect_configured(&root, &project, &fixture.config, false, |cmd| {
+        cmd.env("REXY_DESKTOP", "1").env_remove("REXY_CHAT_ONLY");
+    })?;
+    call("initialize", json!({"version": VERSION}))?;
+    call("session.open", json!({"session":"viewer"}))?;
+    let read = json!({"session":"viewer","operation":"read","arguments":{"name":"project","path":"note.md"}});
+    assert!(call("knowledge.browse", read.clone()).is_err());
+    call("session.mode", json!({"session":"viewer","mode":"plan"}))?;
+    assert_eq!(call("knowledge.browse", read.clone())?["content"], NOTE);
+    call(
+        "session.mode",
+        json!({"session":"viewer","mode":"edit_files"}),
+    )?;
+    let catalog = call(
+        "knowledge.browse",
+        json!({"session":"viewer","operation":"discover","arguments":{}}),
+    )?;
+    let revision = call("knowledge.browse", read.clone())?["revision"].clone();
+    let mut apply = json!({"session":"viewer","request":"replace","change":{
+        "directory":catalog["items"][0]["directory"],"name":"project","path":"note.md",
+        "content":"New text","revision":revision}});
+    let updated = call("knowledge.apply", apply.clone())?;
+    assert_eq!(fs::read_to_string(&file)?, "New text");
+    apply["change"]["revision"] = updated["revision"].clone();
+    apply["change"]["content"] = json!("No access");
+    fs::rename(&saved, root.join("revoked"))?;
+    assert!(call("knowledge.apply", apply.clone()).is_err());
+    assert_eq!(fs::read_to_string(&file)?, "New text");
+    assert!(call("knowledge.browse", read.clone()).is_err());
+    fs::rename(root.join("revoked"), &saved)?;
+    fs::rename(project.join("knowledge"), project.join("old"))?;
+    fs::create_dir(project.join("knowledge"))?;
+    fs::write(&file, "New text")?;
+    assert!(call("knowledge.apply", apply).is_err());
+    assert_eq!(fs::read_to_string(&file)?, "New text");
+    assert!(call("knowledge.browse", read).is_err());
+    Ok(())
+}
+
+#[test]
+fn desktop_notes_apply_only_reviewed_revisions_in_writable_collections() -> Result<(), Failure> {
+    let fixture = Fixture::new()?;
+    let root = fixture.root.path().canonicalize()?;
+    let project = root.join("checkout");
+    let notes = root.join("notes");
+    let read_only = root.join("reference");
+    for folder in [&project, &notes, &read_only] {
+        fs::create_dir(folder)?;
+    }
+    fixture.configure(&format!(
+        ", knowledge = {{ team = {{ writable = true, path = {notes:?}, workspaces = {{ {project:?} }} }}, reference = {{ path = {read_only:?}, workspaces = {{ {project:?} }} }} }}"
+    ))?;
+    let (_server, mut call) = connect_configured(&root, &project, &fixture.config, false, |cmd| {
+        cmd.env("REXY_DESKTOP", "1").env_remove("REXY_CHAT_ONLY");
+    })?;
+    call("initialize", json!({"version": VERSION}))?;
+    call("session.open", json!({"session":"editor"}))?;
+    let mode = |value: &str| json!({"session":"editor","mode":value});
+    call("session.mode", mode("plan"))?;
+    let catalog = call(
+        "knowledge.browse",
+        json!({"session":"editor","operation":"destinations","arguments":{}}),
+    )?;
+    assert_eq!(catalog["items"][0], json!({"name":"reference"}));
+    let identity = catalog["items"][1]["directory"]
+        .as_str()
+        .ok_or("missing writable destination")?;
+    let file = notes.join("trails/plan.md");
+    let text = "# Trail\n\n## North\n\nOriginal\n\n## South\n\nUntouched\n";
+    let mut create = json!({"session":"editor","request":"first","change":{
+        "directory":identity,"name":"team","path":"trails/plan.md","content":text}});
+    for (field, invalid) in [
+        ("path", json!("../leak.md")),
+        ("path", json!("AGENTS.md")),
+        ("content", json!(" ")),
+        ("content", json!("a".repeat(16385))),
+        ("name", json!("reference")),
+        ("directory", json!("wrong")),
+        ("selector", json!("section:0")),
+    ] {
+        let mut bad = create.clone();
+        bad["change"][field] = invalid;
+        assert!(call("desktop.save_note_v1", bad.clone()).is_err());
+        assert!(call("knowledge.apply", bad).is_err());
+    }
+    assert!(!file.exists());
+    assert!(!read_only.join("trails/plan.md").exists());
+    call("session.mode", mode("plan"))?;
+    assert!(call("knowledge.apply", create.clone()).is_err());
+    assert!(!file.exists());
+    let mut manual = create.clone();
+    manual["change"]["path"] = json!("manual.md");
+    let written = call("desktop.save_note_v1", manual.clone())?;
+    assert_eq!(fs::read_to_string(notes.join("manual.md"))?, text);
+    manual["change"]["revision"] = written["revision"].clone();
+    manual["change"]["content"] = json!("My edit");
+    assert!(call("knowledge.apply", manual.clone()).is_err());
+    call("desktop.save_note_v1", manual.clone())?;
+    assert!(call("desktop.save_note_v1", manual).is_err());
+    assert_eq!(fs::read_to_string(notes.join("manual.md"))?, "My edit");
+    call("session.mode", mode("review"))?;
+    let saved = call("knowledge.apply", create.clone())?;
+    assert_eq!(saved["created"], true);
+    assert_eq!(fs::read_to_string(&file)?, text);
+    assert!(call("knowledge.apply", create.clone()).is_err());
+    let outline = call(
+        "knowledge.browse",
+        json!({"session":"editor","operation":"outline",
+        "arguments":{"name":"team","path":"trails/plan.md"}}),
+    )?;
+    let section = outline["items"]
+        .as_array()
+        .ok_or("missing outline")?
+        .iter()
+        .find(|e| e["title"] == "North")
+        .ok_or("missing section")?;
+    create["request"] = json!("second");
+    create["change"]["revision"] = saved["revision"].clone();
+    create["change"]["selector"] = section["selector"].clone();
+    create["change"]["content"] = json!("## North\n\nUpdated\n\n");
+    let update = call("knowledge.apply", create.clone())?;
+    let current = fs::read_to_string(&file)?;
+    assert!(current.contains("Updated") && current.ends_with("## South\n\nUntouched\n"));
+    assert!(call("knowledge.apply", create.clone()).is_err());
+    assert_eq!(fs::read_to_string(&file)?, current);
+    create["request"] = json!("third");
+    create["change"]["selector"] = Value::Null;
+    create["change"]["revision"] = update["revision"].clone();
+    create["change"]["content"] = json!("# New version");
+    fs::rename(&notes, root.join("old"))?;
+    fs::create_dir_all(notes.join("trails"))?;
+    fs::write(&file, &current)?;
+    assert!(call("knowledge.apply", create).is_err());
+    assert_eq!(fs::read_to_string(&file)?, current);
+    Ok(())
+}

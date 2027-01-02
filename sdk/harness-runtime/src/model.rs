@@ -38,6 +38,10 @@ pub struct Selection {
 }
 
 impl Selection {
+    pub(crate) fn is_chatgpt_plan(&self) -> bool {
+        self.provider.split(':').next() == Some(responses::PLAN_PROVIDER)
+    }
+
     /// Whether this native adapter can encode images with a user message.
     /// Custom gateways still determine which of their models accept vision input.
     #[must_use]
@@ -454,6 +458,15 @@ pub struct CacheTrace {
     /// Time from transport dispatch to the first parsed provider event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_event_ms: Option<u64>,
+    /// First nonempty text or tool argument delta, for transient diagnostics only.
+    #[serde(skip)]
+    pub first_delta_ms: Option<u64>,
+    /// Whether this live response included an explicit cache read count.
+    #[serde(skip)]
+    pub cache_read_reported: bool,
+    /// Provider-reported subset of output tokens. Never persisted.
+    #[serde(skip)]
+    pub reasoning_tokens: Option<u64>,
     /// Number of parsed provider events including completion.
     #[serde(default)]
     pub stream_events: u64,

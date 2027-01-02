@@ -57,6 +57,7 @@ impl LuaResources {
 #[derive(Clone)]
 pub struct LuaProgram {
     runner: Option<Runner>,
+    workspace_examples: bool,
     limits: ProgramLimits,
     resources: LuaResources,
 }
@@ -68,9 +69,18 @@ impl LuaProgram {
     pub fn new(runner: Option<Runner>) -> Self {
         Self {
             runner,
+            workspace_examples: true,
             limits: ProgramLimits::default(),
             resources: LuaResources::default(),
         }
+    }
+
+    /// Omit project examples when the host does not expose a workspace.
+    /// The host still enforces access independently for every read.
+    #[must_use]
+    pub fn without_workspace_examples(mut self) -> Self {
+        self.workspace_examples = false;
+        self
     }
 
     /// Apply CPU and Lua VM budgets to this program only.
@@ -107,11 +117,17 @@ impl TurnTool for LuaProgram {
     }
 
     fn description(&self) -> &'static str {
+        if !self.workspace_examples {
+            return r"Read-only Lua function body. No project files, direct I/O, shell, load, require or edits.
+Inspect allowed reads with rexy.tools.search(query).tools or rexy.tools.describe(name). Use rexy.call('namespace.tool', arguments) sequentially with dotted names. One source per program.
+Use Lua string, table, math, utf8 and rexy.json.decode/encode. JSON null is rexy.json.null (truthy). Return selected JSON as dense arrays or string-keyed objects, with citations and gaps. Failed calls stop execution.";
+        }
         r"Read-only Lua. Return selected JSON, counts and gaps.
 rexy.tools.search(query), rexy.tools.list(namespace,0) return .tools (max 10), .total. rexy.tools.describe(name) returns metadata or nil. 32 host requests including lookups.
 rexy.call('workspace.list',{path='.'}).items has {path,directory}. workspace.search uses .items with {path,line,text}. Check truncated, incomplete and next. Use long regex strings e.g. query=[=[a\.b]=],regex=true.
 rexy.batch({{name='workspace.read',arguments={path='a'}}}) preserves order. Use one source or shared group. Read MCP sequentially.
 rexy.lines('a') returns lines. files=rexy.lines({'a','b'}) reads in parallel into files[1], files[2]. rexy.each_line(path) yields text,n across revision-checked pages.
+rexy.rows(path[,format]) yields row,startLine. csv/tsv use string values (tonumber for math), local rows,headers=rexy.rows(path) returns iterator and ordered column names, jsonl/ndjson yield decoded values. rexy.previous() checks file versions for the last recent workspace program in this chat and returns its selected result or nil.
 rexy.regex.is_match, find_all, captures take (Rust pattern,text). captures returns nil or m with m[1] full match, m[2] first group.
 rexy.json.decode(line), encode(value). null is rexy.json.null (truthy), missing is nil. Return dense arrays or string-keyed objects. {} is an array. rexy.json.object() makes an object.
 Lua string, table, math, utf8. No pcall, xpcall, require, load, commands, edits or direct I/O. Failed calls stop execution. Cite saved observations."
@@ -189,7 +205,11 @@ impl ToolProgram for LuaProgram {
         let report = runner.run(
             &request,
             &mut Access {
-                granted: &["reads".to_owned(), "catalog".to_owned()],
+                granted: &[
+                    "reads".to_owned(),
+                    "catalog".to_owned(),
+                    "previous".to_owned(),
+                ],
                 capabilities: &mut Bridge(host),
                 deadline: Instant::now()
                     + Duration::from_millis(u64::from(self.limits.duration_ms)),
@@ -225,6 +245,9 @@ impl Capabilities for Bridge<'_> {
     }
 
     fn call(&mut self, capability: &str, argument: &Value) -> Result<Value, &'static str> {
+        if capability == "previous" {
+            return self.0.previous();
+        }
         if capability == "catalog" {
             let query =
                 serde_json::from_value(argument.clone()).map_err(|_| "invalid_program_query")?;

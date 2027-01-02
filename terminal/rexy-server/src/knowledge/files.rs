@@ -64,6 +64,16 @@ impl<'a> Collection<'a> {
         })
     }
 
+    pub(super) fn identity(&self, name: &str) -> Result<String, &'static str> {
+        let (device, inode) = self
+            .directory
+            .knowledge_directory_id()
+            .map_err(|_| UNAVAILABLE)?;
+        Ok(workspace::text_revision(&format!(
+            "{name}:{device}:{inode}"
+        )))
+    }
+
     fn check_path(
         &self,
         path: &str,

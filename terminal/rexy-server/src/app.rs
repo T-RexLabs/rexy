@@ -1,3 +1,4 @@
+mod facts;
 use crate::{
     commands::Commands,
     edits::Edits,
@@ -92,12 +93,17 @@ pub(crate) struct Server {
 }
 
 pub(crate) struct WorkspaceContext {
+    pub(crate) timings: Option<crate::timings::Samples>,
+    pub(crate) library: Option<crate::library::Bridge>,
+    pub(crate) controls: Option<crate::window_control::Bridge>,
     pub(crate) delegation: crate::delegation::Policy,
     pub(crate) memory: MemoryStore,
+    pub(crate) desktop_memory: Option<crate::config::MemoryPolicy>,
     pub(crate) history: crate::workspace_history::History,
     pub(crate) identity: String,
     pub(crate) files: Arc<Workspace>,
     pub(crate) knowledge: Arc<crate::knowledge::Knowledge>,
+    pub(crate) notes: Option<std::path::PathBuf>,
     pub(crate) readiness: Arc<crate::sandbox::Readiness>,
     pub(crate) access: Arc<crate::access::Access>,
     pub(crate) extensions: Arc<Registry>,
@@ -414,6 +420,102 @@ impl Server {
                 self.worker.unpark();
                 Ok(json!({"added": true}))
             }
+            Call::DesktopTimings {
+                session,
+                through,
+                finish,
+            } => {
+                let samples = self
+                    .workspace
+                    .timings
+                    .as_ref()
+                    .ok_or_else(|| rpc_error(-32601, "Desktop timing unavailable"))?;
+                self.require_owner(&session)?;
+                Ok(samples.take(&session, through, finish))
+            }
+            Call::SendLibrary {
+                session,
+                message_id,
+                text,
+                write,
+                images,
+            } => {
+                self.require_review_session(&session)?;
+                let bridge = self
+                    .workspace
+                    .library
+                    .clone()
+                    .ok_or_else(|| rpc_error(-32601, "Library unavailable"))?;
+                self.store
+                    .pin_owned_session_tools(ACTOR, &crate::library::PINS)
+                    .map_err(|error| store_error(&error))?;
+                bridge.admit(&session, &message_id, write, || {
+                    self.send(&session, &message_id, &text, false, &images)
+                })
+            }
+            Call::Library {
+                session,
+                message_id,
+                action,
+                result,
+            } => {
+                self.require_review_session(&session)?;
+                let accepted =
+                    self.workspace.library.as_ref().is_some_and(|b| {
+                        b.reply(&session, &message_id, &action, result.as_deref())
+                    });
+                Ok(serde_json::json!({"accepted":accepted}))
+            }
+            Call::SendControls {
+                session,
+                message_id,
+                text,
+                roles,
+            } => self.send_controls(&session, &message_id, &text, Some(roles)),
+            Call::SendCheckbox {
+                session,
+                message_id,
+                text,
+            } => self.send_controls(&session, &message_id, &text, None),
+            Call::Control {
+                session,
+                message_id,
+                action,
+                index,
+                step,
+            } => {
+                self.require_owner(&session)?;
+                let bridge = self
+                    .workspace
+                    .controls
+                    .as_ref()
+                    .ok_or_else(|| rpc_error(-32601, "Desktop control unavailable"))?;
+                Ok(bridge.exchange(
+                    &session,
+                    &message_id,
+                    action.as_deref(),
+                    crate::window_control::Reply::Plan(index, step),
+                ))
+            }
+            Call::Checkbox {
+                session,
+                message_id,
+                action,
+                step,
+            } => {
+                self.require_owner(&session)?;
+                let bridge = self
+                    .workspace
+                    .controls
+                    .as_ref()
+                    .ok_or_else(|| rpc_error(-32601, "Desktop control unavailable"))?;
+                Ok(bridge.exchange(
+                    &session,
+                    &message_id,
+                    action.as_deref(),
+                    crate::window_control::Reply::Checkbox(step),
+                ))
+            }
             Call::Send {
                 session,
                 message_id,
@@ -464,10 +566,23 @@ impl Server {
                 self.worker.unpark();
                 Ok(json!({ "accepted": accepted }))
             }
+            Call::EditChanges { session } => {
+                self.require_review_session(&session)?;
+                self.edits
+                    .changes(&session)
+                    .map_err(|error| edit_error(&*error))
+            }
+            Call::EditUndo {
+                session,
+                target,
+                request,
+            } => self.undo(&session, &target, &request),
             call @ (Call::CommandDecide { .. }
             | Call::CommandOutput { .. }
             | Call::TaskEdits { .. }
+            | Call::EditHistory { .. }
             | Call::EditDiff { .. }
+            | Call::EditCheckBase { .. }
             | Call::EditRevert { .. }
             | Call::EditDecide { .. }) => self.review(call),
             Call::SessionShare {
@@ -482,6 +597,7 @@ impl Server {
                     .map_err(|_| rpc_error(-32603, "Shared sessions are unavailable"))?,
             ),
             Call::SharedRead { id } => self.read_shared(&id),
+            Call::DesktopFacts { session, action } => self.desktop_facts(&session, *action),
             Call::MemorySearch { query } => self.memory_search(&query),
             Call::MemorySave { key, text } => self.memory_save(&key, &text),
             Call::MemoryForget { key } => self.memory_forget(&key),
@@ -490,6 +606,21 @@ impl Server {
                 workspace,
                 enabled,
             } => self.memory_share(&key, &workspace, enabled),
+            Call::KnowledgeApply {
+                session,
+                request,
+                change,
+            } => self.apply_note(&session, &request, *change, false),
+            Call::DesktopSaveNote {
+                session,
+                request,
+                change,
+            } => self.apply_note(&session, &request, *change, true),
+            Call::KnowledgeBrowse {
+                session,
+                operation,
+                arguments,
+            } => self.browse_notes(&session, &operation, &arguments),
             call @ (Call::AccessDecide { .. }
             | Call::SessionMode { .. }
             | Call::KnowledgeInit { .. }
@@ -501,6 +632,135 @@ impl Server {
             | Call::ModelCatalogSnapshot { .. }
             | Call::Subscribe { .. } => Err(rpc_error(-32600, "Invalid session method")),
         }
+    }
+
+    fn undo(
+        &mut self,
+        session: &str,
+        target: &rexy_protocol::UndoTarget,
+        request: &str,
+    ) -> Result<Value, RemoteError> {
+        self.require_review_session(session)?;
+        let mode = crate::mode::get(&self.store, session).map_err(|error| store_error(&error))?;
+        if !matches!(
+            mode,
+            rexy_protocol::WorkspaceMode::EditFiles | rexy_protocol::WorkspaceMode::Review
+        ) || std::env::var_os("REXY_DESKTOP").is_none_or(|value| value != "1")
+            || std::env::var_os("REXY_CHAT_ONLY").is_some_and(|value| value == "1")
+        {
+            return Err(rpc_error(
+                -32006,
+                "Choose file access that permits edits in this project.",
+            ));
+        }
+        crate::mode::set_idle(&mut self.store, session, mode).map_err(|error| match error {
+            Error::RetryBusy => {
+                rpc_error(-32006, "Finish the current request before undoing changes.")
+            }
+            _ => store_error(&error),
+        })?;
+        self.edits
+            .undo(session, target, request, mode)
+            .map_err(|error| edit_error(&*error))?
+            .map_err(|message| rpc_error(-32005, message))
+    }
+
+    fn change_mode(
+        &mut self,
+        session: &str,
+        mode: rexy_protocol::WorkspaceMode,
+    ) -> Result<Value, RemoteError> {
+        use rexy_protocol::WorkspaceMode;
+        self.require_owner(session)?;
+        let current =
+            crate::mode::get(&self.store, session).map_err(|error| store_error(&error))?;
+        // The desktop can change file access between turns. It cannot grant
+        // Work authority, or promote a queued request to a more powerful mode.
+        let desktop = std::env::var_os("REXY_DESKTOP").is_some_and(|value| value == "1");
+        let project = std::env::var_os("REXY_CHAT_ONLY").is_none_or(|value| value != "1");
+        if desktop && crate::mode::desktop_access(current) {
+            self.require_review_session(session)?;
+            if !project || !crate::mode::desktop_access(mode) {
+                return Err(rpc_error(-32006, "Choose file access in a project chat."));
+            }
+            if current != mode {
+                crate::mode::set_idle(&mut self.store, session, mode).map_err(
+                    |error| match error {
+                        Error::RetryBusy => rpc_error(
+                            -32006,
+                            "Finish the current request before changing file access.",
+                        ),
+                        _ => store_error(&error),
+                    },
+                )?;
+            }
+            return encode(mode);
+        }
+        if mode == WorkspaceMode::EditFiles || current == WorkspaceMode::EditFiles {
+            return Err(rpc_error(
+                -32006,
+                "Edit files requires a desktop project chat.",
+            ));
+        }
+        // Never reinterpret a queued or recovered proposal as permission to write.
+        if current == WorkspaceMode::Review {
+            if mode != current {
+                return Err(rpc_error(
+                    -32006,
+                    "Review conversations cannot switch modes. Start a new conversation.",
+                ));
+            }
+            return encode(current);
+        }
+        if mode == WorkspaceMode::Review {
+            self.require_review_session(session)?;
+            if current != WorkspaceMode::Plan
+                || self
+                    .store
+                    .worker_pause_requested(session)
+                    .map_err(|error| store_error(&error))?
+                || !self
+                    .store
+                    .queued_messages(session, ACTOR, 1)
+                    .map_err(|error| store_error(&error))?
+                    .is_empty()
+                || !self
+                    .edits
+                    .list(session)
+                    .map_err(|error| edit_error(&error))?
+                    .is_empty()
+            {
+                return Err(rpc_error(
+                    -32006,
+                    "Start Review from an idle Plan conversation without prior edits.",
+                ));
+            }
+        }
+        if mode != rexy_protocol::WorkspaceMode::Work {
+            let commands = self
+                .commands
+                .list(session)
+                .map_err(|error| command_error(&error))?;
+            if commands.iter().any(|command| {
+                matches!(
+                    command.state,
+                    rexy_protocol::CommandState::Approved | rexy_protocol::CommandState::Running
+                )
+            }) {
+                return Err(rpc_error(
+                    -32006,
+                    "Cancel or finish approved commands before switching to a read-only mode.",
+                ));
+            }
+        }
+        crate::mode::set(&mut self.store, session, mode).map_err(|error| match error {
+            Error::RetryBusy => rpc_error(
+                -32006,
+                "Finish or pause the current turn before switching modes.",
+            ),
+            _ => store_error(&error),
+        })?;
+        encode(mode)
     }
 
     fn session_policy(&mut self, call: Call) -> Result<Value, RemoteError> {
@@ -551,32 +811,7 @@ impl Server {
                     .init(&self.store, &session)
                     .map_err(|code| rpc_error(-32006, crate::knowledge::init_error_message(code)))
             }
-            Call::SessionMode { session, mode } => {
-                self.require_owner(&session)?;
-                if mode != rexy_protocol::WorkspaceMode::Work {
-                    let commands = self
-                        .commands
-                        .list(&session)
-                        .map_err(|error| command_error(&error))?;
-                    if commands.iter().any(|command| {
-                        matches!(
-                            command.state,
-                            rexy_protocol::CommandState::Approved
-                                | rexy_protocol::CommandState::Running
-                        )
-                    }) {
-                        return Err(rpc_error(-32006, "Cancel or finish approved commands before switching to a read-only mode."));
-                    }
-                }
-                crate::mode::set(&mut self.store, &session, mode).map_err(|error| match error {
-                    Error::RetryBusy => rpc_error(
-                        -32006,
-                        "Finish or pause the current turn before switching modes.",
-                    ),
-                    _ => store_error(&error),
-                })?;
-                encode(mode)
-            }
+            Call::SessionMode { session, mode } => self.change_mode(&session, mode),
             Call::ModelSelect {
                 session,
                 model,
@@ -689,6 +924,63 @@ impl Server {
         }
     }
 
+    fn decide_edit(
+        &self,
+        session: &str,
+        id: i64,
+        digest: &str,
+        approve: bool,
+    ) -> Result<Value, RemoteError> {
+        use rexy_protocol::WorkspaceMode;
+
+        self.require_review_session(session)?;
+        let mode = crate::mode::get(&self.store, session).map_err(|error| store_error(&error))?;
+        if approve
+            && !matches!(
+                mode,
+                WorkspaceMode::Work | WorkspaceMode::Review | WorkspaceMode::EditFiles
+            )
+        {
+            return Err(rpc_error(
+                -32006,
+                "Switch out of read-only access before applying an edit.",
+            ));
+        }
+        let accepted = self
+            .edits
+            .decide_in_mode(session, id, digest, approve, mode)
+            .map_err(|error| edit_error(&*error))?;
+        if accepted {
+            Ok(json!({ "accepted": true }))
+        } else {
+            Err(rpc_error(
+                -32005,
+                "The edit or digest is unavailable for that decision.",
+            ))
+        }
+    }
+
+    fn edit_history(
+        &self,
+        session: &str,
+        source: Option<i64>,
+        before: Option<i64>,
+    ) -> Result<Value, RemoteError> {
+        self.require_owner(session)?;
+        match source {
+            Some(source) => encode(
+                self.edits
+                    .task_list(session, source, before)
+                    .map_err(|error| edit_error(&error))?,
+            ),
+            None => encode(
+                self.edits
+                    .history(session, before)
+                    .map_err(|error| edit_error(&error))?,
+            ),
+        }
+    }
+
     fn review(&mut self, call: Call) -> Result<Value, RemoteError> {
         match call {
             Call::CommandDecide {
@@ -705,18 +997,12 @@ impl Server {
                         .map_err(|error| command_error(&error))?,
                 )
             }
+            Call::EditHistory { session, before } => self.edit_history(&session, None, before),
             Call::TaskEdits {
                 session,
                 source,
                 before,
-            } => {
-                self.require_owner(&session)?;
-                let page = self
-                    .edits
-                    .task_list(&session, source, before)
-                    .map_err(|error| edit_error(&error))?;
-                encode(page)
-            }
+            } => self.edit_history(&session, Some(source), before),
             Call::EditDiff { session, id } => {
                 self.require_owner(&session)?;
                 encode(
@@ -724,6 +1010,24 @@ impl Server {
                         .diff(&session, id)
                         .map_err(|error| edit_error(&error))?,
                 )
+            }
+            Call::EditCheckBase {
+                session,
+                id,
+                digest,
+            } => {
+                self.require_review_session(&session)?;
+                let mode =
+                    crate::mode::get(&self.store, &session).map_err(|error| store_error(&error))?;
+                if !crate::mode::desktop_access(mode) {
+                    return Err(rpc_error(-32006, "Open the session in Review mode."));
+                }
+                let status = self
+                    .edits
+                    .check_base(&session, id, &digest)
+                    .map_err(|error| edit_error(&*error))?
+                    .ok_or_else(|| rpc_error(-32005, "Pending review unavailable."))?;
+                encode(status)
             }
             Call::EditRevert {
                 session,
@@ -765,24 +1069,7 @@ impl Server {
                 id,
                 digest,
                 approve,
-            } => {
-                self.require_review_session(&session)?;
-                if approve && !crate::mode::writable(&self.store, &session) {
-                    return Err(rpc_error(-32006, "Switch to Work mode to apply an edit."));
-                }
-                let accepted = self
-                    .edits
-                    .decide(&session, id, &digest, approve)
-                    .map_err(|error| edit_error(&*error))?;
-                if accepted {
-                    Ok(json!({ "accepted": true }))
-                } else {
-                    Err(rpc_error(
-                        -32005,
-                        "The edit or digest is unavailable for that decision.",
-                    ))
-                }
-            }
+            } => self.decide_edit(&session, id, &digest, approve),
             _ => Err(rpc_error(-32600, "Invalid review method")),
         }
     }
@@ -1486,6 +1773,113 @@ impl Server {
         }
     }
 
+    fn apply_note(
+        &mut self,
+        session: &str,
+        request: &str,
+        change: rexy_protocol::NoteChange,
+        manual: bool,
+    ) -> Result<Value, RemoteError> {
+        self.require_review_session(session)?;
+        require_id(request)?;
+        let mode = crate::mode::get(&self.store, session).map_err(|error| store_error(&error))?;
+        let registration = self
+            .workspace
+            .notes
+            .as_deref()
+            .filter(|_| {
+                crate::mode::desktop_access(mode)
+                    && (manual || mode != rexy_protocol::WorkspaceMode::Plan)
+            })
+            .ok_or_else(|| {
+                rpc_error(
+                    -32006,
+                    "Choose file access that permits edits in this project.",
+                )
+            })?;
+        crate::mode::set_idle(&mut self.store, session, mode).map_err(|error| match error {
+            Error::RetryBusy => {
+                rpc_error(-32006, "Finish the current request before saving a note.")
+            }
+            _ => store_error(&error),
+        })?;
+        let creating = change.revision.is_none();
+        crate::knowledge::apply_note(
+            &self.workspace.files,
+            &self.workspace.knowledge,
+            registration,
+            request,
+            change,
+        )
+        .map_err(|code| {
+            let message = match code {
+                "knowledge_revision_changed" if creating => {
+                    "A note already exists at this path. Choose another name."
+                }
+                "knowledge_revision_changed" => {
+                    "This note changed. Compare with the current version before saving."
+                }
+                "knowledge_read_only" | "knowledge_directory_changed" => {
+                    "Collection access changed. Reopen Project notes."
+                }
+                "knowledge_path_protected" => {
+                    "Choose an unprotected Markdown path in this collection."
+                }
+                "knowledge_save_interrupted" => {
+                    "Save could not be confirmed. Check the note before retrying."
+                }
+                "knowledge_edit_too_large" => "The revised note exceeds 256 KiB.",
+                "invalid_knowledge_arguments" => {
+                    "Check the note path and use up to 16 KiB of Markdown."
+                }
+                _ => "Cannot save this note. Check its location and permissions.",
+            };
+            rpc_error(-32006, message)
+        })
+    }
+
+    fn browse_notes(
+        &self,
+        session: &str,
+        operation: &str,
+        arguments: &Value,
+    ) -> Result<Value, RemoteError> {
+        self.require_review_session(session)?;
+        let mode = crate::mode::get(&self.store, session).map_err(|error| store_error(&error))?;
+        let registration = self
+            .workspace
+            .notes
+            .as_deref()
+            .filter(|_| crate::mode::desktop_access(mode))
+            .ok_or_else(|| {
+                rpc_error(
+                    -32006,
+                    "Open a desktop project conversation to browse notes.",
+                )
+            })?;
+        crate::knowledge::browse(
+            &self.workspace.files,
+            &self.workspace.knowledge,
+            registration,
+            operation,
+            arguments,
+            operation == "destinations" || mode != rexy_protocol::WorkspaceMode::Plan,
+        )
+        .map_err(|code| {
+            let message = match code {
+                "knowledge_revision_changed" => {
+                    "This note changed. Reload the note and select the passage again."
+                }
+                "knowledge_unknown_name" => {
+                    "This collection is unavailable. Refresh the collection list."
+                }
+                "knowledge_interrupted" => "The search timed out. Try a more specific query.",
+                _ => "Cannot read this note or collection. Check its registration and access.",
+            };
+            rpc_error(-32006, message)
+        })
+    }
+
     fn require_review_session(&self, session: &str) -> Result<(), RemoteError> {
         self.require_owner(session)?;
         if self
@@ -1499,6 +1893,32 @@ impl Server {
             ));
         }
         Ok(())
+    }
+
+    fn send_controls(
+        &mut self,
+        session: &str,
+        message: &str,
+        text: &str,
+        roles: Option<Vec<rexy_protocol::ControlRole>>,
+    ) -> Result<Value, RemoteError> {
+        self.require_owner(session)?;
+        let bridge = self
+            .workspace
+            .controls
+            .clone()
+            .ok_or_else(|| rpc_error(-32601, "Desktop control unavailable"))?;
+        let pin = if roles.is_some() {
+            crate::window_control::PLAN
+        } else {
+            crate::window_control::PIN
+        };
+        self.store
+            .pin_owned_session_tools(ACTOR, &[pin])
+            .map_err(|error| store_error(&error))?;
+        bridge.admit(session, message, roles, || {
+            self.send(session, message, text, false, &[])
+        })
     }
 
     fn send(
@@ -1607,7 +2027,24 @@ impl Server {
         history_window(|limit| {
             let page = self.conversation_events(session, after, limit)?;
             let more = page.len() >= limit as usize;
-            encode(self.event_page(session, after, page, more)?)
+            let mut value = encode(self.event_page(session, after, page, more)?)?;
+            if let Some(request) = self
+                .workspace
+                .library
+                .as_ref()
+                .and_then(|b| b.proposal(session))
+            {
+                value["library"] = request;
+            }
+            if let Some((key, proposal)) = self
+                .workspace
+                .controls
+                .as_ref()
+                .and_then(|b| b.proposal(session))
+            {
+                value[key] = proposal;
+            }
+            Ok(value)
         })
     }
 
@@ -2583,7 +3020,7 @@ fn excerpt(bytes: &[u8]) -> String {
         .join(" ")
 }
 
-fn validate_images(images: &[String]) -> Result<(), RemoteError> {
+pub(crate) fn validate_images(images: &[String]) -> Result<(), RemoteError> {
     use base64::{engine::general_purpose::STANDARD, Engine};
 
     if images.is_empty()

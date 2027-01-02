@@ -5,7 +5,10 @@ pub(crate) const EXECUTION_SCHEMA_VERSION: i64 = 30;
 
 const GOAL_SOURCE_REPAIR: i64 = 41;
 
-const MIGRATIONS: [(i64, &str); 48] = [
+const SESSION_LOOKUPS: &str = include_str!("../migrations/046_session_lookups.sql");
+const CONVERSATION_DELETION: i64 = 49;
+
+const MIGRATIONS: [(i64, &str); 49] = [
     (1, include_str!("../migrations/001_sessions.sql")),
     (2, include_str!("../migrations/002_actions.sql")),
     (3, include_str!("../migrations/003_worker.sql")),
@@ -84,12 +87,16 @@ const MIGRATIONS: [(i64, &str); 48] = [
         include_str!("../migrations/044_implementation_proposals.sql"),
     ),
     (45, include_str!("../migrations/045_message_images.sql")),
-    (46, include_str!("../migrations/046_session_lookups.sql")),
+    (46, SESSION_LOOKUPS),
     (
         47,
         include_str!("../migrations/047_verification_history.sql"),
     ),
     (48, include_str!("../migrations/048_child_wait_groups.sql")),
+    (
+        CONVERSATION_DELETION,
+        include_str!("../migrations/049_delete_conversation.sql"),
+    ),
 ];
 const SCHEMA_VERSION: i64 = MIGRATIONS[MIGRATIONS.len() - 1].0;
 
@@ -117,6 +124,22 @@ impl Store {
                     [],
                     |row| row.get::<_, bool>(0),
                 )? {
+                    continue;
+                }
+                // Preview desktop databases used 46 for deletion instead of the
+                // lookup indexes. They may since have passed through a newer terminal.
+                if target == CONVERSATION_DELETION && version >= 46 && transaction.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='delete_idle_conversation')",
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )? {
+                    if !transaction.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND name='session_event_activity')",
+                        [],
+                        |row| row.get::<_, bool>(0),
+                    )? {
+                        transaction.execute_batch(SESSION_LOOKUPS)?;
+                    }
                     continue;
                 }
                 transaction.execute_batch(sql)?;

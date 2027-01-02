@@ -89,7 +89,7 @@ fn upgrade_v1_preserves_the_event_log_and_delivery_positions(
 
     let direct = Connection::open(&path)?;
     let version = direct.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
-    assert_eq!(version, 48);
+    assert_eq!(version, 49);
     let runs = upgraded.run_timings("s")?;
     assert_eq!(runs[0].ready_at_ms, None);
     assert_eq!(runs[1].ready_at_ms, Some(25));
@@ -108,7 +108,7 @@ fn upgrades_existing_tags_when_the_previous_build_recorded_version_16(
     drop(metadata);
 
     let upgraded = Store::open(&path)?;
-    assert_eq!(upgraded.schema_version()?, 48);
+    assert_eq!(upgraded.schema_version()?, 49);
     assert_eq!(upgraded.session_tags("owner")?["session"], ["review"]);
     assert!(upgraded.session_tags("another-owner")?.is_empty());
     Ok(())
@@ -393,7 +393,7 @@ fn schema_thirty_pending_prompts_remain_immediately_deliverable(
     )?;
     drop(previous);
     let mut store = Store::open(&path)?;
-    assert_eq!(store.schema_version()?, 48);
+    assert_eq!(store.schema_version()?, 49);
     assert!(!store.queued_messages("session", "owner", 32)?[0].deferred);
     assert!(store.user_message_pending("session")?);
     store.activate("session", 2)?;
@@ -528,7 +528,7 @@ fn both_schema_40_layouts_resume_owner_delivery() -> Result<(), Box<dyn std::err
         for _ in 0..2 {
             let store = Store::open(&path)?;
             assert_eq!(store.model_delivery_owner_source("session", 0, 1)?, None);
-            assert_eq!(store.schema_version()?, 48);
+            assert_eq!(store.schema_version()?, 49);
         }
 
         let direct = Connection::open(&path)?;
@@ -559,7 +559,7 @@ fn schema_41_adds_no_wait_to_an_existing_turn() -> Result<(), Box<dyn std::error
     drop(previous);
 
     let upgraded = Store::open(&path)?;
-    assert_eq!(upgraded.schema_version()?, 48);
+    assert_eq!(upgraded.schema_version()?, 49);
     let turn = upgraded.latest_model_turn("session")?.ok_or("lost turn")?;
     assert_eq!(turn.input_sequence, 1);
     assert_eq!(turn.output_sequence, None);
@@ -594,7 +594,7 @@ fn schema_47_keeps_the_wait_target_and_original_deadline() -> Result<(), Box<dyn
     drop(previous);
 
     let upgraded = Store::open(&path)?;
-    assert_eq!(upgraded.schema_version()?, 48);
+    assert_eq!(upgraded.schema_version()?, 49);
     let db = Connection::open(path)?;
     let deadline: i64 = db.query_row(
         "SELECT deadline_ms FROM child_waits WHERE session_id='session' AND input_sequence=1
@@ -638,7 +638,7 @@ fn session_indexes_preserve_recovery_and_activity_across_upgrade(
     drop(previous);
 
     let mut store = Store::open(&path)?;
-    assert_eq!(store.schema_version()?, 48);
+    assert_eq!(store.schema_version()?, 49);
     assert_eq!(store.resume_events("session", 9, 5)?, [1, 2, 4, 5, 8, 9]);
     assert_eq!(store.resume_events("session", 3, 8)?, [1, 2]);
     let catalog = store.session_details("owner")?;
@@ -673,7 +673,7 @@ fn verification_history_survives_schema_46_upgrade() -> Result<(), Box<dyn std::
 
     for _ in 0..2 {
         let store = Store::open(&path)?;
-        assert_eq!(store.schema_version()?, 48);
+        assert_eq!(store.schema_version()?, 49);
         assert_eq!(store.event_payload("session", 1)?, b"{}");
     }
     Ok(())
@@ -741,5 +741,33 @@ fn message_images_survive_upgrade_retry_and_reopen() -> Result<(), Box<dyn std::
     );
     assert!(store.message_images("session", &[sequence], 1)?[&sequence].is_empty());
     assert!(store.message_images("other", &[sequence], 1024)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn desktop_and_main_history_layouts_upgrade_without_losing_sessions(
+) -> Result<(), Box<dyn std::error::Error>> {
+    for version in [45, 46, 48] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("history.db");
+        let previous = previous_schema(&path, version)?;
+        if version == 45 {
+            // The desktop preview used 46 for deletion before main shipped lookup indexes.
+            previous.execute_batch(include_str!("../migrations/049_delete_conversation.sql"))?;
+            previous.pragma_update(None, "user_version", 46)?;
+        }
+        drop(previous);
+        let store = Store::open(&path)?;
+        assert_eq!(store.schema_version()?, 49);
+        assert_eq!(store.session_details("owner")?.len(), 1);
+        drop(store);
+        let connection = Connection::open(&path)?;
+        connection.execute_batch(
+            "SELECT * FROM events INDEXED BY session_event_activity LIMIT 0;
+            INSERT INTO conversation_deletion(session_id, owner) VALUES ('session','owner');",
+        )?;
+        drop(connection);
+        assert!(Store::open(&path)?.session_details("owner")?.is_empty());
+    }
     Ok(())
 }

@@ -546,15 +546,49 @@ fn open_browser(url: &str) -> Result<(), Failure> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|_| "Could not open the system browser.")?;
+    // macOS open returns after Launch Services accepts the URL. Other
+    // launchers can stay alive for the lifetime of the browser.
+    #[cfg(target_os = "macos")]
+    {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(child.wait());
+        });
+        check_browser_launch(&receiver)?;
+    }
+    #[cfg(not(target_os = "macos"))]
     std::thread::spawn(move || {
         let _ = child.wait();
     });
     Ok(())
 }
 
+#[cfg(any(all(test, unix), target_os = "macos"))]
+fn check_browser_launch(
+    receiver: &std::sync::mpsc::Receiver<io::Result<std::process::ExitStatus>>,
+) -> Result<(), Failure> {
+    match receiver.recv_timeout(Duration::from_secs(10)) {
+        Ok(Ok(status)) if status.success() => Ok(()),
+        _ => Err("Could not open the system browser.".into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn browser_launch_failure_does_not_wait_for_a_callback() -> Result<(), Failure> {
+        use std::os::unix::process::ExitStatusExt;
+        for (code, accepted) in [(0, true), (1, false)] {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let status = std::process::ExitStatus::from_raw(code << 8);
+            sender.send(Ok(status))?;
+            assert_eq!(check_browser_launch(&receiver).is_ok(), accepted);
+        }
+        Ok(())
+    }
 
     #[test]
     fn a_callback_sent_after_a_pause_on_an_open_connection_is_accepted() -> Result<(), Failure> {

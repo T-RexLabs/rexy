@@ -14,6 +14,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "providers/checkbox.rs"]
+mod checkbox;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "providers/coding_checks.rs"]
 mod coding_checks;
@@ -21,6 +23,8 @@ mod coding_checks;
 mod delegation;
 #[path = "providers/knowledge.rs"]
 mod knowledge;
+#[path = "providers/library.rs"]
+mod library;
 #[path = "providers/native.rs"]
 mod native;
 #[path = "providers/openai_responses.rs"]
@@ -5421,5 +5425,224 @@ fn advisory_request_is_isolated_and_runs_alongside_its_parent() -> Result<(), Fa
     let children = call("session.children", json!({"session":"shared"}))?;
     assert_eq!(children[0]["status"], "needs_review");
     assert_eq!(children[0]["reply"], ADVICE);
+    Ok(())
+}
+
+#[test]
+fn review_provider_can_only_inspect_and_stage_the_requested_patch() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("site");
+    fs::create_dir(&workspace)?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()),
+    )?;
+    let (_server, mut call) = connect(root.path(), &workspace, &config, false)?;
+    call("initialize", json!({"version": VERSION}))?;
+    call("session.open", json!({"session":"shared"}))?;
+    for mode in ["plan", "review"] {
+        call("session.mode", json!({"session":"shared","mode": mode}))?;
+    }
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"pin-1",
+        "text":"Propose a new hero heading and stylesheet for this web annotation. Move h1 by 8 CSS px."}),
+    )?;
+    let (socket, _, body) = read_provider_request(&listener)?;
+    let projection = model_projection(&body)?;
+    let tools = projection["turn_tools"].as_array().ok_or("Missing tools")?;
+    let mut names: Vec<_> = tools
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "workspace.apply_patch",
+            "workspace.edit",
+            "workspace.list",
+            "workspace.read",
+            "workspace.replace",
+            "workspace.search"
+        ]
+    );
+    let patch = "*** Begin Patch\n*** Add File: page.html\n+<h1>Title</h1>\n*** Add File: page.css\n+h1 { translate: 8px; }\n*** End Patch";
+    let proposal = json!({"finish":"turn_tools","calls":[{"name":"workspace.apply_patch",
+        "arguments":{"patch":patch,"revisions":{},"preview":false}}]});
+    write_openai_stream(socket, "openai-fixture", &proposal.to_string())?;
+    let (socket, _, request) = read_provider_request(&listener)?;
+    assert!(model_projection(&request)?
+        .to_string()
+        .contains("approval_required"));
+    write_openai_stream(socket, "openai-fixture", "Ready for review.")?;
+    let history = wait_for_reply(&mut call, "Ready for review.")?;
+    let edit = &history["edits"][0];
+    assert_eq!(edit["state"], "pending");
+    assert!(!workspace.join("page.css").exists());
+    assert!(!workspace.join("page.html").exists());
+    let diff = call("edit.diff", json!({"session":"shared","id":edit["id"]}))?;
+    let text = diff.as_str().ok_or("Missing diff")?;
+    assert!(text.contains("+++ b/page.css") && text.contains("+++ b/page.html"));
+    fs::write(workspace.join("page.css"), "newer")?;
+    call(
+        "edit.decide",
+        json!({"session":"shared","id":edit["id"],"digest":edit["digest"],"approve":true}),
+    )?;
+    let history = call("session.events", json!({"session":"shared","after":0}))?;
+    assert_eq!(history["edits"][0]["state"], "stale");
+    assert_eq!(fs::read_to_string(workspace.join("page.css"))?, "newer");
+    assert!(!workspace.join("page.html").exists());
+    Ok(())
+}
+
+#[test]
+fn desktop_request_undo_checks_both_files_before_reversing_either() -> Result<(), Failure> {
+    use sha2::{Digest, Sha256};
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("site");
+    fs::create_dir(&workspace)?;
+    let paths = ["index.html", "site.css"];
+    for path in paths {
+        fs::write(workspace.join(path), "before")?;
+    }
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()),
+    )?;
+    let (_server, mut call) = connect_configured(root.path(), &workspace, &config, false, |cmd| {
+        cmd.env("REXY_DESKTOP", "1");
+    })?;
+    call("initialize", json!({"version": VERSION}))?;
+    call("session.open", json!({"session":"shared"}))?;
+    for mode in ["plan", "edit_files"] {
+        call("session.mode", json!({"session":"shared","mode": mode}))?;
+    }
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"both","text":"Edit the heading and style."}),
+    )?;
+    for path in paths {
+        let (socket, _, _) = read_provider_request(&listener)?;
+        let edit = json!({"finish":"turn_tools","calls":[{"name":"workspace.edit","arguments":{
+            "path":path,"revision":format!("{:x}", Sha256::digest("before")),
+            "content":"after","preview":false}}]});
+        write_openai_stream(socket, "openai-fixture", &edit.to_string())?;
+    }
+    let (socket, _, _) = read_provider_request(&listener)?;
+    write_openai_stream(
+        socket,
+        "openai-fixture",
+        &json!({"finish":"reply","text":"Updated both."}).to_string(),
+    )?;
+    let page = wait_for_reply(&mut call, "Updated both.")?;
+    let source = page["events"]
+        .as_array()
+        .and_then(|events| events.iter().find(|e| e["kind"] == "user"))
+        .ok_or("Missing owner message")?["sequence"]
+        .clone();
+    let ids = json!([page["edits"][0]["id"], page["edits"][1]["id"]]);
+    let undo = |source: &Value| {
+        json!({"session":"shared","target":{"kind":"request","source":source,"ids":ids},
+        "request":"12345678901234567890123456789012"})
+    };
+    for path in paths {
+        assert_eq!(fs::read_to_string(workspace.join(path))?, "after");
+    }
+    assert!(call("edit.undo", undo(&json!(9999))).is_err());
+    let style = workspace.join("site.css");
+    fs::write(&style, "external")?;
+    assert!(call("edit.undo", undo(&source)).is_err());
+    assert_eq!(fs::read_to_string(workspace.join("index.html"))?, "after");
+    assert_eq!(fs::read_to_string(&style)?, "external");
+    fs::write(&style, "after")?;
+    let receipt = call("edit.undo", undo(&source))?;
+    assert_eq!(call("edit.undo", undo(&source))?, receipt);
+    for path in paths {
+        assert_eq!(fs::read_to_string(workspace.join(path))?, "before");
+    }
+    let result = call("session.events", json!({"session":"shared","after":0}))?;
+    assert_eq!(result["edits"][0]["undo_edits"], ids);
+    Ok(())
+}
+
+#[test]
+fn desktop_steering_prevents_a_late_write_but_a_queued_check_waits() -> Result<(), Failure> {
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("site");
+    fs::create_dir(&workspace)?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let config = root.path().join("user.lua");
+    fs::write(
+        &config,
+        settings("openai", "chat/completions", listener.local_addr()?.port()),
+    )?;
+    let (_server, mut call) = connect_configured(root.path(), &workspace, &config, false, |cmd| {
+        cmd.env("REXY_DESKTOP", "1");
+    })?;
+    call("initialize", json!({"version": VERSION}))?;
+    call("session.open", json!({"session":"shared"}))?;
+    for mode in ["plan", "edit_files"] {
+        call("session.mode", json!({"session":"shared","mode": mode}))?;
+    }
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"first","text":"Create two pages."}),
+    )?;
+    let edit = |socket, path| {
+        let response = json!({"finish":"turn_tools","calls":[{"name":"workspace.edit",
+            "arguments":{"path":path,"content":"page","preview":false}}]});
+        write_openai_stream(socket, "openai-fixture", &response.to_string())
+    };
+    let (first, _, _) = read_provider_request(&listener)?;
+    call(
+        "session.send_after",
+        json!({"session":"shared","message_id":"later","text":"Check the final result."}),
+    )?;
+    edit(first, "one.html")?;
+    let (second, _, _) = read_provider_request(&listener)?;
+    assert_eq!(fs::read_to_string(workspace.join("one.html"))?, "page");
+    call(
+        "session.send",
+        json!({"session":"shared","message_id":"steer","text":"Skip the second page."}),
+    )?;
+    let late = json!({"finish":"turn_tools","calls":[
+        {"name":"workspace.read","arguments":{"path":"one.html"}},
+        {"name":"workspace.edit","arguments":{"path":"two.html","content":"late","preview":false}}
+    ]});
+    write_openai_stream(second, "openai-fixture", &late.to_string())?;
+    let (third, _, body) = read_provider_request(&listener)?;
+    assert!(!workspace.join("two.html").exists());
+    assert!(body.to_string().contains("Skip the second page."));
+    let updated = call("session.events", json!({"session":"shared","after":0}))?;
+    assert_eq!(
+        updated["activity"]["records"]
+            .to_string()
+            .matches("Skipped after your correction")
+            .count(),
+        2
+    );
+    assert!(!body.to_string().contains("Check the final result."));
+    write_openai_stream(
+        third,
+        "openai-fixture",
+        &json!({"finish":"reply","text":"Kept one."}).to_string(),
+    )?;
+    let (check, _, body) = read_provider_request(&listener)?;
+    assert!(body.to_string().contains("Check the final result."));
+    write_openai_stream(
+        check,
+        "openai-fixture",
+        &json!({"finish":"reply","text":"Checked."}).to_string(),
+    )?;
+    let page = wait_for_reply(&mut call, "Checked.")?;
+    assert_eq!(page["edits"].as_array().ok_or("missing edits")?.len(), 1);
     Ok(())
 }

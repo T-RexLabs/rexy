@@ -210,6 +210,8 @@ fn call_label(store: &Store, event: &Event, name: &str) -> Result<Option<String>
         "workspace.list"
             | "workspace.read"
             | "workspace.search"
+            | "library.query"
+            | "library.write"
             | "knowledge.discover"
             | "knowledge.init"
             | "knowledge.list"
@@ -247,6 +249,21 @@ fn argument_label(name: &str, args: &Value) -> Option<String> {
     let path = || args["path"].as_str().map(short_text);
     let collection = || args["name"].as_str().map(short_text);
     match name {
+        "library.query" | "library.write" => Some(
+            match args["operation"].as_str()? {
+                "discover" => "List enabled knowledge bases",
+                "tags" => "Count page tags",
+                "links" => "Check page links",
+                "outline" => "List subpages",
+                "read" => "Read Library page",
+                "save" => "Create Library page",
+                "move" => "Move Library page",
+                "metadata" => "Update page properties",
+                "edit" => "Edit Library page",
+                _ => "Search Library pages",
+            }
+            .into(),
+        ),
         "knowledge.discover" => Some("Discover knowledge directories".into()),
         "knowledge.init" => Some("Workspace knowledge setup".into()),
         "knowledge.list" => Some(format!("List knowledge in {}", collection()?)),
@@ -269,6 +286,9 @@ fn argument_label(name: &str, args: &Value) -> Option<String> {
         )),
         "knowledge.open" => Some(format!("Open {}", passage_location(args)?)),
         "workspace.list" => path().map(|path| format!("List {path}")),
+        "workspace.read" if args["format"] == "revision" => {
+            path().map(|path| format!("Check {path}"))
+        }
         "workspace.read" => path().map(|path| format!("Read {path}")),
         "workspace.search" => path().map(|path| {
             args["query"].as_str().map_or_else(
@@ -338,6 +358,9 @@ fn result_activity(
                 | "knowledge.edit"
                 | "workspace.command"
                 | "workspace.command_result"
+                | "workspace.edit"
+                | "workspace.replace"
+                | "workspace.apply_patch"
         )
     {
         return Ok((outcome, None));
@@ -358,13 +381,19 @@ fn result_activity(
                     "Invalid file revision · read the file again".into()
                 }
                 "delegation_declined_continue_alone" => "Declined".into(),
+                "program_source_changed" => "Use one data source per program".into(),
+                "program_tool_denied" | "program_tool_not_offered" => {
+                    "Read not permitted in this program".into()
+                }
                 "program_read_failed" => "A nested read failed".into(),
                 "program_lua_syntax" => "Invalid Lua syntax".into(),
                 "program_invalid_escape" => "Invalid Lua escape sequence".into(),
+                "program_invalid_row" => "Invalid table header, quoting or field count".into(),
                 "lua_script_failed" => "Lua execution error".into(),
                 "program_instruction_limit" => "Lua instruction limit reached".into(),
                 "program_call_limit" | "lua_call_limit" => "Read limit reached".into(),
                 "program_output_limit" | "lua_output_limit" => "Result too large".into(),
+                "superseded_by_new_instruction" => "Skipped after your correction".into(),
                 "workspace_path_unavailable" => "Path unavailable".into(),
                 "workspace_file_too_large" => "File exceeds the read limit".into(),
                 "workspace_file_not_text" => "File is not supported text".into(),
@@ -385,10 +414,20 @@ fn result_activity(
             "knowledge.find" | "knowledge.search" => knowledge_hits(&result),
             "knowledge.save" if result["created"] == true => Some("Note created".into()),
             "knowledge.save" | "knowledge.edit" => Some("Note updated".into()),
+            "tools.execute" if result["reused"].is_i64() => Some("Reused verified result".into()),
             "tools.execute" => result["reads"].as_array().map(|reads| match reads.len() {
                 1 => "1 read".into(),
                 count => format!("{count} reads"),
             }),
+            "workspace.edit" | "workspace.replace" if result["state"] == "applied" => {
+                Some("Edit applied".into())
+            }
+            "workspace.edit" | "workspace.replace" | "workspace.apply_patch"
+                if result["approval_required"] == true =>
+            {
+                Some("Review requested".into())
+            }
+            "workspace.apply_patch" if result["state"] == "applied" => Some("Patch applied".into()),
             "workspace.command_result" => result["state"].as_str().map(short_text),
             _ => None,
         },
@@ -467,6 +506,9 @@ fn knowledge_hits(result: &Value) -> Option<String> {
 }
 
 fn workspace_summary(name: &str, result: &Value) -> Option<String> {
+    if name == "workspace.read" && result["checked_revision"].is_string() {
+        return Some("Checked file version".into());
+    }
     let summary = if name == "workspace.read" && result["text"].is_string() {
         match (result["first"].as_u64(), result["last"].as_u64()) {
             (Some(first), Some(last)) if first != last => format!("Lines {first}–{last}"),

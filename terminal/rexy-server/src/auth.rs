@@ -26,6 +26,12 @@ pub(crate) enum Command {
         #[arg(long, default_value = DEFAULT_ACCOUNT)]
         account: String,
     },
+    /// Refresh an existing `ChatGPT` grant without signing out or displaying tokens.
+    Renew {
+        /// Local label for this registration.
+        #[arg(long, default_value = DEFAULT_ACCOUNT)]
+        account: String,
+    },
     /// Revoke a `ChatGPT` session and remove its local tokens.
     Logout {
         /// Local label for the `ChatGPT` registration.
@@ -122,6 +128,18 @@ pub(crate) fn run(command: Command) -> Result<(), Failure> {
     let agent = agent();
     match command {
         Command::Login { account } => login(&vault, &agent, &account),
+        Command::Renew { account } => {
+            let identity = selected(&vault, &account)?;
+            token_for(
+                &vault,
+                &agent,
+                &account,
+                &identity,
+                oauth::HTTP_TIMEOUT,
+                TokenUse::Renew,
+            )?;
+            Ok(())
+        }
         Command::Logout { account } => logout(&vault, &agent, &account),
         Command::Accounts => {
             let transaction = vault.lock(deadline())?;
@@ -314,6 +332,18 @@ fn signed_in_identity(
         .map(|entry| entry.identity.clone()))
 }
 
+#[derive(Clone, Copy)]
+enum TokenUse {
+    Request,
+    Renew,
+}
+
+impl TokenUse {
+    fn can_reuse(self, expires_at: u64, now: u64) -> bool {
+        matches!(self, Self::Request) && expires_at > now.saturating_add(45)
+    }
+}
+
 fn active_token(
     vault: &vault::Vault,
     agent: &ureq::Agent,
@@ -321,6 +351,19 @@ fn active_token(
     identity: &Identity,
     timeout: Duration,
 ) -> Result<String, Failure> {
+    token_for(vault, agent, label, identity, timeout, TokenUse::Request)
+}
+
+fn token_for(
+    vault: &vault::Vault,
+    agent: &ureq::Agent,
+    label: &str,
+    identity: &Identity,
+    timeout: Duration,
+    usage: TokenUse,
+) -> Result<String, Failure> {
+    // Hold the vault lock through the exchange and save. Another process
+    // must not reuse a refresh token while the provider rotates it.
     let limit = Instant::now() + timeout.min(oauth::HTTP_TIMEOUT);
     let mut store = vault.lock(limit)?;
     let entry = store
@@ -334,7 +377,7 @@ fn active_token(
         .as_ref()
         .ok_or("ChatGPT account is signed out.")?;
     let now = now();
-    if credential.expires_at > now.saturating_add(45) {
+    if usage.can_reuse(credential.expires_at, now) {
         return Ok(credential.access.clone());
     }
     let remaining = limit.saturating_duration_since(Instant::now());
@@ -484,6 +527,14 @@ fn display(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_renewal_never_reuses_a_cached_access_token() {
+        assert!(TokenUse::Request.can_reuse(146, 100));
+        assert!(!TokenUse::Request.can_reuse(145, 100));
+        assert!(!TokenUse::Renew.can_reuse(146, 100));
+        assert!(!TokenUse::Renew.can_reuse(u64::MAX, 100));
+    }
 
     #[test]
     fn token_rotation_retains_grants_and_requires_plan_permission() -> Result<(), Failure> {

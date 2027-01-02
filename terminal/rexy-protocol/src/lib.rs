@@ -150,6 +150,10 @@ pub enum WorkspaceMode {
     ReadOnly,
     /// Inspect and plan with a read-only workspace.
     Plan,
+    /// Workspace inspection and reviewed proposals.
+    Review,
+    /// Desktop project file edits without command or extension access.
+    EditFiles,
 }
 
 impl WorkspaceMode {
@@ -160,6 +164,8 @@ impl WorkspaceMode {
             Self::Work => "work",
             Self::ReadOnly => "read_only",
             Self::Plan => "plan",
+            Self::Review => "review",
+            Self::EditFiles => "edit_files",
         }
     }
 
@@ -170,6 +176,8 @@ impl WorkspaceMode {
             Self::Work => "Work",
             Self::ReadOnly => "Read-only",
             Self::Plan => "Plan",
+            Self::Review => "Review",
+            Self::EditFiles => "Edit files",
         }
     }
 
@@ -180,6 +188,7 @@ impl WorkspaceMode {
             Self::Work => Self::ReadOnly,
             Self::ReadOnly => Self::Plan,
             Self::Plan => Self::Work,
+            Self::Review | Self::EditFiles => self,
         }
     }
 }
@@ -197,6 +206,109 @@ pub struct Request {
     /// Parameters for this method.
     #[serde(default)]
     pub params: Value,
+}
+
+/// Local exchanges for one pending desktop action.
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckboxStep {
+    /// Reserve the action after the user approves it.
+    Claim,
+    /// Withdraw this request.
+    Cancel,
+    /// The target could not be verified before dispatch.
+    Stale,
+    /// Read back the on state.
+    On,
+    /// Read back the off state.
+    Off,
+    /// The press may have taken effect.
+    Uncertain,
+}
+
+/// Role of one user-selected target in App Window. Its index is local to the request.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlRole {
+    /// Binary state.
+    Checkbox,
+    /// Writable plain text, excluding secure fields.
+    Text,
+    /// Vertical position as a percentage.
+    Scroll,
+}
+
+/// Host response for an ordered window plan.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlReply {
+    /// Claim one step before dispatch.
+    Claim,
+    /// Confirm its exact value after readback.
+    Verified,
+    /// Stop the plan.
+    Cancel,
+    /// The original target or its state changed.
+    Stale,
+    /// The effect could not be verified.
+    Uncertain,
+}
+
+/// Exact text reviewed by the desktop owner for a registered Markdown destination.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoteChange {
+    /// Opaque identity of the collection directory seen during review.
+    pub directory: String,
+    /// Registered alias.
+    pub name: String,
+    /// Collection-relative Markdown path.
+    pub path: String,
+    /// Expected file revision. Omit only to create a new file.
+    pub revision: Option<String>,
+    /// Replace this outline range instead of the whole note.
+    pub selector: Option<String>,
+    /// Complete replacement text for the selected range or note.
+    pub content: String,
+}
+
+/// Owner actions for remembered facts. The host chooses the workspace.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FactAction {
+    /// Search visible items in pages.
+    List {
+        /// Literal query, empty for all.
+        query: String,
+        /// Number of results already shown.
+        offset: u32,
+    },
+    /// Preview local matches without saving or submitting the draft.
+    Preview {
+        /// Composed message.
+        text: String,
+    },
+    /// Inspect the exact snapshot in the latest saved model request.
+    Last,
+    /// Create a new fact without overwriting an existing key.
+    Add {
+        /// Client-generated identifier.
+        key: String,
+        /// User-entered content.
+        text: String,
+    },
+    /// Replace the reviewed version of an owned item.
+    Edit {
+        /// Original item shown to the user.
+        previous: MemoryItem,
+        /// Corrected content.
+        text: String,
+    },
+    /// Forget the reviewed version of an owned item.
+    Forget {
+        /// Original item shown to the user.
+        previous: MemoryItem,
+    },
 }
 
 /// Supported local methods and their parameters.
@@ -394,6 +506,36 @@ pub enum Call {
         /// Requested server access mode.
         mode: WorkspaceMode,
     },
+    /// Inspect registered notes from a private desktop project session.
+    #[serde(rename = "knowledge.browse")]
+    KnowledgeBrowse {
+        /// Owner session in the current project.
+        session: String,
+        /// One of discover, destinations, list, find, outline or read.
+        operation: String,
+        /// Operation-specific parameters validated by the knowledge reader.
+        arguments: Value,
+    },
+    /// Save a manual edit from the private desktop editor, independent of model permissions.
+    #[serde(rename = "desktop.save_note_v1")]
+    DesktopSaveNote {
+        /// Owner session in the current project.
+        session: String,
+        /// Unique identifier for this save.
+        request: String,
+        /// User-selected destination, revision and text.
+        change: Box<NoteChange>,
+    },
+    /// Apply a reviewed note from a local desktop project session.
+    #[serde(rename = "knowledge.apply")]
+    KnowledgeApply {
+        /// Owner session in the current project.
+        session: String,
+        /// Unique identifier for this save.
+        request: String,
+        /// Reviewed destination, revision and text.
+        change: Box<NoteChange>,
+    },
     /// Explicitly initialize the workspace knowledge directory in Work mode.
     #[serde(rename = "knowledge.init")]
     KnowledgeInit {
@@ -460,6 +602,91 @@ pub enum Call {
         question: i64,
         /// User's decision.
         text: String,
+    },
+    /// Start or drain bounded timing samples on a private desktop connection.
+    #[serde(rename = "desktop.timings_v1")]
+    DesktopTimings {
+        /// Owned conversation attached to the local worker.
+        session: String,
+        /// Return completed calls through this input sequence. Zero starts observation.
+        through: i64,
+        /// Release the observation after returning the last samples.
+        finish: bool,
+    },
+    /// Enable portable Library operations for one owner turn.
+    #[serde(rename = "desktop.send_library_v1")]
+    SendLibrary {
+        /// Owned conversation.
+        session: String,
+        /// Unique owner message.
+        message_id: String,
+        /// User instruction.
+        text: String,
+        /// Whether Library mutations are permitted.
+        write: bool,
+        /// Optional image attachments.
+        #[serde(default)]
+        images: Vec<String>,
+    },
+    /// Claim or resolve a pending private Library operation.
+    #[serde(rename = "desktop.library_v1")]
+    Library {
+        /// Owned conversation.
+        session: String,
+        /// Original grant.
+        message_id: String,
+        /// Exact pending tool call.
+        action: String,
+        /// Absent to claim, otherwise the serialized result.
+        result: Option<String>,
+    },
+    /// Offer a bounded set of selected controls to a single owner message.
+    #[serde(rename = "desktop.send_controls_v1")]
+    SendControls {
+        /// Destination conversation.
+        session: String,
+        /// Unique owner message.
+        message_id: String,
+        /// User instruction and approved control descriptions.
+        text: String,
+        /// Selection order. No native handles or field contents.
+        roles: Vec<ControlRole>,
+    },
+    /// Acknowledge one step of an approved plan on its original connection.
+    #[serde(rename = "desktop.control_v1")]
+    Control {
+        /// Destination conversation.
+        session: String,
+        /// Original owner message.
+        message_id: String,
+        /// Required except for cancellation.
+        action: Option<String>,
+        /// Zero-based step in the proposed order.
+        index: usize,
+        /// Claim or outcome.
+        step: ControlReply,
+    },
+    /// Admit one text-only message with a short-lived checkbox request.
+    #[serde(rename = "desktop.send_checkbox_v1")]
+    SendCheckbox {
+        /// Destination session.
+        session: String,
+        /// Unique request identity.
+        message_id: String,
+        /// Visible instruction and observed state.
+        text: String,
+    },
+    /// Exchange a proposal and its single result on the originating connection.
+    #[serde(rename = "desktop.checkbox_v1")]
+    Checkbox {
+        /// Destination session.
+        session: String,
+        /// Original control message.
+        message_id: String,
+        /// Model action, required for claim and result.
+        action: Option<String>,
+        /// Host operation.
+        step: CheckboxStep,
     },
     /// Admit a user message once by its stable ID.
     #[serde(rename = "session.send")]
@@ -649,6 +876,14 @@ pub enum Call {
         /// Exclusive edit ID from the previous page.
         before: Option<i64>,
     },
+    /// Browse visible project edits without expanding every event poll.
+    #[serde(rename = "edit.history")]
+    EditHistory {
+        /// Owned conversation.
+        session: String,
+        /// Exclusive edit ID from the previous page, newest first.
+        before: Option<i64>,
+    },
     /// Read the exact diff stored for an edit.
     #[serde(rename = "edit.diff")]
     EditDiff {
@@ -656,6 +891,32 @@ pub enum Call {
         session: String,
         /// Saved edit ID.
         id: i64,
+    },
+    /// Compare a pending review with the checkout without recording a decision.
+    #[serde(rename = "edit.check_base")]
+    EditCheckBase {
+        /// Session that owns the edit.
+        session: String,
+        /// Saved edit ID.
+        id: i64,
+        /// Digest shown with the saved diff.
+        digest: String,
+    },
+    /// Compare applied edits in one conversation with their original file images.
+    #[serde(rename = "edit.changes")]
+    EditChanges {
+        /// Owning desktop conversation.
+        session: String,
+    },
+    /// Reverse a saved edit, a conversation file or one displayed change.
+    #[serde(rename = "edit.undo")]
+    EditUndo {
+        /// Owning desktop conversation.
+        session: String,
+        /// Scope and identity of the displayed change.
+        target: UndoTarget,
+        /// Unique request identifier for safe retries.
+        request: String,
     },
     /// Prepare a new reviewed edit that reverses an applied edit.
     #[serde(rename = "edit.revert")]
@@ -684,6 +945,14 @@ pub enum Call {
     Resume {
         /// Session to wake.
         session: String,
+    },
+    /// Manage scoped memory in the private desktop client.
+    #[serde(rename = "desktop.facts")]
+    DesktopFacts {
+        /// Active owner session.
+        session: String,
+        /// Requested inspection or reviewed edit.
+        action: Box<FactAction>,
     },
     /// Searches memory visible to this workspace.
     #[serde(rename = "memory.search")]
@@ -1589,4 +1858,33 @@ pub fn write_frame(writer: &mut impl Write, message: &impl Serialize) -> io::Res
     frame.push(b'\n');
     writer.write_all(&frame)?;
     writer.flush()
+}
+
+/// An operator can select only recorded content. No replacement bytes cross this boundary.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum UndoTarget {
+    /// Reverse one complete applied edit.
+    Edit {
+        /// Recorded edit ID.
+        id: i64,
+        /// Immutable edit digest.
+        digest: String,
+    },
+    /// Reverse all applied edits attributed to one desktop message.
+    Request {
+        /// Sequence of the owner message in this session.
+        source: i64,
+        /// Immutable ledger IDs shown in chat, newest first.
+        ids: Vec<i64>,
+    },
+    /// Revert a file or a single block in the conversation comparison.
+    File {
+        /// Project-relative file from edit.changes.
+        path: String,
+        /// Digest of the recorded images and displayed blocks.
+        digest: String,
+        /// Zero-based block index. Omit for the entire file.
+        section: Option<usize>,
+    },
 }

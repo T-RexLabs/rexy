@@ -282,6 +282,9 @@ impl Run<'_, '_> {
     /// still agree. Compaction, provider changes and changed retrieved memory
     /// deliberately establish a new prefix.
     pub(super) fn append_saved_context(&self, request: &mut Request) -> Result<(), Error> {
+        if prepare_desktop_context(request) {
+            return Ok(());
+        }
         if !request
             .response_cache
             .is_some_and(ResponseCache::retains_native_history)
@@ -549,6 +552,44 @@ fn transient(message: &Message) -> bool {
             | "tool_progress"
             | "tool_history"
     )
+}
+
+// Keep the current desktop file checks after the question they apply to.
+// Replaying old host snapshots can associate a check with the wrong turn.
+fn prepare_desktop_context(request: &mut Request) -> bool {
+    let Some(state) = crate::model::work_state(request) else {
+        return false;
+    };
+    if !matches!(
+        state["host"]["desktop"].as_str(),
+        Some("project" | "no_project")
+    ) {
+        return false;
+    }
+    // Keep the entire prior input eligible for implicit cache reuse.
+    // A trailing host note moves that boundary on every follow-up. Put only
+    // static desktop capabilities first. New fields, checks and continuations
+    // stay with the latest question, and we never replay an old snapshot.
+    let static_host = request.response_cache == Some(ResponseCache::AppendOnly)
+        && request.selection.is_chatgpt_plan()
+        && state.as_object().is_some_and(|fields| {
+            fields
+                .keys()
+                .all(|key| matches!(key.as_str(), "host" | "goal_proposals_available"))
+        })
+        && state["host"].as_object().is_some_and(|fields| {
+            fields
+                .keys()
+                .all(|key| matches!(key.as_str(), "desktop" | "workspace_mode"))
+        });
+    request
+        .messages
+        .sort_by_key(|item| (item.kind == super::work::WORK_STATE) != static_host);
+    super::compaction::project_desktop_results(
+        &mut request.messages,
+        state["continuation"].is_object(),
+    );
+    true
 }
 
 fn append_context(saved: &Request, current: &mut Request) {
@@ -1048,6 +1089,352 @@ mod tests {
         let mut next = request(vec![user, result, latest]);
         append_context(&current, &mut next);
         assert_eq!(next, current);
+    }
+
+    fn desktop_history(turns: i64) -> Request {
+        let mut history = vec![note(0, "work_state", r#"{"host":{"desktop":"project"}}"#)];
+        for turn in 1..=turns {
+            let seq = turn * 4;
+            let mut intent = note(seq - 2, "tool_intent", r#"{"name":"workspace.read"}"#);
+            intent.action_id = Some(turn.to_string());
+            let mut page = note(
+                seq - 1,
+                "tool_result",
+                &serde_json::json!({
+                    "path": format!("src/file-{turn}.rs"), "first": 1, "last": 100,
+                    "text": "source".repeat(900), "truncated": false, "next": null,
+                    "revision": turn.to_string()
+                })
+                .to_string(),
+            );
+            page.action_id.clone_from(&intent.action_id);
+            page.action_state = Some("succeeded".into());
+            history.extend([
+                note(seq - 3, "message", "Inspect next file"),
+                intent,
+                page,
+                note(
+                    seq,
+                    "model_output",
+                    r#"{"content":{"finish":"reply","text":"Done"}}"#,
+                ),
+            ]);
+        }
+        request(history)
+    }
+
+    fn mixed_history(scope: &str) -> Request {
+        let mut input = desktop_history(5);
+        input.messages[0].text = serde_json::json!({"host":{"desktop":scope}}).to_string();
+        let hits = ["one", "two"]
+            .map(|name| {
+                format!(
+                    "Title: {name}\nURL: https://example.org/{name}\nHighlights: {}\n",
+                    "é".repeat(900)
+                )
+            })
+            .join("\n");
+        for (index, tool, value) in [
+            (
+                3,
+                "web.fetch",
+                serde_json::json!({"source":"web","text":format!("# Title\nURL: https://example.org/page\n\n{}needle", "é".repeat(2000)), "truncated":true}),
+            ),
+            (
+                7,
+                "web.search",
+                serde_json::json!({"source":"web","text":hits,"truncated":false}),
+            ),
+            (
+                11,
+                "tools.execute",
+                serde_json::json!({"reads":[8,9],"result":vec!["selected";400]}),
+            ),
+        ] {
+            input.messages[index - 1].text = serde_json::json!({"name":tool}).to_string();
+            input.messages[index].text = value.to_string();
+        }
+        input
+    }
+
+    #[test]
+    fn desktop_shortens_old_web_and_program_results_without_losing_references(
+    ) -> Result<(), serde_json::Error> {
+        for scope in ["project", "no_project"] {
+            let mut input = mixed_history(scope);
+            let original = input.messages[1..].to_vec();
+            assert!(super::prepare_desktop_context(&mut input));
+            let fetch: serde_json::Value = serde_json::from_str(&input.messages[2].text)?;
+            assert_eq!(fetch["truncated"], true);
+            assert!(fetch["excerpt"]
+                .as_str()
+                .is_some_and(|s| s.contains("https://example.org/page") && !s.contains("needle")));
+            let search: serde_json::Value = serde_json::from_str(&input.messages[6].text)?;
+            assert_eq!(search["results"][0]["title"], "one");
+            assert_eq!(search["results"][1]["url"], "https://example.org/two");
+            let program: serde_json::Value = serde_json::from_str(&input.messages[10].text)?;
+            assert_eq!(program["reads"], serde_json::json!([8, 9]));
+            assert_eq!(program["items"], 400);
+            assert!(program.get("result").is_none());
+            for (index, (before, after)) in original.iter().zip(&input.messages).enumerate() {
+                if [2, 6, 10].contains(&index) {
+                    assert!(after.text.len() < 1024 && after.text.contains("omitted"));
+                    assert_eq!(before.action_id, after.action_id);
+                } else {
+                    assert_eq!(before, after);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_cited_or_uncertain_tool_results_stay_intact() {
+        let mut named = mixed_history("project");
+        named.messages.push(note(
+            21,
+            "message",
+            "Use https://example.org/page, #7 and #11",
+        ));
+        let mut warning = mixed_history("project");
+        warning.messages[3].truncated = true;
+        warning.messages[7].text = "bad search".repeat(350);
+        warning.messages[11]
+            .text
+            .insert_str(1, r#""warning":"missing field","#);
+        let mut pending = mixed_history("project");
+        pending.messages[3].action_state = Some("failed".into());
+        pending.messages[7].text = pending.messages[7].text.replace("Title: two", "Title: ");
+        pending.messages[11]
+            .text
+            .insert_str(1, r#""pending_pages":[{}],"#);
+        for mut input in [named, warning, pending] {
+            let original = input.messages[1..].to_vec();
+            super::prepare_desktop_context(&mut input);
+            assert_eq!(&input.messages[..original.len()], &original);
+        }
+        let mut terminal = mixed_history("terminal");
+        let before = terminal.clone();
+        assert!(!super::prepare_desktop_context(&mut terminal));
+        assert_eq!(before, terminal);
+    }
+
+    fn follow_up(history: &mut Request, cached: u32) {
+        follow_up_with_writes(history, cached, None);
+    }
+
+    fn follow_up_with_writes(history: &mut Request, cached: u32, writes: Option<u32>) {
+        let reply = serde_json::json!({
+            "content": {"finish":"reply", "text":"Done"},
+            "usage": {"input_tokens":10000, "output_tokens":10, "cached_input_tokens":cached, "cache_write_tokens":writes}
+        });
+        let sequence = history.messages.last().map_or(1, |m| m.sequence + 1);
+        history.messages.extend([
+            note(sequence, "message", "Tell me more"),
+            note(sequence + 1, "model_output", &reply.to_string()),
+        ]);
+    }
+
+    #[test]
+    fn two_quiet_replies_without_cache_writes_release_a_standalone_result() {
+        let mut history = desktop_history(1);
+        let original = history.messages[3].clone();
+        follow_up_with_writes(&mut history, 0, Some(0));
+        for (reads, writes) in [(0, None), (0, Some(1)), (1, Some(0))] {
+            let mut active = history.clone();
+            follow_up_with_writes(&mut active, reads, writes);
+            super::prepare_desktop_context(&mut active);
+            assert!(active.messages.contains(&original));
+        }
+        follow_up_with_writes(&mut history, 0, Some(0));
+        let mut compact = history.clone();
+        super::prepare_desktop_context(&mut compact);
+        assert!(compact.messages[2].text.contains("omitted"));
+        assert_eq!(compact.messages[2].sequence, original.sequence);
+        history.messages.push(note(9, "message", "Read #3 again"));
+        super::prepare_desktop_context(&mut history);
+        assert!(history.messages.contains(&original));
+    }
+
+    #[test]
+    fn desktop_batches_a_cached_run_of_reads_without_reopening_the_prefix() {
+        let mut history = desktop_history(4);
+        follow_up(&mut history, 9800);
+        let mut cached = history.clone();
+        super::prepare_desktop_context(&mut cached);
+        assert_eq!(&cached.messages[..18], &history.messages[1..]);
+
+        // Replay the original observations with further replies and cache
+        // misses. A past decision must not depend on the latest cache hit.
+        for _ in 6..=12 {
+            follow_up(&mut history, 0);
+            let mut next = history.clone();
+            super::prepare_desktop_context(&mut next);
+            for index in [2, 6, 10, 14] {
+                assert!(next.messages[index].text.contains("omitted"));
+            }
+        }
+    }
+
+    #[test]
+    fn desktop_limits_deferral_and_shortens_uncached_results_promptly() {
+        for cached in [0, 5000, 9800] {
+            let mut history = desktop_history(4);
+            if cached == 9800 {
+                history.messages[3].text = history.messages[3]
+                    .text
+                    .replace("source", &"source".repeat(6));
+            }
+            follow_up(&mut history, cached);
+            let mut first = history.clone();
+            super::prepare_desktop_context(&mut first);
+            assert!(first.messages[2].text.contains("omitted"));
+            assert_eq!(first.messages[14], history.messages[15]);
+
+            follow_up(&mut history, cached);
+            super::prepare_desktop_context(&mut history);
+            assert_eq!(&history.messages[..14], &first.messages[..14]);
+            assert!(history.messages[14].text.contains("omitted"));
+        }
+    }
+
+    #[test]
+    fn desktop_long_reads_keep_recent_turns_and_restore_named_evidence() {
+        let mut input = desktop_history(32);
+        input.messages.push(note(
+            129,
+            "message",
+            "Check file-1.rs and #7 from the original reads",
+        ));
+        let original = input.messages[1..].to_vec();
+        assert!(super::prepare_desktop_context(&mut input));
+        for (before, after) in original.iter().zip(&input.messages) {
+            if before.kind != "tool_result" || before.sequence <= 7 || before.sequence > 120 {
+                assert_eq!(before, after);
+            } else {
+                assert_eq!(before.sequence, after.sequence);
+                assert_eq!(before.action_id, after.action_id);
+                assert!(after.text.len() < 300 && after.text.contains("omitted"));
+                assert!(after
+                    .text
+                    .contains(&format!("src/file-{}.rs", (before.sequence + 1) / 4)));
+            }
+        }
+    }
+
+    #[test]
+    fn desktop_long_reads_respect_cited_duplicates_and_continuation() {
+        let mut input = desktop_history(5);
+        let mut continuing = input.clone();
+        continuing.messages[0].text = r#"{"host":{"desktop":"project"},"continuation":{}}"#.into();
+        let original = continuing.messages[1..].to_vec();
+        super::prepare_desktop_context(&mut continuing);
+        assert_eq!(&continuing.messages[..original.len()], &original);
+
+        input.messages[7].text = input.messages[3].text.clone();
+        input
+            .messages
+            .push(note(21, "message", "Check #3, then #110."));
+        super::prepare_desktop_context(&mut input);
+        assert_eq!(input.messages[2], original[2]);
+        assert!(input.messages[6].text.contains("omitted"));
+        assert!(input.messages[10].text.contains("omitted"));
+    }
+
+    #[test]
+    fn desktop_long_reads_ignore_partial_failed_or_active_work() {
+        let mut input = desktop_history(5);
+        let mut pending = input.clone();
+        pending.messages[20].text = r#"{"content":{"finish":"commentary"}}"#.into();
+        let original = pending.messages[1..].to_vec();
+        super::prepare_desktop_context(&mut pending);
+        assert_eq!(&pending.messages[..original.len()], &original);
+
+        input.messages[3].truncated = true;
+        input.messages[7].action_state = Some("failed".into());
+        input.messages[11].text = input.messages[11].text.replace("false", "true");
+        let original = input.messages[1..].to_vec();
+        super::prepare_desktop_context(&mut input);
+        assert_eq!(&input.messages[..original.len()], &original);
+    }
+
+    #[test]
+    fn chatgpt_desktop_preserves_the_previous_input_across_follow_ups() {
+        let state = note(
+            0,
+            "work_state",
+            r#"{"host":{"desktop":"no_project","workspace_mode":"read_only"},"goal_proposals_available":false}"#,
+        );
+        let mut input = request(vec![state.clone(), note(1, "message", "First")]);
+        input.selection.provider = "chatgpt-responses-v2:fixture".into();
+        let mut next = input.clone();
+        next.messages.extend([
+            note(2, "model_output", "Answer"),
+            note(3, "message", "And then?"),
+        ]);
+        assert!(super::prepare_desktop_context(&mut input));
+        assert!(super::prepare_desktop_context(&mut next));
+        assert!(next.messages.starts_with(&input.messages));
+        assert_eq!(next.messages.len(), 4);
+
+        for text in [
+            r#"{"host":{"desktop":"project","workspace_changes":{"partial":true}}}"#,
+            r#"{"host":{"desktop":"project"},"continuation":{"step":2}}"#,
+        ] {
+            let current = note(0, "work_state", text);
+            let mut changed = next.clone();
+            changed.messages[0] = current.clone();
+            super::prepare_desktop_context(&mut changed);
+            assert_eq!(changed.messages.last(), Some(&current));
+            assert!(!changed.messages.contains(&state));
+        }
+        next.response_cache = Some(ResponseCache::ExplicitAppendOnly);
+        super::prepare_desktop_context(&mut next);
+        assert_eq!(next.messages.last(), Some(&state));
+    }
+
+    #[test]
+    fn desktop_checks_follow_the_question_and_keep_the_latest_complete_copy() {
+        let state = note(
+            0,
+            "work_state",
+            r#"{"host":{"desktop":"project","workspace_changes":{"partial":true}}}"#,
+        );
+        let mut messages = vec![state.clone()];
+        for sequence in [2, 4, 6, 8, 10, 12] {
+            let name = if sequence == 12 {
+                "workspace.search"
+            } else {
+                "workspace.read"
+            };
+            let mut intent = note(
+                sequence - 1,
+                "tool_intent",
+                &format!(r#"{{"name":"{name}"}}"#),
+            );
+            intent.action_id = Some(sequence.to_string());
+            let mut read = note(
+                sequence,
+                "tool_result",
+                &format!(r#"{{"text":"{}"}}"#, "content".repeat(90)),
+            );
+            read.action_id.clone_from(&intent.action_id);
+            read.action_state = Some(if sequence == 8 { "failed" } else { "succeeded" }.into());
+            read.truncated = sequence == 6;
+            if sequence == 10 {
+                read.text.push('!');
+            }
+            messages.extend([intent, read]);
+        }
+        messages.push(note(13, "message", "Now?"));
+        let mut input = request(messages);
+        let original = input.messages[1..].to_vec();
+        assert!(super::prepare_desktop_context(&mut input));
+        assert_eq!(input.messages.last(), Some(&state));
+        assert_eq!(&input.messages[2..original.len()], &original[2..]);
+        assert!(input.messages[1].text.contains("#4"));
+        assert_eq!(input.messages[1].sequence, 2);
+        assert!(input.messages[1].text.len() < original[1].text.len());
     }
 
     #[test]

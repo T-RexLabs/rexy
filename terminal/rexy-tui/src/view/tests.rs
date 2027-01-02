@@ -377,13 +377,8 @@ fn surface_and_status_colors_follow_the_theme() -> io::Result<()> {
     assert_eq!(buffer.content[work].fg, Color::Rgb(13, 14, 15));
     assert_eq!(buffer.content[work].bg, Color::Rgb(10, 11, 12));
 
-    app.edits.update(vec![rexy_protocol::EditSummary {
-        id: 3,
-        path: "notes.md".into(),
-        digest: "d".into(),
-        state: rexy_protocol::EditState::Pending,
-        detail: None,
-    }]);
+    app.edits
+        .update(vec![pending_edit(3, "notes.md", "d".into())]);
     app.edits.visible = true;
     let buffer = render(&app)?;
     let pending = find(&buffer, "Needs approval")?;
@@ -990,11 +985,8 @@ fn applied_edit_replaces_review_status_without_a_new_tool_event() -> io::Result<
     app.activity.ingest(page, 0, 2);
     assert!(screen(&app, 80, 17)?.contains("Edit summary.txt · Needs approval"));
     app.activity.observe_edits(&[rexy_protocol::EditSummary {
-        id: 42,
-        path: "summary.txt".into(),
-        digest: "fixture".into(),
         state: rexy_protocol::EditState::Applied,
-        detail: None,
+        ..pending_edit(42, "summary.txt", "fixture".into())
     }]);
     let display = screen(&app, 80, 17)?;
     assert!(display.contains("Edit summary.txt · Applied"), "{display}");
@@ -1031,19 +1023,12 @@ fn mixed_activity_colors_the_failure_count_and_failed_row_only() -> io::Result<(
 }
 
 fn app_with_failed_search_and_pending_edit() -> App {
-    use rexy_protocol::{
-        ActivityItem, ActivityPage, ActivityRecord, EditState, EditSummary, ToolOutcome, WorkStep,
-    };
+    use rexy_protocol::{ActivityItem, ActivityPage, ActivityRecord, ToolOutcome, WorkStep};
 
     let mut app = App::new(None, crate::ui::Ui::default());
     app.phase = Phase::Running;
-    app.edits.update(vec![EditSummary {
-        id: 1,
-        path: "sample.txt".into(),
-        digest: "fixture".into(),
-        state: EditState::Pending,
-        detail: None,
-    }]);
+    app.edits
+        .update(vec![pending_edit(1, "sample.txt", "fixture".into())]);
     let tools = [
         ("workspace.read", ToolOutcome::Succeeded),
         ("workspace.read", ToolOutcome::Succeeded),
@@ -2088,13 +2073,8 @@ fn delegation_review_names_the_tasks_and_both_choices() -> io::Result<()> {
 fn edit_review_shows_the_diff_and_waits_to_allow_apply() -> io::Result<()> {
     let mut app = App::new(None, crate::ui::Ui::default());
     app.phase = Phase::Ready;
-    app.edits.update(vec![rexy_protocol::EditSummary {
-        id: 5,
-        path: "sample.txt".into(),
-        digest: "a".repeat(64),
-        state: rexy_protocol::EditState::Pending,
-        detail: None,
-    }]);
+    app.edits
+        .update(vec![pending_edit(5, "sample.txt", "a".repeat(64))]);
     let display = screen(&app, 64, 16)?;
     assert!(
         display
@@ -2870,6 +2850,18 @@ fn f8_opens_unfinished_tasks_first_while_work_continues() -> io::Result<()> {
     assert_eq!(app.composer.text, "Keep this draft");
     assert!(calls.try_recv().is_err());
     Ok(())
+}
+
+fn pending_edit(id: i64, path: &str, digest: String) -> rexy_protocol::EditSummary {
+    rexy_protocol::EditSummary {
+        id,
+        path: path.into(),
+        digest,
+        state: rexy_protocol::EditState::Pending,
+        detail: None,
+        undo_of: None,
+        undo_edits: Vec::new(),
+    }
 }
 
 #[test]

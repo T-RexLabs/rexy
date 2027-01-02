@@ -76,11 +76,34 @@ pub(super) fn public_url(address: &str) -> WebResult<Url> {
 
 pub(super) fn get(
     agent: &Client,
-    mut url: Url,
+    url: Url,
     follow: bool,
     deadline: Instant,
     paused: &dyn Fn() -> bool,
 ) -> WebResult<Page> {
+    let redirects = if follow {
+        Redirects::Public
+    } else {
+        Redirects::None
+    };
+    let (response, final_url) = request(agent, url, redirects, deadline, paused)?;
+    read_page(response, final_url, paused)
+}
+
+#[derive(Clone, Copy)]
+enum Redirects {
+    None,
+    SameOrigin,
+    Public,
+}
+
+fn request(
+    agent: &Client,
+    mut url: Url,
+    redirects: Redirects,
+    deadline: Instant,
+    paused: &dyn Fn() -> bool,
+) -> WebResult<(Response, Url)> {
     for hop in 0..=MAX_REDIRECTS {
         if paused() {
             return Err("web_paused");
@@ -106,15 +129,19 @@ pub(super) fn get(
             401 | 403 => return Err("web_access_rejected"),
             404 | 410 => return Err("web_not_found"),
             400..=599 => return Err("web_request_failed"),
-            200 => return read_page(response, url, paused),
-            301 | 302 | 303 | 307 | 308 if follow && hop < MAX_REDIRECTS => {
+            200 => return Ok((response, url)),
+            301 | 302 | 303 | 307 | 308
+                if !matches!(redirects, Redirects::None) && hop < MAX_REDIRECTS =>
+            {
                 let location = response
                     .headers()
                     .get(LOCATION)
                     .and_then(|v| v.to_str().ok())
                     .ok_or("web_invalid_redirect")?;
                 let next = url.join(location).map_err(|_| "web_invalid_redirect")?;
-                if url.scheme() == "https" && next.scheme() != "https" {
+                if (url.scheme() == "https" && next.scheme() != "https")
+                    || (matches!(redirects, Redirects::SameOrigin) && next.origin() != url.origin())
+                {
                     return Err("web_invalid_redirect");
                 }
                 url = public_url(next.as_str()).map_err(|_| "web_invalid_redirect")?;
@@ -143,6 +170,15 @@ fn read_page(response: Response, url: Url, paused: &dyn Fn() -> bool) -> WebResu
         mime if mime.starts_with("text/") => false,
         _ => return Err("web_unsupported_content"),
     };
+    let bytes = read_bytes(response, paused)?;
+    let body = String::from_utf8(bytes).map_err(|_| "web_unsupported_encoding")?;
+    if body.trim().is_empty() {
+        return Err("web_no_content");
+    }
+    Ok(Page { url, html, body })
+}
+
+fn read_bytes(response: Response, paused: &dyn Fn() -> bool) -> WebResult<Vec<u8>> {
     let mut input = response.take(MAX_RESPONSE + 1);
     let mut bytes = Vec::new();
     let mut buffer = [0; 8192];
@@ -161,9 +197,30 @@ fn read_page(response: Response, url: Url, paused: &dyn Fn() -> bool) -> WebResu
             return Err("web_response_too_large");
         }
     }
-    let body = String::from_utf8(bytes).map_err(|_| "web_unsupported_encoding")?;
-    if body.trim().is_empty() {
-        return Err("web_no_content");
+    Ok(bytes)
+}
+
+/// A user-selected preview never follows redirects to a different source.
+pub(super) fn image(address: &str) -> WebResult<Vec<u8>> {
+    let url = public_url(address)?;
+    if url.scheme() != "https" {
+        return Err("invalid_web_url");
     }
-    Ok(Page { url, html, body })
+    let deadline = Instant::now() + super::MAX_WAIT;
+    let (response, _) = request(&agent()?, url, Redirects::SameOrigin, deadline, &|| false)?;
+    let mime = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if !matches!(
+        mime.as_str(),
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+    ) {
+        return Err("web_unsupported_content");
+    }
+    read_bytes(response, &|| false)
 }

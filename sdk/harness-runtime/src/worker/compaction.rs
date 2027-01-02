@@ -157,6 +157,211 @@ fn tool_names(messages: &[Message]) -> HashMap<&str, String> {
         .collect()
 }
 
+const LARGE_READ: usize = 2 * 1024;
+
+struct CompletedExchange {
+    end: usize,
+    large_bytes: usize,
+    cache_hit: bool,
+    zero_writes_without_hit: bool,
+}
+
+/// Count only complete replies. Commentary and intermediate tool calls belong
+/// to the same exchange, including when a single reply uses several tools.
+fn completed_exchanges(messages: &[Message]) -> Vec<CompletedExchange> {
+    #[derive(Deserialize)]
+    struct Output<'a> {
+        #[serde(borrow)]
+        content: Finish<'a>,
+        #[serde(default)]
+        usage: crate::model::Usage,
+    }
+    #[derive(Deserialize)]
+    struct Finish<'a> {
+        finish: &'a str,
+    }
+
+    let mut replies = Vec::new();
+    let mut large_bytes = 0;
+    for (index, message) in messages.iter().enumerate() {
+        if message.truncated {
+            continue;
+        }
+        if message.kind == "tool_result"
+            && message.action_state.as_deref() == Some("succeeded")
+            && message.text.len() >= LARGE_READ
+        {
+            large_bytes += message.text.len();
+        }
+        if message.kind != "model_output" {
+            continue;
+        }
+        let Ok(output) = serde_json::from_str::<Output>(&message.text) else {
+            continue;
+        };
+        if output.content.finish == "reply" {
+            let usage = output.usage;
+            replies.push(CompletedExchange {
+                end: index,
+                large_bytes,
+                cache_hit: usage.cached_input_tokens > usage.input_tokens / 2,
+                zero_writes_without_hit: usage.input_tokens > 0
+                    && usage.cache_write_tokens == Some(0)
+                    && usage.cached_input_tokens == 0,
+            });
+            large_bytes = 0;
+        }
+    }
+    replies
+}
+
+/// Keep the latest two completed exchanges and ongoing work intact. Rebuild
+/// each decision from its original two followers so later replies cannot
+/// move the cutoff backwards or restore an already shortened result.
+fn archived_prefix(messages: &[Message]) -> usize {
+    const GROUP: usize = 3;
+    const MAX_DEFERRED_BYTES: usize = 24 * 1024;
+
+    let replies = completed_exchanges(messages);
+    let mut cutoff = 0;
+    let mut pending = 0;
+    let mut bytes = 0;
+    for (i, exchange) in replies.iter().enumerate().skip(2) {
+        let eligible = &replies[i - 2];
+        let recent = &replies[i - 1];
+        pending += 1;
+        bytes += eligible.large_bytes;
+
+        // Finish a batch once two quiet replies follow the last large read.
+        // Before the first batch, keep the prefix intact unless both quiet
+        // replies report zero writes and neither shows a hit. Missing write
+        // counts and cold writes do not establish that pattern.
+        let settled =
+            eligible.large_bytes > 0 && recent.large_bytes == 0 && exchange.large_bytes == 0;
+        let inactive = recent.zero_writes_without_hit && exchange.zero_writes_without_hit;
+        if pending < GROUP && !(settled && (cutoff > 0 || inactive)) {
+            continue;
+        }
+        // A final large read becomes eligible one turn later. When most of
+        // the input was cached, combine the two rewrites for modest batches.
+        if pending == GROUP
+            && exchange.cache_hit
+            && recent.large_bytes > 0
+            && exchange.large_bytes == 0
+            && bytes <= MAX_DEFERRED_BYTES
+        {
+            continue;
+        }
+        cutoff = eligible.end;
+        pending = 0;
+        bytes = 0;
+    }
+    cutoff
+}
+
+/// A request that names a file or cites its result retains the original
+/// observation, even if the file no longer exists. Never infer freshness.
+fn archived_read(text: &str, question: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Page {
+        path: String,
+        first: u64,
+        last: u64,
+        truncated: bool,
+        next: Option<serde::de::IgnoredAny>,
+        #[serde(rename = "text")]
+        _body: serde::de::IgnoredAny,
+    }
+
+    let page = serde_json::from_str::<Page>(text).ok()?;
+    let filename = page.path.rsplit('/').next()?;
+    if page.truncated || page.next.is_some() || question.contains(filename) {
+        return None;
+    }
+    let reference = serde_json::json!({
+        "path": page.path, "first": page.first, "last": page.last,
+        "omitted": "Historical text. Reread for current content. A user message naming the file or #result restores the original."
+    }).to_string();
+    (reference.len() < text.len()).then_some(reference)
+}
+
+/// Shorten only the desktop model input. The durable ledger and normal
+/// checkpoints keep their original observations for later questions.
+pub(super) fn project_desktop_results(messages: &mut [Message], protect_sources: bool) {
+    let cutoff = if !protect_sources
+        && messages
+            .iter()
+            .any(|m| m.kind == "tool_result" && m.text.len() >= LARGE_READ)
+    {
+        archived_prefix(messages)
+    } else {
+        0
+    };
+    let question = messages
+        .iter()
+        .rev()
+        .find(|m| matches!(m.kind.as_str(), "message" | "user_answer"))
+        .map_or("", |m| m.text.as_str());
+    let cited: HashSet<i64> = question
+        .split('#')
+        .skip(1)
+        .filter_map(|suffix| {
+            suffix
+                .split(|c: char| !c.is_ascii_digit())
+                .next()?
+                .parse()
+                .ok()
+        })
+        .collect();
+    let names = tool_names(messages);
+    let mut latest = HashMap::new();
+    let mut replacements = Vec::new();
+    for (index, message) in messages.iter().enumerate().rev() {
+        if message.kind != "tool_result"
+            || message.action_state.as_deref() != Some("succeeded")
+            || message.truncated
+            || !message.text.starts_with('{')
+        {
+            continue;
+        }
+        let name = message.action_id.as_deref().and_then(|id| names.get(id));
+        // An explicitly cited copy may itself precede another archived copy.
+        if cited.contains(&message.sequence) {
+            continue;
+        }
+        let large_history = index < cutoff && message.text.len() >= LARGE_READ;
+        let Some(tool) = name.map(String::as_str) else {
+            continue;
+        };
+        if tool != "workspace.read" {
+            if large_history && matches!(tool, "web.search" | "web.fetch" | "tools.execute") {
+                if let Some(card) =
+                    super::saved_context::desktop_card(tool, &message.text, question)
+                {
+                    replacements.push((index, card));
+                }
+            }
+            continue;
+        }
+        if let Some(sequence) = latest.get(message.text.as_str()) {
+            let reference = format!("[Identical file read to tool_result #{sequence}]");
+            if reference.len() < message.text.len() {
+                replacements.push((index, reference));
+            }
+        } else {
+            latest.insert(message.text.as_str(), message.sequence);
+            if large_history {
+                if let Some(reference) = archived_read(&message.text, question) {
+                    replacements.push((index, reference));
+                }
+            }
+        }
+    }
+    for (index, reference) in replacements {
+        messages[index].text = reference;
+    }
+}
+
 #[derive(Deserialize)]
 struct SavedPage {
     sequence: i64,
@@ -627,9 +832,20 @@ impl Run<'_, '_> {
         if let Some(observe) = &self.summary_observer {
             observe(self.lease.session(), true);
         }
+        let start = self.gateway.timings.start();
         let result = self
             .provider
             .complete_with_progress(&call, timeout, &mut |_| {});
+        if let Some(start) = start {
+            let mut sample = crate::gateway::Timing::new(
+                latest,
+                crate::gateway::Operation::Summary,
+                start,
+                result.is_err(),
+            );
+            sample.model(&call, result.as_ref().ok(), self.context_window());
+            self.gateway.timings.report(self.lease.session(), sample);
+        }
         if let Some(observe) = &self.summary_observer {
             observe(self.lease.session(), false);
         }

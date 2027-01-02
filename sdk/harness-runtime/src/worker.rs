@@ -12,7 +12,7 @@ mod tools;
 mod work;
 
 use crate::{
-    gateway::{self, Call, Capability, Gateway, Grant, TurnCall, TurnGrant},
+    gateway::{self, Call, Capability, Gateway, Grant, Operation, Timing, TurnCall, TurnGrant},
     model::{
         self, Content, Message, Proposal, Provider, Request, Response, ToolDefinition,
         TurnProposal, TurnToolDefinition,
@@ -838,6 +838,7 @@ impl Worker {
             store.suspend_worker(&lease, "user_paused", clock())?;
             return Ok(Outcome::Suspended("user_paused"));
         }
+        let routing = gateway.timings.start();
         let route = match provider_for(store, &lease, deadline) {
             Ok(provider) => provider,
             Err(error @ (Error::RoutingUnavailable | Error::RoutingClassifierFailed(_))) => {
@@ -874,6 +875,7 @@ impl Worker {
             .stream_ceiling_ms
             .filter(|_| self.continuous && route.provider.monitors_stream_progress());
         let mut run = Run {
+            routing: routing.map(|start| Timing::new(0, Operation::Route, start, false)),
             claim_scope: self.claim_scope,
             roadmaps: roadmap::Roadmaps::default(),
             store,
@@ -997,6 +999,7 @@ pub struct ContextOptions<'run> {
 pub type DraftObserver<'run> = dyn FnMut(&str, i64, Option<&str>) + 'run;
 
 struct Run<'a, 'tool> {
+    routing: Option<Timing>,
     claim_scope: harness_store::ClaimScope,
     roadmaps: roadmap::Roadmaps,
     store: &'a mut Store,
@@ -1230,7 +1233,21 @@ impl Run<'_, '_> {
     }
 
     fn import_deliveries(&mut self) -> Result<(), Error> {
-        let imported = self.store.import_inbox(&self.lease, (self.clock)())?;
+        let start = self.gateway.timings.start();
+        let now = (self.clock)();
+        let imported = self.store.import_inbox(&self.lease, now)?;
+        if let Some(start) = start.filter(|_| imported > 0) {
+            let session = self.lease.session();
+            if let Ok(cursor) = self.store.event_cursor(session) {
+                let mut inbox = Timing::new(cursor, Operation::Inbox, start, false);
+                if let Ok(Some(arrival)) = self.store.message_arrival(session, cursor) {
+                    if let Ok(wait) = u64::try_from(now.saturating_sub(arrival)) {
+                        inbox.counts.insert("queue_ms", wait);
+                    }
+                }
+                self.gateway.timings.report(session, inbox);
+            }
+        }
         if imported > 0 && self.stop_requested()?.is_none() {
             self.gateway
                 .handle_import(self.store, self.lease.session(), imported)?;
@@ -1238,20 +1255,45 @@ impl Run<'_, '_> {
         Ok(())
     }
 
+    // The source cursor is only known once context selection has completed.
+    fn report_preparation(
+        &mut self,
+        through: i64,
+        catalog: Option<Timing>,
+        preparation: Option<Instant>,
+    ) {
+        for mut sample in self.routing.take().into_iter().chain(catalog) {
+            sample.input = through;
+            self.gateway.timings.report(self.lease.session(), sample);
+        }
+        self.gateway.timings.finish(
+            self.lease.session(),
+            through,
+            Operation::Context,
+            preparation,
+            false,
+        );
+    }
+
+    fn settle_pending_reply(&mut self) -> Result<(), Error> {
+        // A provider can finish while the operator pauses. Decide the
+        // saved text before appending the stop so history readers can
+        // reach it. Never start a model call or tool during a pause.
+        if let Some(output) = self.store.pending_reply(self.lease.session())? {
+            let turn = self
+                .store
+                .latest_model_turn(self.lease.session())?
+                .filter(|turn| turn.output_sequence == Some(output))
+                .ok_or(harness_store::Error::TurnState)?;
+            self.resume_turn(&turn)?;
+        }
+        Ok(())
+    }
+
     fn advance(&mut self) -> Result<Outcome, Error> {
         loop {
             if let Some(reason) = self.stop_requested()? {
-                // A provider can finish while the operator pauses. Decide the
-                // saved text before appending the stop so history readers can
-                // reach it. Never start a model call or tool during a pause.
-                if let Some(output) = self.store.pending_reply(self.lease.session())? {
-                    let turn = self
-                        .store
-                        .latest_model_turn(self.lease.session())?
-                        .filter(|turn| turn.output_sequence == Some(output))
-                        .ok_or(harness_store::Error::TurnState)?;
-                    self.resume_turn(&turn)?;
-                }
+                self.settle_pending_reply()?;
                 return self.suspend(reason);
             }
             self.renew_operation(self.limits.duration_ms)?;
@@ -1272,6 +1314,7 @@ impl Run<'_, '_> {
             if self.dispatch_operator_command()? {
                 continue;
             }
+            let catalog = self.gateway.timings.start();
             let Some(tools) = self.tool_definitions()? else {
                 return self.suspend(PINNED_TOOL_UNAVAILABLE);
             };
@@ -1290,6 +1333,8 @@ impl Run<'_, '_> {
                 let Some(turn_tools) = self.turn_tool_definitions()? else {
                     return self.suspend(PINNED_TOOL_UNAVAILABLE);
                 };
+                let catalog = catalog.map(|start| Timing::new(0, Operation::Catalog, start, false));
+                let preparation = self.gateway.timings.start();
                 let request = if self.continuous {
                     let retry = self.followup_retry(latest.as_ref())?;
                     self.continuous_request(through, followup, retry, tools, turn_tools)?
@@ -1314,6 +1359,7 @@ impl Run<'_, '_> {
                     }
                     Err(reason) => return self.suspend(reason),
                 };
+                self.report_preparation(request.through, catalog, preparation);
                 // Release the lease while the host owns the wake-up. Work is
                 // incomplete, so do not verify goals or release their baselines.
                 if followup
@@ -1475,6 +1521,14 @@ impl Run<'_, '_> {
                 reason,
                 detail,
             } => {
+                if let Some(start) = self.gateway.timings.start() {
+                    let mut sample = Timing::new(input, Operation::Requeue, start, false);
+                    sample.counts.insert(
+                        "scheduled_ms",
+                        u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+                    );
+                    self.gateway.timings.report(self.lease.session(), sample);
+                }
                 let wake = now.saturating_add(i64::try_from(delay.as_millis()).unwrap_or(i64::MAX));
                 self.store.defer_worker_until(
                     &self.lease,
@@ -1784,7 +1838,16 @@ impl Run<'_, '_> {
                 .store
                 .session_owner(self.lease.session())?
                 .ok_or(Error::Protocol)?;
-            if memory.apply(&actor, through, &mut request, (self.clock)())? {
+            let start = self.gateway.timings.start();
+            let capture = memory.apply(&actor, through, &mut request, (self.clock)());
+            self.gateway.timings.finish(
+                self.lease.session(),
+                through,
+                Operation::Memory,
+                start,
+                capture.is_err(),
+            );
+            if capture? {
                 self.store
                     .record_memory_capture(&self.lease, through, (self.clock)())?;
             }
@@ -1812,6 +1875,7 @@ impl Run<'_, '_> {
         let Some(payload) = self.encode_request(&mut request)? else {
             return Ok(Step::Stop("projection_size_limit"));
         };
+        let persist = self.gateway.timings.start();
         let sequence = self.store.begin_model_turn_for_owner_source(
             &self.lease,
             through,
@@ -1819,6 +1883,11 @@ impl Run<'_, '_> {
             &payload,
             (self.clock)(),
         )?;
+        if let Some(start) = persist {
+            let mut sample = Timing::new(sequence, Operation::Persist, start, false);
+            sample.counts.insert("saved_bytes", payload.len() as u64);
+            self.gateway.timings.report(self.lease.session(), sample);
+        }
         self.call_model(sequence, request)
     }
 
@@ -1921,7 +1990,16 @@ impl Run<'_, '_> {
         if !self.continuous {
             self.turns_left -= 1;
         }
-        let result = match classifier.classify(input, Duration::from_millis(millis)) {
+        let start = self.gateway.timings.start();
+        let result = classifier.classify(input, Duration::from_millis(millis));
+        if let Some(start) = start {
+            let mut sample = Timing::new(source, Operation::Classify, start, result.is_err());
+            if let Ok(output) = &result {
+                sample.usage(output.usage);
+            }
+            self.gateway.timings.report(self.lease.session(), sample);
+        }
+        let result = match result {
             Ok(output) => output,
             Err(error) => return Ok(Err(error.code)),
         };
@@ -2077,10 +2155,15 @@ impl Run<'_, '_> {
         }
         // A pre-upgrade request can still contain a superseded step and
         // mandatory phase instructions. Reproject only the derived state.
-        let refresh = model::work_state(request).is_none_or(|state| {
+        let previous = model::work_state(request);
+        let mut refresh = previous.as_ref().is_none_or(|state| {
             state["continuation"]["action"].is_string() || state["planning_required"] == true
         });
-        if refresh {
+        // A paused or requeued request may outlive a file revision check.
+        let recheck = previous.as_ref().is_some_and(|state| {
+            state["host"]["desktop"] == "project" && state["host"]["workspace_changes"].is_object()
+        });
+        if refresh || recheck {
             let state = self.work_state(request, turn.source_through)?;
             if let Some(saved) = request
                 .messages
@@ -2088,6 +2171,7 @@ impl Run<'_, '_> {
                 .rev()
                 .find(|m| m.kind == work::WORK_STATE)
             {
+                refresh |= *saved != state.message;
                 *saved = state.message;
             } else {
                 request.messages.insert(0, state.message);
@@ -2194,7 +2278,7 @@ impl Run<'_, '_> {
         }
         let timeout = Duration::from_millis(millis);
         let started = Instant::now();
-        let response = self.request_model(input, request, timeout);
+        let response = self.request_model(input, request, timeout, 0);
         let settled = match self.retry_transient(input, request, response, started)? {
             Ok(settled) => settled,
             Err(reason) => return Ok(Step::Stop(reason)),
@@ -2231,6 +2315,7 @@ impl Run<'_, '_> {
             && response.usage.output_tokens > request.max_output_tokens;
         let over_budget =
             !self.continuous && (used > u64::from(self.tokens_left) || exceeded_output);
+        let persist = self.gateway.timings.start();
         if !over_budget
             && matches!(
                 response.content,
@@ -2254,6 +2339,11 @@ impl Run<'_, '_> {
                 (self.clock)(),
                 duration_ms,
             )?;
+        }
+        if let Some(start) = persist {
+            let mut sample = Timing::new(input, Operation::Persist, start, false);
+            sample.counts.insert("saved_bytes", payload.len() as u64);
+            self.gateway.timings.report(self.lease.session(), sample);
         }
         if over_budget {
             return Ok(Step::Stop("provider_token_overrun"));
@@ -2290,7 +2380,16 @@ impl Run<'_, '_> {
                 break;
             }
             let delay = self.backoff_delay(error, repeats);
-            match self.wait_for_retry(delay)? {
+            let waiting = self.gateway.timings.start();
+            let waited = self.wait_for_retry(delay);
+            self.gateway.timings.finish(
+                self.lease.session(),
+                input,
+                Operation::Retry,
+                waiting,
+                !matches!(waited, Ok(Wait::Elapsed)),
+            );
+            match waited? {
                 Wait::Elapsed => {}
                 Wait::PastDeadline => break,
                 Wait::Stopped(reason) => return Ok(Err(reason)),
@@ -2308,7 +2407,7 @@ impl Run<'_, '_> {
                 observer(self.lease.session(), input, None);
             }
             started = Instant::now();
-            response = self.request_model(input, request, Duration::from_millis(millis));
+            response = self.request_model(input, request, Duration::from_millis(millis), repeats);
         }
         Ok(Ok(Settled { response, started }))
     }
@@ -2353,6 +2452,29 @@ impl Run<'_, '_> {
     }
 
     fn request_model(
+        &mut self,
+        input: i64,
+        request: &Request,
+        timeout: Duration,
+        retry: u32,
+    ) -> Result<model::Response, model::Error> {
+        let start = self.gateway.timings.start();
+        let result = self.invoke_provider(input, request, timeout);
+        if let Some(start) = start {
+            let mut sample = Timing::new(input, Operation::Model, start, result.is_err());
+            sample.model(request, result.as_ref().ok(), self.context_window());
+            sample.counts.insert("retry_index", retry.into());
+            if matches!(&result, Err(error) if matches!(error.code, "user_paused" | SHUTDOWN_REQUESTED))
+            {
+                sample.counts.insert("cancelled", 1);
+                sample.failed = false;
+            }
+            self.gateway.timings.report(self.lease.session(), sample);
+        }
+        result
+    }
+
+    fn invoke_provider(
         &mut self,
         input: i64,
         request: &Request,
@@ -2917,12 +3039,13 @@ impl Run<'_, '_> {
                     self.deadline,
                 );
                 match result {
-                    Ok(gateway::Dispatch::Program(program)) => self.execute_program(
+                    Ok(gateway::Dispatch::Program(program, bytes)) => self.execute_program(
                         id,
                         request,
                         turn,
                         &proposal.arguments,
                         program.as_ref(),
+                        bytes,
                     ),
                     Ok(gateway::Dispatch::Recorded(action)) => {
                         Ok(action.state == ActionState::Unknown)

@@ -576,6 +576,7 @@ impl Connection {
 }
 
 pub(crate) struct Pool {
+    pub(crate) timings: Option<crate::timings::Samples>,
     state: State,
     default: Box<dyn Provider + Send>,
     selected: Option<Box<dyn Provider + Send>>,
@@ -625,6 +626,7 @@ impl Pool {
             state,
             default,
             selected: None,
+            timings: None,
             revision: None,
             connection: None,
         }
@@ -780,8 +782,15 @@ impl Pool {
             ));
         };
 
-        let decision =
-            classify_route(store, lease, identity, deadline, source, connection, active)?;
+        let decision = classify_route(
+            store,
+            lease,
+            (identity, connection),
+            deadline,
+            source,
+            active,
+            self.timings.as_ref(),
+        )?;
         let requires_plan = decision.requires_plan();
         Ok((
             decision.selection.model,
@@ -862,11 +871,11 @@ impl Pool {
 fn classify_route(
     store: &mut Store,
     lease: &Lease,
-    identity: &str,
+    (identity, connection): (&str, &Connection),
     deadline: i64,
     source: i64,
-    connection: &Connection,
     active: Option<harness_store::RouteRecord>,
+    timings: Option<&crate::timings::Samples>,
 ) -> Result<routing::Decision, worker::Error> {
     let profile = connection
         .profile(identity)
@@ -951,9 +960,17 @@ fn classify_route(
     if millis == 0 || store.worker_pause_requested(lease.session())? {
         return Err(worker::Error::RoutingUnavailable);
     }
-    let decision = input
-        .classify(classifier.as_mut(), Duration::from_millis(millis))
-        .map_err(|error| worker::Error::RoutingClassifierFailed(error.code))?;
+    let start = timings.map(|_| std::time::Instant::now());
+    let result = input.classify(classifier.as_mut(), Duration::from_millis(millis));
+    if let (Some(start), Some(samples)) = (start, timings) {
+        use harness_runtime::gateway::{Operation, Timing};
+        let mut sample = Timing::new(source, Operation::Classify, start, result.is_err());
+        if let Ok(decision) = &result {
+            sample.usage(decision.usage);
+        }
+        samples.record(lease.session(), sample);
+    }
+    let decision = result.map_err(|error| worker::Error::RoutingClassifierFailed(error.code))?;
     store.finish_model_route(
         lease,
         source,

@@ -1,0 +1,304 @@
+import RexyClient
+import SwiftUI
+
+extension EventPage {
+    var generatingReply: Bool {
+        guard !more, paused != true, activity?.summarizing != true else { return false }
+        let step = activity?.work?.step
+        if step == "tool" { return false }
+        return draft != nil || step == "writing_reply" || step == "waiting_for_model"
+    }
+
+    // A provider can finish between any two polls. Bound the wait during
+    // generation without polling idle or paused conversations more often.
+    func nextPoll(afterAdmission elapsed: Duration) -> Duration {
+        if paused == true { return .milliseconds(500) }
+        if elapsed < .milliseconds(90) { return .milliseconds(90) }
+        if generatingReply { return .milliseconds(125) }
+        if elapsed < .milliseconds(290) { return .milliseconds(210) }
+        return .milliseconds(500)
+    }
+
+    var progress: String? {
+        guard !more, paused != true else { return nil }
+        if activity?.summarizing == true { return "Summarizing conversation" }
+        if draft != nil && activity?.work?.step != "tool" { return "Writing reply" }
+        guard let work = activity?.work else {
+            return (conversation?.waiting ?? 0) > 0 ? "Waiting to start" : nil
+        }
+        switch work.step {
+        case "preparing" where activity?.taskStage == "reviewing": return "Reviewing task checks"
+        case "preparing" where activity?.taskStage == "verifying": return "Verifying results"
+        case "waiting_for_model": return "Waiting for a response"
+        case "writing_reply": return "Writing reply"
+        case "tool":
+            switch work.name {
+            case "desktop.window_steps": return "Reviewing App Window steps"
+            case "desktop.set_checkbox": return "Checking the selected checkbox"
+            case "tools.execute": return "Analyzing in Code Mode"
+            case "library.query", "library.read": return "Checking Library pages"
+            case "knowledge.read", "knowledge.open", "knowledge.outline": return "Reading project notes"
+            case "knowledge.search", "knowledge.find": return "Searching project notes"
+            case "session.search_context": return "Searching conversation history"
+            case "workspace.git": return "Checking Git"
+            case "workspace.command", "workspace.command_result": return "Checking a command"
+            case "web.search": return "Searching the web"
+            case "web.fetch": return "Reading a web page"
+            case "workspace.read": return "Reading a file"
+            case "workspace.search": return "Searching the project"
+            case "workspace.list": return "Listing files"
+            case "workspace.edit", "workspace.apply_patch", "workspace.replace": return "Preparing changes"
+            default: return "Using a tool"
+            }
+        default: return "Preparing a response"
+        }
+    }
+}
+
+enum SteeringCheckpoint {
+    case waiting, ready, changed
+
+    static func check(_ transcript: Transcript, after cursor: Int64, paused: Bool) -> Self {
+        // Never resume a newer turn or retry a provider failure as a correction.
+        let recent = transcript.messages.reversed().prefix { $0.sequence > cursor }
+        if recent.contains(where: { $0.kind == "user" || $0.kind == "assistant" }) { return .changed }
+        guard let last = recent.first, last.kind == "suspended" else { return .waiting }
+        guard last.reason == "user_paused" else { return .changed }
+        return paused ? .ready : .waiting
+    }
+}
+
+extension Event {
+    var interruption: String {
+        if needsProviderSignIn { return "Check your provider sign-in" }
+        switch reason {
+        case "user_paused": return "Request paused"
+        case "provider_retry_scheduled": return "Waiting to retry"
+        case "provider_deadline": return "The provider took too long to respond"
+        case "provider_unavailable": return "The provider is unavailable"
+        case "provider_rate_limit", "provider_rate_limited": return "Provider rate limit reached"
+        default: return isProviderFailure ? "The provider could not finish this request" : "Request interrupted"
+        }
+    }
+
+    var superseded: Bool {
+        outcome == "failed" && toolSummary == "Skipped after your correction"
+    }
+
+    var isWindowAction: Bool { name == "desktop.set_checkbox" || name == "desktop.window_steps" }
+
+    var changeID: Int64? { activityEditId ?? editDiffId }
+
+    var operationTitle: String {
+        if name == "workspace.list", toolLabel == "List ." { return "List project files" }
+        if let changeID { return "Change #\(changeID)" }
+        if name == "tools.execute", !superseded { return "Code Mode" }
+        if let toolLabel, !toolLabel.isEmpty { return toolLabel }
+        switch name {
+        case "desktop.window_steps":
+            if outcome == "succeeded" { return "Verified App Window changes" }
+            if let summary = toolSummary, summary.hasPrefix("target changed after ") || summary.hasPrefix("stopped after ") {
+                return summary.prefix(1).uppercased() + summary.dropFirst()
+            }
+            switch toolSummary {
+            case "window cancelled": return "App Window request cancelled"
+            case "window target changed": return "Target changed before the step ran"
+            default: return outcome == "failed" ? "App Window request stopped" : "Check the original window"
+            }
+        case "desktop.set_checkbox":
+            if outcome == "succeeded" { return "Verified checkbox state" }
+            if toolSummary == "checkbox cancelled" { return "Checkbox request cancelled" }
+            if toolSummary == "checkbox target changed" { return "Checkbox changed before approval" }
+            return outcome == "failed" ? "Checkbox request stopped" : "Checkbox state unconfirmed"
+        case "web.search": return "Searched the web"
+        case "web.fetch": return "Read web page"
+        case "workspace.read": return "Read file"
+        case "workspace.search": return "Search project"
+        case "workspace.list": return "List files"
+        case "workspace.edit", "workspace.replace", "workspace.apply_patch": return "File changes"
+        default: return name ?? "Tool"
+        }
+    }
+}
+
+struct ActivityRow: View {
+    let events: [Event]
+    let review: ReviewModel
+    @State private var expanded = false
+
+    static func summary(_ events: [Event]) -> String {
+        if events.count == 1, events[0].isWindowAction { return events[0].operationTitle }
+        let skipped = events.filter(\.superseded).count
+        if skipped > 0 && skipped == events.count { return "Skipped after your correction" }
+        let failures = events.filter { $0.outcome == "failed" }.count - skipped
+        let uncertain = events.filter { $0.outcome != "succeeded" && $0.outcome != "failed" }.count
+        if events.count == 1, events[0].name == "tools.execute" {
+            if failures > 0 { return "Code Mode failed" }
+            if uncertain > 0 { return "Code Mode · outcome unconfirmed" }
+        }
+        if failures > 0 || uncertain > 0 || skipped > 0 {
+            var results = [events.count == 1 ? "1 action" : "\(events.count) actions"]
+            if skipped > 0 { results.append("\(skipped) skipped") }
+            if failures > 0 { results.append("\(failures) failed") }
+            if uncertain > 0 { results.append("\(uncertain) unconfirmed") }
+            return results.joined(separator: " · ")
+        }
+        let programs = events.filter { $0.name == "tools.execute" }
+        if !programs.isEmpty {
+            let reads = events.filter { $0.name != "tools.execute" }
+            if reads.isEmpty {
+                if programs.count == 1, let summary = programs[0].toolSummary, summary != "0 reads" {
+                    return "Code Mode · " + summary
+                }
+                return programs.count == 1 ? "Code Mode" : "Code Mode · \(programs.count) runs"
+            }
+            if reads.allSatisfy({ $0.name == "workspace.read" }) {
+                let checks = reads.filter { $0.toolSummary == "Checked file version" }.count
+                if checks == reads.count, programs.count == 1, programs[0].toolSummary == "Reused verified result" {
+                    return "Reused verified result"
+                }
+                if checks > 0 {
+                    let versions = checks == 1 ? "1 version check" : "\(checks) version checks"
+                    let scans = reads.count - checks
+                    if scans == 0 { return versions }
+                    return versions + (scans == 1 ? " · 1 file read" : " · \(scans) file reads")
+                }
+                let targets = Set(reads.compactMap(\.toolLabel))
+                if targets.count == reads.count {
+                    return reads.count == 1 ? "Analyzed 1 file" : "Analyzed \(reads.count) files"
+                }
+                return reads.count == 1 ? "Code Mode · 1 file read" : "Code Mode · \(reads.count) file reads"
+            }
+            if reads.allSatisfy({ $0.name == "library.query" }) {
+                return reads.count == 1 ? "Code Mode · 1 Library query" : "Code Mode · \(reads.count) Library queries"
+            }
+            if reads.allSatisfy({ $0.name == "web.search" || $0.name == "web.fetch" }) {
+                return reads.count == 1 ? "Code Mode · 1 web lookup" : "Code Mode · \(reads.count) web lookups"
+            }
+        }
+        if events.count == 1 {
+            let event = events[0]
+            if event.name == "web.fetch", let label = event.toolLabel, label.hasPrefix("Read web page "),
+               let host = URL(string: String(label.dropFirst("Read web page ".count)))?.host {
+                return "Read " + host
+            }
+            return event.operationTitle
+        }
+        if events.allSatisfy({ $0.name == "workspace.read" }) {
+            let targets = Set(events.compactMap(\.toolLabel))
+            if targets.count == events.count { return "Read \(targets.count) files" }
+            return "\(events.count) file reads"
+        }
+        if events.allSatisfy({ $0.name == "web.search" || $0.name == "web.fetch" }) {
+            let searches = events.filter { $0.name == "web.search" }.count
+            let pages = events.count - searches
+            return [searches == 0 ? nil : searches == 1 ? "1 web search" : "\(searches) web searches",
+                    pages == 0 ? nil : pages == 1 ? "1 page read" : "\(pages) pages read"]
+                .compactMap { $0 }.joined(separator: " · ")
+        }
+        if events.allSatisfy({ ["workspace.read", "workspace.search", "workspace.list"].contains($0.name) }) {
+            return "Explored the project · \(events.count) actions"
+        }
+        return "\(events.count) actions"
+    }
+
+    // Only the current ledger can say whether a proposed change took effect.
+    static func summary(_ events: [Event], edits: [EditSummary]) -> String {
+        let base = summary(events)
+        let ids = Set(events.compactMap(\.changeID))
+        guard !ids.isEmpty else { return base }
+        if ids.count > 1 {
+            let changes = edits.filter { ids.contains($0.id) }
+            let pending = changes.filter { $0.state == .pending }.count
+            if pending > 0 { return base + " · \(pending) awaiting approval" }
+            if changes.count == ids.count, let state = changes.first?.state, changes.allSatisfy({ $0.state == state }) {
+                return base + " · \(state.label)"
+            }
+            return base + " · \(ids.count) changes"
+        }
+        guard let edit = edits.first(where: { ids.contains($0.id) }) else { return base }
+        let status = "Change #\(edit.id) · \(edit.state.label)"
+        return events.count == 1 && events.first?.outcome == "succeeded" ? status : base + " · " + status
+    }
+
+    var body: some View {
+        if events.count == 1, let event = events.first, event.isWindowAction {
+            Label(event.operationTitle, systemImage: event.outcome == "succeeded" ? "checkmark.square" : "macwindow")
+                .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
+        } else {
+            details
+        }
+    }
+
+    private var details: some View {
+        let warning = events.contains { $0.outcome != "succeeded" && !$0.superseded }
+        let title = Self.summary(events, edits: review.items)
+        return DisclosureGroup(isExpanded: $expanded) {
+            VStack(alignment: .leading, spacing: FlightDeck.Spacing.row) {
+                ForEach(events) { event in
+                    let edit = event.changeID.flatMap { id in review.items.first { $0.id == id } }
+                    ActivityDetail(event: event, edit: edit)
+                }
+            }
+            .padding(.leading, FlightDeck.Spacing.transcript)
+            .padding(.vertical, FlightDeck.Spacing.compact)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } label: {
+            Label(title, systemImage: warning ? "exclamationmark.triangle" : "checklist")
+                .foregroundStyle(warning ? FlightDeck.warning : FlightDeck.muted)
+                .lineLimit(2).help(title)
+        }
+        .disclosureGroupStyle(SectionDisclosureStyle())
+        .font(FlightDeck.TypeScale.secondary).foregroundStyle(FlightDeck.muted)
+        .onChange(of: expanded) { if expanded { DesktopTelemetry.interaction(.activity) } }
+    }
+}
+
+private struct ActivityDetail: View {
+    let event: Event
+    let edit: EditSummary?
+
+    var body: some View {
+        let warning = event.outcome != "succeeded" && !event.superseded
+        HStack(alignment: .firstTextBaseline, spacing: FlightDeck.Spacing.small) {
+            Image(systemName: warning ? "exclamationmark.triangle" :
+                    event.superseded ? "arrow.turn.down.right" : edit == nil ? "checkmark" : "arrow.triangle.branch")
+                .foregroundStyle(warning ? FlightDeck.warning : FlightDeck.muted)
+                .frame(width: 14)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: FlightDeck.Spacing.tight) {
+                Text(verbatim: edit?.path ?? event.operationTitle)
+                    .foregroundStyle(FlightDeck.text)
+                if warning {
+                    Text(event.outcome == "failed" ? "Failed" : "Outcome unconfirmed")
+                        .foregroundStyle(FlightDeck.warning)
+                }
+                if let edit {
+                    Text("Change #\(edit.id) · \(edit.state.label)")
+                } else if let summary = event.toolSummary, !summary.isEmpty {
+                    Text(verbatim: summary)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+extension Event {
+    var replyMetrics: [String] {
+        var parts = [String]()
+        if let generation {
+            parts.append(generation.outputTokens.formatted() + " output tokens")
+        }
+        if let ms = turnElapsedMs, ms > 0 {
+            if ms < 1000 { parts.append("\(ms) ms") }
+            else if ms >= 60_000 { parts.append("\(ms / 60_000)m \(ms / 1000 % 60)s") }
+            else { parts.append((Double(ms) / 1000).formatted(.number.precision(.fractionLength(1))) + "s") }
+        }
+        if let speed = generation?.tokensPerSecond {
+            parts.append(speed.formatted(.number.precision(.fractionLength(1))) + " tok/s")
+        }
+        return parts
+    }
+}

@@ -1,7 +1,7 @@
 //! Persistent context shared only by sessions with an authorized memory scope.
 
 use crate::Error;
-use rusqlite::{params, Connection, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::{path::Path, time::Duration};
 
@@ -83,15 +83,7 @@ impl MemoryStore {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        transaction.execute(
-            "INSERT INTO memory (actor, workspace, key, text, origin, updated_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT (actor, workspace, key) DO UPDATE SET
-                text = EXCLUDED.text, origin = EXCLUDED.origin, updated_at_ms = EXCLUDED.updated_at_ms,
-                revision = memory.revision + 1
-             WHERE memory.text <> EXCLUDED.text OR memory.origin <> EXCLUDED.origin",
-            params![scope.actor, scope.workspace, key, text, origin, now_ms],
-        )?;
+        write(&transaction, scope, key, text, origin, now_ms)?;
         let item = transaction.query_row(
             "SELECT workspace, key, revision, text, origin, updated_at_ms FROM memory
              WHERE actor = ?1 AND workspace = ?2 AND key = ?3",
@@ -100,6 +92,54 @@ impl MemoryStore {
         )?;
         transaction.commit()?;
         Ok(item)
+    }
+
+    /// Apply a reviewed user change only if the owned row still matches the preview.
+    /// No previous item means create only. No replacement means forget.
+    /// # Errors
+    /// Rejects invalid fields or storage failures. A stale preview returns false.
+    pub fn change_reviewed(
+        &mut self,
+        scope: MemoryScope<'_>,
+        key: &str,
+        previous: Option<&MemoryItem>,
+        replacement: Option<&str>,
+        now_ms: i64,
+    ) -> Result<bool, Error> {
+        validate_scope(scope)?;
+        validate(key, MAX_KEY, "memory key")?;
+        if let Some(text) = replacement {
+            validate(text, MAX_TEXT, "memory text")?;
+        } else if previous.is_none() {
+            return Err(Error::InvalidInput("memory change"));
+        }
+
+        // Hold the writer reservation across comparison and change. A forgotten
+        // and recreated key may have the same revision as an earlier preview.
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = transaction
+            .query_row(
+                "SELECT workspace, key, revision, text, origin, updated_at_ms FROM memory
+             WHERE actor = ?1 AND workspace = ?2 AND key = ?3",
+                params![scope.actor, scope.workspace, key],
+                memory_item,
+            )
+            .optional()?;
+        if current.as_ref() != previous {
+            return Ok(false);
+        }
+        if let Some(text) = replacement {
+            write(&transaction, scope, key, text, "user", now_ms)?;
+        } else {
+            transaction.execute(
+                "DELETE FROM memory WHERE actor = ?1 AND workspace = ?2 AND key = ?3",
+                params![scope.actor, scope.workspace, key],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(true)
     }
 
     /// Searches the authorized workspace and items explicitly shared with it.
@@ -112,6 +152,19 @@ impl MemoryStore {
         query: &str,
         limit: u32,
     ) -> Result<Vec<MemoryItem>, Error> {
+        self.search_page(scope, query, limit, 0)
+    }
+
+    /// Return a bounded page in the same order as search.
+    /// # Errors
+    /// Rejects invalid scopes, limits, queries or storage failures.
+    pub fn search_page(
+        &self,
+        scope: MemoryScope<'_>,
+        query: &str,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<MemoryItem>, Error> {
         validate_scope(scope)?;
         if limit == 0 || limit > MAX_RESULTS || query.len() > MAX_TEXT || query.contains('\0') {
             return Err(Error::InvalidInput("memory search"));
@@ -122,10 +175,10 @@ impl MemoryStore {
                 SELECT 1 FROM memory_grants g WHERE g.actor = m.actor AND g.workspace = m.workspace
                   AND g.key = m.key AND g.recipient = ?2
              )) AND (?3 = '' OR instr(lower(m.key), lower(?3)) > 0 OR instr(lower(m.text), lower(?3)) > 0)
-             ORDER BY m.updated_at_ms DESC, m.workspace, m.key LIMIT ?4",
+             ORDER BY m.updated_at_ms DESC, m.workspace, m.key LIMIT ?4 OFFSET ?5",
         )?;
         let rows = statement.query_map(
-            params![scope.actor, scope.workspace, query, limit],
+            params![scope.actor, scope.workspace, query, limit, offset],
             memory_item,
         )?;
         rows.collect::<Result<_, _>>().map_err(Error::from)
@@ -176,6 +229,26 @@ impl MemoryStore {
             params![scope.actor, scope.workspace, key, recipient],
         )? == 1)
     }
+}
+
+fn write(
+    connection: &Connection,
+    scope: MemoryScope<'_>,
+    key: &str,
+    text: &str,
+    origin: &str,
+    now_ms: i64,
+) -> Result<(), Error> {
+    connection.execute(
+            "INSERT INTO memory (actor, workspace, key, text, origin, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (actor, workspace, key) DO UPDATE SET
+                text = EXCLUDED.text, origin = EXCLUDED.origin, updated_at_ms = EXCLUDED.updated_at_ms,
+                revision = memory.revision + 1
+             WHERE memory.text <> EXCLUDED.text OR memory.origin <> EXCLUDED.origin",
+            params![scope.actor, scope.workspace, key, text, origin, now_ms],
+        )?;
+    Ok(())
 }
 
 fn memory_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryItem> {

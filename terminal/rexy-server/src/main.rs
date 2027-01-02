@@ -15,6 +15,7 @@ mod goals;
 mod implementation;
 mod improvements;
 mod knowledge;
+mod library;
 mod lua_check;
 mod mode;
 mod models;
@@ -30,6 +31,8 @@ mod shares;
 mod startup;
 mod supervise;
 mod tasks;
+mod timings;
+mod window_control;
 mod workspace;
 mod workspace_changes;
 mod workspace_git;
@@ -76,6 +79,26 @@ fn main() -> ExitCode {
             config::Command::Configure(options) => config::configure(&options),
             config::Command::SetupModels(options) => config::setup_models(&options),
             config::Command::Supervise(options) => supervise::run(&options),
+            config::Command::DesktopImage => extensions::desktop_image(),
+            config::Command::DesktopDelete { state, offline } => {
+                workspace_history::delete_conversation(&state, offline)
+            }
+            config::Command::DesktopMessages {
+                project,
+                state,
+                session,
+                after,
+                library,
+                images_at,
+                offline,
+            } => workspace_history::desktop_messages(
+                &project, &state, &session, after, offline, library, images_at,
+            )
+            .map(|messages| println!("{messages}")),
+            config::Command::DesktopPending { worktree, sessions } => {
+                workspace_history::desktop_pending(&worktree, &sessions)
+                    .map(|pending| println!("{pending}"))
+            }
             config::Command::PluginNew(options) => lua_check::new(&options),
             config::Command::PluginCheck(options) => lua_check::plugin(&options),
             config::Command::HooksCheck(options) => lua_check::hooks(&options),
@@ -112,7 +135,21 @@ fn run(args: config::Args) -> Result<(), Failure> {
     let Some(config) = resolve_startup(args)? else {
         return Ok(());
     };
-    let _workspace_lock = broker::lock_workspace(&config.database)?;
+    let _workspace_lock = match broker::lock_workspace(&config.database) {
+        Err(error)
+            if error.kind() == std::io::ErrorKind::AddrInUse
+                && config.listen.is_none()
+                && std::env::var_os("REXY_DESKTOP").is_some_and(|value| value == "1") =>
+        {
+            let message = if std::env::var_os("REXY_CHAT_ONLY").is_some_and(|value| value == "1") {
+                "Another Rexy window is using your standalone chats. Continue there or close it and try again."
+            } else {
+                "Another Rexy session is using this project. Close that session and try again."
+            };
+            return config::initialization_error(-32002, message);
+        }
+        result => result?,
+    };
     let transport = broker::Transport::prepare(config.listen.as_deref())?;
     serve_workspace(config, transport)
 }
@@ -191,6 +228,16 @@ fn serve_workspace(
         config.knowledge_roots,
         &knowledge_state,
     ));
+    let private_desktop =
+        config.listen.is_none() && std::env::var_os("REXY_DESKTOP").is_some_and(|v| v == "1");
+    let desktop_memory = private_desktop.then_some(config.memory_policy);
+    let notes = if private_desktop && std::env::var_os("REXY_CHAT_ONLY").is_none_or(|v| v != "1") {
+        config::default_state_dir()
+            .ok()
+            .map(|directory| directory.join(format!("knowledge-{memory_scope}.json")))
+    } else {
+        None
+    };
     let worker_knowledge = knowledge.clone();
     let goals = goals::open(&config.workspace_path, &config.database, &workspace_files);
     let readiness = config.readiness.clone();
@@ -223,6 +270,8 @@ fn serve_workspace(
         commands::PrivateChecks::new(&config.commands, readiness.clone()),
         stop.clone(),
     )?;
+    let timings = (private_desktop && cfg!(debug_assertions)).then(timings::Samples::default);
+    providers.timings.clone_from(&timings);
     let children_enabled = Arc::new(AtomicBool::new(config.resume_children));
     let mut sub_agent_workers = Vec::new();
     for providers in config.sub_agent_providers.drain(..) {
@@ -239,8 +288,8 @@ fn serve_workspace(
             store.skip_existing_children()?;
         }
         sub_agent_workers.push(child_worker::ChildWorker::start(
-            worker,
-            explorer,
+            (worker, explorer),
+            timings.clone(),
             store,
             children_enabled.clone(),
             providers,
@@ -253,6 +302,7 @@ fn serve_workspace(
         stop.clone(),
         config.workspace_path.clone(),
         config.info.sandbox.https_grants,
+        timings.clone(),
     ));
     let delegation_gate = delegation::Gate::new(
         access.clone(),
@@ -265,6 +315,14 @@ fn serve_workspace(
     let worker_access = access.clone();
     let drafts = Arc::new(app::Drafts::default());
     let worker_drafts = drafts.clone();
+    let library = (private_desktop && !config.offline).then(|| library::Bridge::new(stop.clone()));
+    let worker_library = library.clone();
+    let controls = (config.listen.is_none()
+        && !config.offline
+        && std::env::var_os("REXY_DESKTOP").is_some_and(|v| v == "1")
+        && std::env::var_os("REXY_DESKTOP_CONTROL").is_some_and(|v| v == "1"))
+    .then(|| window_control::Bridge::new(stop.clone()));
+    let worker_control = controls.clone();
     let progress = Arc::new(progress::Progress::new());
     let worker_progress = progress.clone();
     let summary_progress = progress.clone();
@@ -293,6 +351,7 @@ fn serve_workspace(
         .map_or((false, false, "profile"), commands::Host::capabilities);
     let watch = broker::Watch::new(&config.supervision);
     let report_ready = config.supervision.startup_report;
+    let worker_timings = timings.clone();
     let worker_activity = watch.activity();
     let handle = thread::Builder::new()
         .name("rexy-worker".into())
@@ -365,6 +424,36 @@ fn serve_workspace(
                 .map_err(|error| error.to_string())?;
             knowledge::register(&mut gateway, &workspace, &worker_knowledge)
                 .map_err(|error| error.to_string())?;
+            if let Some(bridge) = &worker_library {
+                for pin in library::PINS {
+                    gateway
+                        .register_turn_tool(bridge.tool(pin))
+                        .map_err(|error| error.to_string())?;
+                }
+            }
+            let control = worker_control.is_some();
+            if let Some(bridge) = worker_control.clone() {
+                gateway
+                    .register_turn_tool(bridge.for_plans())
+                    .map_err(|error| error.to_string())?;
+                gateway
+                    .register_turn_tool(bridge)
+                    .map_err(|error| error.to_string())?;
+            }
+            // Standalone desktop chats have a private history but no project authority.
+            // Apply this at dispatch too, including retries of saved tool requests.
+            let chat_only = std::env::var_os("REXY_CHAT_ONLY").is_some_and(|value| value == "1");
+            let desktop = std::env::var_os("REXY_DESKTOP").is_some_and(|value| value == "1");
+            let allowed = if chat_only {
+                crate::mode::chat_tool_allowed
+            } else if desktop {
+                crate::mode::desktop_tool_allowed
+            } else {
+                crate::mode::tool_allowed
+            };
+            gateway.set_session_tool_filter(move |store, session, name| {
+                (control || !window_control::is_control(name)) && allowed(store, session, name)
+            });
             let patch_edits = implementation::patches::install(
                 &mut gateway,
                 &config.database,
@@ -374,8 +463,25 @@ fn serve_workspace(
             )
             .map_err(|error| error.to_string())?;
             gateway.set_session_host_status_source(move |store, session| {
-                let mut status = worker_readiness.host_status(host_commands);
                 let mode = crate::mode::get(store, session).ok();
+                // A desktop chat cannot use the terminal's development guest.
+                // Keep the actual mode for enforcement and omit unavailable tools.
+                if chat_only || (desktop && mode.is_some_and(crate::mode::desktop_access)) {
+                    let scope = if chat_only { "no_project" } else { "project" };
+                    let mut status = serde_json::json!({"workspace_mode":mode,"desktop":scope});
+                    if let Some(bridge) = &worker_control {
+                        bridge.describe_access(store, session, &mut status);
+                    }
+                    if !chat_only {
+                        if let Some(changes) =
+                            workspace_changes::observe(&workspace, store, session, true)
+                        {
+                            status["workspace_changes"] = serde_json::json!(changes);
+                        }
+                    }
+                    return status;
+                }
+                let mut status = worker_readiness.host_status(host_commands);
                 status["workspace_mode"] = serde_json::json!(mode);
                 status["delegation"] = config.delegation.status(store, session, &patch_edits);
                 let profile = crate::mode::profile(store, session).ok();
@@ -404,7 +510,8 @@ fn serve_workspace(
                     status["command"]["available"] = false.into();
                     status["command"]["reason"] = "Commands require Work mode.".into();
                 }
-                if let Some(changes) = workspace_changes::observe(&workspace, store, session) {
+                if let Some(changes) = workspace_changes::observe(&workspace, store, session, false)
+                {
                     status["workspace_changes"] = serde_json::json!(changes);
                 }
                 status
@@ -417,7 +524,7 @@ fn serve_workspace(
                 .map_err(|error| error.to_string())?;
             config
                 .hooks
-                .install(&mut gateway, delegation_gate)
+                .install(&mut gateway, desktop, delegation_gate)
                 .map_err(|error| error.to_string())?;
             let routes = std::cell::RefCell::new(routes);
             while !worker_stop.load(Ordering::Relaxed) {
@@ -475,6 +582,9 @@ fn serve_workspace(
                             }),
                         },
                         |session, gateway| {
+                            if let Some(samples) = &worker_timings {
+                                samples.observe(session, gateway);
+                            }
                             configure_tools(routes.borrow_mut().as_mut(), session, gateway)
                         },
                     ),
@@ -503,13 +613,16 @@ fn serve_workspace(
         handle.thread().clone(),
         drafts,
         app::WorkspaceContext {
+            timings,
             delegation: config.delegation,
             progress,
             memory,
+            desktop_memory,
             history,
             identity: memory_scope,
             files: workspace_files,
             knowledge,
+            notes,
             readiness,
             access,
             extensions,
@@ -518,6 +631,8 @@ fn serve_workspace(
             goals,
             improvements,
             local_improvement_review: local_operator,
+            library,
+            controls,
         },
     )));
     let automation = start_improvement_worker(!config.offline && local_operator, &server, &stop);
@@ -671,8 +786,12 @@ fn worker_gateway(
     let runner = (!extensions.code_mode_disabled)
         .then(rexy_server::lua_runner::Runner::installed)
         .transpose()?;
+    let mut program = program::LuaProgram::new(runner);
+    if std::env::var_os("REXY_CHAT_ONLY").is_some_and(|value| value == "1") {
+        program = program.without_workspace_examples();
+    }
     gateway.register_turn_tool(
-        program::LuaProgram::new(runner)
+        program
             .with_limits(extensions.program_limits)
             .with_resources(extensions.lua_resources)?,
     )?;

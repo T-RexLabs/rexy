@@ -9,6 +9,7 @@ macro_rules! indexed_codes {
     ($prefix:literal; $($index:literal)*) => { [$(concat!($prefix, $index)),*] };
 }
 
+mod changes;
 pub(crate) mod implementation;
 mod patch;
 mod replace;
@@ -16,7 +17,7 @@ mod store;
 
 use crate::workspace::{self, Apply, Image, Patch, Workspace};
 use harness_runtime::gateway::{Capability, Gateway, Outcome, TurnContext, TurnTool};
-use rexy_protocol::{EditState, EditSummary};
+use rexy_protocol::{EditState, EditSummary, WorkspaceMode};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -30,6 +31,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+pub(crate) use store::pending_sessions;
 use store::Ledger;
 
 const PIN: Capability<'static> = Capability {
@@ -200,6 +202,14 @@ impl Edits {
         self.ledger.list(session)
     }
 
+    pub(crate) fn history(
+        &self,
+        session: &str,
+        before: Option<i64>,
+    ) -> rusqlite::Result<store::History> {
+        store::history(&self.database, session, before)
+    }
+
     pub(crate) fn task_list(
         &self,
         session: &str,
@@ -313,6 +323,50 @@ impl Edits {
         digest: &str,
         approve: bool,
     ) -> Result<bool, crate::Failure> {
+        self.decide_in_mode(session, id, digest, approve, WorkspaceMode::Work)
+    }
+
+    fn review_base(&self) -> Value {
+        crate::workspace_history::git::observe(self.workspace.path(), ".").unwrap_or(Value::Null)
+    }
+
+    fn same_checkout(&self, id: i64) -> Result<bool, crate::Failure> {
+        let metadata = self.ledger.review_base(id)?;
+        // Legacy proposals have no branch evidence. Require a fresh proposal in Git.
+        let saved = serde_json::from_str::<Value>(metadata.as_deref().unwrap_or("null"))?;
+        Ok(saved == self.review_base())
+    }
+
+    /// A read-only observation. Approval repeats the checks under the edit lock.
+    pub(crate) fn check_base(
+        &self,
+        session: &str,
+        id: i64,
+        digest: &str,
+    ) -> Result<Option<&'static str>, crate::Failure> {
+        let Some(edit) = self.ledger.ordinary_edit(session, id)? else {
+            return Ok(None);
+        };
+        if edit.state != EditState::Pending || edit.digest != digest {
+            return Ok(None);
+        }
+        if !self.same_checkout(id)? {
+            return Ok(Some("checkoutChanged"));
+        }
+        if !edit.plan.matches_base(&self.workspace)? {
+            return Ok(Some("filesChanged"));
+        }
+        Ok(Some("current"))
+    }
+
+    pub(crate) fn decide_in_mode(
+        &self,
+        session: &str,
+        id: i64,
+        digest: &str,
+        approve: bool,
+        mode: WorkspaceMode,
+    ) -> Result<bool, crate::Failure> {
         let Some(edit) = self
             .ledger
             .ordinary_edit(session, id)?
@@ -324,6 +378,13 @@ impl Edits {
             return Err("Another workspace edit is being applied.".into());
         };
         self.recover()?;
+        if approve
+            && matches!(mode, WorkspaceMode::Review | WorkspaceMode::EditFiles)
+            && edit.state == EditState::Pending
+            && !self.same_checkout(id)?
+        {
+            return Ok(self.ledger.stale_review(session, id, digest)?);
+        }
         self.decide_locked(session, &edit, approve)
     }
 
@@ -751,49 +812,42 @@ struct Propose {
 }
 
 impl Propose {
-    fn prepare(&self, context: &TurnContext<'_>, arguments: &Value) -> Result<i64, &'static str> {
-        if let Some(id) = self
-            .edits
-            .ledger
-            .find_action(context.action_id)
-            .map_err(|_| "edit_storage")?
-        {
-            return Ok(id);
-        }
-        if self.capability == PATCH_PIN {
-            let plan = patch::Arguments::parse(arguments)?.plan(&self.edits.workspace)?;
-            crate::implementation::patches::guard_write(
-                context.store(),
-                context.session,
-                &self.edits,
-                plan.files(),
-            )?;
-            return self
-                .edits
-                .ledger
-                .request_plan(context.action_id, context.session, &plan)
-                .map_err(|_| "edit_storage")?
-                .ok_or("edit_request_limit");
-        }
-        let patch = if self.capability == REPLACE_PIN {
-            replace::Arguments::parse(arguments)?.patch(&self.edits.workspace)?
+    fn prepare(
+        &self,
+        context: &TurnContext<'_>,
+        arguments: &Value,
+        review: bool,
+    ) -> Result<i64, &'static str> {
+        let base = review.then(|| self.edits.review_base());
+        let plan = if self.capability == PATCH_PIN {
+            let args = patch::Arguments::parse(arguments)?;
+            if review {
+                args.private_plan(&self.edits.workspace)?
+            } else {
+                args.plan(&self.edits.workspace)?
+            }
+        } else if self.capability == REPLACE_PIN {
+            Plan::Single(replace::Arguments::parse(arguments)?.patch(&self.edits.workspace)?)
         } else {
-            self.whole_file_patch(arguments)?
+            Plan::Single(self.whole_file_patch(arguments, review)?)
         };
         crate::implementation::patches::guard_write(
             context.store(),
             context.session,
             &self.edits,
-            std::slice::from_ref(&patch),
+            plan.files(),
         )?;
-        self.edits
-            .ledger
-            .request(context.action_id, context.session, &patch)
+        let ledger = &self.edits.ledger;
+        let request = match base {
+            Some(base) => ledger.request_review(context.action_id, context.session, &plan, &base),
+            None => ledger.request_plan(context.action_id, context.session, &plan),
+        };
+        request
             .map_err(|_| "edit_storage")?
             .ok_or("edit_request_limit")
     }
 
-    fn whole_file_patch(&self, arguments: &Value) -> Result<Patch, &'static str> {
+    fn whole_file_patch(&self, arguments: &Value, review: bool) -> Result<Patch, &'static str> {
         let args = Arguments::parse(arguments)?;
         let before = self
             .edits
@@ -803,7 +857,7 @@ impl Propose {
         let revision = before
             .as_ref()
             .map(|file| workspace::text_revision(&file.text));
-        if args.preview == Some(false) && args.revision != revision {
+        if (review || args.preview == Some(false)) && args.revision != revision {
             return Err("edit_revision_changed");
         }
         let executable = before.as_ref().is_some_and(|file| file.executable);
@@ -820,9 +874,13 @@ impl Propose {
 }
 
 impl Propose {
-    fn outcome(&self, session: &str, id: i64) -> Outcome {
+    fn outcome(&self, session: &str, id: i64, review: bool) -> Outcome {
         match self.edits.ledger.get(session, id) {
             Ok(Some(edit)) => match edit.state {
+                EditState::Pending if review => Outcome::Succeeded(json!({
+                    "edit_id": id, "state": "pending", "approval_required": true,
+                    "review_instructions": "Review the proposed diff in Changes. Only the operator can apply it."
+                })),
                 EditState::Pending => pending(id),
                 EditState::Applied => Outcome::Succeeded(json!({
                     "edit_id": id, "state": "applied", "path": edit.plan.label(),
@@ -842,7 +900,7 @@ impl Propose {
 
 impl TurnTool for Propose {
     fn available_for(&self, store: &harness_store::Store, session: &str) -> bool {
-        crate::mode::writable(store, session)
+        crate::mode::edits_allowed(store, session)
     }
 
     fn capability(&self) -> Capability<'_> {
@@ -921,39 +979,59 @@ impl TurnTool for Propose {
     }
 
     fn execute(&mut self, context: &TurnContext<'_>, arguments: &Value) -> Outcome {
+        let Ok(mode @ (WorkspaceMode::Review | WorkspaceMode::EditFiles | WorkspaceMode::Work)) =
+            crate::mode::get(context.store(), context.session)
+        else {
+            return Outcome::Failed("turn_tool_unavailable");
+        };
+        let desktop = mode != WorkspaceMode::Work;
+        let immediate = arguments.get("preview").and_then(Value::as_bool) == Some(false);
         if self.capability != PATCH_PIN
-            && arguments.get("preview").and_then(Value::as_bool) == Some(false)
+            && (desktop || immediate)
             && !arguments["path"]
                 .as_str()
                 .is_some_and(workspace::automatic_write_path)
         {
             return Outcome::Failed("edit_path_protected");
         }
-        let id = match self.prepare(context, arguments) {
+        // A replay can observe a recorded proposal, never authorize it.
+        match self.edits.ledger.find_action(context.action_id) {
+            Ok(Some(id)) => return self.outcome(context.session, id, desktop),
+            Err(_) => return Outcome::Failed("edit_storage"),
+            Ok(None) => {}
+        }
+        let id = match self.prepare(context, arguments, desktop) {
             Ok(id) => id,
             Err(error) => return Outcome::Failed(error),
         };
-        // Calls saved before Work mode was introduced retain review semantics.
-        if arguments.get("preview").and_then(Value::as_bool) == Some(false)
-            && !context.pause_requested()
-        {
+        // A model-controlled preview flag cannot authorize a Review write.
+        if mode != WorkspaceMode::Review && immediate && !context.pause_requested() {
             let Ok(Some(edit)) = self.edits.ledger.get(context.session, id) else {
                 return Outcome::Unknown("edit_storage");
             };
+            // Deleting a file, even as one part of a larger patch, needs
+            // an explicit decision. Never apply only part of the group.
+            if desktop && edit.plan.files().iter().any(|file| file.after.is_none()) {
+                return self.outcome(context.session, id, true);
+            }
             if self
                 .edits
-                .decide(context.session, id, &edit.digest, true)
+                .decide_in_mode(context.session, id, &edit.digest, true, mode)
                 .is_err()
             {
                 return Outcome::Unknown("edit_interrupted");
             }
         }
-        self.outcome(context.session, id)
+        self.outcome(context.session, id, desktop)
     }
 
     fn reconcile(&mut self, context: &TurnContext<'_>) -> Option<Outcome> {
         match self.edits.ledger.find_action(context.action_id) {
-            Ok(Some(id)) => Some(self.outcome(context.session, id)),
+            Ok(Some(id)) => Some(self.outcome(
+                context.session,
+                id,
+                !crate::mode::writable(context.store(), context.session),
+            )),
             Ok(None) => Some(Outcome::Failed("edit_request_interrupted")),
             Err(_) => None,
         }

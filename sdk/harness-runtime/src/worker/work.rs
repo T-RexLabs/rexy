@@ -341,7 +341,7 @@ impl Run<'_, '_> {
         let restricted = host.as_ref().is_some_and(|status| {
             matches!(
                 status["workspace_mode"].as_str(),
-                Some("read_only" | "plan")
+                Some("read_only" | "plan" | "review")
             )
         });
         let task_profile_source = if verifying

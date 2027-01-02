@@ -1,7 +1,7 @@
 //! Tests how the worker handles provider failures against a loopback HTTP fixture.
 
 use harness_runtime::{
-    gateway::Gateway,
+    gateway::{Gateway, Operation},
     model::OpenAi,
     worker::{Limits, Outcome, ProviderRetry, Worker, PROVIDER_RETRY_SCHEDULED},
 };
@@ -178,8 +178,26 @@ fn a_server_error_followed_by_success_completes_without_user_input() -> TestResu
     let mut model = provider(&endpoint)?;
 
     let worker = Worker::new(Limits::default())?.with_provider_retry(fast_retry());
-    let outcome = worker.run_next(&mut store, &mut model, &mut Gateway::new(), &|| 2)?;
-
+    let mut gateway = Gateway::new();
+    let (sender, samples) = std::sync::mpsc::channel();
+    gateway.set_timing_observer(move |_, sample| {
+        let _ = sender.send(sample);
+    });
+    let outcome = worker.run_next(&mut store, &mut model, &mut gateway, &|| 2)?;
+    let calls: Vec<_> = samples
+        .try_iter()
+        .filter(|sample| matches!(sample.operation, Operation::Model | Operation::Retry))
+        .collect();
+    assert_eq!(calls.len(), 3);
+    assert!(calls[0].failed);
+    assert_eq!(calls[0].counts["retry_index"], 0);
+    assert!(!calls[0].counts.contains_key("input_tokens"));
+    assert!(matches!(calls[1].operation, Operation::Retry));
+    assert!(calls[1].elapsed > Duration::ZERO);
+    assert_eq!(calls[2].counts["retry_index"], 1);
+    assert_eq!(calls[2].counts["input_tokens"], 15);
+    assert_eq!(calls[2].counts["output_tokens"], 5);
+    assert!(!calls[2].failed);
     assert_eq!(outcome, Outcome::Finished);
     assert_eq!(server.join().map_err(|_| "fixture failed")??.len(), 2);
     assert_eq!(retries(&store)?, 1);

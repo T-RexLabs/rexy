@@ -136,6 +136,9 @@ fn throttled_discovery_does_not_block_independent_reads() -> TestResult {
     let body = concat!(
         "<title>Guide</title><nav>ignore</nav><main><h2>Read &amp; learn</h2>",
         "<p>Hello <a href='/more'>world</a></p><script>secret</script>",
+        "<img alt='Site map' src='https://docs.example.org/map.png'>",
+        "<img alt='Private' src='https://docs.example.org/map.png?key=secret'>",
+        "<img alt='Private' src='https://localhost/a.png'><img src='https://docs.example.org/logo.png'>",
         "<div hidden>hidden</div></main>"
     );
     let (agent, fixture) = serve(vec![
@@ -175,6 +178,8 @@ fn throttled_discovery_does_not_block_independent_reads() -> TestResult {
     let text = page["text"].as_str().ok_or("no page")?;
     assert!(text.contains("URL: http://docs.example.org/latest"));
     assert!(text.contains("## Read & learn"));
+    assert!(text.contains("Image: Site map (https://docs.example.org/map.png)"));
+    assert!(!text.contains("Private") && !text.contains("logo.png"));
     assert!(text.contains("Hello world (http://docs.example.org/more)"));
     assert!(!text.contains("secret") && !text.contains("hidden") && !text.contains("ignore"));
     assert_eq!(read(), Err("web_invalid_redirect"));
@@ -434,4 +439,17 @@ fn clipping_before_trailing_whitespace_cannot_hide_omitted_sections() -> TestRes
         .ok_or("missing text")?
         .contains("More details"));
     Ok(())
+}
+
+#[test]
+fn desktop_image_refuses_local_insecure_and_credentialed_sources() {
+    for url in [
+        "https://127.0.0.1/p.png",
+        "https://a.local/p.png",
+        "http://example.org/p.png",
+        "https://user@example.org/p.png",
+        "file:///tmp/p.png",
+    ] {
+        assert_eq!(super::http::image(url), Err("invalid_web_url"));
+    }
 }
