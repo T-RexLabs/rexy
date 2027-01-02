@@ -185,6 +185,7 @@ struct DesktopSettings: View {
             TelemetrySettings()
             Hairline()
             #endif
+            guidance(DesktopInstallation.current.description).textSelection(.enabled)
             guidance("Private local Rexy server · Protocol 7")
             Button("Show Desktop Data in Finder") {
                 if let url = try? DesktopModel.support() { NSWorkspace.shared.activateFileViewerSelecting([url]) }

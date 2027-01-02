@@ -5,14 +5,7 @@ struct CodeLine: View {
     let line: String
     let tokens: [Syntax.Token]?
 
-    static let helper: URL = {
-        let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/rexy-highlight")
-        if !FileManager.default.isExecutableFile(atPath: bundled.path),
-           let path = ProcessInfo.processInfo.environment["REXY_DESKTOP_HIGHLIGHT"], path.hasPrefix("/") {
-            return URL(fileURLWithPath: path)
-        }
-        return bundled
-    }()
+    static let helper = DesktopInstallation.current.highlighter
 
     var body: some View {
         Text(Self.colored(line, tokens: tokens)).textSelection(.enabled)

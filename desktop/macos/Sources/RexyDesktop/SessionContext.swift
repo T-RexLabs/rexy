@@ -48,12 +48,11 @@ extension DesktopModel {
         func line(_ value: String) -> String {
             value.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         }
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "development"
         let model = catalog?.choices.current.components(separatedBy: " (ChatGPT: ").first
         let mode = hasProject && !localDraft ? review.access.title : "No file access"
         var fields = [
             chat.reference + (event.map { "/\($0)" } ?? ""),
-            "Rexy Desktop \(version) (macOS)",
+            DesktopInstallation.current.description + " (macOS)",
             "Workspace: " + (hasProject ? line(chat.url.lastPathComponent) : "No project"),
             "Session: " + line(chat.id),
             "Provider: " + (provider?.name ?? (offline ? "Offline" : "Configured")),

@@ -1080,18 +1080,7 @@ final class DesktopModel: ObservableObject {
 
     func serverURL() throws -> URL {
         if let serverOverride { return serverOverride }
-        let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/rexy-server")
-        if FileManager.default.isExecutableFile(atPath: bundled.path) {
-            let checker = bundled.deletingLastPathComponent().appendingPathComponent("rexy-task-checker")
-            guard FileManager.default.isExecutableFile(atPath: checker.path) else {
-                throw ClientError("Rexy’s task checker is missing. Rebuild the app with desktop/macos/build.sh.")
-            }
-            return bundled
-        }
-        if let path = ProcessInfo.processInfo.environment["REXY_DESKTOP_SERVER"], path.hasPrefix("/") {
-            return URL(fileURLWithPath: path)
-        }
-        throw ClientError("Build the app bundle or set REXY_DESKTOP_SERVER to the matching executable.")
+        return try DesktopInstallation.current.server()
     }
 
     func tabKey(_ id: String, project: String, connection: String) -> String {

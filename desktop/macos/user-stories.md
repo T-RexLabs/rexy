@@ -4,6 +4,15 @@ I have an idea for a running interface. I want to show Rexy what I mean, discuss
 
 Each row describes an outcome to evaluate. Read only the task to the participant. Ask what they expect before acting and how they know it worked afterwards. Let them find their own way. Keep the [evaluator checks](walkthrough-checks.md) out of sight until the attempt is over. IDs remain stable across evaluations.
 
+## Install and upgrade
+
+| ID | I want to… | Task |
+| --- | --- | --- |
+| 265 | Start on a Mac without developer tools. | Check the download, install Rexy in Applications and start a chat. Find the installed version and build number. |
+| 266 | Upgrade without starting over. | Leave a conversation, a project and a Library note in place. Quit, replace Rexy and reopen it. Find the same work and continue without sending anything twice. |
+| 267 | Recover from a broken installation. | Try an incomplete copy. Identify how to restore the app without removing personal data or changing the project. |
+| 268 | Know which connection survived the update. | Return to a saved conversation on each provider. If access needs attention, read the history before reconnecting. Send a follow-up only when ready. |
+
 ## Start and choose the scope
 
 | ID | I want to… | Task |

@@ -62,6 +62,21 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(history.messages.map(\.sequence), [2, 4])
     }
 
+    func testMissingProviderDataDoesNotCreateAnEmptyHistory() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        do {
+            _ = try await StoredMessages.read(binary: root.appendingPathComponent("unused"), sessions: root,
+                                              project: root, connection: "chatgpt", id: UUID().uuidString, after: 0)
+            XCTFail("Missing history must require recovery")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("backup"), error.localizedDescription)
+        }
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: root.path), [])
+    }
+
     func testOfflineServerRoundTrip() async throws {
         guard let path = ProcessInfo.processInfo.environment["REXY_TEST_SERVER"] else {
             throw XCTSkip("Set REXY_TEST_SERVER to the matching rexy-server executable.")
@@ -71,15 +86,15 @@ final class WorkspaceTests: XCTestCase {
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
 
-        func connect() async throws -> Workspace {
+        func connect(_ executable: String) async throws -> Workspace {
             try await Workspace.connect(
-                binary: URL(fileURLWithPath: path), root: project,
+                binary: URL(fileURLWithPath: executable), root: project,
                 state: root.appendingPathComponent("state"), offline: true
             )
         }
 
         let session = UUID().uuidString
-        let server = try await connect()
+        let server = try await connect(ProcessInfo.processInfo.environment["REXY_PREVIOUS_TEST_SERVER"] ?? path)
         let prompt = try Prompt("hello")
         do {
             try await server.send(prompt, to: session)
@@ -100,7 +115,7 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: project.appendingPathComponent("change.txt").path))
         await server.close()
 
-        let reopened = try await connect()
+        let reopened = try await connect(path)
         let saved = try await reopened.sessions()
         XCTAssertEqual(saved.map(\.id), [session])
         try await reopened.open(session)

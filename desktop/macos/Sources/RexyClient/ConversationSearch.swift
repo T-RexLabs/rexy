@@ -116,8 +116,11 @@ public struct StoredMessages: Decodable, Sendable {
                 throw ClientError(failure)
             }
             state.appendPathComponent(connection, isDirectory: true)
-            guard try state.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
-                throw ClientError(failure)
+            do {
+                let info = try state.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
+                guard info.isSymbolicLink != true, info.isDirectory == true else { throw ClientError(failure) }
+            } catch CocoaError.fileReadNoSuchFile {
+                throw ClientError("Rexy can’t find the saved history on this Mac. Restore your RexyDesktop data from a backup or start a new chat.")
             }
         }
         return state

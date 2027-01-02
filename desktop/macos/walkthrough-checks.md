@@ -6,6 +6,10 @@ Use disposable folders, synthetic content and a local page with a stylesheet, a 
 
 | ID | Check after the attempt |
 | --- | --- |
+| 265 | Verify the ZIP digest, app signature and system assessment on a clean supported Mac. Install under Applications and launch from Finder. Compare Settings → Advanced with the package version and build. Try syntax highlighting and an offline chat without Cargo, Swift or a source checkout. |
+| 266 | Save a synthetic message and Library note, quit fully and replace only the bundle. Check the original session ID, history, note, provider and access. Reopen a second time and check for duplicate messages or changes to project files. |
+| 267 | Reject a modified archive and an older build before replacement. In a disposable local copy, remove a helper and check the reinstall guidance. An environment override must not replace a bundled helper. Restore the intact copy and check the saved conversation. |
+| 268 | On each live provider, check an older answer before sending one follow-up. Confirm the right provider answers in the original conversation. Separately test a saved Keychain key on two Developer ID builds, cancel a reconnect and confirm there is no automatic send. |
 | 194 | Seed 100 general chats and 30 projects with 30 chats each. At 1024 × 680 and 1440 × 900 verify Projects is reachable on the first screen. Check pins, a current chat outside the recent five, project disclosure and direct access to older chats. Open an empty folder without creating an unrelated chat. |
 | 195 | Give projects a long shared prefix. Find one by suffix and another by path. Try arrows, Control-N/P, Return and Escape. Check same-title search results show enough information to choose. Cancel a move before completing one in disposable data. Verify ownership and draft. |
 | 196 | Start with the target offscreen or folded. Search for the active chat and then another project. Verify one reveal on navigation, move, restore and Library return. Scroll elsewhere and confirm a status update does not pull the list back. |
