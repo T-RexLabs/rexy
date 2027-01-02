@@ -17,6 +17,47 @@ final class ProjectRestorationTests: XCTestCase {
         XCTAssertThrowsError(try ProviderKeys.checkRestore(build: Data([2]), saved: original))
     }
 
+    func testPersistentAccessSurvivesSwitchingBuildsButNeverTransfersToAnotherItem() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let slot = "openai-test"
+        let original = Data([1])
+        let update = Data([2])
+        let pointer = "desktop.keyItem." + slot
+        let generation = UUID().uuidString
+        defaults.set(generation, forKey: pointer)
+        defaults.set(original, forKey: "desktop.keyBuild." + slot)
+        ProviderKeys.confirm(slot, defaults: defaults, build: update)
+        XCTAssertEqual(defaults.data(forKey: "desktop.keyBuild." + slot), original)
+        XCTAssertTrue(ProviderKeys.canRestore(slot, defaults: defaults, build: original))
+        XCTAssertTrue(ProviderKeys.canRestore(slot, defaults: defaults, build: update))
+        XCTAssertFalse(ProviderKeys.canRestore(slot, defaults: defaults, build: Data([3])))
+        XCTAssertFalse(ProviderKeys.canRestore("openai", defaults: defaults, build: update))
+        defaults.set(UUID().uuidString, forKey: pointer)
+        XCTAssertFalse(ProviderKeys.canRestore(slot, defaults: defaults, build: update))
+        defaults.set(generation, forKey: pointer)
+        ProviderKeys.disableRestore(slot, defaults: defaults, build: update)
+        XCTAssertFalse(ProviderKeys.canRestore(slot, defaults: defaults, build: update))
+        XCTAssertTrue(ProviderKeys.canRestore(slot, defaults: defaults, build: original))
+    }
+
+    func testRebuildHistoryIsBoundedAndDisablingOriginalLeavesUpdatesAlone() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let slot = "openai"
+        for id: UInt8 in 1...9 {
+            ProviderKeys.confirm(slot, defaults: defaults, build: Data([id]))
+        }
+        XCTAssertFalse(ProviderKeys.canRestore(slot, defaults: defaults, build: Data([2])))
+        XCTAssertTrue(ProviderKeys.canRestore(slot, defaults: defaults, build: Data([1])))
+        ProviderKeys.disableRestore(slot, defaults: defaults, build: Data([1]))
+        XCTAssertFalse(ProviderKeys.canRestore(slot, defaults: defaults, build: Data([1])))
+        XCTAssertTrue(ProviderKeys.canRestore(slot, defaults: defaults, build: Data([9])))
+        XCTAssertFalse(ProviderKeys.canRestore(slot, defaults: defaults, build: nil))
+    }
+
     func testReplacingAKeyChangesTheItemAndRetiresOnlyThePreviousGeneration() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -25,6 +66,7 @@ final class ProjectRestorationTests: XCTestCase {
         let marker = "desktop.keyBuild." + slot
         defaults.set("model", forKey: "desktop.model." + slot)
         defaults.set(Data([1]), forKey: marker)
+        ProviderKeys.confirm(slot, defaults: defaults, build: Data([3]))
         var keys: Set<String> = [slot, "openai"]
         try ProviderKeys.replace(slot, defaults: defaults, add: { account in
             XCTAssertNotEqual(account, slot)
@@ -38,8 +80,10 @@ final class ProjectRestorationTests: XCTestCase {
         let current = try ProviderKeys.item(slot, defaults: defaults)
         XCTAssertEqual(keys, [current, "openai"])
         XCTAssertNil(defaults.data(forKey: marker))
+        XCTAssertNil(defaults.dictionary(forKey: "desktop.keyOtherBuilds." + slot))
 
         defaults.set(Data([2]), forKey: marker)
+        ProviderKeys.confirm(slot, defaults: defaults, build: Data([3]))
         XCTAssertThrowsError(try ProviderKeys.replace(slot, defaults: defaults, add: { _ in
             throw CancellationError()
         }, delete: { _ in XCTFail("Must preserve the current item on failure") }))
@@ -49,6 +93,7 @@ final class ProjectRestorationTests: XCTestCase {
         }))
         XCTAssertEqual(try ProviderKeys.item(slot, defaults: defaults), current)
         XCTAssertEqual(defaults.data(forKey: marker), Data([2]))
+        XCTAssertTrue(ProviderKeys.canRestore(slot, defaults: defaults, build: Data([3])))
         XCTAssertEqual(keys, [current, "openai"])
         defaults.set("bad", forKey: "desktop.keyItem." + slot)
         XCTAssertThrowsError(try ProviderKeys.item(slot, defaults: defaults))

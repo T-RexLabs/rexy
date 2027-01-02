@@ -34,7 +34,11 @@ struct ProviderSetup: View {
     @State private var forgetting = false
     @State private var saved = false
     @State private var useSaved = false
-    @State private var rememberAccess = false
+    @State private var reconnectChoice: Bool?
+    @State private var verifiedItem: String?
+    private var rememberAccess: Bool {
+        reconnectChoice ?? ProviderKeys.canRestore(connection, defaults: model.historyDefaults)
+    }
     @State private var advanced = false
     @State private var verified: ProviderProfile?
     @State private var verifiedAccount: String?
@@ -144,16 +148,14 @@ struct ProviderSetup: View {
                     }
                     .disclosureGroupStyle(SectionDisclosureStyle())
                     if useSaved {
-                        if !ProviderKeys.canRestore(connection, defaults: model.historyDefaults) {
-                            if verified == nil {
-                                Text("Test connection asks Keychain for access. To replace the key, turn off Use saved key.")
-                                    .foregroundStyle(FlightDeck.muted)
-                            } else {
-                                Toggle("Reconnect on launch", isOn: $rememberAccess)
-                                Text("Enable only if you chose Always Allow in Keychain.")
-                                    .foregroundStyle(FlightDeck.muted)
-                            }
-                        }
+                        Toggle("Reconnect on launch", isOn: Binding(
+                            get: { rememberAccess }, set: { reconnectChoice = $0 }
+                        ))
+                        Text(rememberAccess
+                             ? "If Keychain asks, choose Always Allow. A new build may need approval again."
+                             : "Rexy will ask you to reconnect next time. Choose Allow for one-time access.")
+                            .foregroundStyle(FlightDeck.muted)
+                            .fixedSize(horizontal: false, vertical: true)
                     } else {
                         Text("API usage is billed separately. Rexy saves your key in Keychain when you continue.")
                             .foregroundStyle(FlightDeck.muted)
@@ -275,12 +277,13 @@ struct ProviderSetup: View {
         checkingAccount = false
     }
 
-    private func invalidate() {
+    private func invalidate(keepChoice: Bool = false) {
         issue = nil
         verified = nil
         verifiedAccount = nil
         renewed = false
-        rememberAccess = false
+        verifiedItem = nil
+        if !keepChoice { reconnectChoice = nil }
         models = []
         selected = ""
     }
@@ -332,7 +335,7 @@ struct ProviderSetup: View {
 
     private func discover(_ method: Discovery = .existing) {
         guard operation == nil else { return }
-        invalidate()
+        invalidate(keepChoice: true)
         let progress = switch method {
         case .existing: "Checking available models…"
         case .renew: "Renewing ChatGPT access…"
@@ -342,10 +345,13 @@ struct ProviderSetup: View {
             let binary = try model.serverURL()
             let choice = provider
             var secret = key
+            var testedItem: String?
             let slot = try ProviderProfile.connectionName(choice, name: name)
             if useSaved {
-                status = "Waiting for Keychain. Choose Allow for one-time access."
-                secret = try await ProviderKeys.read(slot, interactive: true, defaults: model.historyDefaults)
+                status = "Waiting for Keychain access…"
+                let savedKey = try await ProviderKeys.read(slot, interactive: true, defaults: model.historyDefaults)
+                secret = savedKey.value
+                testedItem = savedKey.item
             }
             let config = try DesktopModel.support().appendingPathComponent("Providers/" + slot)
             let profile = try ProviderProfile(provider: choice, config: config, apiKey: secret, name: name)
@@ -376,6 +382,7 @@ struct ProviderSetup: View {
             let previous = model.historyDefaults.string(forKey: preference)
             selected = list.first { $0.id == previous }?.id ?? list.first?.id ?? ""
             models = list
+            verifiedItem = testedItem
             verifiedAccount = choice == .chatgpt ? account : nil
             verified = profile
         }
@@ -395,6 +402,10 @@ struct ProviderSetup: View {
                 }
             }
             try await verified.configure(binary: binary, model: selected)
+            if useSaved, try ProviderKeys.item(verified.connection, defaults: model.historyDefaults) != verifiedItem {
+                invalidate()
+                throw ClientError("The saved key changed. Test the connection again.")
+            }
             if provider != .chatgpt && !useSaved {
                 let value = key.trimmingCharacters(in: .whitespacesAndNewlines)
                 let slot = verified.connection
@@ -412,6 +423,8 @@ struct ProviderSetup: View {
                 model.historyDefaults.set(verifiedAccount, forKey: "desktop.account." + verified.connection)
             } else if !useSaved || rememberAccess {
                 ProviderKeys.confirm(verified.connection, defaults: model.historyDefaults)
+            } else {
+                ProviderKeys.disableRestore(verified.connection, defaults: model.historyDefaults)
             }
             UserDefaults.standard.set(provider.rawValue, forKey: "lastProvider")
             model.historyDefaults.set(selected, forKey: preference)

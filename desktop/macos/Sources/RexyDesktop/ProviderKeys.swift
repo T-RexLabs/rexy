@@ -32,16 +32,27 @@ enum ProviderKeys {
         return values[kSecCodeInfoUnique as String] as? Data
     }()
 
-    static func checkRestore(build: Data?, saved: Data?) throws {
-        guard let build, !build.isEmpty, saved == build else {
+    static func checkRestore(build: Data?, saved: Data?, additional: [Data] = []) throws {
+        guard let build, !build.isEmpty, saved == build || additional.contains(build) else {
             throw ClientError("This build needs access to the saved key. Choose Test connection to continue.")
         }
     }
 
     private static func buildKey(_ slot: String) -> String { "desktop.keyBuild." + slot }
 
-    static func canRestore(_ slot: String, defaults: UserDefaults) -> Bool {
-        (try? checkRestore(build: signingIdentity, saved: defaults.data(forKey: buildKey(slot)))) != nil
+    private static func additionalKey(_ slot: String) -> String { "desktop.keyOtherBuilds." + slot }
+
+    // Keep the original marker readable by the build that created this item.
+    // Older versions can replace the key without clearing our additional markers.
+    private static func additionalBuilds(_ slot: String, item: String, defaults: UserDefaults) -> [Data] {
+        let records = defaults.dictionary(forKey: additionalKey(slot))
+        return records?[item] as? [Data] ?? []
+    }
+
+    static func canRestore(_ slot: String, defaults: UserDefaults, build: Data? = signingIdentity) -> Bool {
+        guard let item = try? item(slot, defaults: defaults) else { return false }
+        return (try? checkRestore(build: build, saved: defaults.data(forKey: buildKey(slot)),
+                                  additional: additionalBuilds(slot, item: item, defaults: defaults))) != nil
     }
 
     private static func itemKey(_ slot: String) -> String { "desktop.keyItem." + slot }
@@ -55,11 +66,12 @@ enum ProviderKeys {
         return slot + "#" + generation.uuidString
     }
 
-    static func read(_ slot: String, interactive: Bool, defaults: UserDefaults) async throws -> String {
+    static func read(_ slot: String, interactive: Bool, defaults: UserDefaults) async throws -> (item: String, value: String) {
         let provider = try item(slot, defaults: defaults)
         let context = LAContext()
         if !interactive {
-            try checkRestore(build: signingIdentity, saved: defaults.data(forKey: buildKey(slot)))
+            try checkRestore(build: signingIdentity, saved: defaults.data(forKey: buildKey(slot)),
+                             additional: additionalBuilds(slot, item: provider, defaults: defaults))
             context.interactionNotAllowed = true
         }
         return try await withTaskCancellationHandler {
@@ -68,7 +80,7 @@ enum ProviderKeys {
                 try lookup(provider, context: context)
             }.value
             try Task.checkCancellation()
-            return key
+            return (provider, key)
         } onCancel: {
             context.invalidate()
         }
@@ -117,11 +129,13 @@ enum ProviderKeys {
         let pointer = itemKey(slot)
         let previous = defaults.string(forKey: pointer)
         let marker = defaults.data(forKey: buildKey(slot))
+        let additional = defaults.dictionary(forKey: additionalKey(slot))
         let old = try item(slot, defaults: defaults)
         let generation = UUID().uuidString
         let new = slot + "#" + generation
         try add(new)
         defaults.removeObject(forKey: buildKey(slot))
+        defaults.removeObject(forKey: additionalKey(slot))
         defaults.set(generation, forKey: pointer)
         do {
             guard defaults.synchronize() else { throw ClientError("Couldn’t save the Keychain reference.") }
@@ -131,19 +145,42 @@ enum ProviderKeys {
         } catch {
             defaults.set(previous, forKey: pointer)
             defaults.set(marker, forKey: buildKey(slot))
+            defaults.set(additional, forKey: additionalKey(slot))
             if defaults.synchronize() { try delete(new) }
             throw error
         }
     }
 
     static func confirm(_ slot: String, defaults: UserDefaults, build: Data? = signingIdentity) {
-        defaults.set(build, forKey: buildKey(slot))
+        guard let build, !build.isEmpty, let item = try? item(slot, defaults: defaults) else { return }
+        guard let original = defaults.data(forKey: buildKey(slot)) else {
+            defaults.set(build, forKey: buildKey(slot))
+            return
+        }
+        guard original != build else { return }
+        let others = additionalBuilds(slot, item: item, defaults: defaults).filter { $0 != build }
+        // Bound development rebuild history to seven updates plus the original.
+        defaults.set([item: [build] + Array(others.prefix(6))], forKey: additionalKey(slot))
+    }
+
+    static func disableRestore(_ slot: String, defaults: UserDefaults, build: Data? = signingIdentity) {
+        guard let build, let item = try? item(slot, defaults: defaults) else { return }
+        if defaults.data(forKey: buildKey(slot)) == build {
+            defaults.removeObject(forKey: buildKey(slot))
+        }
+        let others = additionalBuilds(slot, item: item, defaults: defaults).filter { $0 != build }
+        if others.isEmpty {
+            defaults.removeObject(forKey: additionalKey(slot))
+        } else {
+            defaults.set([item: others], forKey: additionalKey(slot))
+        }
     }
 
     static func remove(_ slot: String, defaults: UserDefaults) throws {
         try deleteItem(item(slot, defaults: defaults))
         defaults.removeObject(forKey: itemKey(slot))
         defaults.removeObject(forKey: buildKey(slot))
+        defaults.removeObject(forKey: additionalKey(slot))
     }
 
     private static func deleteItem(_ provider: String) throws {

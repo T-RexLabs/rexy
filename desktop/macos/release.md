@@ -80,12 +80,20 @@ For ChatGPT, **Renew access** refreshes the existing grant shared with the
 terminal. **Sign in again** starts browser authorization for the same account.
 Cancelling provider setup does not undo a completed OAuth exchange.
 
-For API keys, a local rebuild has a different signature. Open **Reconnect**
-and choose **Test connection** to request Keychain access. After one-time
-access, leave **Reconnect on launch** off. Enable it only if you chose
-**Always Allow** in macOS. To replace a key, turn off **Use saved key**,
-enter or load it again, test and save. Rexy creates a new Keychain item
-for that build before removing the old one. None of these actions sends a draft.
+For API keys, an ad hoc rebuild can have a different signature. Open **Reconnect**
+and keep **Use saved key** selected. Choose how this build should reconnect
+before you select **Test connection**.
+
+- For one session, leave **Reconnect on launch** off and choose **Allow** if macOS asks.
+- For automatic access, turn **Reconnect on launch** on and choose **Always Allow**
+  if macOS asks. Save the tested connection. Cancel leaves Rexy’s settings
+  unchanged. It cannot undo a permission you granted in macOS.
+
+Rexy remembers the original build and up to seven subsequent approvals per key.
+An unfamiliar ad hoc build needs separate approval. Turning off automatic access
+and saving affects only this build identity. To replace a key, turn off **Use
+saved key**, enter or load it again, test and save. Replacement clears previous
+build approvals for that connection. None of these actions sends a draft.
 
 If a helper is missing, quit and run `brew reinstall t-rexlabs/tap/rexy-desktop` for a
 Homebrew installation. For a ZIP installation, replace the entire app from a
