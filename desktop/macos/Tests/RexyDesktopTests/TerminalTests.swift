@@ -29,7 +29,10 @@ final class TerminalTests: XCTestCase {
             session.start(executable: "/bin/sh")
             defer { session.stop() }
             let view = try XCTUnwrap(session.view)
-            try await waitFor { session.snapshot(selection: false)?.isEmpty == false }
+            // Login scripts can print output before the shell reads input. Wait
+            // for a successful command so bare exit and EOF inherit status zero.
+            view.send(txt: "printf 'ready_%d\\n' 42\r")
+            try await waitFor { session.snapshot(selection: false)?.contains("ready_42") == true }
             view.send(txt: input)
             try await waitFor { model.tabs.items.isEmpty }
             model.finishWorkspaceClose()
@@ -107,16 +110,21 @@ final class TerminalTests: XCTestCase {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("shell " + UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
+        // A rendered pwd can wrap mid-path. Verify the directory by reading
+        // a unique fixture through a relative path, even in a narrow terminal.
+        let marker = String(UUID().uuidString.prefix(12))
+        try Data((marker + "\n").utf8).write(to: folder.appendingPathComponent("marker.txt"))
         let terminal = TerminalSession(title: "Terminal", directory: folder)
         defer { terminal.stop() }
         terminal.start(executable: "/bin/sh")
         let view = try XCTUnwrap(terminal.view)
         XCTAssertNil(view.terminalDelegate?.clipboardRead(source: view))
-        view.send(txt: "pwd; test -t 0 && printf 'PTY_%d\\n' 319; exit 7\r")
+        view.setFrameSize(NSSize(width: 256, height: 400))
+        view.send(txt: "cat ./marker.txt; test -t 0 && printf 'PTY_%d\\n' 319; exit 7\r")
         try await waitFor { terminal.result != nil }
         XCTAssertEqual(terminal.result, "Exited with status 7")
         let output = try XCTUnwrap(terminal.snapshot(selection: false))
-        XCTAssertTrue(output.contains(folder.lastPathComponent))
+        XCTAssertTrue(output.contains(marker))
         XCTAssertTrue(output.contains("PTY_319"))
         terminal.start(executable: "/bin/sh")
         XCTAssertFalse(view === terminal.view)
