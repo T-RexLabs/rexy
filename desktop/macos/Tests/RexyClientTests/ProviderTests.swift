@@ -57,6 +57,7 @@ final class ProviderTests: XCTestCase {
           'accounts') printf 'default\tuser@example.invalid\tsigned in\n' ;;
           'logout --account default') exit 0 ;;
           'login --account default') exit 0 ;;
+          'renew --account default') exit 0 ;;
           'setup-models --provider chatgpt') echo null ;;
           'setup-models --provider openai') echo "diagnostic" >&2; echo '[{"id":"gpt-live-1.2","label":"Live"},{"id":"gpt-realtime","label":"Realtime"},{"id":"gpt-image-2","label":"Image"},{"id":"gpt-audio-mini","label":"Audio"},{"id":"test","label":"Test"},{"id":"test","label":"duplicate"}]' ;;
           *) echo "rate limiting $ANTHROPIC_API_KEY" >&2; exit 1 ;;
@@ -66,6 +67,7 @@ final class ProviderTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
         let chat = try ProviderProfile(provider: .chatgpt, config: dir)
         try await chat.login(binary: binary)
+        try await chat.renew(binary: binary)
         let account = try await chat.account(binary: binary)
         XCTAssertEqual(account, "user@example.invalid")
         try await chat.signOut(binary: binary)
@@ -85,6 +87,42 @@ final class ProviderTests: XCTestCase {
         } catch {
             XCTAssertTrue(error.localizedDescription.contains("Rate limit"))
             XCTAssertFalse(error.localizedDescription.contains("secret-fixture"))
+        }
+    }
+
+    func testRenewalAndBrowserFailuresOnlyExposeKnownRemedies() async throws {
+        let binary = dir.appendingPathComponent("account-helper")
+        let stub = #"""
+        #!/bin/sh
+        case "$*" in
+          'renew --account default') echo "OpenAI declined the authorization request. Sign in again. secret-fixture" >&2 ;;
+          'login --account default') echo "ChatGPT returned a different account. secret-fixture" >&2 ;;
+        esac
+        exit 1
+        """#
+        try stub.write(to: binary, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+        let chat = try ProviderProfile(provider: .chatgpt, config: dir)
+        do {
+            try await chat.renew(binary: binary)
+            XCTFail("Renewal should have been rejected")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Sign in again"))
+            XCTAssertFalse(error.localizedDescription.contains("secret-fixture"))
+        }
+        do {
+            try await chat.login(binary: binary)
+            XCTFail("A different account should have been refused")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("same ChatGPT account"))
+            XCTAssertFalse(error.localizedDescription.contains("secret-fixture"))
+        }
+        let api = try ProviderProfile(provider: .openai, config: dir, apiKey: "test")
+        do {
+            try await api.renew(binary: binary)
+            XCTFail("Key-based accounts cannot use OAuth renewal")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Only ChatGPT"))
         }
     }
 

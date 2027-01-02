@@ -93,6 +93,13 @@ public struct ProviderProfile: Sendable {
                           failure: "Sign-in didn’t finish. Retry in your browser with the same account as Rexy’s default sign-in.")
     }
 
+    /// Rotate the shared grant in the server. No token crosses the helper boundary.
+    public func renew(binary: URL) async throws {
+        guard provider == .chatgpt else { throw ClientError("Only ChatGPT uses sign-in renewal.") }
+        _ = try await run(binary, ["renew", "--account", "default"], timeout: 30,
+                          failure: "Couldn’t renew ChatGPT access. Check your connection or sign in again.")
+    }
+
     public func models(binary: URL) async throws -> [ProviderModel] {
         let failure = provider == .chatgpt
             ? "Couldn’t load ChatGPT models. Check your connection and sign in again."

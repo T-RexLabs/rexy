@@ -12,7 +12,7 @@ enum Helper {
         let stdout = Pipe()
         let stdin = Pipe()
         process.standardOutput = stdout
-        let diagnostics = arguments.first == "setup-models" ? Pipe() : nil
+        let diagnostics = ["setup-models", "login", "renew"].contains(arguments.first ?? "") ? Pipe() : nil
         if let diagnostics { process.standardError = diagnostics }
         process.standardInput = stdin
         let task = Task.detached(priority: .userInitiated) {
@@ -62,6 +62,23 @@ enum Helper {
             let detail = await diagnosticText.value
             try Task.checkCancellation()
             guard process.terminationStatus == 0 else {
+                if arguments.first == "login" || arguments.first == "renew" {
+                    if detail.contains("different account") {
+                        throw ClientError("Sign in with the same ChatGPT account. The saved account has not changed.")
+                    }
+                    if detail.contains("callback expired") {
+                        throw ClientError("Browser sign-in timed out. Start sign-in again and finish in the new tab.")
+                    }
+                    if detail.contains("sign-in was declined") {
+                        throw ClientError("Sign-in was declined. Your saved connection is unchanged.")
+                    }
+                    if detail.contains("declined the authorization request") {
+                        throw ClientError("ChatGPT requires a new sign-in. Choose Sign in again.")
+                    }
+                    if detail.contains("Could not reach the OpenAI authorization service") {
+                        throw ClientError("Couldn’t reach ChatGPT. Check your network connection and retry.")
+                    }
+                }
                 if arguments.first == "setup-models" {
                     if detail.contains("rejected the API key") { throw ClientError("The provider rejected the key. Replace it and retry.") }
                     if detail.contains("rate limiting") { throw ClientError("Rate limit reached. Check the provider’s usage limits before retrying.") }
