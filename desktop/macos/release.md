@@ -1,5 +1,36 @@
 # Install or upgrade Rexy Desktop
 
+## Homebrew
+
+The planned distribution channel is the [T-Rex Labs tap](https://github.com/T-RexLabs/homebrew-tap).
+After the Desktop formula is published, use a Mac with full Xcode 26 or newer
+selected. Homebrew builds the app from a pinned source archive and installs its
+own private helpers. Run the following to install and launch it.
+
+~~~sh
+brew install t-rexlabs/tap/rexy-desktop
+brew test t-rexlabs/tap/rexy-desktop
+rexy-desktop
+~~~
+
+Quit Rexy before updating. Run `brew update` and
+`brew upgrade t-rexlabs/tap/rexy-desktop`, then launch with `rexy-desktop`.
+Homebrew’s stable app path is `$(brew --prefix rexy-desktop)/libexec/Rexy.app`.
+Keep the app there. Copying it to Applications leaves an old version after upgrades.
+Check the build in **Settings → Advanced**.
+
+If you use a custom shell configuration, quit Desktop first. To inherit the
+shell environment, run `"$(brew --prefix rexy-desktop)/libexec/Rexy.app/Contents/MacOS/RexyDesktop"`
+in that shell. Choose **Use Rexy Configuration** in the model menu. This shows
+its separate history. Select **New chat** to return to the default connection.
+
+To remove Desktop, quit the app and run `brew uninstall t-rexlabs/tap/rexy-desktop`.
+The separate `rexy` terminal client, projects, conversations, Library and settings
+remain in place. Local builds use ad hoc signing. After an upgrade macOS may
+require you to reconnect a saved key or renew an app permission.
+
+## Optional packaged downloads
+
 Use macOS 14 or later and the ZIP for your Mac. Choose `arm64` for Apple silicon or
 `x86_64` for Intel if that download is available. The app includes its own server,
 task checker, Lua runner and syntax highlighter. You do not need a developer toolchain
@@ -27,7 +58,9 @@ knowledge files separately. The preferences domain is `com.t-rexlabs.rexy.deskto
 Protect backups as private data. A copy of the app does not contain your Keychain
 credentials.
 
-If a helper is missing, quit and replace the entire app from a verified archive.
+If a helper is missing, quit and run `brew reinstall t-rexlabs/tap/rexy-desktop` for a
+Homebrew installation. For a ZIP installation, replace the entire app from a
+verified archive.
 Keep the data directory intact. If history is missing after moving to another Mac,
 restore the matching data and preferences before continuing. Choose **Reconnect**
 and **Test connection** only when you want to restore provider access. A local
@@ -35,7 +68,8 @@ ad hoc build can require access again after each rebuild.
 
 For a rollback, preserve the current data first. Use the old app with its matching
 pre-upgrade backup. A previous version may be unable to read a newer database.
-Do not overwrite newer work with a backup. Installation and updates are manual.
+Do not overwrite newer work with a backup. For a Homebrew installation, use
+Homebrew to replace the app.
 
 ## Build and qualify a local candidate
 

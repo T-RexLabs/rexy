@@ -4,7 +4,7 @@ This development build puts a real Rexy conversation beside a resizable workspac
 
 Use the [desktop user stories](user-stories.md) to evaluate a build from first launch through review and recovery.
 
-See [installation, upgrades and release packaging](release.md) for the downloadable app and the release checks.
+See [installation, upgrades and release packaging](release.md) for the Homebrew formula and optional archive checks.
 
 ## Run locally
 

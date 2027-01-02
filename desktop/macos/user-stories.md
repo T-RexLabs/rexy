@@ -12,6 +12,7 @@ Each row describes an outcome to evaluate. Read only the task to the participant
 | 266 | Upgrade without starting over. | Leave a conversation, a project and a Library note in place. Quit, replace Rexy and reopen it. Find the same work and continue without sending anything twice. |
 | 267 | Recover from a broken installation. | Try an incomplete copy. Identify how to restore the app without removing personal data or changing the project. |
 | 268 | Know which connection survived the update. | Return to a saved conversation on each provider. If access needs attention, read the history before reconnecting. Send a follow-up only when ready. |
+| 269 | Install Desktop alongside the terminal client. | Use Homebrew to install, upgrade and remove Desktop. Keep my terminal commands, chats and Library intact. |
 
 ## Start and choose the scope
 
